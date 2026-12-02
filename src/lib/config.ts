@@ -4,7 +4,24 @@ import path from "node:path";
 import type { CodedError, UnknownRecord } from "../types.js";
 import type { CliId } from "../adapters/registry.js";
 import { configPath } from "./paths.js";
+import {
+  hasProxyFields,
+  normalizeCliProxy,
+  normalizeGlobalProxy,
+  shouldSerializeCliProxy,
+  type CliProxyMode,
+  type CliProxySettings,
+  type GlobalProxySettings,
+  type ProxySettings,
+} from "./proxy.js";
 import { parseToml, stringifyToml } from "./toml.js";
+
+export type {
+  CliProxyMode,
+  CliProxySettings,
+  GlobalProxySettings,
+  ProxySettings,
+};
 
 export const CONFIG_SCHEMA_VERSION = 4;
 export const DEFAULT_SUBAGENTS = 3;
@@ -20,10 +37,12 @@ export interface CliProfileSettings {
   execution_models?: string[];
   implementation_models?: string[];
   investigation_models?: string[];
+  proxy?: CliProxySettings;
 }
 export type CliProfiles = Partial<Record<CliId, CliProfileSettings>>;
 export interface Config {
   schema_version: number;
+  proxy?: GlobalProxySettings;
   cli: CliProfiles;
 }
 export interface ConfigEnvOptions {
@@ -49,7 +68,7 @@ function stringList(value: unknown): string[] {
       ]
     : [];
 }
-function normalizeCliProfile(value: unknown): CliProfileSettings {
+function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSettings {
   const profile = isUnknownRecord(value) ? value : {};
   const optional = (
     name: "execution_models" | "implementation_models" | "investigation_models",
@@ -57,6 +76,10 @@ function normalizeCliProfile(value: unknown): CliProfileSettings {
     const models = stringList(profile[name]);
     return models.length ? { [name]: models } : {};
   };
+  const rawProxy = isUnknownRecord(profile.proxy)
+    ? normalizeCliProxy(profile.proxy, hostId)
+    : undefined;
+  const proxy = rawProxy && shouldSerializeCliProxy(rawProxy) ? rawProxy : undefined;
   return {
     enabled: profile.enabled === true,
     ...(profile.max_concurrent_subagents === undefined ? {} : {
@@ -65,15 +88,27 @@ function normalizeCliProfile(value: unknown): CliProfileSettings {
     ...optional("execution_models"),
     ...optional("implementation_models"),
     ...optional("investigation_models"),
+    ...(proxy ? { proxy } : {}),
   };
 }
 export function normalizeConfig(raw: unknown): Config {
   const source = isUnknownRecord(raw) ? raw : {};
+  const rawProxy = isUnknownRecord(source.proxy)
+    ? normalizeGlobalProxy(source.proxy)
+    : undefined;
+  const proxy =
+    rawProxy && (rawProxy.enabled || hasProxyFields(rawProxy))
+      ? rawProxy
+      : undefined;
   const cli = isUnknownRecord(source.cli) ? source.cli : {};
   const profiles: CliProfiles = {};
   for (const [id, value] of Object.entries(cli))
-    if (isUnknownRecord(value)) profiles[id] = normalizeCliProfile(value);
-  return { schema_version: CONFIG_SCHEMA_VERSION, cli: profiles };
+    if (isUnknownRecord(value)) profiles[id] = normalizeCliProfile(value, id);
+  return {
+    schema_version: CONFIG_SCHEMA_VERSION,
+    ...(proxy ? { proxy } : {}),
+    cli: profiles,
+  };
 }
 export function cliProfileForHost(
   config: Pick<Config, "cli">,
@@ -81,7 +116,22 @@ export function cliProfileForHost(
 ): CliProfileSettings {
   return config.cli[host] || emptyCliProfile();
 }
+function serializeProxyFields(proxy: ProxySettings): UnknownRecord {
+  return {
+    ...(proxy.http_proxy ? { http_proxy: proxy.http_proxy } : {}),
+    ...(proxy.https_proxy ? { https_proxy: proxy.https_proxy } : {}),
+    ...(proxy.all_proxy ? { all_proxy: proxy.all_proxy } : {}),
+    ...(proxy.no_proxy ? { no_proxy: proxy.no_proxy } : {}),
+  };
+}
 function serializeConfig(config: Config): UnknownRecord {
+  const proxy =
+    config.proxy && (config.proxy.enabled || hasProxyFields(config.proxy))
+      ? {
+          enabled: config.proxy.enabled,
+          ...serializeProxyFields(config.proxy),
+        }
+      : undefined;
   const cli: UnknownRecord = {};
   for (const [id, profile] of Object.entries(config.cli))
     if (profile)
@@ -99,8 +149,20 @@ function serializeConfig(config: Config): UnknownRecord {
         ...(profile.investigation_models?.length
           ? { investigation_models: profile.investigation_models }
           : {}),
+        ...(profile.proxy && shouldSerializeCliProxy(profile.proxy)
+          ? {
+              proxy: {
+                mode: profile.proxy.mode,
+                ...serializeProxyFields(profile.proxy),
+              },
+            }
+          : {}),
       };
-  return { schema_version: CONFIG_SCHEMA_VERSION, cli };
+  return {
+    schema_version: CONFIG_SCHEMA_VERSION,
+    ...(proxy ? { proxy } : {}),
+    cli,
+  };
 }
 export function loadConfig(
   cwd: string,

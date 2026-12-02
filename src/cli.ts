@@ -4,9 +4,11 @@ import { createCliAdapterRegistrySnapshot, getCliAdapter, type CliAdapterProvide
 import { runConfig } from "./commands/config.js";
 import { runHost } from "./commands/host.js";
 import { initProject } from "./commands/init.js";
+import { runUi, type UiCommandOptions } from "./commands/ui.js";
 import { runUninstall } from "./commands/uninstall.js";
 import { updateProject } from "./commands/update.js";
 import { prepareBrief, type WorkerBrief } from "./lib/brief.js";
+import { loadConfig } from "./lib/config.js";
 import {
   appendNativeResult,
   recentNativeResults,
@@ -18,9 +20,10 @@ import {
   type WorkMode,
 } from "./lib/native.js";
 import { summarizeObservations } from "./lib/observation.js";
+import { applyProxyEnv, redactProxyCredentials, resolveEffectiveProxy } from "./lib/proxy.js";
 import { mergeSelection, parseSpawnRequest, type SpawnRequest } from "./lib/spawn-request.js";
 import type { SelectPrompt } from "./lib/prompt.js";
-import type { WritableLike } from "./types.js";
+import type { CodedError, WritableLike } from "./types.js";
 
 interface RunOptions {
   cwd?: string;
@@ -30,6 +33,9 @@ interface RunOptions {
   env?: NodeJS.ProcessEnv;
   adapterProvider?: CliAdapterProvider;
   prompt?: SelectPrompt;
+  launchAppWindow?: UiCommandOptions["launchAppWindow"];
+  idleGraceMs?: number;
+  startupGraceMs?: number;
 }
 
 type Flags = Record<string, string | boolean | Array<string | boolean>>;
@@ -42,6 +48,8 @@ Usage:
   baton init [--force] [--cli HOST]
   baton update
   baton config [configuration flags] [--test-subagents] [--max-subagents N]
+  baton config --ui [--browser PATH] [--port PORT]
+  baton ui [--browser PATH] [--port PORT]
   baton host detect [--json]
   baton uninstall [--host HOST] [--dry-run] [--clean]
   baton models [--host HOST] [--json]
@@ -229,7 +237,31 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "config") {
-      return await runConfig(args, { cwd, stdout, stderr, stdin, env, adapterProvider: options.adapterProvider, prompt: options.prompt });
+      return await runConfig(args, {
+        cwd,
+        stdout,
+        stderr,
+        stdin,
+        env,
+        adapterProvider: options.adapterProvider,
+        prompt: options.prompt,
+        launchAppWindow: options.launchAppWindow,
+        idleGraceMs: options.idleGraceMs,
+        startupGraceMs: options.startupGraceMs,
+      });
+    }
+    if (command === "ui") {
+      return await runUi(args, {
+        cwd,
+        stdout,
+        stderr,
+        env,
+        version: VERSION,
+        adapterProvider: options.adapterProvider,
+        launchAppWindow: options.launchAppWindow,
+        idleGraceMs: options.idleGraceMs,
+        startupGraceMs: options.startupGraceMs,
+      });
     }
     if (command === "host") return runHost(args, { cwd, stdout, env });
     if (command === "uninstall") {
@@ -240,7 +272,14 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       const snapshot = createCliAdapterRegistrySnapshot(env);
       const host = resolveNativeHost(one(flags, "host"), env, snapshot);
       const provider = options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot));
-      const catalog = await provider(host).discoverModels({ cwd, env });
+      let discoveryEnv = env;
+      try {
+        const config = loadConfig(cwd, { env });
+        discoveryEnv = applyProxyEnv(env, resolveEffectiveProxy(config, host));
+      } catch (error) {
+        if ((error as CodedError)?.code !== "BATON_NOT_INITIALIZED") throw error;
+      }
+      const catalog = await provider(host).discoverModels({ cwd, env: discoveryEnv });
       if ((catalog.cli && catalog.cli !== host) || (catalog.adapter_id && catalog.adapter_id !== host)) {
         throw new Error(`CATALOG_HOST_MISMATCH: requested ${host}`);
       }
@@ -320,7 +359,8 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
     stderr.write(`unknown command: ${command}\n\n${HELP}`);
     return 2;
   } catch (error) {
-    stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    stderr.write(`${redactProxyCredentials(rawMessage)}\n`);
     return 1;
   }
 }

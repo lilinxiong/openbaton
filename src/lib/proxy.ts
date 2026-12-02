@@ -1,0 +1,252 @@
+import type { CliId } from "../adapters/contract.js";
+import type { UnknownRecord } from "../types.js";
+
+export const SUPPORTED_PROXY_SCHEMES = [
+  "http:",
+  "https:",
+  "socks4:",
+  "socks5:",
+  "socks5h:",
+] as const;
+
+export const CLI_PROXY_MODES = ["inherit", "custom", "direct"] as const;
+export type CliProxyMode = (typeof CLI_PROXY_MODES)[number];
+
+export interface ProxySettings {
+  http_proxy?: string;
+  https_proxy?: string;
+  all_proxy?: string;
+  no_proxy?: string;
+}
+
+export interface GlobalProxySettings extends ProxySettings {
+  enabled: boolean;
+}
+
+export interface CliProxySettings extends ProxySettings {
+  mode: CliProxyMode;
+}
+
+export interface EffectiveProxy extends ProxySettings {
+  source: "global" | "custom";
+}
+
+export interface ProxyConfigLike {
+  proxy?: GlobalProxySettings;
+  cli?: Partial<Record<CliId, { proxy?: CliProxySettings }>>;
+}
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Redact userinfo credentials (user:pass@ or user@) from proxy URLs and error text.
+ */
+export function redactProxyCredentials(text: string): string {
+  const withScheme = text.replace(
+    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s]+)@/g,
+    (_match, scheme: string, userinfo: string) =>
+      `${scheme}${userinfo.includes(":") ? "***:***" : "***"}@`,
+  );
+  return withScheme.replace(
+    /(^|[\s"'(=,])([^/\s:@]+:[^/\s@]+)@(?=[^\s/@])/g,
+    "$1***:***@",
+  );
+}
+
+/**
+ * Validate a proxy URL against supported schemes (http, https, socks4, socks5, socks5h).
+ * Redacts any credentials in thrown errors.
+ */
+export function validateProxyUrl(raw: string, field = "proxy"): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(`Invalid ${field} URL: value cannot be empty`);
+  }
+  if (/[\r\n\s]/.test(trimmed)) {
+    throw new Error(
+      `Invalid ${field} URL "${redactProxyCredentials(trimmed)}": whitespace is not allowed`,
+    );
+  }
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(trimmed);
+  if (!schemeMatch) {
+    throw new Error(
+      `Invalid ${field} URL "${redactProxyCredentials(trimmed)}": missing scheme (expected http://, https://, socks4://, socks5://, or socks5h://)`,
+    );
+  }
+  const scheme = `${schemeMatch[1].toLowerCase()}:`;
+  if (!(SUPPORTED_PROXY_SCHEMES as readonly string[]).includes(scheme)) {
+    throw new Error(
+      `Invalid ${field} URL "${redactProxyCredentials(trimmed)}": unsupported scheme "${schemeMatch[1]}://" (expected http://, https://, socks4://, socks5://, or socks5h://)`,
+    );
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(
+      `Invalid ${field} URL "${redactProxyCredentials(trimmed)}": malformed URL`,
+    );
+  }
+  if (!parsed.hostname) {
+    throw new Error(
+      `Invalid ${field} URL "${redactProxyCredentials(trimmed)}": missing host`,
+    );
+  }
+  if (parsed.hash) {
+    throw new Error(
+      `Invalid ${field} URL "${redactProxyCredentials(trimmed)}": unexpected '#' fragment (percent-encode '#' in credentials as %23)`,
+    );
+  }
+  return trimmed;
+}
+
+export function hasProxyFields(proxy?: ProxySettings | null): boolean {
+  return Boolean(
+    proxy &&
+      (proxy.http_proxy ||
+        proxy.https_proxy ||
+        proxy.all_proxy ||
+        proxy.no_proxy),
+  );
+}
+
+function normalizeProxyFields(raw: UnknownRecord, contextLabel: string): ProxySettings {
+  const result: ProxySettings = {};
+  for (const field of ["http_proxy", "https_proxy", "all_proxy"] as const) {
+    const value = raw[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "string") {
+      throw new Error(`Invalid ${contextLabel}.${field}: expected string`);
+    }
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    result[field] = validateProxyUrl(trimmed, `${contextLabel}.${field}`);
+  }
+
+  const noProxy = raw.no_proxy;
+  if (noProxy !== undefined && noProxy !== null) {
+    if (typeof noProxy !== "string") {
+      throw new Error(`Invalid ${contextLabel}.no_proxy: expected string`);
+    }
+    const trimmed = noProxy.trim();
+    if (/[\r\n]/.test(trimmed)) {
+      throw new Error(`Invalid ${contextLabel}.no_proxy: newlines are not allowed`);
+    }
+    if (trimmed) result.no_proxy = trimmed;
+  }
+
+  return result;
+}
+
+export function normalizeGlobalProxy(raw: unknown): GlobalProxySettings {
+  if (!isRecord(raw)) {
+    throw new Error("Invalid proxy config: expected table");
+  }
+  return {
+    enabled: raw.enabled === true,
+    ...normalizeProxyFields(raw, "proxy"),
+  };
+}
+
+export function normalizeCliProxy(raw: unknown, cliId?: string): CliProxySettings {
+  const label = cliId ? `cli.${cliId}.proxy` : "cli.proxy";
+  if (!isRecord(raw)) {
+    throw new Error(`Invalid ${label} config: expected table`);
+  }
+  const rawMode = raw.mode;
+  let mode: CliProxyMode = "inherit";
+  if (rawMode !== undefined && rawMode !== null) {
+    if (
+      typeof rawMode !== "string" ||
+      !(CLI_PROXY_MODES as readonly string[]).includes(rawMode)
+    ) {
+      throw new Error(
+        `Invalid ${label}.mode "${redactProxyCredentials(String(rawMode))}": expected inherit, custom, or direct`,
+      );
+    }
+    mode = rawMode as CliProxyMode;
+  }
+  return {
+    mode,
+    ...normalizeProxyFields(raw, label),
+  };
+}
+
+export function shouldSerializeCliProxy(proxy?: CliProxySettings | null): boolean {
+  return Boolean(proxy && (proxy.mode !== "inherit" || hasProxyFields(proxy)));
+}
+
+function cleanActiveFields(proxy?: ProxySettings | null): ProxySettings {
+  if (!proxy) return {};
+  const clean: ProxySettings = {};
+  for (const field of ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] as const) {
+    const value = typeof proxy[field] === "string" ? proxy[field].trim() : "";
+    if (value) clean[field] = value;
+  }
+  return clean;
+}
+
+/**
+ * Resolve effective proxy settings from global [proxy] and per-CLI [cli.<id>.proxy]:
+ * - mode='custom' -> use CLI proxy settings
+ * - mode='direct' -> no proxy injected (null)
+ * - mode='inherit' or omitted -> use global [proxy] if enabled===true, else null
+ */
+export function resolveEffectiveProxyFromParts(
+  globalProxy?: GlobalProxySettings | null,
+  cliProxy?: CliProxySettings | null,
+): EffectiveProxy | null {
+  const mode: CliProxyMode = cliProxy?.mode ?? "inherit";
+  if (mode === "direct") return null;
+
+  if (mode === "custom") {
+    const fields = cleanActiveFields(cliProxy);
+    return hasProxyFields(fields) ? { source: "custom", ...fields } : null;
+  }
+
+  if (!globalProxy || globalProxy.enabled !== true) return null;
+  const fields = cleanActiveFields(globalProxy);
+  return hasProxyFields(fields) ? { source: "global", ...fields } : null;
+}
+
+export function resolveEffectiveProxy(
+  config: ProxyConfigLike | undefined,
+  host: CliId,
+): EffectiveProxy | null {
+  return resolveEffectiveProxyFromParts(config?.proxy, config?.cli?.[host]?.proxy);
+}
+
+/**
+ * Return a cloned env with HTTP_PROXY/http_proxy, HTTPS_PROXY/https_proxy,
+ * ALL_PROXY/all_proxy, and NO_PROXY/no_proxy injected when effectiveProxy is active;
+ * return baseEnv unchanged when inactive.
+ */
+export function applyProxyEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  effectiveProxy?: ProxySettings | EffectiveProxy | null,
+): NodeJS.ProcessEnv {
+  const fields = cleanActiveFields(effectiveProxy);
+  if (!hasProxyFields(fields)) return baseEnv;
+
+  const env: NodeJS.ProcessEnv = { ...baseEnv };
+  if (fields.http_proxy) {
+    env.HTTP_PROXY = fields.http_proxy;
+    env.http_proxy = fields.http_proxy;
+  }
+  if (fields.https_proxy) {
+    env.HTTPS_PROXY = fields.https_proxy;
+    env.https_proxy = fields.https_proxy;
+  }
+  if (fields.all_proxy) {
+    env.ALL_PROXY = fields.all_proxy;
+    env.all_proxy = fields.all_proxy;
+  }
+  if (fields.no_proxy) {
+    env.NO_PROXY = fields.no_proxy;
+    env.no_proxy = fields.no_proxy;
+  }
+  return env;
+}

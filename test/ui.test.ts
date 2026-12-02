@@ -1,0 +1,854 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import type { ChildProcess } from "node:child_process";
+import { afterEach, describe, it } from "bun:test";
+import type { CliModelCatalog } from "../src/adapters/contract.js";
+import { run, VERSION } from "../src/cli.js";
+import { runConfig } from "../src/commands/config.js";
+import { initProject } from "../src/commands/init.js";
+import { parseUiArgs, runUi, startUiServer, type UiServer } from "../src/commands/ui.js";
+import { UI_BROWSER_NOT_FOUND } from "../src/lib/app-window.js";
+import { loadConfig, saveConfig } from "../src/lib/config.js";
+import { configPath } from "../src/lib/paths.js";
+import { fixtureAdapterEnv } from "./home.js";
+
+const PROXY_ENV_KEYS = [
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+
+const tempDirs: string[] = [];
+const openServers: UiServer[] = [];
+
+afterEach(async () => {
+  while (openServers.length) {
+    const server = openServers.pop()!;
+    await server.close();
+  }
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function isolated(withFixtures = true) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "baton-ui-home-"));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "baton-ui-cwd-"));
+  tempDirs.push(home, cwd);
+  const baseEnv: NodeJS.ProcessEnv = withFixtures
+    ? fixtureAdapterEnv({ HOME: home })
+    : { ...process.env, HOME: home };
+  delete baseEnv.BATON_ADAPTER_PATHS;
+  if (withFixtures) {
+    const fixtureEnv = fixtureAdapterEnv({ HOME: home });
+    baseEnv.BATON_ADAPTER_PATHS = fixtureEnv.BATON_ADAPTER_PATHS;
+  }
+  delete baseEnv.BATON_HOST;
+  delete baseEnv.ALPHA_HOST;
+  delete baseEnv.BETA_HOST;
+  delete baseEnv.BATON_UI_BROWSER;
+  for (const key of PROXY_ENV_KEYS) {
+    delete baseEnv[key];
+  }
+  return { home, cwd, env: baseEnv };
+}
+
+function makeCatalog(cli: string, version = "1.0.0"): CliModelCatalog {
+  return {
+    cli,
+    adapter_id: cli,
+    version,
+    models: [
+      {
+        id: `${cli}-fast`,
+        model: `${cli}-fast`,
+        display_name: `${cli} Fast`,
+        description: "Fast model",
+        hidden: false,
+        reasoning_efforts: [],
+        default_reasoning_effort: null,
+        input_modalities: [],
+        additional_speed_tiers: [],
+        service_tiers: [],
+        default_service_tier: null,
+        is_default: true,
+      },
+      {
+        id: `${cli}-pro`,
+        model: `${cli}-pro`,
+        display_name: `${cli} Pro`,
+        description: "Pro model",
+        hidden: false,
+        reasoning_efforts: [],
+        default_reasoning_effort: null,
+        input_modalities: [],
+        additional_speed_tiers: [],
+        service_tiers: [],
+        default_service_tier: null,
+        is_default: false,
+      },
+    ],
+  };
+}
+
+function rawHttpRequest(options: {
+  port: number;
+  path: string;
+  method?: string;
+  headers?: Record<string, string>;
+}): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: options.port,
+        path: options.path,
+        method: options.method || "GET",
+        headers: options.headers,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            body: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+interface SseEvent {
+  event: string;
+  data: unknown;
+}
+
+class SseReader {
+  private readonly events: SseEvent[] = [];
+  private readonly waiters: Array<() => void> = [];
+  private buffer = "";
+  private closed = false;
+  private req: http.ClientRequest | null = null;
+
+  constructor(url: string) {
+    this.req = http.get(url, (res) => {
+      if (res.statusCode !== 200) {
+        this.closed = true;
+        this.notify();
+        return;
+      }
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        this.buffer += chunk;
+        this.flushFrames();
+      });
+      res.on("end", () => {
+        this.closed = true;
+        this.notify();
+      });
+    });
+    this.req.on("error", () => {
+      this.closed = true;
+      this.notify();
+    });
+  }
+
+  private notify(): void {
+    while (this.waiters.length) {
+      this.waiters.shift()!();
+    }
+  }
+
+  private flushFrames(): void {
+    while (true) {
+      const idx = this.buffer.indexOf("\n\n");
+      if (idx === -1) break;
+      const frame = this.buffer.slice(0, idx);
+      this.buffer = this.buffer.slice(idx + 2);
+      let event = "message";
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) event = line.slice("event:".length).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice("data:".length).trim());
+      }
+      if (dataLines.length) {
+        const rawData = dataLines.join("\n");
+        let parsed: unknown = rawData;
+        try {
+          parsed = JSON.parse(rawData);
+        } catch {
+          // keep raw string
+        }
+        this.events.push({ event, data: parsed });
+        this.notify();
+      }
+    }
+  }
+
+  async waitFor(
+    predicate: (ev: SseEvent) => boolean,
+    timeoutMs = 3000,
+  ): Promise<SseEvent> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const found = this.events.find(predicate);
+      if (found) return found;
+      if (this.closed) {
+        throw new Error(`SSE stream closed before matching event; seen=${JSON.stringify(this.events)}`);
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`Timed out waiting for SSE event; seen=${JSON.stringify(this.events)}`);
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, remaining);
+        this.waiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    this.req?.destroy();
+    this.notify();
+  }
+}
+
+describe("baton ui CLI args", () => {
+  it("parses valid --browser and --port options and rejects invalid input", () => {
+    assert.deepEqual(parseUiArgs([]), {});
+    assert.deepEqual(parseUiArgs(["--browser", "/usr/bin/chrome", "--port", "4321"]), {
+      browser: "/usr/bin/chrome",
+      port: 4321,
+    });
+    assert.deepEqual(parseUiArgs(["--port", "0"]), { port: 0 });
+    assert.deepEqual(parseUiArgs(["--port", "65535"]), { port: 65535 });
+
+    assert.throws(() => parseUiArgs(["extra"]), /unknown argument: extra/);
+    assert.throws(() => parseUiArgs(["--unknown"]), /unknown option: --unknown/);
+    assert.throws(() => parseUiArgs(["--browser"]), /--browser requires a value/);
+    assert.throws(() => parseUiArgs(["--browser", "   "]), /--browser must not be empty/);
+    assert.throws(() => parseUiArgs(["--port", "-1"]), /0 to 65535/);
+    assert.throws(() => parseUiArgs(["--port", "65536"]), /0 to 65535/);
+    assert.throws(() => parseUiArgs(["--port", "12.5"]), /0 to 65535/);
+    assert.throws(() => parseUiArgs(["--port", "abc"]), /0 to 65535/);
+  });
+});
+
+describe("baton ui HTTP/SSE server", () => {
+  it("enforces Host, Origin, and X-Baton-Token / SSE token security", async () => {
+    const { cwd, env } = isolated();
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0 });
+    openServers.push(ui);
+
+    assert.match(ui.token, /^[0-9a-f]{64}$/);
+    assert.equal(ui.origin, `http://127.0.0.1:${ui.port}`);
+
+    // GET / serves HTML containing bootstrap token
+    const homeRes = await fetch(`${ui.origin}/`);
+    assert.equal(homeRes.status, 200);
+    assert.match(homeRes.headers.get("content-type") || "", /text\/html/);
+    const html = await homeRes.text();
+    assert.ok(html.includes(ui.token));
+
+    // Reject missing or wrong Host header (using raw http.request)
+    const badHost = await rawHttpRequest({
+      port: ui.port,
+      path: "/api/state",
+      headers: {
+        Host: `localhost:${ui.port}`,
+        "X-Baton-Token": ui.token,
+      },
+    });
+    assert.equal(badHost.status, 403);
+
+    // Reject mismatched Origin header even with valid token
+    const badOrigin = await fetch(`${ui.origin}/api/state`, {
+      headers: {
+        Origin: "https://evil.example",
+        "X-Baton-Token": ui.token,
+      },
+    });
+    assert.equal(badOrigin.status, 403);
+
+    // Exact Origin passes
+    const goodOrigin = await fetch(`${ui.origin}/api/state`, {
+      headers: {
+        Origin: ui.origin,
+        "X-Baton-Token": ui.token,
+      },
+    });
+    assert.equal(goodOrigin.status, 200);
+
+    // Reject missing or wrong X-Baton-Token on /api/*
+    assert.equal((await fetch(`${ui.origin}/api/state`)).status, 401);
+    assert.equal(
+      (await fetch(`${ui.origin}/api/state?token=${ui.token}`)).status,
+      401,
+    );
+    assert.equal(
+      (
+        await fetch(`${ui.origin}/api/state`, {
+          headers: { "X-Baton-Token": "0".repeat(64) },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await fetch(`${ui.origin}/api/config`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ config: { schema_version: 4, cli: {} } }),
+        })
+      ).status,
+      401,
+    );
+
+    // Reject missing or invalid ?token= on GET /api/events
+    assert.equal((await fetch(`${ui.origin}/api/events`)).status, 401);
+    assert.equal((await fetch(`${ui.origin}/api/events?token=wrong`)).status, 401);
+  });
+
+  it("handles uninitialized GET /api/state -> POST /api/init -> initialized state", async () => {
+    const { cwd, env } = isolated(false);
+    const ui = await startUiServer({ cwd, env, version: VERSION, heartbeatIntervalMs: 0 });
+    openServers.push(ui);
+
+    const beforeRes = await fetch(`${ui.origin}/api/state`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(beforeRes.status, 200);
+    const before = (await beforeRes.json()) as Record<string, unknown>;
+    assert.equal(before.initialized, false);
+    assert.equal(before.version, VERSION);
+    assert.equal(before.config, null);
+    assert.equal(fs.existsSync(configPath(cwd, { env })), false);
+
+    const initRes = await fetch(`${ui.origin}/api/init`, {
+      method: "POST",
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(initRes.status, 200);
+    const initialized = (await initRes.json()) as {
+      initialized: boolean;
+      config: Record<string, unknown> | null;
+      adapters: Array<{ id: string; display_name: string; supports_subagent_test: boolean }>;
+    };
+    assert.equal(initialized.initialized, true);
+    assert.ok(initialized.config);
+    assert.ok(Array.isArray(initialized.adapters) && initialized.adapters.length > 0);
+    assert.equal(fs.existsSync(configPath(cwd, { env })), true);
+
+    const afterRes = await fetch(`${ui.origin}/api/state`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    const after = (await afterRes.json()) as typeof initialized;
+    assert.equal(after.initialized, true);
+    assert.deepEqual(after.adapters, initialized.adapters);
+  });
+
+  it("persists global and per-CLI proxy settings via PUT /api/config", async () => {
+    const { cwd, env } = isolated();
+    await initProject(cwd, { env });
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0 });
+    openServers.push(ui);
+
+    const putRes = await fetch(`${ui.origin}/api/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        config: {
+          schema_version: 4,
+          proxy: {
+            enabled: true,
+            http_proxy: "http://127.0.0.1:7890",
+            https_proxy: "http://127.0.0.1:7890",
+            no_proxy: "localhost,127.0.0.1",
+          },
+          cli: {
+            alpha: {
+              enabled: true,
+              max_concurrent_subagents: 5,
+              execution_models: ["alpha-fast"],
+              implementation_models: ["alpha-pro"],
+              proxy: {
+                mode: "custom",
+                all_proxy: "socks5h://127.0.0.1:1080",
+              },
+            },
+            beta: {
+              enabled: false,
+              proxy: {
+                mode: "direct",
+              },
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+    const saved = (await putRes.json()) as {
+      ok: boolean;
+      config: ReturnType<typeof loadConfig>;
+      configPath: string;
+    };
+    assert.equal(saved.ok, true);
+    assert.equal(saved.configPath, configPath(cwd, { env }));
+    assert.deepEqual(loadConfig(cwd, { env }), saved.config);
+    assert.equal(saved.config.proxy?.enabled, true);
+    assert.equal(saved.config.cli.alpha?.proxy?.mode, "custom");
+    assert.equal(saved.config.cli.alpha?.proxy?.all_proxy, "socks5h://127.0.0.1:1080");
+    assert.equal(saved.config.cli.beta?.proxy?.mode, "direct");
+
+    // Reject invalid proxy URL on PUT /api/config without overwriting saved config
+    const badPut = await fetch(`${ui.origin}/api/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        config: {
+          schema_version: 4,
+          proxy: {
+            enabled: true,
+            http_proxy: "ftp://user:secretpass@bad-proxy:21",
+          },
+          cli: {},
+        },
+      }),
+    });
+    assert.equal(badPut.status, 400);
+    const badBody = (await badPut.json()) as { error: string };
+    assert.doesNotMatch(badBody.error, /secretpass/);
+    assert.match(badBody.error, /\*\*\*:\*\*\*@/);
+  });
+
+  it("discovers models with unsaved proxy draft and redacts proxy credentials on error", async () => {
+    const { cwd, env } = isolated();
+    await initProject(cwd, { env });
+    saveConfig(
+      cwd,
+      {
+        schema_version: 4,
+        proxy: { enabled: true, http_proxy: "http://saved-proxy:3128" },
+        cli: { alpha: { enabled: true } },
+      },
+      { env },
+    );
+
+    const seenEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    let shouldFailWithCreds = false;
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      adapterProvider: (cli) => ({
+        discoverModels: async (opts) => {
+          seenEnvs.push(opts?.env);
+          if (shouldFailWithCreds) {
+            throw new Error(
+              `connect failed via ${opts?.env?.HTTPS_PROXY || "none"}`,
+            );
+          }
+          return makeCatalog(cli, "2.5.0");
+        },
+      }),
+    });
+    openServers.push(ui);
+
+    // 1. Unsaved global + per-CLI custom draft overrides saved config without modifying disk
+    const res1 = await fetch(`${ui.origin}/api/models/alpha`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        proxy: { enabled: true, http_proxy: "http://draft-global:8080" },
+        cliProxy: { mode: "custom", https_proxy: "https://draft-cli:8443" },
+      }),
+    });
+    assert.equal(res1.status, 200);
+    const body1 = (await res1.json()) as { cli: string; version: string; models: unknown[] };
+    assert.equal(body1.cli, "alpha");
+    assert.equal(body1.version, "2.5.0");
+    assert.equal(body1.models.length, 2);
+    assert.equal(seenEnvs[0]?.HTTPS_PROXY, "https://draft-cli:8443");
+    assert.equal(seenEnvs[0]?.HTTP_PROXY, undefined);
+    // Saved config remains unchanged
+    assert.equal(loadConfig(cwd, { env }).proxy?.http_proxy, "http://saved-proxy:3128");
+
+    // 2. Direct draft suppresses saved global proxy
+    const res2 = await fetch(`${ui.origin}/api/models/alpha`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        cliProxy: { mode: "direct" },
+      }),
+    });
+    assert.equal(res2.status, 200);
+    assert.equal(seenEnvs[1]?.HTTP_PROXY, undefined);
+    assert.equal(seenEnvs[1]?.HTTPS_PROXY, undefined);
+
+    // 3. Omitting draft falls back to saved config
+    const res3 = await fetch(`${ui.origin}/api/models/alpha`, {
+      method: "POST",
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(res3.status, 200);
+    assert.equal(seenEnvs[2]?.HTTP_PROXY, "http://saved-proxy:3128");
+
+    // 4. Error response redacts proxy credentials
+    shouldFailWithCreds = true;
+    const errRes = await fetch(`${ui.origin}/api/models/alpha`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        proxy: { enabled: true, https_proxy: "http://alice:topsecret@127.0.0.1:9999" },
+        cliProxy: { mode: "inherit" },
+      }),
+    });
+    assert.equal(errRes.status, 502);
+    const errBody = (await errRes.json()) as { error: string };
+    assert.doesNotMatch(errBody.error, /alice/);
+    assert.doesNotMatch(errBody.error, /topsecret/);
+    assert.match(errBody.error, /http:\/\/\*\*\*:\*\*\*@127\.0\.0\.1:9999/);
+  });
+
+  it("streams SSE subagent_test lifecycle events for completion, failure, and cancellation", async () => {
+    const { cwd, env } = isolated();
+    await initProject(cwd, { env });
+
+    let mode: "complete" | "hang" | "fail" = "complete";
+    let observedProbeEnv: NodeJS.ProcessEnv | undefined;
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      adapterProvider: (cli) => ({
+        discoverModels: async () => makeCatalog(cli),
+        testSubagents: async (opts) => {
+          observedProbeEnv = opts?.env;
+          if (mode === "complete") {
+            await new Promise((r) => setTimeout(r, 25));
+            return { capacity: 6, ceiling_reached: false };
+          }
+          if (mode === "fail") {
+            throw new Error(`probe error via ${opts?.env?.ALL_PROXY}`);
+          }
+          return await new Promise((_, reject) => {
+            if (opts?.signal?.aborted) {
+              reject(new Error("SUBAGENT_TEST_CANCELLED"));
+              return;
+            }
+            opts?.signal?.addEventListener("abort", () => {
+              reject(new Error("SUBAGENT_TEST_CANCELLED"));
+            });
+          });
+        },
+      }),
+    });
+    openServers.push(ui);
+
+    const sse = new SseReader(`${ui.origin}/api/events?token=${encodeURIComponent(ui.token)}`);
+    try {
+      await sse.waitFor((ev) => ev.event === "lifecycle");
+
+      // 1. Completion with proxy draft
+      const startRes = await fetch(`${ui.origin}/api/test-subagents/alpha`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Baton-Token": ui.token,
+        },
+        body: JSON.stringify({
+          proxy: { enabled: true, http_proxy: "http://127.0.0.1:7890" },
+          cliProxy: { mode: "inherit" },
+        }),
+      });
+      assert.equal(startRes.status, 202);
+      const runningEv = await sse.waitFor(
+        (ev) => ev.event === "subagent_test" && (ev.data as { status?: string }).status === "running",
+      );
+      assert.deepEqual(runningEv.data, { cli: "alpha", status: "running" });
+
+      const completedEv = await sse.waitFor(
+        (ev) => ev.event === "subagent_test" && (ev.data as { status?: string }).status === "completed",
+      );
+      assert.deepEqual(completedEv.data, {
+        cli: "alpha",
+        status: "completed",
+        capacity: 6,
+        ceiling_reached: false,
+      });
+      assert.equal(observedProbeEnv?.HTTP_PROXY, "http://127.0.0.1:7890");
+
+      // 2. Cancellation via DELETE /api/test-subagents/:cli
+      mode = "hang";
+      const hangRes = await fetch(`${ui.origin}/api/test-subagents/alpha`, {
+        method: "POST",
+        headers: { "X-Baton-Token": ui.token },
+      });
+      assert.equal(hangRes.status, 202);
+
+      // Duplicate concurrent probe returns 409
+      const dupRes = await fetch(`${ui.origin}/api/test-subagents/alpha`, {
+        method: "POST",
+        headers: { "X-Baton-Token": ui.token },
+      });
+      assert.equal(dupRes.status, 409);
+
+      const delRes = await fetch(`${ui.origin}/api/test-subagents/alpha`, {
+        method: "DELETE",
+        headers: { "X-Baton-Token": ui.token },
+      });
+      assert.equal(delRes.status, 200);
+      const cancelledEv = await sse.waitFor(
+        (ev) => ev.event === "subagent_test" && (ev.data as { status?: string }).status === "cancelled",
+      );
+      assert.deepEqual(cancelledEv.data, { cli: "alpha", status: "cancelled" });
+
+      // 3. Failure redacts credentials
+      mode = "fail";
+      const failRes = await fetch(`${ui.origin}/api/test-subagents/alpha`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Baton-Token": ui.token,
+        },
+        body: JSON.stringify({
+          cliProxy: {
+            mode: "custom",
+            all_proxy: "socks5h://bob:pw123@127.0.0.1:1080",
+          },
+        }),
+      });
+      assert.equal(failRes.status, 202);
+      const failedEv = await sse.waitFor(
+        (ev) => ev.event === "subagent_test" && (ev.data as { status?: string }).status === "failed",
+      );
+      const failedPayload = failedEv.data as { cli: string; status: string; error: string };
+      assert.equal(failedPayload.cli, "alpha");
+      assert.doesNotMatch(failedPayload.error, /pw123/);
+      assert.match(failedPayload.error, /socks5h:\/\/\*\*\*:\*\*\*@127\.0\.0\.1:1080/);
+    } finally {
+      sse.close();
+    }
+  });
+
+  it("auto-closes after idleGraceMs when the last SSE client disconnects", async () => {
+    const { cwd, env } = isolated();
+    const ui = await startUiServer({
+      cwd,
+      env,
+      idleGraceMs: 80,
+      heartbeatIntervalMs: 30,
+    });
+    openServers.push(ui);
+
+    const sse = new SseReader(`${ui.origin}/api/events?token=${encodeURIComponent(ui.token)}`);
+    await sse.waitFor((ev) => ev.event === "lifecycle");
+    await sse.waitFor((ev) => ev.event === "heartbeat");
+    assert.equal(ui.clientCount(), 1);
+
+    sse.close();
+    await Promise.race([
+      ui.waitForClose(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("UI server did not auto-close after SSE disconnect")), 2000),
+      ),
+    ]);
+
+    await assert.rejects(fetch(`${ui.origin}/api/state`, { headers: { "X-Baton-Token": ui.token } }));
+  });
+});
+
+describe("CLI dispatch and proxy integration", () => {
+  it("dispatches `baton config --ui` and `baton ui` without normal-browser fallback", async () => {
+    const { cwd, env } = isolated();
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+
+    // 1. Fails cleanly with UI_BROWSER_NOT_FOUND when no Chromium browser exists
+    const missingCode = await run(["config", "--ui", "--browser", "/nonexistent/chromium"], {
+      cwd,
+      env,
+      stdout: { write: (s) => stdoutChunks.push(s) },
+      stderr: { write: (s) => stderrChunks.push(s) },
+    });
+    assert.equal(missingCode, 1);
+    assert.match(stderrChunks.join(""), new RegExp(UI_BROWSER_NOT_FOUND));
+
+    // 2. Dispatches `baton config --ui` -> launches --app window and shuts down on SSE disconnect
+    const launchedUrls: string[] = [];
+    const stdout2: string[] = [];
+    const exitCode = await run(["config", "--ui", "--port", "0"], {
+      cwd,
+      env,
+      stdout: { write: (s) => stdout2.push(s) },
+      stderr: { write: () => {} },
+      idleGraceMs: 60,
+      startupGraceMs: 500,
+      launchAppWindow: (url) => {
+        launchedUrls.push(url);
+        const child = new EventEmitter() as ChildProcess;
+        const parsed = new URL(url);
+        const sseUrl = `${parsed.origin}/api/events?token=${encodeURIComponent(parsed.searchParams.get("token") || "")}`;
+        const sse = new SseReader(sseUrl);
+        void sse.waitFor((ev) => ev.event === "lifecycle").then(() => {
+          setTimeout(() => sse.close(), 30);
+        });
+        return {
+          browser: "/mock/chromium",
+          source: "option",
+          args: [`--app=${url}`],
+          userDataDir: path.join(cwd, "profile"),
+          child,
+        };
+      },
+    });
+    assert.equal(exitCode, 0);
+    assert.equal(launchedUrls.length, 1);
+    assert.match(launchedUrls[0], /^http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]{64}$/);
+    assert.match(stdout2.join(""), /OpenBaton UI listening at http:\/\/127\.0\.0\.1:\d+\//);
+
+    // 3. `runUi` closes after startupGraceMs if child exits before any SSE client connects
+    const noSseCode = await runUi(["--port", "0"], {
+      cwd,
+      env,
+      stdout: { write: () => {} },
+      startupGraceMs: 60,
+      launchAppWindow: (url) => {
+        const child = new EventEmitter() as ChildProcess;
+        setTimeout(() => child.emit("exit", 0, null), 10);
+        return {
+          browser: "/mock/chromium",
+          source: "option",
+          args: [`--app=${url}`],
+          userDataDir: path.join(cwd, "profile"),
+          child,
+        };
+      },
+    });
+    assert.equal(noSseCode, 0);
+
+    // 4. Regular `baton config` without --ui remains intact
+    await initProject(cwd, { env, cli: "alpha" });
+    const cfgOut: string[] = [];
+    const cfgCode = await runConfig(
+      ["--cli", "alpha", "--execution-model", "alpha-fast", "--enable", "--json"],
+      {
+        cwd,
+        env,
+        stdout: { write: (s) => cfgOut.push(s) },
+        adapterProvider: (cli) => ({ discoverModels: async () => makeCatalog(cli) }),
+      },
+    );
+    assert.equal(cfgCode, 0);
+    assert.deepEqual(loadConfig(cwd, { env }).cli.alpha?.execution_models, ["alpha-fast"]);
+  });
+
+  it("injects effective proxy env into `baton models` when initialized and ignores BATON_NOT_INITIALIZED", async () => {
+    const { cwd, env } = isolated();
+    const seenEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+
+    // 1. Uninitialized home: does not fail with BATON_NOT_INITIALIZED
+    const out1: string[] = [];
+    const code1 = await run(["models", "--host", "alpha", "--json"], {
+      cwd,
+      env,
+      stdout: { write: (s) => out1.push(s) },
+      stderr: { write: () => {} },
+      adapterProvider: (cli) => ({
+        discoverModels: async (opts) => {
+          seenEnvs.push(opts?.env);
+          return makeCatalog(cli);
+        },
+      }),
+    });
+    assert.equal(code1, 0);
+    assert.equal(seenEnvs[0]?.HTTP_PROXY, undefined);
+
+    // 2. Initialized with global proxy & per-CLI direct override
+    await initProject(cwd, { env });
+    saveConfig(
+      cwd,
+      {
+        schema_version: 4,
+        proxy: {
+          enabled: true,
+          http_proxy: "http://127.0.0.1:7890",
+          https_proxy: "https://127.0.0.1:7891",
+          no_proxy: "localhost",
+        },
+        cli: {
+          alpha: { enabled: true },
+          beta: { enabled: true, proxy: { mode: "direct" } },
+        },
+      },
+      { env },
+    );
+
+    const code2 = await run(["models", "--host", "alpha", "--json"], {
+      cwd,
+      env,
+      stdout: { write: () => {} },
+      stderr: { write: () => {} },
+      adapterProvider: (cli) => ({
+        discoverModels: async (opts) => {
+          seenEnvs.push(opts?.env);
+          return makeCatalog(cli);
+        },
+      }),
+    });
+    assert.equal(code2, 0);
+    assert.equal(seenEnvs[1]?.HTTP_PROXY, "http://127.0.0.1:7890");
+    assert.equal(seenEnvs[1]?.HTTPS_PROXY, "https://127.0.0.1:7891");
+    assert.equal(seenEnvs[1]?.NO_PROXY, "localhost");
+
+    const code3 = await run(["models", "--host", "beta", "--json"], {
+      cwd,
+      env,
+      stdout: { write: () => {} },
+      stderr: { write: () => {} },
+      adapterProvider: (cli) => ({
+        discoverModels: async (opts) => {
+          seenEnvs.push(opts?.env);
+          return makeCatalog(cli);
+        },
+      }),
+    });
+    assert.equal(code3, 0);
+    assert.equal(seenEnvs[2]?.HTTP_PROXY, undefined);
+    assert.equal(seenEnvs[2]?.HTTPS_PROXY, undefined);
+  });
+});
