@@ -1,6 +1,6 @@
 {
   "name": "@zhouliuya/openbaton",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Prepare bounded work and model choices for the current CLI native subagents.",
   "type": "module",
   "bin": {
@@ -38,6 +38,7 @@
   },
   "files": [
     "adapters",
+    "assets/logo.png",
     "dist",
     "docs",
     "samples",

@@ -965,4 +965,99 @@ describe("CLI dispatch and proxy integration", () => {
     assert.equal(seenEnvs[2]?.HTTP_PROXY, undefined);
     assert.equal(seenEnvs[2]?.HTTPS_PROXY, undefined);
   });
+
+  it("serves repository logo at /favicon.png and supports --foreground & background IPC handshake", async () => {
+    const { cwd, env } = isolated();
+    assert.deepEqual(parseUiArgs(["--foreground", "--port", "0"]), { foreground: true, port: 0 });
+
+    // 1. Verify /favicon.png serves PNG bytes and /api/ui-prefs persists lang across random ports
+    const srv = await startUiServer({ cwd, env, autoShutdown: false, heartbeatIntervalMs: 0 });
+    try {
+      const iconRes = await fetch(`${srv.origin}/favicon.png`);
+      assert.equal(iconRes.status, 200);
+      assert.equal(iconRes.headers.get("content-type"), "image/png");
+      const bytes = new Uint8Array(await iconRes.arrayBuffer());
+      assert.equal(bytes[0], 0x89);
+      assert.equal(bytes[1], 0x50); // P
+      assert.equal(bytes[2], 0x4e); // N
+      assert.equal(bytes[3], 0x47); // G
+
+      const prefPut = await fetch(`${srv.origin}/api/ui-prefs`, {
+        method: "PUT",
+        headers: { "X-Baton-Token": srv.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ lang: "en" }),
+      });
+      assert.equal(prefPut.status, 200);
+      assert.deepEqual(await prefPut.json(), { ok: true, uiPrefs: { lang: "en" } });
+
+      const badPref = await fetch(`${srv.origin}/api/ui-prefs`, {
+        method: "PUT",
+        headers: { "X-Baton-Token": srv.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ lang: "fr" }),
+      });
+      assert.equal(badPref.status, 400);
+    } finally {
+      await srv.close();
+    }
+
+    const srv2 = await startUiServer({ cwd, env, autoShutdown: false, heartbeatIntervalMs: 0 });
+    try {
+      const stateRes = await fetch(`${srv2.origin}/api/state`, {
+        headers: { "X-Baton-Token": srv2.token },
+      });
+      const stateBody = (await stateRes.json()) as { uiPrefs?: { lang?: string } };
+      assert.deepEqual(stateBody.uiPrefs, { lang: "en" });
+
+      const htmlRes = await fetch(srv2.url);
+      const html = await htmlRes.text();
+      assert.ok(html.includes('"lang":"en"'));
+    } finally {
+      await srv2.close();
+    }
+
+    // 2. Verify default background mode spawns detached --foreground child and handles IPC ready
+    const fakeBrowser = path.join(cwd, "fake-chromium");
+    fs.writeFileSync(fakeBrowser, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const spawnCalls: Array<{ args: readonly string[]; detached?: boolean }> = [];
+    let disconnected = false;
+    let unreffed = false;
+    const stdoutChunks: string[] = [];
+
+    const code = await runUi(["--browser", fakeBrowser], {
+      cwd,
+      env,
+      stdout: { write: (s) => stdoutChunks.push(s) },
+      spawnBackgroundImpl: ((_cmd: string, args: readonly string[], opts: { detached?: boolean }) => {
+        spawnCalls.push({ args, detached: opts?.detached });
+        const fakeChild = new EventEmitter() as EventEmitter & {
+          disconnect: () => void;
+          unref: () => void;
+          kill: () => void;
+        };
+        fakeChild.disconnect = () => {
+          disconnected = true;
+        };
+        fakeChild.unref = () => {
+          unreffed = true;
+        };
+        fakeChild.kill = () => {};
+        queueMicrotask(() => {
+          fakeChild.emit("message", {
+            type: "baton_ui_ready",
+            origin: "http://127.0.0.1:45678",
+            browser: fakeBrowser,
+          });
+        });
+        return fakeChild as never;
+      }) as never,
+    });
+
+    assert.equal(code, 0);
+    assert.equal(spawnCalls.length, 1);
+    assert.equal(spawnCalls[0].detached, true);
+    assert.ok(spawnCalls[0].args.includes("--foreground"));
+    assert.ok(disconnected);
+    assert.ok(unreffed);
+    assert.match(stdoutChunks.join(""), /background/);
+  });
 });

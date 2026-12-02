@@ -10,6 +10,12 @@ import {
   resolveUiProfileDir,
   UI_BROWSER_NOT_FOUND,
 } from "../src/lib/app-window.js";
+import {
+  ensureMacOsAppBundle,
+  isMacOsNativeShellAvailable,
+  resolveMacOsAppBinary,
+  resolveMacOsAppBundleDir,
+} from "../src/lib/macos-app.js";
 import type { CodedError } from "../src/types.js";
 
 function makeExists(paths: readonly string[]) {
@@ -254,6 +260,7 @@ describe("app-window launch args and process spawning", () => {
         `--user-data-dir=${profileDir}`,
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-features=Translate",
         "--window-size=980,720",
       ]);
     } finally {
@@ -285,6 +292,7 @@ describe("app-window launch args and process spawning", () => {
       `--user-data-dir=${path.join("/tmp/baton-home-test", ".baton", "ui-profile")}`,
       "--no-first-run",
       "--no-default-browser-check",
+      "--disable-features=Translate",
       "--window-size=980,720",
     ]);
     assert.equal((calls[0].options as { env?: NodeJS.ProcessEnv }).env, env);
@@ -309,5 +317,17 @@ describe("app-window launch args and process spawning", () => {
       (err: CodedError) => err.code === UI_BROWSER_NOT_FOUND,
     );
     assert.equal(spawned, false);
+  });
+
+  it("resolves macOS native OpenBaton.app bundle paths and returns null on non-darwin", () => {
+    const env = { HOME: "/tmp/baton-macos-app-test" };
+    assert.equal(resolveMacOsAppBundleDir(env), "/tmp/baton-macos-app-test/.baton/OpenBaton.app");
+    assert.equal(
+      resolveMacOsAppBinary(env),
+      "/tmp/baton-macos-app-test/.baton/OpenBaton.app/Contents/MacOS/OpenBaton",
+    );
+    assert.equal(isMacOsNativeShellAvailable(env, "linux"), false);
+    assert.equal(isMacOsNativeShellAvailable(env, "win32"), false);
+    assert.equal(ensureMacOsAppBundle({ env, platform: "linux" }), null);
   });
 });
