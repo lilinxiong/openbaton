@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "bun:test";
+import { parseAgyModelsOutput } from "../adapters/agy/catalog.mjs";
 import { run } from "../src/cli.js";
 import { getCliAdapter } from "../src/adapters/registry.js";
 import { discoverAdapterManifests } from "../src/adapters/sdk.js";
@@ -147,6 +148,41 @@ describe("external Antigravity (agy) adapter package", () => {
       fs.rmSync(path.dirname(fakeCli), { recursive: true, force: true });
       fs.rmSync(path.dirname(emptyCli), { recursive: true, force: true });
     }
+  });
+
+  it("parses single-column model IDs while ignoring blank lines, space-separated prompt lines, and keeping the last duplicate", () => {
+    const parsed = parseAgyModelsOutput([
+      "",
+      "   ",
+      "\r\x1b[2K   ",
+      "Fetching available models...",
+      "Available models:",
+      "Select a model from the list",
+      "gemini-4-neon-high",
+      "gemini-4-neon-high",
+      "claude-sonnet-5-5-high",
+      "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)",
+    ].join("\n"));
+
+    assert.deepEqual(
+      parsed.map((item) => ({
+        id: item.id,
+        model: item.model,
+        display_name: item.display_name,
+      })),
+      [
+        {
+          id: "gemini-4-neon-high",
+          model: "gemini-4-neon-high",
+          display_name: "gemini-4-neon-high",
+        },
+        {
+          id: "claude-sonnet-5-5-high",
+          model: "claude-sonnet-5-5-high",
+          display_name: "Claude Sonnet 5.5 (High)",
+        },
+      ],
+    );
   });
 
   it("supports end-to-end match, single spawn, batch spawn, and effort constraints", async () => {
