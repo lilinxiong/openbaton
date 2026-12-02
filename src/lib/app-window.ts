@@ -85,11 +85,16 @@ function resolveMacAppBundle(
   target: string,
   exists: (candidate: string) => boolean,
 ): string | null {
-  if (exists(target)) return target;
-  if (target.toLowerCase().endsWith(".app")) {
-    const appName = path.posix.basename(target, ".app");
-    const bundled = path.posix.join(target, "Contents", "MacOS", appName);
-    if (exists(bundled)) return bundled;
+  const normalized = target.replace(/\/+$/, "");
+  if (!normalized) return null;
+  if (exists(normalized)) return normalized;
+  if (normalized.toLowerCase().endsWith(".app")) {
+    const base = path.posix.basename(normalized);
+    const appName = base.slice(0, -4);
+    if (appName) {
+      const bundled = path.posix.join(normalized, "Contents", "MacOS", appName);
+      if (exists(bundled)) return bundled;
+    }
   }
   return null;
 }
@@ -280,6 +285,7 @@ export function launchAppWindow(
   });
   const spawnImpl = options.spawnImpl || spawn;
   const child = spawnImpl(resolved.executable, args, {
+    env,
     stdio: "ignore",
     detached: options.detached ?? false,
   });

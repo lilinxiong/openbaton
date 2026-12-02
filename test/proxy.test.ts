@@ -6,7 +6,7 @@ import { describe, it } from "bun:test";
 import type { CliModelCatalog } from "../src/adapters/contract.js";
 import { runConfig } from "../src/commands/config.js";
 import { initProject } from "../src/commands/init.js";
-import { loadConfig, saveConfig } from "../src/lib/config.js";
+import { loadConfig, normalizeConfig, saveConfig } from "../src/lib/config.js";
 import { selectNativeModels } from "../src/lib/native.js";
 import { configPath } from "../src/lib/paths.js";
 import {
@@ -117,6 +117,39 @@ describe("TOML enhancements for layered proxy config", () => {
       },
     });
   });
+
+  it("rejects prototype-polluting keys in parseToml and unsafe table/key names in stringifyToml", () => {
+    const pollutedBefore = ({} as Record<string, unknown>).polluted;
+    assert.equal(pollutedBefore, undefined);
+
+    for (const badToml of [
+      "[__proto__]\npolluted = true\n",
+      "[cli.__proto__]\npolluted = true\n",
+      "[cli.constructor]\npolluted = true\n",
+      "[cli.prototype]\npolluted = true\n",
+      "[[__proto__]]\npolluted = true\n",
+      "__proto__ = 123\n",
+      "[cli.alpha]\nconstructor = 123\n",
+      "[cli.alpha]\nprototype = 123\n",
+    ]) {
+      assert.throws(() => parseToml(badToml), /invalid TOML/);
+      assert.equal(({} as Record<string, unknown>).polluted, undefined);
+    }
+
+    for (const badObj of [
+      { cli: { "bad]name": { enabled: true } } },
+      { cli: { "bad\n[evil]": { enabled: true } } },
+      { cli: { "bad key": { enabled: true } } },
+      { cli: JSON.parse('{"__proto__":{"enabled":true}}') as Record<string, unknown> },
+      { cli: { constructor: { enabled: true } } },
+      { cli: { prototype: { enabled: true } } },
+      { cli: { alpha: { "bad key": 1 } } },
+      { cli: { alpha: { "bad.key": 1 } } },
+      { cli: { alpha: JSON.parse('{"__proto__":1}') as Record<string, unknown> } },
+    ]) {
+      assert.throws(() => stringifyToml(badObj), /invalid TOML/);
+    }
+  });
 });
 
 describe("proxy validation, redaction, resolution, and env injection", () => {
@@ -146,11 +179,22 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
       redactProxyCredentials("alice:s3cr3t@127.0.0.1:7890"),
       "***:***@127.0.0.1:7890",
     );
+    assert.equal(
+      redactProxyCredentials("http://alice:my secret@127.0.0.1:7890"),
+      "http://***:***@127.0.0.1:7890",
+    );
+    assert.equal(
+      redactProxyCredentials("alice:my secret@127.0.0.1:7890"),
+      "***:***@127.0.0.1:7890",
+    );
 
     const invalidInputs = [
       "ftp://alice:s3cr3t@proxy.local:21",
       "alice:s3cr3t@127.0.0.1:7890",
       "http://alice:s3cr3t@bad host:7890",
+      "http://alice:my secret@127.0.0.1:7890",
+      "http://alice:my\tsecret@127.0.0.1:7890",
+      "alice:my secret@127.0.0.1:7890",
       "http://alice:s3cr3t@:7890",
       "http://alice:s3cr3t@127.0.0.1:99999",
       "http://alice:s3cr3t@127.0.0.1:7890#frag",
@@ -161,6 +205,7 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
         (error: Error) => {
           assert.doesNotMatch(error.message, /alice/);
           assert.doesNotMatch(error.message, /s3cr3t/);
+          assert.doesNotMatch(error.message, /secret/);
           assert.match(error.message, /\*\*\*/);
           return true;
         },
@@ -242,7 +287,7 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
       },
     );
 
-    assert.equal(
+    assert.deepEqual(
       resolveEffectiveProxy(
         {
           proxy: globalEnabled,
@@ -250,11 +295,11 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
         },
         "alpha",
       ),
-      null,
+      { source: "direct" },
     );
   });
 
-  it("clones env with proxy vars when active and returns baseEnv unchanged when inactive", () => {
+  it("clones env with proxy vars when active, clears all 8 proxy vars for direct/partial overrides, and leaves baseEnv unchanged when inactive inherit", () => {
     const baseEnv: NodeJS.ProcessEnv = { PATH: "/usr/bin", EXISTING: "1" };
 
     assert.equal(applyProxyEnv(baseEnv, null), baseEnv);
@@ -281,6 +326,100 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
     assert.equal(injected.all_proxy, "socks5h://127.0.0.1:1080");
     assert.equal(injected.NO_PROXY, "localhost,127.0.0.1");
     assert.equal(injected.no_proxy, "localhost,127.0.0.1");
+
+    const shellProxyEnv: NodeJS.ProcessEnv = {
+      PATH: "/usr/bin",
+      EXISTING: "1",
+      HTTP_PROXY: "http://stale-shell:3128",
+      http_proxy: "http://stale-shell:3128",
+      HTTPS_PROXY: "https://stale-shell:3129",
+      https_proxy: "https://stale-shell:3129",
+      ALL_PROXY: "socks5://stale-shell:1080",
+      all_proxy: "socks5://stale-shell:1080",
+      NO_PROXY: "stale.local",
+      no_proxy: "stale.local",
+    };
+
+    // Inactive inherit (null) leaves pre-populated shell proxy vars intact
+    assert.equal(applyProxyEnv(shellProxyEnv, null), shellProxyEnv);
+
+    // mode='direct' clones baseEnv and deletes all 8 proxy env vars
+    const directCleared = applyProxyEnv(shellProxyEnv, { source: "direct" });
+    assert.notEqual(directCleared, shellProxyEnv);
+    assert.equal(directCleared.PATH, "/usr/bin");
+    assert.equal(directCleared.EXISTING, "1");
+    for (const key of [
+      "HTTP_PROXY",
+      "http_proxy",
+      "HTTPS_PROXY",
+      "https_proxy",
+      "ALL_PROXY",
+      "all_proxy",
+      "NO_PROXY",
+      "no_proxy",
+    ]) {
+      assert.equal(directCleared[key], undefined);
+      assert.ok(shellProxyEnv[key]);
+    }
+
+    // Partial custom/global proxy deletes stale shell proxy vars before setting configured ones
+    const customPartial = applyProxyEnv(shellProxyEnv, {
+      source: "custom",
+      all_proxy: "socks5h://127.0.0.1:1080",
+    });
+    assert.equal(customPartial.ALL_PROXY, "socks5h://127.0.0.1:1080");
+    assert.equal(customPartial.all_proxy, "socks5h://127.0.0.1:1080");
+    assert.equal(customPartial.HTTP_PROXY, undefined);
+    assert.equal(customPartial.http_proxy, undefined);
+    assert.equal(customPartial.HTTPS_PROXY, undefined);
+    assert.equal(customPartial.https_proxy, undefined);
+    assert.equal(customPartial.NO_PROXY, undefined);
+    assert.equal(customPartial.no_proxy, undefined);
+
+    const globalPartial = applyProxyEnv(shellProxyEnv, {
+      source: "global",
+      http_proxy: "http://global:7890",
+    });
+    assert.equal(globalPartial.HTTP_PROXY, "http://global:7890");
+    assert.equal(globalPartial.http_proxy, "http://global:7890");
+    assert.equal(globalPartial.HTTPS_PROXY, undefined);
+    assert.equal(globalPartial.ALL_PROXY, undefined);
+    assert.equal(globalPartial.NO_PROXY, undefined);
+  });
+
+  it("validates CLI keys in normalizeConfig to prevent TOML injection and prototype pollution", () => {
+    const valid = normalizeConfig({
+      schema_version: 4,
+      cli: {
+        "alpha-1_2": { enabled: true },
+        "custom.host": { enabled: false },
+      },
+    });
+    assert.equal(valid.cli["alpha-1_2"]?.enabled, true);
+    assert.equal(valid.cli["custom.host"]?.enabled, false);
+
+    for (const badKey of [
+      "bad]key",
+      "bad\n[injected]",
+      "bad key",
+      "-leading-dash",
+      ".leading-dot",
+      "trailing.",
+      "a..b",
+      "__proto__",
+      "constructor",
+      "prototype",
+    ]) {
+      const cli = Object.defineProperty({}, badKey, {
+        value: { enabled: true },
+        enumerable: true,
+        configurable: true,
+      });
+      assert.throws(
+        () => normalizeConfig({ schema_version: 4, cli }),
+        /Invalid CLI key/,
+      );
+    }
   });
 
   it("persists layered proxy config at schema_version 4 and omits empty inherit overrides", async () => {
@@ -419,7 +558,7 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
       no_proxy: "localhost",
     });
 
-    // When CLI mode is direct, global proxy is bypassed and env is passed unchanged.
+    // When CLI mode is direct, global proxy and inherited shell proxy vars are cleared.
     saveConfig(
       cwd,
       {
@@ -439,11 +578,19 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
       { env },
     );
 
+    const envWithShellProxy: NodeJS.ProcessEnv = {
+      ...env,
+      HTTP_PROXY: "http://shell:3128",
+      http_proxy: "http://shell:3128",
+      HTTPS_PROXY: "https://shell:3129",
+      ALL_PROXY: "socks5://shell:1080",
+      NO_PROXY: "shell.local",
+    };
     let directDiscoverEnv: NodeJS.ProcessEnv | undefined;
     await selectNativeModels(
       {
         cwd,
-        env,
+        env: envWithShellProxy,
         host: "alpha",
         adapterProvider: () => ({
           discoverModels: async (opts) => {
@@ -454,6 +601,12 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
       },
       [{ workMode: "execution" }],
     );
-    assert.equal(directDiscoverEnv, env);
+    assert.notEqual(directDiscoverEnv, envWithShellProxy);
+    assert.equal(directDiscoverEnv?.HTTP_PROXY, undefined);
+    assert.equal(directDiscoverEnv?.http_proxy, undefined);
+    assert.equal(directDiscoverEnv?.HTTPS_PROXY, undefined);
+    assert.equal(directDiscoverEnv?.ALL_PROXY, undefined);
+    assert.equal(directDiscoverEnv?.NO_PROXY, undefined);
+    assert.equal(envWithShellProxy.HTTP_PROXY, "http://shell:3128");
   });
 });

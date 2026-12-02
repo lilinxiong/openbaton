@@ -295,6 +295,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       background: var(--success-bg);
       border-color: transparent;
     }
+    .badge.warn {
+      color: var(--warning);
+      background: var(--warning-bg);
+      border-color: transparent;
+    }
 
     .sidebar-footer-info {
       padding: 10px 14px;
@@ -937,7 +942,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         savedConfig: null,
         draftConfig: null,
         activeTab: null, // adapter id or "__global_proxy__"
-        sseStatus: "connecting", // connecting | open | error
+        sseStatus: "connecting", // connecting | open | error | closed
         modelsByCli: {}, // { [cli]: { loading, version, models, error, fetchedAt } }
         probeByCli: {}, // { [cli]: { status, message, capacity, ceiling_reached } }
         catalogSearchByCli: {}, // { [cli]: query }
@@ -966,17 +971,28 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       function validateProxyUrl(value, label) {
         const trimmed = trimStr(value);
         if (!trimmed) return null;
+        if (/[\\r\\n\\s]/.test(trimmed)) {
+          return label + " 不能包含空白字符或换行符";
+        }
+        const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\\/\\//.exec(trimmed);
+        if (!schemeMatch) {
+          return label + " 格式无效（需包含协议，例如 http://127.0.0.1:7890）";
+        }
+        const scheme = schemeMatch[1].toLowerCase() + ":";
+        if (!ALLOWED_PROXY_SCHEMES.includes(scheme)) {
+          return label + " 协议不支持（仅支持 http://, https://, socks4://, socks5://, socks5h://）";
+        }
         let parsed;
         try {
           parsed = new URL(trimmed);
         } catch {
           return label + " 格式无效（需包含协议，例如 http://127.0.0.1:7890）";
         }
-        if (!ALLOWED_PROXY_SCHEMES.includes(parsed.protocol)) {
-          return label + " 协议不支持（仅支持 http://, https://, socks4://, socks5://, socks5h://）";
-        }
         if (!parsed.hostname) {
           return label + " 缺少主机名";
+        }
+        if (parsed.hash) {
+          return label + " 不能包含 # 片段（若密码含 # 请编码为 %23）";
         }
         return null;
       }
@@ -1116,10 +1132,22 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
       function isDirty() {
         if (!state.savedConfig || !state.draftConfig) return false;
-        return (
+        if (
           JSON.stringify(serializeConfigForSave(state.draftConfig)) !==
           JSON.stringify(serializeConfigForSave(state.savedConfig))
-        );
+        ) {
+          return true;
+        }
+        const draftCli = state.draftConfig.cli || {};
+        const savedCli = state.savedConfig.cli || {};
+        for (const cliId of new Set([...Object.keys(draftCli), ...Object.keys(savedCli)])) {
+          const dMax = draftCli[cliId]?.max_concurrent_subagents ?? "";
+          const sMax = savedCli[cliId]?.max_concurrent_subagents ?? "";
+          if (String(dMax) !== String(sMax)) {
+            return true;
+          }
+        }
+        return false;
       }
 
       function validateDraftConfig() {
@@ -1280,26 +1308,61 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         render();
       }
 
-      function connectSse() {
+      function closeEventSource() {
         if (eventSource) {
           eventSource.close();
           eventSource = null;
         }
+      }
+
+      function getSseStatusPresentation(status) {
+        if (status === "open") return { dot: "on", label: "实时连接" };
+        if (status === "error") return { dot: "err", label: "连接重连中" };
+        if (status === "closed") return { dot: "", label: "连接已关闭" };
+        return { dot: "warn", label: "连接中" };
+      }
+
+      function updateSseStatus(nextStatus) {
+        if (state.sseStatus === nextStatus) return;
+        state.sseStatus = nextStatus;
+        const el = document.getElementById("sse-status");
+        if (el) {
+          const info = getSseStatusPresentation(nextStatus);
+          el.innerHTML = '<span class="dot ' + info.dot + '"></span>' + info.label;
+        }
+      }
+
+      function connectSse() {
+        closeEventSource();
+        state.sseStatus = "connecting";
         const url = "/api/events?token=" + encodeURIComponent(TOKEN);
         eventSource = new EventSource(url);
         eventSource.onopen = () => {
-          state.sseStatus = "open";
-          render();
+          if (state.sseStatus === "closed") return;
+          updateSseStatus("open");
         };
         eventSource.onerror = () => {
-          state.sseStatus = "error";
-          render();
+          if (state.sseStatus === "closed") return;
+          updateSseStatus("error");
         };
-        eventSource.addEventListener("lifecycle", () => {
-          state.sseStatus = "open";
+        eventSource.addEventListener("lifecycle", (event) => {
+          let data = null;
+          try {
+            data = event?.data ? JSON.parse(event.data) : null;
+          } catch {
+            // ignore malformed lifecycle payload
+          }
+          if (data?.type === "closing") {
+            closeEventSource();
+            state.sseStatus = "closed";
+            render();
+            return;
+          }
+          updateSseStatus("open");
         });
         eventSource.addEventListener("heartbeat", () => {
-          state.sseStatus = "open";
+          if (state.sseStatus === "closed") return;
+          updateSseStatus("open");
         });
         eventSource.addEventListener("subagent_test", (event) => {
           try {
@@ -1313,8 +1376,17 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             const data = JSON.parse(event.data);
             if (data?.type === "subagent_test" || data?.event === "subagent_test") {
               handleSubagentEvent(data.payload || data);
-            } else if (data?.type === "lifecycle" || data?.type === "heartbeat") {
-              state.sseStatus = "open";
+            } else if (data?.type === "lifecycle") {
+              if (data.status === "closing" || data.state === "closing") {
+                closeEventSource();
+                state.sseStatus = "closed";
+                render();
+                return;
+              }
+              updateSseStatus("open");
+            } else if (data?.type === "heartbeat") {
+              if (state.sseStatus === "closed") return;
+              updateSseStatus("open");
             }
           } catch {
             // ignore heartbeat text comments
@@ -1339,19 +1411,21 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         }
       }
 
-      async function handleRefreshModels(cliId) {
-        const profile = state.draftConfig?.cli?.[cliId];
-        if (!profile) return;
+      function prepareCliProxyRequest(cliId, profile) {
         const validationErrors = [];
-        for (const [key, label] of [
-          ["http_proxy", "全局 HTTP Proxy"],
-          ["https_proxy", "全局 HTTPS Proxy"],
-          ["all_proxy", "全局 ALL Proxy"],
-        ]) {
-          const err = validateProxyUrl(state.draftConfig.proxy[key], label);
-          if (err) validationErrors.push(err);
-        }
-        if (profile.proxy?.mode === "custom") {
+        const mode = profile?.proxy?.mode || "inherit";
+        const globalEnabled = Boolean(state.draftConfig?.proxy?.enabled);
+
+        if (mode === "inherit" && globalEnabled) {
+          for (const [key, label] of [
+            ["http_proxy", "全局 HTTP Proxy"],
+            ["https_proxy", "全局 HTTPS Proxy"],
+            ["all_proxy", "全局 ALL Proxy"],
+          ]) {
+            const err = validateProxyUrl(state.draftConfig.proxy[key], label);
+            if (err) validationErrors.push(err);
+          }
+        } else if (mode === "custom") {
           for (const [key, label] of [
             ["http_proxy", cliId + " HTTP Proxy"],
             ["https_proxy", cliId + " HTTPS Proxy"],
@@ -1361,11 +1435,33 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             if (err) validationErrors.push(err);
           }
         }
+
         if (validationErrors.length) {
+          return { error: validationErrors[0], body: null };
+        }
+
+        const body = {
+          cliProxy: serializeCliProxyDraft(profile.proxy),
+        };
+        if (mode === "inherit" && globalEnabled) {
+          body.proxy = serializeProxyDraft(state.draftConfig.proxy);
+        } else if (mode === "inherit" && state.savedConfig?.proxy?.enabled) {
+          // Override saved enabled=true without sending unvalidated global draft URLs
+          body.proxy = { enabled: false };
+        }
+        return { error: null, body };
+      }
+
+      async function handleRefreshModels(cliId) {
+        if (state.modelsByCli[cliId]?.loading) return;
+        const profile = state.draftConfig?.cli?.[cliId];
+        if (!profile) return;
+        const { error: validationError, body } = prepareCliProxyRequest(cliId, profile);
+        if (validationError) {
           state.modelsByCli[cliId] = {
             ...(state.modelsByCli[cliId] || {}),
             loading: false,
-            error: validationErrors[0],
+            error: validationError,
           };
           render();
           return;
@@ -1379,10 +1475,6 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         render();
 
         try {
-          const body = {
-            proxy: serializeProxyDraft(state.draftConfig.proxy),
-            cliProxy: serializeCliProxyDraft(profile.proxy),
-          };
           const res = await apiFetch("/api/models/" + encodeURIComponent(cliId), {
             method: "POST",
             body: JSON.stringify(body),
@@ -1406,19 +1498,26 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       }
 
       async function handleStartProbe(cliId) {
+        const profile = state.draftConfig?.cli?.[cliId];
+        let body;
+        if (profile) {
+          const prepared = prepareCliProxyRequest(cliId, profile);
+          if (prepared.error) {
+            state.probeByCli[cliId] = {
+              status: "failed",
+              message: prepared.error,
+            };
+            render();
+            return;
+          }
+          body = prepared.body;
+        }
         state.probeByCli[cliId] = {
           status: "running",
           message: "正在启动并发能力探测...",
         };
         render();
         try {
-          const profile = state.draftConfig?.cli?.[cliId];
-          const body = profile
-            ? {
-                proxy: serializeProxyDraft(state.draftConfig.proxy),
-                cliProxy: serializeCliProxyDraft(profile.proxy),
-              }
-            : undefined;
           const res = await apiFetch("/api/test-subagents/" + encodeURIComponent(cliId), {
             method: "POST",
             ...(body ? { body: JSON.stringify(body) } : {}),
@@ -1426,6 +1525,15 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           if (typeof res?.capacity === "number") {
             handleSubagentEvent({ cli: cliId, status: "completed", ...res });
           } else if (res?.status) {
+            const currentStatus = state.probeByCli[cliId]?.status;
+            const nextStatus = String(res.status).toLowerCase();
+            const isTerminal =
+              currentStatus === "completed" ||
+              currentStatus === "failed" ||
+              currentStatus === "cancelled";
+            if (isTerminal && nextStatus === "running") {
+              return;
+            }
             handleSubagentEvent({ cli: cliId, ...res });
           }
         } catch (err) {
@@ -1588,14 +1696,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       function renderSidebar() {
         const adapters = state.adapters;
         const cfg = state.draftConfig;
-        const sseLabel =
-          state.sseStatus === "open"
-            ? "实时连接"
-            : state.sseStatus === "error"
-              ? "连接重连中"
-              : "连接中";
-        const sseDot =
-          state.sseStatus === "open" ? "on" : state.sseStatus === "error" ? "err" : "warn";
+        const sseInfo = getSseStatusPresentation(state.sseStatus);
+        const sseLabel = sseInfo.label;
+        const sseDot = sseInfo.dot;
 
         const cliItems = adapters
           .map((adapter) => {
@@ -1646,7 +1749,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<span class="version-pill mono">v' + escapeHtml(state.version) + "</span>" +
           "</div>" +
           '<div class="brand-meta">' +
-          '<span class="sse-status"><span class="dot ' + sseDot + '"></span>' + sseLabel + "</span>" +
+          '<span class="sse-status" id="sse-status"><span class="dot ' + sseDot + '"></span>' + sseLabel + "</span>" +
           "</div>" +
           "</div>" +
           '<div class="sidebar-scroll">' +
@@ -1848,9 +1951,16 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         );
       }
 
-      function renderPoolBox(cliId, pool, profile, visibleModels, catalogLoaded) {
+      function isMaxSubagentsInvalid(maxVal) {
+        return (
+          maxVal !== "" &&
+          (!Number.isInteger(Number(maxVal)) || Number(maxVal) < 1 || Number(maxVal) > 20)
+        );
+      }
+
+      function renderPoolBox(cliId, pool, profile, allModels, catalogLoaded) {
         const selectedIds = profile[pool.key] || [];
-        const modelMap = new Map(visibleModels.map((m) => [m.id, m]));
+        const modelMap = new Map(allModels.map((m) => [m.id, m]));
 
         const itemsHtml = selectedIds.length
           ? '<div class="pool-list">' +
@@ -1912,15 +2022,13 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         const cliId = adapter.id;
         const profile = state.draftConfig.cli[cliId] || normalizeCliProfile({});
         const modelState = state.modelsByCli[cliId] || { loading: false, models: [], error: null };
-        const visibleModels = Array.isArray(modelState.models)
-          ? modelState.models.filter((m) => m && !m.hidden)
-          : [];
+        const allModels = Array.isArray(modelState.models) ? modelState.models.filter(Boolean) : [];
+        const visibleModels = allModels.filter((m) => !m.hidden);
         const probe = state.probeByCli[cliId] || { status: "idle" };
         const probeRunning = probe.status === "running";
 
         const maxVal = profile.max_concurrent_subagents;
-        const maxInvalid =
-          maxVal !== "" && (!Number.isInteger(Number(maxVal)) || Number(maxVal) < 1 || Number(maxVal) > 20);
+        const maxInvalid = isMaxSubagentsInvalid(maxVal);
 
         const cliProxy = profile.proxy || { mode: "inherit" };
         const cliHttpErr = cliProxy.mode === "custom" ? validateProxyUrl(cliProxy.http_proxy, "HTTP Proxy") : null;
@@ -1984,9 +2092,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
               : '<button type="button" class="btn" id="btn-start-probe">探测并发上限</button>'
             : '<span class="field-hint">当前适配器未声明并发探测能力，请手动填写 1–20。</span>') +
           "</div>" +
-          (maxInvalid
-            ? '<div class="field-error" style="margin-top:6px">请输入 1 到 20 之间的整数（或留空使用默认值 3）。</div>'
-            : "") +
+          '<div id="cli-max-subagents-error" class="field-error" style="margin-top:6px' +
+          (maxInvalid ? "" : ";display:none") +
+          '">' +
+          (maxInvalid ? "请输入 1 到 20 之间的整数（或留空使用默认值 3）。" : "") +
+          "</div>" +
           (probe.status !== "idle" && probe.message
             ? '<div class="notice ' +
               (probe.status === "completed"
@@ -2013,7 +2123,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="model-workbench">' +
           renderCatalogPane(cliId, profile, modelState, visibleModels) +
           '<div class="pools-stack">' +
-          POOLS.map((pool) => renderPoolBox(cliId, pool, profile, visibleModels, Boolean(modelState.fetchedAt))).join("") +
+          POOLS.map((pool) => renderPoolBox(cliId, pool, profile, allModels, Boolean(modelState.fetchedAt))).join("") +
           "</div>" +
           "</div>" +
           "</div>" +
@@ -2173,9 +2283,8 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           if (input) {
             input.oninput = (e) => {
               state.draftConfig.proxy[key] = e.target.value;
-              updateValidationAndFooterWithoutBlur(input, key);
+              updateValidationAndFooterWithoutBlur(input, key, e.target.value);
             };
-            input.onblur = () => render();
           }
         }
         const gpSync = document.getElementById("gp-sync-https");
@@ -2205,9 +2314,6 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         const btnCatalogRefresh = document.getElementById("btn-catalog-refresh");
         if (btnCatalogRefresh) btnCatalogRefresh.onclick = () => handleRefreshModels(cliId);
 
-        const btnRetryCatalog = document.getElementById("btn-retry-catalog");
-        if (btnRetryCatalog) btnRetryCatalog.onclick = () => handleRefreshModels(cliId);
-
         const btnTestProxyRefresh = document.getElementById("btn-test-proxy-refresh");
         if (btnTestProxyRefresh) btnTestProxyRefresh.onclick = () => handleRefreshModels(cliId);
 
@@ -2221,10 +2327,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         if (maxInput) {
           maxInput.oninput = (e) => {
             const val = trimStr(e.target.value);
-            profile.max_concurrent_subagents = val === "" ? "" : Number(val);
-            syncFooterControls();
+            const parsed = Number(val);
+            profile.max_concurrent_subagents =
+              val === "" ? "" : Number.isFinite(parsed) ? parsed : val;
+            updateMaxSubagentsValidation(maxInput, profile.max_concurrent_subagents);
           };
-          maxInput.onblur = () => render();
         }
 
         // Per-CLI proxy controls
@@ -2245,9 +2352,8 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           if (input) {
             input.oninput = (e) => {
               profile.proxy[key] = e.target.value;
-              syncFooterControls();
+              updateValidationAndFooterWithoutBlur(input, key, e.target.value);
             };
-            input.onblur = () => render();
           }
         }
         const cpSync = document.getElementById("cp-sync-https");
@@ -2403,13 +2509,18 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             }
             item.classList.add("drag-over");
           });
-          item.addEventListener("dragleave", () => {
-            item.classList.remove("drag-over");
+          item.addEventListener("dragleave", (e) => {
+            if (!item.contains(e.relatedTarget)) {
+              item.classList.remove("drag-over");
+            }
           });
           item.addEventListener("drop", (e) => {
             if (!state.dragSource || state.dragSource.cli !== cliId) return;
             e.preventDefault();
             e.stopPropagation();
+            root.querySelectorAll(".pool-item.drag-over, .pool-box.pool-drop-active").forEach((node) => {
+              node.classList.remove("drag-over", "pool-drop-active");
+            });
             const targetPool = item.getAttribute("data-pool");
             const targetIndex = Number(item.getAttribute("data-index"));
             const src = state.dragSource;
@@ -2427,7 +2538,43 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         });
       }
 
-      function updateValidationAndFooterWithoutBlur() {
+      const PROXY_FIELD_LABELS = {
+        http_proxy: "HTTP Proxy",
+        https_proxy: "HTTPS Proxy",
+        all_proxy: "ALL Proxy",
+      };
+
+      function updateValidationAndFooterWithoutBlur(input, key, value) {
+        if (input && key) {
+          const label = PROXY_FIELD_LABELS[key];
+          const err = label ? validateProxyUrl(value !== undefined ? value : input.value, label) : null;
+          input.classList.toggle("invalid", Boolean(err));
+          const field = input.closest(".field");
+          if (field) {
+            let errEl = field.querySelector(".field-error");
+            if (err) {
+              if (!errEl) {
+                errEl = document.createElement("div");
+                errEl.className = "field-error";
+                field.appendChild(errEl);
+              }
+              errEl.textContent = err;
+            } else if (errEl) {
+              errEl.remove();
+            }
+          }
+        }
+        syncFooterControls();
+      }
+
+      function updateMaxSubagentsValidation(input, maxVal) {
+        const invalid = isMaxSubagentsInvalid(maxVal);
+        input.classList.toggle("invalid", invalid);
+        const errEl = document.getElementById("cli-max-subagents-error");
+        if (errEl) {
+          errEl.textContent = invalid ? "请输入 1 到 20 之间的整数（或留空使用默认值 3）。" : "";
+          errEl.style.display = invalid ? "" : "none";
+        }
         syncFooterControls();
       }
 
@@ -2483,11 +2630,32 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
       window.addEventListener("keydown", (e) => {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-          if (state.initialized && isDirty() && !state.saving && !validateDraftConfig().length) {
-            e.preventDefault();
+          if (!state.initialized) return;
+          e.preventDefault();
+          if (state.saving) return;
+          const errors = validateDraftConfig();
+          if (errors.length) {
+            state.banner = { type: "error", text: errors[0] };
+            render();
+            return;
+          }
+          if (isDirty()) {
             handleSaveConfig();
           }
         }
+      });
+
+      window.addEventListener("beforeunload", (e) => {
+        if (state.initialized && isDirty() && !state.saving) {
+          e.preventDefault();
+          e.returnValue = "";
+          return "";
+        }
+        closeEventSource();
+      });
+
+      window.addEventListener("pagehide", () => {
+        closeEventSource();
       });
 
       connectSse();

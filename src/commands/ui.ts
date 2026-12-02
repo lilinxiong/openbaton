@@ -404,6 +404,11 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         sendJson(res, 405, { error: "Method not allowed" });
         return;
       }
+      const queryToken = url.searchParams.get("token");
+      if (!queryToken || !safeTokenEquals(queryToken, token)) {
+        sendJson(res, 401, { error: "Unauthorized: invalid or missing token" });
+        return;
+      }
       sendHtml(res, 200, renderUiPage({ token, version }));
       return;
     }
@@ -456,6 +461,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       };
       req.on("close", cleanup);
       res.on("close", cleanup);
+      res.on("error", cleanup);
       return;
     }
 
@@ -573,6 +579,12 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       }
 
       const body = await readOptionalJsonBody(req);
+      if (closing) {
+        throw new HttpError(503, "Server is shutting down");
+      }
+      if (activeProbes.has(cli)) {
+        throw new HttpError(409, `Subagent test is already running for ${cli}`);
+      }
       const savedConfig = loadSavedConfigOptional(cwd, env);
       const effectiveProxy = resolveDraftEffectiveProxy(body, savedConfig, cli);
       const probeEnv = applyProxyEnv(env, effectiveProxy);
@@ -753,6 +765,7 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
 
   let startupGraceTimer: NodeJS.Timeout | null = null;
   let spawnError: Error | null = null;
+  let earlyBrowserExitCode: number | null = null;
 
   const clearStartupGrace = () => {
     if (startupGraceTimer) {
@@ -762,26 +775,33 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
   };
 
   const unsubscribeSse = uiServer.onSseConnect(() => {
+    earlyBrowserExitCode = null;
     clearStartupGrace();
   });
+
+  startupGraceTimer = setTimeout(() => {
+    startupGraceTimer = null;
+    if (!uiServer.hasHadSseClient() && uiServer.clientCount() === 0) {
+      void uiServer.close();
+    }
+  }, startupGraceMs);
+  startupGraceTimer.unref?.();
 
   const onChildError = (err: Error) => {
     if (!uiServer.hasHadSseClient()) {
       spawnError = err;
+      clearStartupGrace();
       void uiServer.close();
     }
   };
 
-  const onChildExit = () => {
+  const onChildExit = (code: number | null, signal: NodeJS.Signals | null) => {
     if (uiServer.hasHadSseClient() || uiServer.clientCount() > 0) return;
-    clearStartupGrace();
-    startupGraceTimer = setTimeout(() => {
-      startupGraceTimer = null;
-      if (!uiServer.hasHadSseClient() && uiServer.clientCount() === 0) {
-        void uiServer.close();
-      }
-    }, startupGraceMs);
-    startupGraceTimer.unref?.();
+    if ((code !== null && code !== 0) || signal !== null) {
+      earlyBrowserExitCode = code && code > 0 ? code : 1;
+      clearStartupGrace();
+      void uiServer.close();
+    }
   };
 
   const onSignal = () => {
@@ -796,6 +816,7 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
   try {
     await uiServer.waitForClose();
     if (spawnError) throw spawnError;
+    if (earlyBrowserExitCode !== null) return earlyBrowserExitCode;
     return 0;
   } finally {
     clearStartupGrace();

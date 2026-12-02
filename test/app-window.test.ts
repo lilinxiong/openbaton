@@ -45,6 +45,24 @@ describe("app-window browser discovery", () => {
     });
 
     assert.deepEqual(match, { executable: binary, source: "option" });
+
+    // Trailing slash (e.g. shell tab-completion) and case-insensitive .APP suffix
+    const trailingMatch = resolveChromiumBrowser({
+      browser: "/Applications/Custom Chromium.app/",
+      env: { HOME: "/tmp/home" },
+      platform: "darwin",
+      existsSync: makeExists([binary]),
+    });
+    assert.deepEqual(trailingMatch, { executable: binary, source: "option" });
+
+    const upperBinary = "/Applications/Custom Chromium.APP/Contents/MacOS/Custom Chromium";
+    const upperMatch = resolveChromiumBrowser({
+      browser: "/Applications/Custom Chromium.APP//",
+      env: { HOME: "/tmp/home" },
+      platform: "darwin",
+      existsSync: makeExists([upperBinary]),
+    });
+    assert.deepEqual(upperMatch, { executable: upperBinary, source: "option" });
   });
 
   it("uses BATON_UI_BROWSER when explicit option is absent", () => {
@@ -269,6 +287,7 @@ describe("app-window launch args and process spawning", () => {
       "--no-default-browser-check",
       "--window-size=980,720",
     ]);
+    assert.equal((calls[0].options as { env?: NodeJS.ProcessEnv }).env, env);
     assert.equal(result.browser, browserPath);
     assert.equal(result.source, "candidate");
     assert.equal(result.child, fakeChild);

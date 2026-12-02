@@ -91,6 +91,20 @@ function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSetting
     ...(proxy ? { proxy } : {}),
   };
 }
+const CLI_KEY_RE = /^[a-z0-9][a-z0-9._-]*$/i;
+const FORBIDDEN_CLI_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function validateCliKey(id: string): void {
+  if (
+    !id ||
+    FORBIDDEN_CLI_KEYS.has(id) ||
+    !CLI_KEY_RE.test(id) ||
+    id.split(".").some((segment) => !segment || FORBIDDEN_CLI_KEYS.has(segment))
+  ) {
+    throw new Error(`Invalid CLI key "${id}"`);
+  }
+}
+
 export function normalizeConfig(raw: unknown): Config {
   const source = isUnknownRecord(raw) ? raw : {};
   const rawProxy = isUnknownRecord(source.proxy)
@@ -102,8 +116,10 @@ export function normalizeConfig(raw: unknown): Config {
       : undefined;
   const cli = isUnknownRecord(source.cli) ? source.cli : {};
   const profiles: CliProfiles = {};
-  for (const [id, value] of Object.entries(cli))
+  for (const [id, value] of Object.entries(cli)) {
+    validateCliKey(id);
     if (isUnknownRecord(value)) profiles[id] = normalizeCliProfile(value, id);
+  }
   return {
     schema_version: CONFIG_SCHEMA_VERSION,
     ...(proxy ? { proxy } : {}),

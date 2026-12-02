@@ -261,8 +261,16 @@ describe("baton ui HTTP/SSE server", () => {
     assert.match(ui.token, /^[0-9a-f]{64}$/);
     assert.equal(ui.origin, `http://127.0.0.1:${ui.port}`);
 
-    // GET / serves HTML containing bootstrap token
-    const homeRes = await fetch(`${ui.origin}/`);
+    // Reject unauthenticated GET / (missing or invalid ?token=) without leaking bootstrap token
+    for (const badPath of ["/", "/?token=wrong", `/?token=${"0".repeat(64)}`]) {
+      const unauthHome = await fetch(`${ui.origin}${badPath}`);
+      assert.equal(unauthHome.status, 401);
+      const bodyText = await unauthHome.text();
+      assert.ok(!bodyText.includes(ui.token));
+    }
+
+    // Authenticated GET /?token=... serves HTML containing bootstrap token
+    const homeRes = await fetch(`${ui.origin}/?token=${encodeURIComponent(ui.token)}`);
     assert.equal(homeRes.status, 200);
     assert.match(homeRes.headers.get("content-type") || "", /text\/html/);
     const html = await homeRes.text();
@@ -443,6 +451,21 @@ describe("baton ui HTTP/SSE server", () => {
     const badBody = (await badPut.json()) as { error: string };
     assert.doesNotMatch(badBody.error, /secretpass/);
     assert.match(badBody.error, /\*\*\*:\*\*\*@/);
+
+    // Reject invalid / prototype CLI keys on PUT /api/config without corrupting config.toml on disk
+    const beforeInvalidCliRaw = fs.readFileSync(configPath(cwd, { env }), "utf8");
+    for (const badCliKey of ["bad]\n[injected", "__proto__", "constructor", "bad key"]) {
+      const badCliPut = await fetch(`${ui.origin}/api/config`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Baton-Token": ui.token,
+        },
+        body: `{"config":{"schema_version":4,"cli":${JSON.stringify(badCliKey) === '"__proto__"' ? '{"__proto__":{"enabled":true}}' : JSON.stringify({ [badCliKey]: { enabled: true } })}}}`,
+      });
+      assert.equal(badCliPut.status, 400);
+      assert.equal(fs.readFileSync(configPath(cwd, { env }), "utf8"), beforeInvalidCliRaw);
+    }
   });
 
   it("discovers models with unsaved proxy draft and redacts proxy credentials on error", async () => {
@@ -637,7 +660,54 @@ describe("baton ui HTTP/SSE server", () => {
       );
       assert.deepEqual(cancelledEv.data, { cli: "alpha", status: "cancelled" });
 
-      // 3. Failure redacts credentials
+      // 3. Concurrent POST /api/test-subagents/:cli with bodies cannot launch duplicate/orphaned probes
+      mode = "hang";
+      let probeCalls = 0;
+      const raceUi = await startUiServer({
+        cwd,
+        env,
+        heartbeatIntervalMs: 0,
+        adapterProvider: (cli) => ({
+          discoverModels: async () => makeCatalog(cli),
+          testSubagents: async (opts) => {
+            probeCalls += 1;
+            return await new Promise((_, reject) => {
+              if (opts?.signal?.aborted) {
+                reject(new Error("SUBAGENT_TEST_CANCELLED"));
+                return;
+              }
+              opts?.signal?.addEventListener("abort", () => {
+                reject(new Error("SUBAGENT_TEST_CANCELLED"));
+              });
+            });
+          },
+        }),
+      });
+      openServers.push(raceUi);
+
+      const [r1, r2] = await Promise.all([
+        fetch(`${raceUi.origin}/api/test-subagents/alpha`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Baton-Token": raceUi.token },
+          body: JSON.stringify({ cliProxy: { mode: "direct" } }),
+        }),
+        fetch(`${raceUi.origin}/api/test-subagents/alpha`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Baton-Token": raceUi.token },
+          body: JSON.stringify({ cliProxy: { mode: "direct" } }),
+        }),
+      ]);
+      const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+      assert.deepEqual(statuses, [202, 409]);
+      assert.equal(probeCalls, 1);
+
+      const cancelRace = await fetch(`${raceUi.origin}/api/test-subagents/alpha`, {
+        method: "DELETE",
+        headers: { "X-Baton-Token": raceUi.token },
+      });
+      assert.equal(cancelRace.status, 200);
+
+      // 4. Failure redacts credentials
       mode = "fail";
       const failRes = await fetch(`${ui.origin}/api/test-subagents/alpha`, {
         method: "POST",
@@ -741,7 +811,7 @@ describe("CLI dispatch and proxy integration", () => {
     assert.match(launchedUrls[0], /^http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]{64}$/);
     assert.match(stdout2.join(""), /OpenBaton UI listening at http:\/\/127\.0\.0\.1:\d+\//);
 
-    // 3. `runUi` closes after startupGraceMs if child exits before any SSE client connects
+    // 3. `runUi` closes after startupGraceMs if child exits 0 before any SSE client connects
     const noSseCode = await runUi(["--port", "0"], {
       cwd,
       env,
@@ -760,6 +830,50 @@ describe("CLI dispatch and proxy integration", () => {
       },
     });
     assert.equal(noSseCode, 0);
+
+    // 3b. `runUi` closes after startupGraceMs even if browser process stays alive without connecting SSE
+    const hungBrowserCode = await Promise.race([
+      runUi(["--port", "0"], {
+        cwd,
+        env,
+        stdout: { write: () => {} },
+        startupGraceMs: 60,
+        launchAppWindow: (url) => {
+          const child = new EventEmitter() as ChildProcess;
+          return {
+            browser: "/mock/chromium",
+            source: "option",
+            args: [`--app=${url}`],
+            userDataDir: path.join(cwd, "profile"),
+            child,
+          };
+        },
+      }),
+      new Promise<number>((_, reject) =>
+        setTimeout(() => reject(new Error("runUi hung when browser never connected SSE")), 2000),
+      ),
+    ]);
+    assert.equal(hungBrowserCode, 0);
+
+    // 3c. `runUi` returns non-zero when browser exits non-zero before SSE connects
+    const crashedBrowserCode = await runUi(["--port", "0"], {
+      cwd,
+      env,
+      stdout: { write: () => {} },
+      startupGraceMs: 500,
+      launchAppWindow: (url) => {
+        const child = new EventEmitter() as ChildProcess;
+        setTimeout(() => child.emit("exit", 2, null), 10);
+        return {
+          browser: "/mock/chromium",
+          source: "option",
+          args: [`--app=${url}`],
+          userDataDir: path.join(cwd, "profile"),
+          child,
+        };
+      },
+    });
+    assert.equal(crashedBrowserCode, 2);
 
     // 4. Regular `baton config` without --ui remains intact
     await initProject(cwd, { env, cli: "alpha" });

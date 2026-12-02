@@ -12,6 +12,17 @@ export const SUPPORTED_PROXY_SCHEMES = [
 export const CLI_PROXY_MODES = ["inherit", "custom", "direct"] as const;
 export type CliProxyMode = (typeof CLI_PROXY_MODES)[number];
 
+export const PROXY_ENV_KEYS = [
+  "HTTP_PROXY",
+  "http_proxy",
+  "HTTPS_PROXY",
+  "https_proxy",
+  "ALL_PROXY",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+
 export interface ProxySettings {
   http_proxy?: string;
   https_proxy?: string;
@@ -28,7 +39,7 @@ export interface CliProxySettings extends ProxySettings {
 }
 
 export interface EffectiveProxy extends ProxySettings {
-  source: "global" | "custom";
+  source: "global" | "custom" | "direct";
 }
 
 export interface ProxyConfigLike {
@@ -45,12 +56,12 @@ function isRecord(value: unknown): value is UnknownRecord {
  */
 export function redactProxyCredentials(text: string): string {
   const withScheme = text.replace(
-    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s]+)@/g,
+    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@]+)@/g,
     (_match, scheme: string, userinfo: string) =>
       `${scheme}${userinfo.includes(":") ? "***:***" : "***"}@`,
   );
   return withScheme.replace(
-    /(^|[\s"'(=,])([^/\s:@]+:[^/\s@]+)@(?=[^\s/@])/g,
+    /(^|[\s"'(=,])([^/\s:@]+:[^/@]+)@(?=[^\s/@])/g,
     "$1***:***@",
   );
 }
@@ -192,7 +203,7 @@ function cleanActiveFields(proxy?: ProxySettings | null): ProxySettings {
 /**
  * Resolve effective proxy settings from global [proxy] and per-CLI [cli.<id>.proxy]:
  * - mode='custom' -> use CLI proxy settings
- * - mode='direct' -> no proxy injected (null)
+ * - mode='direct' -> explicit direct mode (clears inherited shell proxy vars)
  * - mode='inherit' or omitted -> use global [proxy] if enabled===true, else null
  */
 export function resolveEffectiveProxyFromParts(
@@ -200,7 +211,7 @@ export function resolveEffectiveProxyFromParts(
   cliProxy?: CliProxySettings | null,
 ): EffectiveProxy | null {
   const mode: CliProxyMode = cliProxy?.mode ?? "inherit";
-  if (mode === "direct") return null;
+  if (mode === "direct") return { source: "direct" };
 
   if (mode === "custom") {
     const fields = cleanActiveFields(cliProxy);
@@ -220,18 +231,28 @@ export function resolveEffectiveProxy(
 }
 
 /**
- * Return a cloned env with HTTP_PROXY/http_proxy, HTTPS_PROXY/https_proxy,
- * ALL_PROXY/all_proxy, and NO_PROXY/no_proxy injected when effectiveProxy is active;
- * return baseEnv unchanged when inactive.
+ * Return a cloned env with proxy variables updated according to effectiveProxy:
+ * - source='direct': delete all 8 proxy env vars from the cloned env
+ * - source='custom' or 'global' (or active ProxySettings): delete all 8 proxy env vars first,
+ *   then set only the configured fields
+ * - inactive inherit (null/undefined): return baseEnv unchanged
  */
 export function applyProxyEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
   effectiveProxy?: ProxySettings | EffectiveProxy | null,
 ): NodeJS.ProcessEnv {
-  const fields = cleanActiveFields(effectiveProxy);
-  if (!hasProxyFields(fields)) return baseEnv;
+  if (!effectiveProxy) return baseEnv;
+
+  const isDirect = "source" in effectiveProxy && effectiveProxy.source === "direct";
+  const fields = isDirect ? {} : cleanActiveFields(effectiveProxy);
+  if (!isDirect && !hasProxyFields(fields)) return baseEnv;
 
   const env: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const key of PROXY_ENV_KEYS) {
+    delete env[key];
+  }
+  if (isDirect) return env;
+
   if (fields.http_proxy) {
     env.HTTP_PROXY = fields.http_proxy;
     env.http_proxy = fields.http_proxy;
