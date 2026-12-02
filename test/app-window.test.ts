@@ -254,6 +254,7 @@ describe("app-window launch args and process spawning", () => {
         `--user-data-dir=${profileDir}`,
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-features=Translate",
         "--window-size=980,720",
       ]);
     } finally {
@@ -285,6 +286,7 @@ describe("app-window launch args and process spawning", () => {
       `--user-data-dir=${path.join("/tmp/baton-home-test", ".baton", "ui-profile")}`,
       "--no-first-run",
       "--no-default-browser-check",
+      "--disable-features=Translate",
       "--window-size=980,720",
     ]);
     assert.equal((calls[0].options as { env?: NodeJS.ProcessEnv }).env, env);

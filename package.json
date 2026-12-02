@@ -38,6 +38,7 @@
   },
   "files": [
     "adapters",
+    "assets/logo.png",
     "dist",
     "docs",
     "samples",

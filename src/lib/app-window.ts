@@ -262,6 +262,7 @@ export function buildAppWindowArgs(
     `--user-data-dir=${userDataDir}`,
     "--no-first-run",
     "--no-default-browser-check",
+    "--disable-features=Translate",
     `--window-size=${windowSize}`,
   ];
 }

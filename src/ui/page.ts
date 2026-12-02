@@ -29,11 +29,13 @@ export function renderUiPage(options: RenderUiPageOptions): string {
   });
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" translate="no" class="notranslate">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>OpenBaton 配置中心 v${safeTitleVersion}</title>
+  <meta name="google" content="notranslate" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <title>OpenBaton v${safeTitleVersion}</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -157,6 +159,14 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       gap: 8px;
     }
 
+    .brand-logo {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      object-fit: cover;
+      flex-shrink: 0;
+      display: block;
+    }
     .brand-badge {
       display: inline-flex;
       align-items: center;
@@ -908,26 +918,248 @@ export function renderUiPage(options: RenderUiPageOptions): string {
     (function () {
       const BOOTSTRAP = ${bootstrapJson};
       const TOKEN = BOOTSTRAP.token;
+      const LANG_STORAGE_KEY = "openbaton_ui_lang";
+      const I18N = {
+        "zh-CN": {
+          pageTitle: "OpenBaton 配置中心 v{version}",
+          brandCenter: "OpenBaton 配置中心",
+          loadingState: "正在加载 OpenBaton 状态...",
+          connectFailed: "无法连接到 OpenBaton 本地服务",
+          retryConnect: "重试连接",
+          welcomeTitle: "尚未初始化 OpenBaton",
+          welcomeDesc: "当前用户目录 {dir} 尚未完成初始化。点击下方按钮一键完成初始化：",
+          welcomeItem1: "安装内置 CLI 适配器到 Baton 工作目录",
+          welcomeItem2: "生成默认配置文件 {path}",
+          welcomeItem3: "安装宿主 SKILL.md 调度指令",
+          initializing: "正在初始化...",
+          initBaton: "初始化 Baton",
+          initDoneBanner: "Baton 初始化完成，可以开始配置各 CLI 模型与代理。",
+          sseOpen: "实时连接",
+          sseError: "连接重连中",
+          sseClosed: "连接已关闭",
+          sseConnecting: "连接中",
+          navCliSection: "已安装 CLI",
+          navNoCli: "未检测到 CLI 适配器",
+          navSystemSection: "网络与系统",
+          navGlobalProxy: "全局代理",
+          navSettings: "设置",
+          enabled: "已启用",
+          disabled: "未启用",
+          badgeCustomProxy: "自定义代理",
+          badgeDirect: "直连",
+          proxyScopeLabel: "代理作用域说明：",
+          proxyScopeBody: "全局代理仅用于 OpenBaton 执行模型列表发现与并发容量探测等适配器子进程调用，不会修改宿主 CLI 自身的日常对话或系统全局网络配置。",
+          globalProxyTitle: "全局代理设置",
+          globalProxySubtitle: "为所有设置为「跟随全局 (inherit)」的 CLI 提供默认代理环境变量。",
+          syncHttpHttps: "同步 HTTP → HTTPS",
+          supportedSchemes: "支持协议：http://、https://、socks4://、socks5://、socks5h://。",
+          globalProxyDisabledSummary: "当前全局代理未启用，将直接连接。",
+          globalProxyInheritSummary: "当前将继承全局代理：{parts}",
+          globalProxyEmptySummary: "全局代理已启用，但尚未填写具体代理地址。",
+          catalogLoading: "正在从本地 CLI 拉取可用模型列表...",
+          catalogError: "拉取模型失败：{err}",
+          catalogRetry: "重试拉取",
+          catalogEmpty: "尚未加载可用模型列表",
+          catalogFetchNow: "立即拉取模型",
+          catalogNoMatch: "没有匹配 “{query}” 的模型",
+          catalogTitle: "可用模型池",
+          catalogRefreshing: "拉取中...",
+          catalogRefresh: "刷新",
+          catalogSearchPlaceholder: "搜索可用模型...",
+          catalogDragHint: "拖拽到右侧任意工作模式池",
+          catalogRemoveTitle: "点击从 {pool} 移出",
+          catalogAddTitle: "点击加入 {pool}",
+          poolExecDesc: "常规执行 — 适合确定性命令、脚本任务与标准修改",
+          poolImplDesc: "复杂实现 — 适合架构设计、跨文件开发与复杂重构",
+          poolInvDesc: "调研分析 — 适合代码探索、缺陷定位与只读审计",
+          poolCount: "{count} 个模型",
+          poolEmpty: "将左侧模型拖拽到此处，或点击模型上的 + {short} 添加",
+          poolDragHint: "拖拽调整优先级或拖到其他模式",
+          poolMissingBadge: "目录未见",
+          poolMissingTitle: "当前 CLI 返回的可用模型目录中未包含此 ID",
+          moveUp: "上移",
+          moveDown: "下移",
+          remove: "移除",
+          cliLoadedModels: "已加载 {count} 个可用模型（刷新于 {time}）",
+          cliClickRefresh: "点击右侧“刷新模型列表”从本地 CLI 获取可用模型。",
+          refreshingModels: "刷新中...",
+          refreshModels: "刷新模型列表",
+          modelDiscoverFailed: "模型发现失败：{err}",
+          capacityTitle: "并发容量设置",
+          capacitySubtitle: "设置该 CLI 允许同时运行的原生子代理数量（1–20，留空则默认 3）。",
+          cancelProbe: "取消探测",
+          startProbe: "探测并发上限",
+          probeUnsupported: "当前适配器未声明并发探测能力，请手动填写 1–20。",
+          maxSubagentsError: "请输入 1 到 20 之间的整数（或留空使用默认值 3）。",
+          workModePoolsTitle: "工作模式模型池",
+          workModePoolsSubtitle: "从左侧可用模型池拖拽（或点击快捷按钮）加入右侧各模式，#1 为首选，支持池内拖拽或 ↑ / ↓ 排序。",
+          cliProxyTitle: "独立代理设置",
+          cliProxySubtitle: "仅作用于 OpenBaton 调用该 CLI 进行模型发现与并发探测时注入的代理环境变量。",
+          testProxyRefreshing: "测试刷新中...",
+          testProxyRefresh: "用当前代理测试刷新",
+          proxyModeInherit: "跟随全局 (inherit)",
+          proxyModeCustom: "自定义 (custom)",
+          proxyModeDirect: "强制直连 (direct)",
+          proxyDirectNotice: "此 CLI 已设为强制直连（direct），将忽略全局代理配置。",
+          dirtyWarning: "有未保存的更改",
+          allSaved: "所有更改已保存",
+          reset: "重置",
+          saving: "保存中...",
+          saveConfig: "保存配置",
+          savedBanner: "配置已保存。",
+          saveFailedBanner: "保存失败：{err}",
+          resetBanner: "已撤销未保存的更改。",
+          dismiss: "关闭",
+          settingsTitle: "界面设置",
+          settingsSubtitle: "自定义 OpenBaton 独立配置窗口的显示偏好。",
+          languageLabel: "显示语言",
+          languageHint: "语言偏好保存在本地应用配置目录中，切换后立即生效，不会修改 ~/.baton/config.toml。",
+          langZh: "简体中文",
+          langEn: "English",
+        },
+        en: {
+          pageTitle: "OpenBaton Settings v{version}",
+          brandCenter: "OpenBaton Control Center",
+          loadingState: "Loading OpenBaton state...",
+          connectFailed: "Unable to connect to local OpenBaton server",
+          retryConnect: "Retry Connection",
+          welcomeTitle: "OpenBaton is not initialized",
+          welcomeDesc: "Home directory {dir} has not been initialized yet. Click below to initialize:",
+          welcomeItem1: "Install bundled CLI adapters into Baton workspace",
+          welcomeItem2: "Create default config file {path}",
+          welcomeItem3: "Install host SKILL.md runtime instructions",
+          initializing: "Initializing...",
+          initBaton: "Initialize Baton",
+          initDoneBanner: "Baton initialized. You can now configure CLI models and proxy settings.",
+          sseOpen: "Connected",
+          sseError: "Reconnecting",
+          sseClosed: "Disconnected",
+          sseConnecting: "Connecting",
+          navCliSection: "Installed CLIs",
+          navNoCli: "No CLI adapters detected",
+          navSystemSection: "Network & System",
+          navGlobalProxy: "Global Proxy",
+          navSettings: "Settings",
+          enabled: "Enabled",
+          disabled: "Disabled",
+          badgeCustomProxy: "Custom Proxy",
+          badgeDirect: "Direct",
+          proxyScopeLabel: "Proxy scope: ",
+          proxyScopeBody: "Global proxy applies only when OpenBaton spawns adapter subprocesses for model discovery and concurrency probing. It does not change the host CLI's own chat traffic or system proxy.",
+          globalProxyTitle: "Global Proxy Settings",
+          globalProxySubtitle: "Default proxy environment variables for CLIs set to Inherit.",
+          syncHttpHttps: "Copy HTTP → HTTPS",
+          supportedSchemes: "Supported schemes: http://, https://, socks4://, socks5://, socks5h://.",
+          globalProxyDisabledSummary: "Global proxy is disabled; connections will go direct.",
+          globalProxyInheritSummary: "Inheriting global proxy: {parts}",
+          globalProxyEmptySummary: "Global proxy is enabled, but no proxy URLs are configured yet.",
+          catalogLoading: "Fetching available models from local CLI...",
+          catalogError: "Failed to fetch models: {err}",
+          catalogRetry: "Retry",
+          catalogEmpty: "Model catalog not loaded yet",
+          catalogFetchNow: "Fetch Models",
+          catalogNoMatch: 'No models matching "{query}"',
+          catalogTitle: "Available Models",
+          catalogRefreshing: "Fetching...",
+          catalogRefresh: "Refresh",
+          catalogSearchPlaceholder: "Filter models...",
+          catalogDragHint: "Drag into any work mode pool on the right",
+          catalogRemoveTitle: "Click to remove from {pool}",
+          catalogAddTitle: "Click to add to {pool}",
+          poolExecDesc: "Execution — deterministic commands, scripts, and routine edits",
+          poolImplDesc: "Implementation — architecture design, multi-file features, and refactors",
+          poolInvDesc: "Investigation — code exploration, debugging, and read-only audits",
+          poolCount: "{count} models",
+          poolEmpty: "Drag models from the left pool here, or click + {short} on a model",
+          poolDragHint: "Drag to reorder priority or copy to another mode",
+          poolMissingBadge: "Not in catalog",
+          poolMissingTitle: "This model ID is not present in the latest catalog from this CLI",
+          moveUp: "Move up",
+          moveDown: "Move down",
+          remove: "Remove",
+          cliLoadedModels: "Loaded {count} available models (updated {time})",
+          cliClickRefresh: 'Click "Refresh Models" to fetch available models from the local CLI.',
+          refreshingModels: "Refreshing...",
+          refreshModels: "Refresh Models",
+          modelDiscoverFailed: "Model discovery failed: {err}",
+          capacityTitle: "Concurrency Capacity",
+          capacitySubtitle: "Maximum concurrent native subagents for this CLI (1–20; blank defaults to 3).",
+          cancelProbe: "Cancel Probe",
+          startProbe: "Probe Capacity",
+          probeUnsupported: "This adapter does not support automated capacity probing. Enter 1–20 manually.",
+          maxSubagentsError: "Enter an integer between 1 and 20 (or leave blank for default 3).",
+          workModePoolsTitle: "Work Mode Model Pools",
+          workModePoolsSubtitle: "Drag models from the left catalog (or click quick pills) into each mode. #1 has highest priority; drag or use ↑ / ↓ to reorder.",
+          cliProxyTitle: "Per-CLI Proxy Settings",
+          cliProxySubtitle: "Injected only when OpenBaton invokes this CLI for model discovery and capacity probing.",
+          testProxyRefreshing: "Testing...",
+          testProxyRefresh: "Test & Refresh with Proxy",
+          proxyModeInherit: "Inherit Global",
+          proxyModeCustom: "Custom",
+          proxyModeDirect: "Direct",
+          proxyDirectNotice: "This CLI is set to Direct and ignores global proxy settings.",
+          dirtyWarning: "Unsaved changes",
+          allSaved: "All changes saved",
+          reset: "Reset",
+          saving: "Saving...",
+          saveConfig: "Save Config",
+          savedBanner: "Configuration saved.",
+          saveFailedBanner: "Save failed: {err}",
+          resetBanner: "Reverted unsaved changes.",
+          dismiss: "Dismiss",
+          settingsTitle: "Settings",
+          settingsSubtitle: "Customize display preferences for the OpenBaton standalone window.",
+          languageLabel: "Language",
+          languageHint: "Saved locally in this app window profile. Takes effect immediately without modifying ~/.baton/config.toml.",
+          langZh: "简体中文",
+          langEn: "English",
+        },
+      };
+
+      function detectInitialLang() {
+        try {
+          const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
+          if (saved === "zh-CN" || saved === "en") return saved;
+        } catch {
+          // ignore storage access errors
+        }
+        const navLang = String(navigator.language || "").toLowerCase();
+        return navLang.startsWith("zh") ? "zh-CN" : "en";
+      }
+
+      function t(key, vars) {
+        const dict = I18N[state.lang] || I18N["zh-CN"];
+        let text = dict[key] ?? I18N["zh-CN"][key] ?? key;
+        if (vars) {
+          for (const [k, v] of Object.entries(vars)) {
+            text = text.replaceAll("{" + k + "}", String(v ?? ""));
+          }
+        }
+        return text;
+      }
+
+      function setLanguage(nextLang) {
+        if (nextLang !== "zh-CN" && nextLang !== "en") return;
+        state.lang = nextLang;
+        try {
+          window.localStorage.setItem(LANG_STORAGE_KEY, nextLang);
+        } catch {
+          // ignore storage access errors
+        }
+        document.documentElement.lang = nextLang;
+        document.title = t("pageTitle", { version: state.version });
+        render();
+      }
+
       const POOLS = [
-        {
-          key: "execution_models",
-          title: "execution",
-          subtitle: "常规执行 — 适合确定性命令、脚本任务与标准修改",
-        },
-        {
-          key: "implementation_models",
-          title: "implementation",
-          subtitle: "复杂实现 — 适合架构设计、跨文件开发与复杂重构",
-        },
-        {
-          key: "investigation_models",
-          title: "investigation",
-          subtitle: "调研分析 — 适合代码探索、缺陷定位与只读审计",
-        },
+        { key: "execution_models", title: "execution", descKey: "poolExecDesc" },
+        { key: "implementation_models", title: "implementation", descKey: "poolImplDesc" },
+        { key: "investigation_models", title: "investigation", descKey: "poolInvDesc" },
       ];
       const ALLOWED_PROXY_SCHEMES = ["http:", "https:", "socks4:", "socks5:", "socks5h:"];
 
       const state = {
+        lang: detectInitialLang(),
         loading: true,
         initializing: false,
         saving: false,
@@ -941,7 +1173,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         adapters: [],
         savedConfig: null,
         draftConfig: null,
-        activeTab: null, // adapter id or "__global_proxy__"
+        activeTab: null, // adapter id, "__global_proxy__", or "__settings__"
         sseStatus: "connecting", // connecting | open | error | closed
         modelsByCli: {}, // { [cli]: { loading, version, models, error, fetchedAt } }
         probeByCli: {}, // { [cli]: { status, message, capacity, ceiling_reached } }
@@ -1224,6 +1456,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           state.activeTab = state.adapters[0]?.id || "__global_proxy__";
         } else if (
           state.activeTab !== "__global_proxy__" &&
+          state.activeTab !== "__settings__" &&
           !state.adapters.some((a) => a.id === state.activeTab)
         ) {
           state.activeTab = state.adapters[0]?.id || "__global_proxy__";
@@ -1231,7 +1464,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       }
 
       function ensureModelsLoaded(cliId) {
-        if (!state.initialized || !cliId || cliId === "__global_proxy__") return;
+        if (!state.initialized || !cliId || cliId === "__global_proxy__" || cliId === "__settings__") return;
         if (!state.adapters.some((a) => a.id === cliId)) return;
         const current = state.modelsByCli[cliId];
         if (current && (current.loading || current.fetchedAt || current.error)) return;
@@ -1316,10 +1549,10 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       }
 
       function getSseStatusPresentation(status) {
-        if (status === "open") return { dot: "on", label: "实时连接" };
-        if (status === "error") return { dot: "err", label: "连接重连中" };
-        if (status === "closed") return { dot: "", label: "连接已关闭" };
-        return { dot: "warn", label: "连接中" };
+        if (status === "open") return { dot: "on", label: t("sseOpen") };
+        if (status === "error") return { dot: "err", label: t("sseError") };
+        if (status === "closed") return { dot: "", label: t("sseClosed") };
+        return { dot: "warn", label: t("sseConnecting") };
       }
 
       function updateSseStatus(nextStatus) {
@@ -1583,11 +1816,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           state.savedConfig = deepClone(saved);
           state.draftConfig = deepClone(saved);
           if (res.configPath) state.configPath = res.configPath;
-          state.banner = { type: "success", text: "配置已保存。" };
+          state.banner = { type: "success", text: t("savedBanner") };
         } catch (err) {
           state.banner = {
             type: "error",
-            text: "保存失败：" + (err instanceof Error ? err.message : String(err)),
+            text: t("saveFailedBanner", { err: err instanceof Error ? err.message : String(err) }),
           };
         } finally {
           state.saving = false;
@@ -1598,7 +1831,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       function handleResetConfig() {
         if (!state.savedConfig) return;
         state.draftConfig = deepClone(state.savedConfig);
-        state.banner = { type: "info", text: "已撤销未保存的更改。" };
+        state.banner = { type: "info", text: t("resetBanner") };
         render();
       }
 
@@ -1668,17 +1901,17 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="center-screen">' +
           '<div class="welcome-card">' +
           '<div class="brand-row">' +
-          '<div class="brand-title"><span class="brand-badge">B</span>OpenBaton 配置中心</div>' +
+          '<div class="brand-title"><img class="brand-logo" src="/favicon.png" alt="OpenBaton" />' + escapeHtml(t("brandCenter")) + "</div>" +
           '<span class="version-pill mono">v' + escapeHtml(state.version) + "</span>" +
           "</div>" +
-          '<h1 class="welcome-title">尚未初始化 OpenBaton</h1>' +
-          '<p class="welcome-desc">当前用户目录 <span class="mono">' +
-          escapeHtml(state.homeDir || "~/.baton") +
-          "</span> 尚未完成初始化。点击下方按钮一键完成初始化：</p>" +
+          '<h1 class="welcome-title">' + escapeHtml(t("welcomeTitle")) + "</h1>" +
+          '<p class="welcome-desc">' +
+          escapeHtml(t("welcomeDesc", { dir: state.homeDir || "~/.baton" })) +
+          "</p>" +
           '<ul class="welcome-list">' +
-          "<li>安装内置 CLI 适配器到 Baton 工作目录</li>" +
-          '<li>生成默认配置文件 <span class="mono">' + escapeHtml(state.configPath || "~/.baton/config.toml") + "</span></li>" +
-          '<li>安装宿主 <span class="mono">SKILL.md</span> 调度指令</li>' +
+          "<li>" + escapeHtml(t("welcomeItem1")) + "</li>" +
+          "<li>" + escapeHtml(t("welcomeItem2", { path: state.configPath || "~/.baton/config.toml" })) + "</li>" +
+          "<li>" + escapeHtml(t("welcomeItem3")) + "</li>" +
           "</ul>" +
           (state.initError
             ? '<div class="notice error" style="margin-bottom:14px">' + escapeHtml(state.initError) + "</div>"
@@ -1686,7 +1919,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<button id="btn-init" class="btn btn-primary" ' +
           (state.initializing ? "disabled" : "") +
           ">" +
-          (state.initializing ? "正在初始化..." : "初始化 Baton") +
+          escapeHtml(state.initializing ? t("initializing") : t("initBaton")) +
           "</button>" +
           "</div>" +
           "</div>"
@@ -1707,9 +1940,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             const proxyMode = profile.proxy?.mode || "inherit";
             const proxyBadge =
               proxyMode === "custom"
-                ? '<span class="badge custom">自定义代理</span>'
+                ? '<span class="badge custom">' + escapeHtml(t("badgeCustomProxy")) + "</span>"
                 : proxyMode === "direct"
-                  ? '<span class="badge direct">直连</span>'
+                  ? '<span class="badge direct">' + escapeHtml(t("badgeDirect")) + "</span>"
                   : "";
             const label = adapter.display_name || adapter.id;
             return (
@@ -1722,7 +1955,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
               '<span class="dot ' +
               (profile.enabled ? "on" : "") +
               '" title="' +
-              (profile.enabled ? "已启用" : "未启用") +
+              escapeHtml(profile.enabled ? t("enabled") : t("disabled")) +
               '"></span>' +
               '<span class="nav-item-label">' +
               escapeHtml(label) +
@@ -1737,35 +1970,46 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           .join("");
 
         const globalActive = state.activeTab === "__global_proxy__";
+        const settingsActive = state.activeTab === "__settings__";
         const globalEnabledBadge = cfg.proxy?.enabled
-          ? '<span class="badge enabled">已启用</span>'
+          ? '<span class="badge enabled">' + escapeHtml(t("enabled")) + "</span>"
           : "";
 
         return (
           '<aside class="sidebar">' +
           '<div class="sidebar-brand">' +
           '<div class="brand-row">' +
-          '<div class="brand-title"><span class="brand-badge">B</span>OpenBaton</div>' +
+          '<div class="brand-title"><img class="brand-logo" src="/favicon.png" alt="OpenBaton" />OpenBaton</div>' +
           '<span class="version-pill mono">v' + escapeHtml(state.version) + "</span>" +
           "</div>" +
           '<div class="brand-meta">' +
-          '<span class="sse-status" id="sse-status"><span class="dot ' + sseDot + '"></span>' + sseLabel + "</span>" +
+          '<span class="sse-status" id="sse-status"><span class="dot ' + sseDot + '"></span>' + escapeHtml(sseLabel) + "</span>" +
           "</div>" +
           "</div>" +
           '<div class="sidebar-scroll">' +
-          '<div class="nav-section-label">已安装 CLI</div>' +
-          (cliItems || '<div class="field-hint" style="padding:6px 8px">未检测到 CLI 适配器</div>') +
-          '<div class="nav-section-label" style="margin-top:12px">网络与系统</div>' +
+          '<div class="nav-section-label">' + escapeHtml(t("navCliSection")) + "</div>" +
+          (cliItems || '<div class="field-hint" style="padding:6px 8px">' + escapeHtml(t("navNoCli")) + "</div>") +
+          '<div class="nav-section-label" style="margin-top:12px">' + escapeHtml(t("navSystemSection")) + "</div>" +
           '<button class="nav-item ' +
           (globalActive ? "active" : "") +
           '" data-nav="__global_proxy__">' +
           '<span class="nav-item-main">' +
           '<span class="dot ' + (cfg.proxy?.enabled ? "on" : "") + '"></span>' +
-          '<span class="nav-item-label">全局代理</span>' +
+          '<span class="nav-item-label">' + escapeHtml(t("navGlobalProxy")) + "</span>" +
           "</span>" +
           '<span class="nav-badges">' +
           globalEnabledBadge +
           "</span>" +
+          "</button>" +
+          '<button class="nav-item ' +
+          (settingsActive ? "active" : "") +
+          '" data-nav="__settings__">' +
+          '<span class="nav-item-main">' +
+          '<span class="nav-item-label">' + escapeHtml(t("navSettings")) + "</span>" +
+          "</span>" +
+          '<span class="nav-badges"><span class="badge mono">' +
+          escapeHtml(state.lang === "en" ? "EN" : "中文") +
+          "</span></span>" +
           "</button>" +
           "</div>" +
           '<div class="sidebar-footer-info mono" title="' +
@@ -1774,6 +2018,29 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           escapeHtml(state.homeDir || "~/.baton") +
           "</div>" +
           "</aside>"
+        );
+      }
+
+      function renderSettingsView() {
+        return (
+          '<div class="content-container">' +
+          '<div class="card">' +
+          '<div class="card-header">' +
+          "<div>" +
+          '<h2 class="card-title">' + escapeHtml(t("settingsTitle")) + "</h2>" +
+          '<div class="card-subtitle">' + escapeHtml(t("settingsSubtitle")) + "</div>" +
+          "</div>" +
+          "</div>" +
+          '<div class="field">' +
+          '<label class="field-label" for="ui-lang-select">' + escapeHtml(t("languageLabel")) + "</label>" +
+          '<select id="ui-lang-select" class="select" style="max-width:240px">' +
+          '<option value="zh-CN" ' + (state.lang === "zh-CN" ? "selected" : "") + ">" + escapeHtml(t("langZh")) + "</option>" +
+          '<option value="en" ' + (state.lang === "en" ? "selected" : "") + ">" + escapeHtml(t("langEn")) + "</option>" +
+          "</select>" +
+          '<div class="field-hint" style="margin-top:8px">' + escapeHtml(t("languageHint")) + "</div>" +
+          "</div>" +
+          "</div>" +
+          "</div>"
         );
       }
 
@@ -1786,20 +2053,20 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         return (
           '<div class="content-container">' +
           '<div class="notice info">' +
-          '<div><strong>代理作用域说明：</strong>全局代理仅用于 OpenBaton 执行<strong>模型列表发现</strong>与<strong>并发容量探测</strong>等适配器子进程调用，不会修改宿主 CLI 自身的日常对话或系统全局网络配置。</div>' +
+          '<div><strong>' + escapeHtml(t("proxyScopeLabel")) + "</strong>" + escapeHtml(t("proxyScopeBody")) + "</div>" +
           "</div>" +
           '<div class="card">' +
           '<div class="card-header">' +
           "<div>" +
-          '<h2 class="card-title">全局代理设置</h2>' +
-          '<div class="card-subtitle">为所有设置为「跟随全局 (inherit)」的 CLI 提供默认代理环境变量。</div>' +
+          '<h2 class="card-title">' + escapeHtml(t("globalProxyTitle")) + "</h2>" +
+          '<div class="card-subtitle">' + escapeHtml(t("globalProxySubtitle")) + "</div>" +
           "</div>" +
           '<label class="toggle">' +
           '<input type="checkbox" id="global-proxy-enabled" ' +
           (proxy.enabled ? "checked" : "") +
           " />" +
           '<span class="toggle-track"><span class="toggle-thumb"></span></span>' +
-          "<span>" + (proxy.enabled ? "已启用" : "未启用") + "</span>" +
+          "<span>" + escapeHtml(proxy.enabled ? t("enabled") : t("disabled")) + "</span>" +
           "</label>" +
           "</div>" +
           '<div class="form-grid">' +
@@ -1811,7 +2078,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="field">' +
           '<div class="field-label-row">' +
           '<label class="field-label" for="gp-https">HTTPS Proxy</label>' +
-          '<button type="button" class="btn btn-sm" id="gp-sync-https">同步 HTTP → HTTPS</button>' +
+          '<button type="button" class="btn btn-sm" id="gp-sync-https">' + escapeHtml(t("syncHttpHttps")) + "</button>" +
           "</div>" +
           '<input id="gp-https" class="input mono ' + (httpsErr ? "invalid" : "") + '" type="text" placeholder="http://127.0.0.1:7890" value="' + escapeHtml(proxy.https_proxy) + '" />' +
           (httpsErr ? '<div class="field-error">' + escapeHtml(httpsErr) + "</div>" : "") +
@@ -1826,7 +2093,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<input id="gp-no" class="input mono" type="text" placeholder="localhost,127.0.0.1,.local" value="' + escapeHtml(proxy.no_proxy) + '" />' +
           "</div>" +
           '<div class="field full">' +
-          '<div class="field-hint">支持协议：<span class="mono">http://</span>、<span class="mono">https://</span>、<span class="mono">socks4://</span>、<span class="mono">socks5://</span>、<span class="mono">socks5h://</span>。</div>' +
+          '<div class="field-hint">' + escapeHtml(t("supportedSchemes")) + "</div>" +
           "</div>" +
           "</div>" +
           "</div>" +
@@ -1837,7 +2104,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       function renderGlobalProxySummary() {
         const gp = state.draftConfig.proxy;
         if (!gp.enabled) {
-          return "当前全局代理未启用，将直接连接。";
+          return t("globalProxyDisabledSummary");
         }
         const parts = [];
         if (gp.http_proxy) parts.push("HTTP=" + gp.http_proxy);
@@ -1845,8 +2112,8 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         if (gp.all_proxy) parts.push("ALL=" + gp.all_proxy);
         if (gp.no_proxy) parts.push("NO_PROXY=" + gp.no_proxy);
         return parts.length
-          ? "当前将继承全局代理：" + parts.join(" · ")
-          : "全局代理已启用，但尚未填写具体代理地址。";
+          ? t("globalProxyInheritSummary", { parts: parts.join(" · ") })
+          : t("globalProxyEmptySummary");
       }
 
       const POOL_SHORT_LABELS = {
@@ -1857,21 +2124,21 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
       function renderCatalogListItems(cliId, profile, modelState, visibleModels) {
         if (modelState.loading) {
-          return '<div class="catalog-empty">正在从本地 CLI 拉取可用模型列表...</div>';
+          return '<div class="catalog-empty">' + escapeHtml(t("catalogLoading")) + "</div>";
         }
         if (modelState.error && !visibleModels.length) {
           return (
             '<div class="catalog-empty">' +
-            '<div style="color:var(--danger);margin-bottom:8px">拉取模型失败：' + escapeHtml(modelState.error) + "</div>" +
-            '<button type="button" class="btn btn-sm" id="btn-retry-catalog">重试拉取</button>' +
+            '<div style="color:var(--danger);margin-bottom:8px">' + escapeHtml(t("catalogError", { err: modelState.error })) + "</div>" +
+            '<button type="button" class="btn btn-sm" id="btn-retry-catalog">' + escapeHtml(t("catalogRetry")) + "</button>" +
             "</div>"
           );
         }
         if (!visibleModels.length) {
           return (
             '<div class="catalog-empty">' +
-            '<div style="margin-bottom:8px">尚未加载可用模型列表</div>' +
-            '<button type="button" class="btn btn-sm" id="btn-retry-catalog">立即拉取模型</button>' +
+            '<div style="margin-bottom:8px">' + escapeHtml(t("catalogEmpty")) + "</div>" +
+            '<button type="button" class="btn btn-sm" id="btn-retry-catalog">' + escapeHtml(t("catalogFetchNow")) + "</button>" +
             "</div>"
           );
         }
@@ -1885,7 +2152,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           : visibleModels;
 
         if (!filtered.length) {
-          return '<div class="catalog-empty">没有匹配 “' + escapeHtml(query) + '” 的模型</div>';
+          return '<div class="catalog-empty">' + escapeHtml(t("catalogNoMatch", { query })) + "</div>";
         }
 
         return filtered
@@ -1903,7 +2170,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
                 '" data-model-id="' +
                 escapeHtml(model.id) +
                 '" title="' +
-                (added ? "点击从 " + pool.title + " 移出" : "点击加入 " + pool.title) +
+                escapeHtml(added ? t("catalogRemoveTitle", { pool: pool.title }) : t("catalogAddTitle", { pool: pool.title })) +
                 '">' +
                 (added ? "✓ " : "+ ") +
                 shortLabel +
@@ -1916,7 +2183,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
               escapeHtml(model.id) +
               '">' +
               '<div class="catalog-item-top">' +
-              '<span class="drag-handle" title="拖拽到右侧任意工作模式池">⋮⋮</span>' +
+              '<span class="drag-handle" title="' + escapeHtml(t("catalogDragHint")) + '">⋮⋮</span>' +
               '<div class="model-name-wrap">' +
               '<span class="model-id">' + escapeHtml(model.id) + "</span>" +
               (displayName ? '<span class="model-display">' + escapeHtml(displayName) + "</span>" : "") +
@@ -1934,14 +2201,14 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         return (
           '<div class="catalog-pane">' +
           '<div class="catalog-pane-header">' +
-          '<div class="catalog-pane-title">可用模型池 <span class="badge">' + visibleModels.length + "</span></div>" +
+          '<div class="catalog-pane-title">' + escapeHtml(t("catalogTitle")) + ' <span class="badge">' + visibleModels.length + "</span></div>" +
           '<button type="button" class="btn btn-sm" id="btn-catalog-refresh" ' +
           (modelState.loading ? "disabled" : "") +
           ">" +
-          (modelState.loading ? "拉取中..." : "刷新") +
+          escapeHtml(modelState.loading ? t("catalogRefreshing") : t("catalogRefresh")) +
           "</button>" +
           "</div>" +
-          '<input id="catalog-search" type="text" class="input catalog-search" placeholder="搜索可用模型..." value="' +
+          '<input id="catalog-search" type="text" class="input catalog-search" placeholder="' + escapeHtml(t("catalogSearchPlaceholder")) + '" value="' +
           escapeHtml(query) +
           '" />' +
           '<div class="catalog-list" id="catalog-list">' +
@@ -1981,7 +2248,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
                   escapeHtml(modelId) +
                   '">' +
                   '<div class="pool-item-left">' +
-                  '<span class="drag-handle" title="拖拽调整优先级或拖到其他模式">⋮⋮</span>' +
+                  '<span class="drag-handle" title="' + escapeHtml(t("poolDragHint")) + '">⋮⋮</span>' +
                   '<span class="priority-rank mono">#' + (index + 1) + "</span>" +
                   '<div class="model-name-wrap">' +
                   '<span class="model-id">' + escapeHtml(modelId) + "</span>" +
@@ -1989,28 +2256,28 @@ export function renderUiPage(options: RenderUiPageOptions): string {
                     ? '<span class="model-display">' + escapeHtml(displayName) + "</span>"
                     : "") +
                   (missingInCatalog
-                    ? '<span class="badge warn" title="当前 CLI 返回的可用模型目录中未包含此 ID">目录未见</span>'
+                    ? '<span class="badge warn" title="' + escapeHtml(t("poolMissingTitle")) + '">' + escapeHtml(t("poolMissingBadge")) + "</span>"
                     : "") +
                   "</div>" +
                   "</div>" +
                   '<div class="pool-item-actions">' +
-                  '<button type="button" class="btn btn-icon" data-pool-up="' + pool.key + '" data-index="' + index + '" ' + (index === 0 ? "disabled" : "") + ' title="上移">↑</button>' +
-                  '<button type="button" class="btn btn-icon" data-pool-down="' + pool.key + '" data-index="' + index + '" ' + (index === selectedIds.length - 1 ? "disabled" : "") + ' title="下移">↓</button>' +
-                  '<button type="button" class="btn btn-icon btn-danger" data-pool-remove="' + pool.key + '" data-index="' + index + '" title="移除">×</button>' +
+                  '<button type="button" class="btn btn-icon" data-pool-up="' + pool.key + '" data-index="' + index + '" ' + (index === 0 ? "disabled" : "") + ' title="' + escapeHtml(t("moveUp")) + '">↑</button>' +
+                  '<button type="button" class="btn btn-icon" data-pool-down="' + pool.key + '" data-index="' + index + '" ' + (index === selectedIds.length - 1 ? "disabled" : "") + ' title="' + escapeHtml(t("moveDown")) + '">↓</button>' +
+                  '<button type="button" class="btn btn-icon btn-danger" data-pool-remove="' + pool.key + '" data-index="' + index + '" title="' + escapeHtml(t("remove")) + '">×</button>' +
                   "</div>" +
                   "</div>"
                 );
               })
               .join("") +
             "</div>"
-          : '<div class="pool-empty">将左侧模型拖拽到此处，或点击模型上的 + ' + (POOL_SHORT_LABELS[pool.key] || pool.title) + " 添加</div>";
+          : '<div class="pool-empty">' + escapeHtml(t("poolEmpty", { short: POOL_SHORT_LABELS[pool.key] || pool.title })) + "</div>";
 
         return (
           '<div class="pool-box" data-drop-pool="' + pool.key + '">' +
           '<div class="pool-header">' +
           "<div>" +
-          '<div class="pool-title"><span class="mono">' + pool.title + '</span><span class="badge">' + selectedIds.length + " 个模型</span></div>" +
-          '<div class="pool-desc">' + escapeHtml(pool.subtitle) + "</div>" +
+          '<div class="pool-title"><span class="mono">' + pool.title + '</span><span class="badge">' + escapeHtml(t("poolCount", { count: selectedIds.length })) + "</span></div>" +
+          '<div class="pool-desc">' + escapeHtml(t(pool.descKey)) + "</div>" +
           "</div>" +
           "</div>" +
           itemsHtml +
@@ -2049,26 +2316,28 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             : "") +
           "</h2>" +
           '<div class="card-subtitle">' +
-          (modelState.fetchedAt
-            ? "已加载 " + visibleModels.length + " 个可用模型（刷新于 " + escapeHtml(modelState.fetchedAt) + "）"
-            : "点击右侧“刷新模型列表”从本地 CLI 获取可用模型。") +
+          escapeHtml(
+            modelState.fetchedAt
+              ? t("cliLoadedModels", { count: visibleModels.length, time: modelState.fetchedAt })
+              : t("cliClickRefresh"),
+          ) +
           "</div>" +
           "</div>" +
           '<div class="header-actions">' +
           '<button type="button" class="btn" id="btn-refresh-models" ' +
           (modelState.loading ? "disabled" : "") +
           ">" +
-          (modelState.loading ? "刷新中..." : "刷新模型列表") +
+          escapeHtml(modelState.loading ? t("refreshingModels") : t("refreshModels")) +
           "</button>" +
           '<label class="toggle">' +
           '<input type="checkbox" id="cli-enabled" ' + (profile.enabled ? "checked" : "") + " />" +
           '<span class="toggle-track"><span class="toggle-thumb"></span></span>' +
-          "<span>" + (profile.enabled ? "已启用" : "未启用") + "</span>" +
+          "<span>" + escapeHtml(profile.enabled ? t("enabled") : t("disabled")) + "</span>" +
           "</label>" +
           "</div>" +
           "</div>" +
           (modelState.error
-            ? '<div class="notice error" style="margin-top:12px">模型发现失败：' + escapeHtml(modelState.error) + "</div>"
+            ? '<div class="notice error" style="margin-top:12px">' + escapeHtml(t("modelDiscoverFailed", { err: modelState.error })) + "</div>"
             : "") +
           "</div>" +
 
@@ -2076,8 +2345,8 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="card">' +
           '<div class="card-header">' +
           "<div>" +
-          '<h3 class="card-title">并发容量设置 <span class="badge mono">max_concurrent_subagents</span></h3>' +
-          '<div class="card-subtitle">设置该 CLI 允许同时运行的原生子代理数量（1–20，留空则默认 3）。</div>' +
+          '<h3 class="card-title">' + escapeHtml(t("capacityTitle")) + ' <span class="badge mono">max_concurrent_subagents</span></h3>' +
+          '<div class="card-subtitle">' + escapeHtml(t("capacitySubtitle")) + "</div>" +
           "</div>" +
           "</div>" +
           '<div class="capacity-row">' +
@@ -2088,14 +2357,14 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '" />' +
           (adapter.supports_subagent_test
             ? probeRunning
-              ? '<button type="button" class="btn btn-danger" id="btn-cancel-probe">取消探测</button>'
-              : '<button type="button" class="btn" id="btn-start-probe">探测并发上限</button>'
-            : '<span class="field-hint">当前适配器未声明并发探测能力，请手动填写 1–20。</span>') +
+              ? '<button type="button" class="btn btn-danger" id="btn-cancel-probe">' + escapeHtml(t("cancelProbe")) + "</button>"
+              : '<button type="button" class="btn" id="btn-start-probe">' + escapeHtml(t("startProbe")) + "</button>"
+            : '<span class="field-hint">' + escapeHtml(t("probeUnsupported")) + "</span>") +
           "</div>" +
           '<div id="cli-max-subagents-error" class="field-error" style="margin-top:6px' +
           (maxInvalid ? "" : ";display:none") +
           '">' +
-          (maxInvalid ? "请输入 1 到 20 之间的整数（或留空使用默认值 3）。" : "") +
+          (maxInvalid ? escapeHtml(t("maxSubagentsError")) : "") +
           "</div>" +
           (probe.status !== "idle" && probe.message
             ? '<div class="notice ' +
@@ -2116,8 +2385,8 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="card">' +
           '<div class="card-header">' +
           "<div>" +
-          '<h3 class="card-title">工作模式模型池</h3>' +
-          '<div class="card-subtitle">从左侧可用模型池拖拽（或点击快捷按钮）加入右侧各模式，#1 为首选，支持池内拖拽或 ↑ / ↓ 排序。</div>' +
+          '<h3 class="card-title">' + escapeHtml(t("workModePoolsTitle")) + "</h3>" +
+          '<div class="card-subtitle">' + escapeHtml(t("workModePoolsSubtitle")) + "</div>" +
           "</div>" +
           "</div>" +
           '<div class="model-workbench">' +
@@ -2132,26 +2401,26 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="card">' +
           '<div class="card-header">' +
           "<div>" +
-          '<h3 class="card-title">独立代理设置</h3>' +
-          '<div class="card-subtitle">仅作用于 OpenBaton 调用该 CLI 进行模型发现与并发探测时注入的代理环境变量。</div>' +
+          '<h3 class="card-title">' + escapeHtml(t("cliProxyTitle")) + "</h3>" +
+          '<div class="card-subtitle">' + escapeHtml(t("cliProxySubtitle")) + "</div>" +
           "</div>" +
           '<button type="button" class="btn btn-sm" id="btn-test-proxy-refresh" ' +
           (modelState.loading ? "disabled" : "") +
           ">" +
-          (modelState.loading ? "测试刷新中..." : "用当前代理测试刷新") +
+          escapeHtml(modelState.loading ? t("testProxyRefreshing") : t("testProxyRefresh")) +
           "</button>" +
           "</div>" +
           '<div style="margin-bottom:12px">' +
-          '<div class="segmented" role="radiogroup" aria-label="CLI 代理模式">' +
-          '<button type="button" data-cli-proxy-mode="inherit" class="' + (cliProxy.mode === "inherit" ? "active" : "") + '">跟随全局 (inherit)</button>' +
-          '<button type="button" data-cli-proxy-mode="custom" class="' + (cliProxy.mode === "custom" ? "active" : "") + '">自定义 (custom)</button>' +
-          '<button type="button" data-cli-proxy-mode="direct" class="' + (cliProxy.mode === "direct" ? "active" : "") + '">强制直连 (direct)</button>' +
+          '<div class="segmented" role="radiogroup" aria-label="' + escapeHtml(t("cliProxyTitle")) + '">' +
+          '<button type="button" data-cli-proxy-mode="inherit" class="' + (cliProxy.mode === "inherit" ? "active" : "") + '">' + escapeHtml(t("proxyModeInherit")) + "</button>" +
+          '<button type="button" data-cli-proxy-mode="custom" class="' + (cliProxy.mode === "custom" ? "active" : "") + '">' + escapeHtml(t("proxyModeCustom")) + "</button>" +
+          '<button type="button" data-cli-proxy-mode="direct" class="' + (cliProxy.mode === "direct" ? "active" : "") + '">' + escapeHtml(t("proxyModeDirect")) + "</button>" +
           "</div>" +
           "</div>" +
           (cliProxy.mode === "inherit"
             ? '<div class="notice">' + escapeHtml(renderGlobalProxySummary()) + "</div>"
             : cliProxy.mode === "direct"
-              ? '<div class="notice warning">此 CLI 已设为强制直连（direct），将忽略全局代理配置。</div>'
+              ? '<div class="notice warning">' + escapeHtml(t("proxyDirectNotice")) + "</div>"
               : '<div class="form-grid">' +
                 '<div class="field">' +
                 '<label class="field-label" for="cp-http">HTTP Proxy</label>' +
@@ -2161,7 +2430,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
                 '<div class="field">' +
                 '<div class="field-label-row">' +
                 '<label class="field-label" for="cp-https">HTTPS Proxy</label>' +
-                '<button type="button" class="btn btn-sm" id="cp-sync-https">同步 HTTP → HTTPS</button>' +
+                '<button type="button" class="btn btn-sm" id="cp-sync-https">' + escapeHtml(t("syncHttpHttps")) + "</button>" +
                 "</div>" +
                 '<input id="cp-https" class="input mono ' + (cliHttpsErr ? "invalid" : "") + '" type="text" placeholder="http://127.0.0.1:7890" value="' + escapeHtml(cliProxy.https_proxy || "") + '" />' +
                 (cliHttpsErr ? '<div class="field-error">' + escapeHtml(cliHttpsErr) + "</div>" : "") +
@@ -2188,16 +2457,16 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<footer class="sticky-footer">' +
           '<div class="footer-status">' +
           (dirty
-            ? '<span class="dot warn"></span><strong style="color:var(--warning)">有未保存的更改</strong>'
-            : '<span class="dot on"></span><span style="color:var(--text-secondary)">所有更改已保存</span>') +
+            ? '<span class="dot warn"></span><strong style="color:var(--warning)">' + escapeHtml(t("dirtyWarning")) + "</strong>"
+            : '<span class="dot on"></span><span style="color:var(--text-secondary)">' + escapeHtml(t("allSaved")) + "</span>") +
           (state.configPath
             ? '<span class="footer-path mono" title="' + escapeHtml(state.configPath) + '">' + escapeHtml(state.configPath) + "</span>"
             : "") +
           "</div>" +
           '<div class="footer-actions">' +
-          '<button type="button" class="btn" id="btn-reset" ' + (!dirty || state.saving ? "disabled" : "") + ">重置</button>" +
+          '<button type="button" class="btn" id="btn-reset" ' + (!dirty || state.saving ? "disabled" : "") + ">" + escapeHtml(t("reset")) + "</button>" +
           '<button type="button" class="btn btn-primary" id="btn-save" ' + (!dirty || state.saving || errors.length ? "disabled" : "") + ">" +
-          (state.saving ? "保存中..." : "保存配置") +
+          escapeHtml(state.saving ? t("saving") : t("saveConfig")) +
           "</button>" +
           "</div>" +
           "</footer>"
@@ -2207,16 +2476,18 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       function renderWorkspace() {
         const activeAdapter = state.adapters.find((a) => a.id === state.activeTab);
         const mainHtml =
-          state.activeTab === "__global_proxy__" || !activeAdapter
-            ? renderGlobalProxyView()
-            : renderCliView(activeAdapter);
+          state.activeTab === "__settings__"
+            ? renderSettingsView()
+            : state.activeTab === "__global_proxy__" || !activeAdapter
+              ? renderGlobalProxyView()
+              : renderCliView(activeAdapter);
 
         const bannerHtml = state.banner
           ? '<div class="content-container" style="margin-bottom:14px"><div class="notice ' +
             escapeHtml(state.banner.type || "info") +
             '"><span>' +
             escapeHtml(state.banner.text) +
-            '</span><button type="button" class="btn btn-sm" id="btn-dismiss-banner">关闭</button></div></div>'
+            '</span><button type="button" class="btn btn-sm" id="btn-dismiss-banner">' + escapeHtml(t("dismiss")) + "</button></div></div>"
           : "";
 
         return (
@@ -2259,6 +2530,13 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           });
         });
 
+        const langSelect = document.getElementById("ui-lang-select");
+        if (langSelect) {
+          langSelect.onchange = (e) => {
+            setLanguage(e.target.value);
+          };
+        }
+
         const btnReset = document.getElementById("btn-reset");
         if (btnReset) btnReset.onclick = handleResetConfig;
 
@@ -2297,7 +2575,10 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
         // CLI-specific bindings
         const cliId = state.activeTab;
-        const profile = cliId && cliId !== "__global_proxy__" ? state.draftConfig?.cli?.[cliId] : null;
+        const profile =
+          cliId && cliId !== "__global_proxy__" && cliId !== "__settings__"
+            ? state.draftConfig?.cli?.[cliId]
+            : null;
         if (!profile) return;
 
         const cliEnabled = document.getElementById("cli-enabled");
@@ -2572,7 +2853,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         input.classList.toggle("invalid", invalid);
         const errEl = document.getElementById("cli-max-subagents-error");
         if (errEl) {
-          errEl.textContent = invalid ? "请输入 1 到 20 之间的整数（或留空使用默认值 3）。" : "";
+          errEl.textContent = invalid ? t("maxSubagentsError") : "";
           errEl.style.display = invalid ? "" : "none";
         }
         syncFooterControls();
@@ -2591,8 +2872,8 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         if (statusEl) {
           statusEl.innerHTML =
             (dirty
-              ? '<span class="dot warn"></span><strong style="color:var(--warning)">有未保存的更改</strong>'
-              : '<span class="dot on"></span><span style="color:var(--text-secondary)">所有更改已保存</span>') +
+              ? '<span class="dot warn"></span><strong style="color:var(--warning)">' + escapeHtml(t("dirtyWarning")) + "</strong>"
+              : '<span class="dot on"></span><span style="color:var(--text-secondary)">' + escapeHtml(t("allSaved")) + "</span>") +
             (state.configPath
               ? '<span class="footer-path mono" title="' + escapeHtml(state.configPath) + '">' + escapeHtml(state.configPath) + "</span>"
               : "");
@@ -2600,20 +2881,22 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       }
 
       function render() {
+        document.documentElement.lang = state.lang;
+        document.title = t("pageTitle", { version: state.version });
         const root = document.getElementById("app");
         if (!root) return;
         if (state.loading) {
           root.innerHTML =
-            '<div class="center-screen"><div class="welcome-card"><p style="margin:0;color:var(--text-secondary)">正在加载 OpenBaton 状态...</p></div></div>';
+            '<div class="center-screen"><div class="welcome-card"><p style="margin:0;color:var(--text-secondary)">' + escapeHtml(t("loadingState")) + "</p></div></div>";
           return;
         }
         if (state.loadError) {
           root.innerHTML =
             '<div class="center-screen">' +
             '<div class="welcome-card">' +
-            '<h2 class="welcome-title" style="margin-top:0">无法连接到 OpenBaton 本地服务</h2>' +
+            '<h2 class="welcome-title" style="margin-top:0">' + escapeHtml(t("connectFailed")) + "</h2>" +
             '<div class="notice error" style="margin:12px 0 18px">' + escapeHtml(state.loadError) + "</div>" +
-            '<button type="button" class="btn btn-primary" id="btn-retry-load">重试连接</button>' +
+            '<button type="button" class="btn btn-primary" id="btn-retry-load">' + escapeHtml(t("retryConnect")) + "</button>" +
             "</div>" +
             "</div>";
           bindEvents();

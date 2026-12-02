@@ -49,7 +49,7 @@ Usage:
   baton update
   baton config [configuration flags] [--test-subagents] [--max-subagents N]
   baton config --ui [--browser PATH] [--port PORT]
-  baton ui [--browser PATH] [--port PORT]
+  baton ui [--browser PATH] [--port PORT] [--foreground]
   baton host detect [--json]
   baton uninstall [--host HOST] [--dry-run] [--clean]
   baton models [--host HOST] [--json]
