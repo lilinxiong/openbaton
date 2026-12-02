@@ -566,11 +566,122 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       flex-direction: column;
       gap: 12px;
     }
+    /* Model Workbench: Available Catalog Pool -> Work Mode Pools */
+    .model-workbench {
+      display: grid;
+      grid-template-columns: minmax(250px, 0.95fr) minmax(320px, 1.35fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 780px) {
+      .model-workbench {
+        grid-template-columns: 1fr;
+      }
+    }
+    .catalog-pane {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      position: sticky;
+      top: 0;
+    }
+    .catalog-pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .catalog-pane-title {
+      font-weight: 650;
+      font-size: 13.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .catalog-search {
+      width: 100%;
+    }
+    .catalog-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 520px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .catalog-item {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-surface);
+      padding: 8px 10px;
+      cursor: grab;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+    }
+    .catalog-item:hover {
+      border-color: var(--accent);
+    }
+    .catalog-item:active { cursor: grabbing; }
+    .catalog-item.dragging { opacity: 0.45; }
+    .catalog-item-top {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .catalog-item-pills {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      padding-left: 18px;
+    }
+    .pool-quick-pill {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 1px 7px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: all 0.12s ease;
+    }
+    .pool-quick-pill:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .pool-quick-pill.added {
+      border-color: var(--accent);
+      background: var(--bg-active);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .catalog-empty {
+      padding: 18px 12px;
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+      font-size: 12px;
+      text-align: center;
+    }
+
     .pool-box {
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
       background: var(--bg-subtle);
       padding: 12px;
+      transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+    }
+    .pool-box.pool-drop-active {
+      border-color: var(--accent);
+      background: var(--info-bg);
+      box-shadow: inset 0 0 0 1px var(--accent);
     }
     .pool-header {
       display: flex;
@@ -595,16 +706,14 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       display: flex;
       flex-direction: column;
       gap: 6px;
-      margin-bottom: 10px;
     }
     .pool-empty {
-      padding: 10px 12px;
+      padding: 14px 12px;
       border: 1px dashed var(--border-strong);
       border-radius: var(--radius-sm);
       color: var(--text-muted);
       font-size: 12px;
       text-align: center;
-      margin-bottom: 10px;
     }
     .pool-item {
       display: flex;
@@ -670,19 +779,6 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       align-items: center;
       gap: 4px;
       flex-shrink: 0;
-    }
-    .pool-add-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .pool-add-row .select {
-      flex: 1;
-      min-width: 200px;
-    }
-    .pool-manual-input {
-      width: 200px;
     }
 
     /* Segmented mode control */
@@ -844,9 +940,8 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         sseStatus: "connecting", // connecting | open | error
         modelsByCli: {}, // { [cli]: { loading, version, models, error, fetchedAt } }
         probeByCli: {}, // { [cli]: { status, message, capacity, ceiling_reached } }
-        poolAddSelection: {}, // { ["cli:pool"]: selectedId }
-        poolManualInput: {}, // { ["cli:pool"]: manualId }
-        dragSource: null, // { cli, poolKey, index }
+        catalogSearchByCli: {}, // { [cli]: query }
+        dragSource: null, // { type: "catalog", cli, modelId } | { type: "pool", cli, poolKey, index, modelId }
       };
 
       let eventSource = null;
@@ -1107,6 +1202,14 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         }
       }
 
+      function ensureModelsLoaded(cliId) {
+        if (!state.initialized || !cliId || cliId === "__global_proxy__") return;
+        if (!state.adapters.some((a) => a.id === cliId)) return;
+        const current = state.modelsByCli[cliId];
+        if (current && (current.loading || current.fetchedAt || current.error)) return;
+        handleRefreshModels(cliId);
+      }
+
       async function loadInitialState() {
         state.loading = true;
         state.loadError = null;
@@ -1119,6 +1222,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         } finally {
           state.loading = false;
           render();
+          if (state.initialized) ensureModelsLoaded(state.activeTab);
         }
       }
 
@@ -1231,6 +1335,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         } finally {
           state.initializing = false;
           render();
+          if (state.initialized) ensureModelsLoaded(state.activeTab);
         }
       }
 
@@ -1406,16 +1511,40 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         render();
       }
 
-      function addPoolItem(cliId, poolKey, modelId) {
+      function insertPoolItem(cliId, poolKey, modelId, targetIndex) {
         const id = trimStr(modelId);
         if (!id) return;
         const list = state.draftConfig?.cli?.[cliId]?.[poolKey];
         if (!Array.isArray(list)) return;
-        if (!list.includes(id)) {
+        const existingIndex = list.indexOf(id);
+        if (existingIndex !== -1) {
+          if (typeof targetIndex !== "number") return;
+          const clamped = Math.max(0, Math.min(list.length - 1, targetIndex));
+          if (existingIndex === clamped) return;
+          list.splice(existingIndex, 1);
+          list.splice(clamped, 0, id);
+          render();
+          return;
+        }
+        if (typeof targetIndex === "number" && targetIndex >= 0 && targetIndex <= list.length) {
+          list.splice(targetIndex, 0, id);
+        } else {
           list.push(id);
         }
-        state.poolAddSelection[cliId + ":" + poolKey] = "";
-        state.poolManualInput[cliId + ":" + poolKey] = "";
+        render();
+      }
+
+      function togglePoolItem(cliId, poolKey, modelId) {
+        const id = trimStr(modelId);
+        if (!id) return;
+        const list = state.draftConfig?.cli?.[cliId]?.[poolKey];
+        if (!Array.isArray(list)) return;
+        const idx = list.indexOf(id);
+        if (idx !== -1) {
+          list.splice(idx, 1);
+        } else {
+          list.push(id);
+        }
         render();
       }
 
@@ -1617,13 +1746,111 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           : "全局代理已启用，但尚未填写具体代理地址。";
       }
 
-      function renderPoolBox(cliId, pool, profile, visibleModels) {
+      const POOL_SHORT_LABELS = {
+        execution_models: "exec",
+        implementation_models: "impl",
+        investigation_models: "inv",
+      };
+
+      function renderCatalogListItems(cliId, profile, modelState, visibleModels) {
+        if (modelState.loading) {
+          return '<div class="catalog-empty">正在从本地 CLI 拉取可用模型列表...</div>';
+        }
+        if (modelState.error && !visibleModels.length) {
+          return (
+            '<div class="catalog-empty">' +
+            '<div style="color:var(--danger);margin-bottom:8px">拉取模型失败：' + escapeHtml(modelState.error) + "</div>" +
+            '<button type="button" class="btn btn-sm" id="btn-retry-catalog">重试拉取</button>' +
+            "</div>"
+          );
+        }
+        if (!visibleModels.length) {
+          return (
+            '<div class="catalog-empty">' +
+            '<div style="margin-bottom:8px">尚未加载可用模型列表</div>' +
+            '<button type="button" class="btn btn-sm" id="btn-retry-catalog">立即拉取模型</button>' +
+            "</div>"
+          );
+        }
+        const query = trimStr(state.catalogSearchByCli[cliId] || "").toLowerCase();
+        const filtered = query
+          ? visibleModels.filter((m) => {
+              const idText = String(m.id || "").toLowerCase();
+              const nameText = String(m.display_name || "").toLowerCase();
+              return idText.includes(query) || nameText.includes(query);
+            })
+          : visibleModels;
+
+        if (!filtered.length) {
+          return '<div class="catalog-empty">没有匹配 “' + escapeHtml(query) + '” 的模型</div>';
+        }
+
+        return filtered
+          .map((model) => {
+            const displayName =
+              model.display_name && model.display_name !== model.id ? model.display_name : "";
+            const pillsHtml = POOLS.map((pool) => {
+              const added = Array.isArray(profile[pool.key]) && profile[pool.key].includes(model.id);
+              const shortLabel = POOL_SHORT_LABELS[pool.key] || pool.title;
+              return (
+                '<button type="button" class="pool-quick-pill ' +
+                (added ? "added" : "") +
+                '" data-catalog-toggle-pool="' +
+                pool.key +
+                '" data-model-id="' +
+                escapeHtml(model.id) +
+                '" title="' +
+                (added ? "点击从 " + pool.title + " 移出" : "点击加入 " + pool.title) +
+                '">' +
+                (added ? "✓ " : "+ ") +
+                shortLabel +
+                "</button>"
+              );
+            }).join("");
+
+            return (
+              '<div class="catalog-item" draggable="true" data-catalog-model="' +
+              escapeHtml(model.id) +
+              '">' +
+              '<div class="catalog-item-top">' +
+              '<span class="drag-handle" title="拖拽到右侧任意工作模式池">⋮⋮</span>' +
+              '<div class="model-name-wrap">' +
+              '<span class="model-id">' + escapeHtml(model.id) + "</span>" +
+              (displayName ? '<span class="model-display">' + escapeHtml(displayName) + "</span>" : "") +
+              "</div>" +
+              "</div>" +
+              '<div class="catalog-item-pills">' + pillsHtml + "</div>" +
+              "</div>"
+            );
+          })
+          .join("");
+      }
+
+      function renderCatalogPane(cliId, profile, modelState, visibleModels) {
+        const query = state.catalogSearchByCli[cliId] || "";
+        return (
+          '<div class="catalog-pane">' +
+          '<div class="catalog-pane-header">' +
+          '<div class="catalog-pane-title">可用模型池 <span class="badge">' + visibleModels.length + "</span></div>" +
+          '<button type="button" class="btn btn-sm" id="btn-catalog-refresh" ' +
+          (modelState.loading ? "disabled" : "") +
+          ">" +
+          (modelState.loading ? "拉取中..." : "刷新") +
+          "</button>" +
+          "</div>" +
+          '<input id="catalog-search" type="text" class="input catalog-search" placeholder="搜索可用模型..." value="' +
+          escapeHtml(query) +
+          '" />' +
+          '<div class="catalog-list" id="catalog-list">' +
+          renderCatalogListItems(cliId, profile, modelState, visibleModels) +
+          "</div>" +
+          "</div>"
+        );
+      }
+
+      function renderPoolBox(cliId, pool, profile, visibleModels, catalogLoaded) {
         const selectedIds = profile[pool.key] || [];
         const modelMap = new Map(visibleModels.map((m) => [m.id, m]));
-        const addKey = cliId + ":" + pool.key;
-        const selectedToAdd = state.poolAddSelection[addKey] || "";
-        const manualVal = state.poolManualInput[addKey] || "";
-        const availableToAdd = visibleModels.filter((m) => !selectedIds.includes(m.id));
 
         const itemsHtml = selectedIds.length
           ? '<div class="pool-list">' +
@@ -1634,19 +1861,25 @@ export function renderUiPage(options: RenderUiPageOptions): string {
                   info && info.display_name && info.display_name !== modelId
                     ? info.display_name
                     : "";
+                const missingInCatalog = catalogLoaded && !info;
                 return (
                   '<div class="pool-item" draggable="true" data-pool="' +
                   pool.key +
                   '" data-index="' +
                   index +
+                  '" data-model-id="' +
+                  escapeHtml(modelId) +
                   '">' +
                   '<div class="pool-item-left">' +
-                  '<span class="drag-handle" title="拖拽调整优先级">⋮⋮</span>' +
+                  '<span class="drag-handle" title="拖拽调整优先级或拖到其他模式">⋮⋮</span>' +
                   '<span class="priority-rank mono">#' + (index + 1) + "</span>" +
                   '<div class="model-name-wrap">' +
                   '<span class="model-id">' + escapeHtml(modelId) + "</span>" +
                   (displayName
                     ? '<span class="model-display">' + escapeHtml(displayName) + "</span>"
+                    : "") +
+                  (missingInCatalog
+                    ? '<span class="badge warn" title="当前 CLI 返回的可用模型目录中未包含此 ID">目录未见</span>'
                     : "") +
                   "</div>" +
                   "</div>" +
@@ -1660,58 +1893,17 @@ export function renderUiPage(options: RenderUiPageOptions): string {
               })
               .join("") +
             "</div>"
-          : '<div class="pool-empty">尚未配置模型（可从下方下拉列表或手动输入添加，支持拖拽或上下键调整优先级）</div>';
-
-        const selectHtml = availableToAdd.length
-          ? '<select class="select" data-pool-select="' + pool.key + '">' +
-            '<option value="">选择已发现的模型...</option>' +
-            availableToAdd
-              .map((m) => {
-                const label =
-                  m.display_name && m.display_name !== m.id
-                    ? m.display_name + " (" + m.id + ")"
-                    : m.id;
-                return (
-                  '<option value="' +
-                  escapeHtml(m.id) +
-                  '" ' +
-                  (selectedToAdd === m.id ? "selected" : "") +
-                  ">" +
-                  escapeHtml(label) +
-                  "</option>"
-                );
-              })
-              .join("") +
-            "</select>" +
-            '<button type="button" class="btn btn-sm" data-pool-add-select="' +
-            pool.key +
-            '" ' +
-            (selectedToAdd ? "" : "disabled") +
-            ">+ 添加</button>"
-          : "";
+          : '<div class="pool-empty">将左侧模型拖拽到此处，或点击模型上的 + ' + (POOL_SHORT_LABELS[pool.key] || pool.title) + " 添加</div>";
 
         return (
-          '<div class="pool-box">' +
+          '<div class="pool-box" data-drop-pool="' + pool.key + '">' +
           '<div class="pool-header">' +
-          '<div>' +
-          '<div class="pool-title"><span class="mono">' + pool.title + '</span><span class="badge">' + selectedIds.length + ' 个模型</span></div>' +
+          "<div>" +
+          '<div class="pool-title"><span class="mono">' + pool.title + '</span><span class="badge">' + selectedIds.length + " 个模型</span></div>" +
           '<div class="pool-desc">' + escapeHtml(pool.subtitle) + "</div>" +
           "</div>" +
           "</div>" +
           itemsHtml +
-          '<div class="pool-add-row">' +
-          selectHtml +
-          '<input type="text" class="input pool-manual-input mono" data-pool-manual="' +
-          pool.key +
-          '" placeholder="或输入模型 ID..." value="' +
-          escapeHtml(manualVal) +
-          '" />' +
-          '<button type="button" class="btn btn-sm" data-pool-add-manual="' +
-          pool.key +
-          '" ' +
-          (trimStr(manualVal) ? "" : "disabled") +
-          ">添加 ID</button>" +
-          "</div>" +
           "</div>"
         );
       }
@@ -1815,11 +2007,14 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="card-header">' +
           "<div>" +
           '<h3 class="card-title">工作模式模型池</h3>' +
-          '<div class="card-subtitle">按优先级从上到下排序（#1 为首选）。支持拖拽行或使用 ↑ / ↓ 按钮调整顺序。</div>' +
+          '<div class="card-subtitle">从左侧可用模型池拖拽（或点击快捷按钮）加入右侧各模式，#1 为首选，支持池内拖拽或 ↑ / ↓ 排序。</div>' +
           "</div>" +
           "</div>" +
+          '<div class="model-workbench">' +
+          renderCatalogPane(cliId, profile, modelState, visibleModels) +
           '<div class="pools-stack">' +
-          POOLS.map((pool) => renderPoolBox(cliId, pool, profile, visibleModels)).join("") +
+          POOLS.map((pool) => renderPoolBox(cliId, pool, profile, visibleModels, Boolean(modelState.fetchedAt))).join("") +
+          "</div>" +
           "</div>" +
           "</div>" +
 
@@ -1950,6 +2145,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           el.addEventListener("click", () => {
             state.activeTab = el.getAttribute("data-nav");
             render();
+            ensureModelsLoaded(state.activeTab);
           });
         });
 
@@ -2005,6 +2201,12 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
         const btnRefresh = document.getElementById("btn-refresh-models");
         if (btnRefresh) btnRefresh.onclick = () => handleRefreshModels(cliId);
+
+        const btnCatalogRefresh = document.getElementById("btn-catalog-refresh");
+        if (btnCatalogRefresh) btnCatalogRefresh.onclick = () => handleRefreshModels(cliId);
+
+        const btnRetryCatalog = document.getElementById("btn-retry-catalog");
+        if (btnRetryCatalog) btnRetryCatalog.onclick = () => handleRefreshModels(cliId);
 
         const btnTestProxyRefresh = document.getElementById("btn-test-proxy-refresh");
         if (btnTestProxyRefresh) btnTestProxyRefresh.onclick = () => handleRefreshModels(cliId);
@@ -2079,81 +2281,148 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           });
         });
 
-        // Pool select & manual add
-        root.querySelectorAll("[data-pool-select]").forEach((sel) => {
-          sel.addEventListener("change", (e) => {
-            const poolKey = sel.getAttribute("data-pool-select");
-            state.poolAddSelection[cliId + ":" + poolKey] = e.target.value;
-            const addBtn = root.querySelector('[data-pool-add-select="' + poolKey + '"]');
-            if (addBtn) addBtn.disabled = !e.target.value;
+        // Catalog search & drag/quick-toggle bindings
+        function bindCatalogListEvents() {
+          const catalogList = document.getElementById("catalog-list");
+          if (!catalogList) return;
+          const retryBtn = catalogList.querySelector("#btn-retry-catalog");
+          if (retryBtn) retryBtn.addEventListener("click", () => handleRefreshModels(cliId));
+
+          catalogList.querySelectorAll("[data-catalog-toggle-pool]").forEach((btn) => {
+            btn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const poolKey = btn.getAttribute("data-catalog-toggle-pool");
+              const modelId = btn.getAttribute("data-model-id");
+              togglePoolItem(cliId, poolKey, modelId);
+            });
           });
-        });
-        root.querySelectorAll("[data-pool-add-select]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const poolKey = btn.getAttribute("data-pool-add-select");
-            addPoolItem(cliId, poolKey, state.poolAddSelection[cliId + ":" + poolKey]);
+
+          catalogList.querySelectorAll(".catalog-item").forEach((item) => {
+            item.addEventListener("dragstart", (e) => {
+              const modelId = item.getAttribute("data-catalog-model");
+              state.dragSource = { type: "catalog", cli: cliId, modelId };
+              item.classList.add("dragging");
+              if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = "copy";
+                e.dataTransfer.setData("text/plain", modelId || "");
+              }
+            });
+            item.addEventListener("dragend", () => {
+              state.dragSource = null;
+              root.querySelectorAll(".catalog-item, .pool-item, .pool-box").forEach((node) => {
+                node.classList.remove("dragging", "drag-over", "pool-drop-active");
+              });
+            });
           });
-        });
-        root.querySelectorAll("[data-pool-manual]").forEach((input) => {
-          input.addEventListener("input", (e) => {
-            const poolKey = input.getAttribute("data-pool-manual");
-            state.poolManualInput[cliId + ":" + poolKey] = e.target.value;
-            const addBtn = root.querySelector('[data-pool-add-manual="' + poolKey + '"]');
-            if (addBtn) addBtn.disabled = !trimStr(e.target.value);
+        }
+
+        const catalogSearch = document.getElementById("catalog-search");
+        if (catalogSearch) {
+          catalogSearch.oninput = (e) => {
+            state.catalogSearchByCli[cliId] = e.target.value;
+            const catalogList = document.getElementById("catalog-list");
+            if (catalogList) {
+              const modelState = state.modelsByCli[cliId] || { loading: false, models: [], error: null };
+              const visibleModels = Array.isArray(modelState.models)
+                ? modelState.models.filter((m) => m && !m.hidden)
+                : [];
+              catalogList.innerHTML = renderCatalogListItems(cliId, profile, modelState, visibleModels);
+              bindCatalogListEvents();
+            }
+          };
+        }
+        bindCatalogListEvents();
+
+        // HTML5 Drag & Drop: catalog -> pool, cross-pool, and within-pool reordering
+        root.querySelectorAll(".pool-box[data-drop-pool]").forEach((box) => {
+          const targetPool = box.getAttribute("data-drop-pool");
+          box.addEventListener("dragover", (e) => {
+            if (!state.dragSource || state.dragSource.cli !== cliId) return;
+            e.preventDefault();
+            if (e.dataTransfer) {
+              e.dataTransfer.dropEffect =
+                state.dragSource.type === "pool" && state.dragSource.poolKey === targetPool
+                  ? "move"
+                  : "copy";
+            }
+            box.classList.add("pool-drop-active");
           });
-          input.addEventListener("keydown", (e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              const poolKey = input.getAttribute("data-pool-manual");
-              addPoolItem(cliId, poolKey, state.poolManualInput[cliId + ":" + poolKey]);
+          box.addEventListener("dragleave", (e) => {
+            if (!box.contains(e.relatedTarget)) {
+              box.classList.remove("pool-drop-active");
+            }
+          });
+          box.addEventListener("drop", (e) => {
+            if (!state.dragSource || state.dragSource.cli !== cliId) return;
+            e.preventDefault();
+            box.classList.remove("pool-drop-active");
+            const src = state.dragSource;
+            state.dragSource = null;
+            if (src.type === "catalog") {
+              insertPoolItem(cliId, targetPool, src.modelId);
+            } else if (src.type === "pool") {
+              if (src.poolKey === targetPool) {
+                const list = state.draftConfig?.cli?.[cliId]?.[targetPool];
+                if (Array.isArray(list) && list.length > 1) {
+                  movePoolItem(cliId, targetPool, src.index, list.length - 1);
+                }
+              } else {
+                insertPoolItem(cliId, targetPool, src.modelId);
+              }
             }
           });
         });
-        root.querySelectorAll("[data-pool-add-manual]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            const poolKey = btn.getAttribute("data-pool-add-manual");
-            addPoolItem(cliId, poolKey, state.poolManualInput[cliId + ":" + poolKey]);
-          });
-        });
 
-        // HTML5 Drag & Drop reordering inside each pool
         root.querySelectorAll(".pool-item").forEach((item) => {
           item.addEventListener("dragstart", (e) => {
             const poolKey = item.getAttribute("data-pool");
             const index = Number(item.getAttribute("data-index"));
-            state.dragSource = { cli: cliId, poolKey, index };
+            const modelId = item.getAttribute("data-model-id");
+            state.dragSource = { type: "pool", cli: cliId, poolKey, index, modelId };
             item.classList.add("dragging");
             if (e.dataTransfer) {
-              e.dataTransfer.effectAllowed = "move";
-              e.dataTransfer.setData("text/plain", poolKey + ":" + index);
+              e.dataTransfer.effectAllowed = "copyMove";
+              e.dataTransfer.setData("text/plain", modelId || "");
             }
           });
           item.addEventListener("dragend", () => {
             state.dragSource = null;
-            root.querySelectorAll(".pool-item").forEach((node) => {
-              node.classList.remove("dragging", "drag-over");
+            root.querySelectorAll(".catalog-item, .pool-item, .pool-box").forEach((node) => {
+              node.classList.remove("dragging", "drag-over", "pool-drop-active");
             });
           });
           item.addEventListener("dragover", (e) => {
-            if (!state.dragSource) return;
-            const targetPool = item.getAttribute("data-pool");
-            if (state.dragSource.cli !== cliId || state.dragSource.poolKey !== targetPool) return;
+            if (!state.dragSource || state.dragSource.cli !== cliId) return;
             e.preventDefault();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+            const targetPool = item.getAttribute("data-pool");
+            if (e.dataTransfer) {
+              e.dataTransfer.dropEffect =
+                state.dragSource.type === "pool" && state.dragSource.poolKey === targetPool
+                  ? "move"
+                  : "copy";
+            }
             item.classList.add("drag-over");
           });
           item.addEventListener("dragleave", () => {
             item.classList.remove("drag-over");
           });
           item.addEventListener("drop", (e) => {
-            if (!state.dragSource) return;
+            if (!state.dragSource || state.dragSource.cli !== cliId) return;
+            e.preventDefault();
+            e.stopPropagation();
             const targetPool = item.getAttribute("data-pool");
             const targetIndex = Number(item.getAttribute("data-index"));
-            if (state.dragSource.cli !== cliId || state.dragSource.poolKey !== targetPool) return;
-            e.preventDefault();
-            const fromIndex = state.dragSource.index;
+            const src = state.dragSource;
             state.dragSource = null;
-            movePoolItem(cliId, targetPool, fromIndex, targetIndex);
+            if (src.type === "catalog") {
+              insertPoolItem(cliId, targetPool, src.modelId, targetIndex);
+            } else if (src.type === "pool") {
+              if (src.poolKey === targetPool) {
+                movePoolItem(cliId, targetPool, src.index, targetIndex);
+              } else {
+                insertPoolItem(cliId, targetPool, src.modelId, targetIndex);
+              }
+            }
           });
         });
       }
