@@ -1,0 +1,829 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import path from "node:path";
+import {
+  createCliAdapterRegistrySnapshot,
+  getCliAdapter,
+  parseCliId,
+  type CliAdapterProvider,
+  type CliId,
+} from "../adapters/registry.js";
+import { launchAppWindow, type LaunchAppWindowOptions, type LaunchAppWindowResult } from "../lib/app-window.js";
+import {
+  loadConfig,
+  MAX_SUBAGENTS,
+  saveConfig,
+  validateSubagents,
+  type Config,
+} from "../lib/config.js";
+import { batonHomeDir, configPath, packageRoot } from "../lib/paths.js";
+import {
+  applyProxyEnv,
+  normalizeCliProxy,
+  normalizeGlobalProxy,
+  redactProxyCredentials,
+  resolveEffectiveProxyFromParts,
+  type CliProxySettings,
+  type GlobalProxySettings,
+} from "../lib/proxy.js";
+import type { CodedError, UnknownRecord, WritableLike } from "../types.js";
+import { renderUiPage } from "../ui/page.js";
+import { initProject } from "./init.js";
+
+export const DEFAULT_UI_IDLE_GRACE_MS = 3000;
+export const DEFAULT_UI_STARTUP_GRACE_MS = 3000;
+export const DEFAULT_UI_HEARTBEAT_MS = 15_000;
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
+
+export interface UiAdapterSummary {
+  id: string;
+  display_name: string;
+  supports_subagent_test: boolean;
+}
+
+export interface UiStatePayload {
+  initialized: boolean;
+  version: string;
+  homeDir: string;
+  configPath: string;
+  config: Config | null;
+  adapters: UiAdapterSummary[];
+}
+
+export interface StartUiServerOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  port?: number;
+  token?: string;
+  version?: string;
+  adapterProvider?: CliAdapterProvider;
+  idleGraceMs?: number;
+  heartbeatIntervalMs?: number;
+  autoShutdown?: boolean;
+}
+
+export interface UiServer {
+  readonly server: http.Server;
+  readonly port: number;
+  readonly token: string;
+  readonly origin: string;
+  readonly url: string;
+  readonly clientCount: () => number;
+  readonly hasHadSseClient: () => boolean;
+  readonly onSseConnect: (listener: () => void) => () => void;
+  readonly close: () => Promise<void>;
+  readonly waitForClose: () => Promise<void>;
+}
+
+export interface ParsedUiArgs {
+  browser?: string;
+  port?: number;
+}
+
+export interface UiCommandOptions {
+  cwd?: string;
+  stdout?: WritableLike;
+  stderr?: WritableLike;
+  env?: NodeJS.ProcessEnv;
+  version?: string;
+  adapterProvider?: CliAdapterProvider;
+  idleGraceMs?: number;
+  startupGraceMs?: number;
+  heartbeatIntervalMs?: number;
+  launchAppWindow?: (url: string, options?: LaunchAppWindowOptions) => LaunchAppWindowResult;
+}
+
+class HttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function readPackageVersion(): string {
+  try {
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(packageRoot(), "package.json"), "utf8"),
+    ) as UnknownRecord;
+    if (typeof raw.version === "string" && raw.version.trim()) {
+      return raw.version.trim();
+    }
+  } catch {
+    // Fall back to release version if package.json cannot be read.
+  }
+  return "2.0.3";
+}
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function safeTokenEquals(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+  if (res.writableEnded) return;
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(`${JSON.stringify(payload)}\n`);
+}
+
+function sendHtml(res: ServerResponse, status: number, html: string): void {
+  if (res.writableEnded) return;
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(html);
+}
+
+function sendError(res: ServerResponse, status: number, error: unknown): void {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  sendJson(res, status, { error: redactProxyCredentials(rawMessage) });
+}
+
+async function readOptionalJsonBody(req: IncomingMessage): Promise<UnknownRecord | undefined> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_JSON_BODY_BYTES) {
+      throw new HttpError(413, "Request body too large");
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new HttpError(400, "Invalid JSON request body");
+  }
+  if (!isRecord(parsed)) {
+    throw new HttpError(400, "Invalid request body: expected JSON object");
+  }
+  return parsed;
+}
+
+function loadSavedConfigOptional(cwd: string, env: NodeJS.ProcessEnv): Config | null {
+  try {
+    return loadConfig(cwd, { env });
+  } catch (error) {
+    if ((error as CodedError)?.code === "BATON_NOT_INITIALIZED") {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function buildStatePayload(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  version: string,
+  adapterProvider?: CliAdapterProvider,
+): UiStatePayload {
+  const config = loadSavedConfigOptional(cwd, env);
+  const snapshot = createCliAdapterRegistrySnapshot(env);
+  const adapters: UiAdapterSummary[] = snapshot.discovered.map((item) => {
+    const id = item.manifest.adapter.id;
+    let supportsSubagentTest = Boolean(item.testSubagents);
+    if (adapterProvider) {
+      try {
+        supportsSubagentTest = Boolean(adapterProvider(id).testSubagents);
+      } catch {
+        supportsSubagentTest = Boolean(item.testSubagents);
+      }
+    }
+    return {
+      id,
+      display_name: item.manifest.adapter.display_name,
+      supports_subagent_test: supportsSubagentTest,
+    };
+  });
+  return {
+    initialized: config !== null,
+    version,
+    homeDir: batonHomeDir(env),
+    configPath: configPath(cwd, { env }),
+    config,
+    adapters,
+  };
+}
+
+function resolveDraftEffectiveProxy(
+  body: UnknownRecord | undefined,
+  savedConfig: Config | null,
+  cli: CliId,
+) {
+  let globalProxy: GlobalProxySettings | undefined = savedConfig?.proxy;
+  let cliProxy: CliProxySettings | undefined = savedConfig?.cli?.[cli]?.proxy;
+
+  if (body && body.proxy !== undefined && body.proxy !== null) {
+    try {
+      globalProxy = normalizeGlobalProxy(body.proxy);
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : String(error));
+    }
+  }
+  if (body && body.cliProxy !== undefined && body.cliProxy !== null) {
+    try {
+      cliProxy = normalizeCliProxy(body.cliProxy, cli);
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : String(error));
+    }
+  }
+  return resolveEffectiveProxyFromParts(globalProxy, cliProxy);
+}
+
+function resolveValidatedCli(
+  rawSegment: string,
+  env: NodeJS.ProcessEnv,
+): { cli: CliId; snapshot: ReturnType<typeof createCliAdapterRegistrySnapshot> } {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    throw new HttpError(400, "Invalid CLI identifier encoding");
+  }
+  const snapshot = createCliAdapterRegistrySnapshot(env);
+  try {
+    const cli = parseCliId(decoded, env, snapshot);
+    return { cli, snapshot };
+  } catch (error) {
+    throw new HttpError(404, error instanceof Error ? error.message : String(error));
+  }
+}
+
+export function parseUiArgs(args: string[]): ParsedUiArgs {
+  let browser: string | undefined;
+  let port: number | undefined;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith("--")) {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+    const key = arg.slice(2);
+    if (key !== "browser" && key !== "port") {
+      throw new Error(`unknown option: ${arg}`);
+    }
+    const next = args[index + 1];
+    if (next === undefined || next.startsWith("--")) {
+      throw new Error(`${arg} requires a value`);
+    }
+    index += 1;
+
+    if (key === "browser") {
+      const trimmed = next.trim();
+      if (!trimmed) {
+        throw new Error("--browser must not be empty");
+      }
+      browser = trimmed;
+    } else {
+      const trimmed = next.trim();
+      const parsed = Number(trimmed);
+      if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65_535) {
+        throw new Error("--port must be an integer from 0 to 65535");
+      }
+      port = parsed;
+    }
+  }
+
+  return {
+    ...(browser !== undefined ? { browser } : {}),
+    ...(port !== undefined ? { port } : {}),
+  };
+}
+
+export async function startUiServer(options: StartUiServerOptions = {}): Promise<UiServer> {
+  const cwd = options.cwd || process.cwd();
+  const env = options.env || process.env;
+  const requestedPort = options.port ?? 0;
+  if (!Number.isSafeInteger(requestedPort) || requestedPort < 0 || requestedPort > 65_535) {
+    throw new Error("--port must be an integer from 0 to 65535");
+  }
+  const token = options.token || crypto.randomBytes(32).toString("hex");
+  const version = options.version || readPackageVersion();
+  const idleGraceMs = options.idleGraceMs ?? DEFAULT_UI_IDLE_GRACE_MS;
+  const heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_UI_HEARTBEAT_MS;
+  const autoShutdown = options.autoShutdown ?? true;
+
+  const sseClients = new Set<ServerResponse>();
+  const sseConnectListeners = new Set<() => void>();
+  const activeProbes = new Map<
+    CliId,
+    { controller: AbortController; finalized: boolean }
+  >();
+
+  let boundPort = requestedPort;
+  let hadSseClient = false;
+  let idleTimer: NodeJS.Timeout | null = null;
+  let heartbeatTimer: NodeJS.Timeout | null = null;
+  let closing = false;
+  let closePromise: Promise<void> | null = null;
+  let resolveClosed!: () => void;
+  const closedPromise = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+
+  function clearIdleTimer(): void {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  }
+
+  function scheduleIdleShutdown(): void {
+    if (!autoShutdown || closing || !hadSseClient || sseClients.size > 0) return;
+    clearIdleTimer();
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (!closing && sseClients.size === 0) {
+        void close();
+      }
+    }, idleGraceMs);
+    idleTimer.unref?.();
+  }
+
+  function writeSseEvent(res: ServerResponse, eventName: string, data: unknown): void {
+    if (res.writableEnded || res.destroyed) return;
+    res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+
+  function broadcastSse(eventName: string, data: unknown): void {
+    for (const client of sseClients) {
+      try {
+        writeSseEvent(client, eventName, data);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
+
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch((error) => {
+      if (error instanceof HttpError) {
+        sendError(res, error.status, error.message);
+      } else {
+        sendError(res, 500, error);
+      }
+    });
+  });
+
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const expectedHost = `127.0.0.1:${boundPort}`;
+    const expectedOrigin = `http://${expectedHost}`;
+
+    if (req.headers.host !== expectedHost) {
+      sendJson(res, 403, { error: "Forbidden: invalid Host header" });
+      return;
+    }
+    if (req.headers.origin !== undefined && req.headers.origin !== expectedOrigin) {
+      sendJson(res, 403, { error: "Forbidden: invalid Origin header" });
+      return;
+    }
+
+    const url = new URL(req.url || "/", expectedOrigin);
+    const pathname = url.pathname;
+    const method = (req.method || "GET").toUpperCase();
+
+    if (pathname === "/") {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const queryToken = url.searchParams.get("token");
+      if (!queryToken || !safeTokenEquals(queryToken, token)) {
+        sendJson(res, 401, { error: "Unauthorized: invalid or missing token" });
+        return;
+      }
+      sendHtml(res, 200, renderUiPage({ token, version }));
+      return;
+    }
+
+    if (!pathname.startsWith("/api/")) {
+      sendJson(res, 404, { error: "Not found" });
+      return;
+    }
+
+    if (pathname === "/api/events") {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const queryToken = url.searchParams.get("token");
+      const headerToken = typeof req.headers["x-baton-token"] === "string" ? req.headers["x-baton-token"] : null;
+      const presentedToken = queryToken !== null ? queryToken : headerToken;
+      if (!presentedToken || !safeTokenEquals(presentedToken, token)) {
+        sendJson(res, 401, { error: "Unauthorized: invalid or missing token" });
+        return;
+      }
+      if (closing) {
+        sendJson(res, 503, { error: "Server is shutting down" });
+        return;
+      }
+
+      clearIdleTimer();
+      hadSseClient = true;
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+        "X-Content-Type-Options": "nosniff",
+      });
+      sseClients.add(res);
+      writeSseEvent(res, "lifecycle", { type: "connected" });
+
+      for (const listener of sseConnectListeners) {
+        try {
+          listener();
+        } catch {
+          // Listener errors must not break SSE setup.
+        }
+      }
+
+      const cleanup = () => {
+        if (!sseClients.delete(res)) return;
+        scheduleIdleShutdown();
+      };
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+      res.on("error", cleanup);
+      return;
+    }
+
+    const headerToken = req.headers["x-baton-token"];
+    if (typeof headerToken !== "string" || !safeTokenEquals(headerToken, token)) {
+      sendJson(res, 401, { error: "Unauthorized: invalid or missing X-Baton-Token" });
+      return;
+    }
+
+    if (pathname === "/api/state") {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      sendJson(res, 200, buildStatePayload(cwd, env, version, options.adapterProvider));
+      return;
+    }
+
+    if (pathname === "/api/init") {
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      await initProject(cwd, { env });
+      sendJson(res, 200, buildStatePayload(cwd, env, version, options.adapterProvider));
+      return;
+    }
+
+    if (pathname === "/api/config") {
+      if (method !== "PUT") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const body = await readOptionalJsonBody(req);
+      if (!body || !isRecord(body.config)) {
+        throw new HttpError(400, "Invalid request body: expected { config }");
+      }
+      let file: string;
+      try {
+        file = saveConfig(cwd, body.config, { env });
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+      const config = loadConfig(cwd, { env });
+      sendJson(res, 200, { ok: true, config, configPath: file });
+      return;
+    }
+
+    if (pathname.startsWith("/api/models/")) {
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const rawCli = pathname.slice("/api/models/".length);
+      if (!rawCli || rawCli.includes("/")) {
+        throw new HttpError(404, "Not found");
+      }
+      const { cli, snapshot } = resolveValidatedCli(rawCli, env);
+      const body = await readOptionalJsonBody(req);
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const effectiveProxy = resolveDraftEffectiveProxy(body, savedConfig, cli);
+      const discoveryEnv = applyProxyEnv(env, effectiveProxy);
+      const adapter = (options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot)))(cli);
+      let catalog;
+      try {
+        catalog = await adapter.discoverModels({ cwd, env: discoveryEnv });
+      } catch (error) {
+        throw new HttpError(502, error instanceof Error ? error.message : String(error));
+      }
+      if ((catalog.cli && catalog.cli !== cli) || (catalog.adapter_id && catalog.adapter_id !== cli)) {
+        throw new HttpError(502, `CATALOG_HOST_MISMATCH: requested ${cli}`);
+      }
+      sendJson(res, 200, {
+        cli,
+        version: catalog.version ?? null,
+        models: catalog.models,
+      });
+      return;
+    }
+
+    if (pathname.startsWith("/api/test-subagents/")) {
+      const rawCli = pathname.slice("/api/test-subagents/".length);
+      if (!rawCli || rawCli.includes("/")) {
+        throw new HttpError(404, "Not found");
+      }
+      const { cli, snapshot } = resolveValidatedCli(rawCli, env);
+
+      if (method === "DELETE") {
+        const active = activeProbes.get(cli);
+        if (!active) {
+          sendJson(res, 200, { ok: true, cli, cancelled: false, status: "idle" });
+          return;
+        }
+        active.controller.abort();
+        if (!active.finalized) {
+          active.finalized = true;
+          activeProbes.delete(cli);
+          broadcastSse("subagent_test", { cli, status: "cancelled" });
+        }
+        sendJson(res, 200, { ok: true, cli, cancelled: true, status: "cancelled" });
+        return;
+      }
+
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+
+      const adapter = (options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot)))(cli);
+      if (!adapter.testSubagents) {
+        throw new HttpError(400, `${cli} does not support subagent capacity testing`);
+      }
+      if (activeProbes.has(cli)) {
+        throw new HttpError(409, `Subagent test is already running for ${cli}`);
+      }
+
+      const body = await readOptionalJsonBody(req);
+      if (closing) {
+        throw new HttpError(503, "Server is shutting down");
+      }
+      if (activeProbes.has(cli)) {
+        throw new HttpError(409, `Subagent test is already running for ${cli}`);
+      }
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const effectiveProxy = resolveDraftEffectiveProxy(body, savedConfig, cli);
+      const probeEnv = applyProxyEnv(env, effectiveProxy);
+      const controller = new AbortController();
+      const entry = { controller, finalized: false };
+      activeProbes.set(cli, entry);
+
+      broadcastSse("subagent_test", { cli, status: "running" });
+
+      void adapter
+        .testSubagents({ cwd, env: probeEnv, signal: controller.signal })
+        .then((result) => {
+          if (activeProbes.get(cli) === entry) {
+            activeProbes.delete(cli);
+          }
+          if (entry.finalized) return;
+          entry.finalized = true;
+          if (controller.signal.aborted) {
+            broadcastSse("subagent_test", { cli, status: "cancelled" });
+            return;
+          }
+          validateSubagents(result.capacity);
+          if (result.ceiling_reached !== (result.capacity === MAX_SUBAGENTS)) {
+            throw new Error("invalid test ceiling");
+          }
+          broadcastSse("subagent_test", {
+            cli,
+            status: "completed",
+            capacity: result.capacity,
+            ceiling_reached: result.ceiling_reached,
+          });
+        })
+        .catch((error) => {
+          if (activeProbes.get(cli) === entry) {
+            activeProbes.delete(cli);
+          }
+          if (entry.finalized) return;
+          entry.finalized = true;
+          const rawMessage = error instanceof Error ? error.message : String(error);
+          if (
+            controller.signal.aborted ||
+            rawMessage.includes("SUBAGENT_TEST_CANCELLED") ||
+            (error instanceof Error && error.name === "AbortError")
+          ) {
+            broadcastSse("subagent_test", { cli, status: "cancelled" });
+            return;
+          }
+          broadcastSse("subagent_test", {
+            cli,
+            status: "failed",
+            error: redactProxyCredentials(rawMessage),
+          });
+        });
+
+      sendJson(res, 202, { ok: true, cli, status: "running" });
+      return;
+    }
+
+    sendJson(res, 404, { error: "Not found" });
+  }
+
+  async function close(): Promise<void> {
+    if (closePromise) return closePromise;
+    closing = true;
+    closePromise = (async () => {
+      clearIdleTimer();
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      for (const [cli, active] of activeProbes) {
+        active.controller.abort();
+        if (!active.finalized) {
+          active.finalized = true;
+          broadcastSse("subagent_test", { cli, status: "cancelled" });
+        }
+      }
+      activeProbes.clear();
+      broadcastSse("lifecycle", { type: "closing" });
+      for (const client of sseClients) {
+        try {
+          client.end();
+        } catch {
+          // Ignore already-closed stream errors.
+        }
+      }
+      sseClients.clear();
+      sseConnectListeners.clear();
+
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      });
+      resolveClosed();
+    })();
+    return closePromise;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      server.removeListener("listening", onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.removeListener("error", onError);
+      const addr = server.address() as AddressInfo | null;
+      if (!addr || typeof addr === "string") {
+        reject(new Error("Failed to determine bound UI server port"));
+        return;
+      }
+      boundPort = addr.port;
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(requestedPort, "127.0.0.1");
+  });
+
+  if (heartbeatIntervalMs > 0) {
+    heartbeatTimer = setInterval(() => {
+      broadcastSse("heartbeat", { type: "heartbeat", ts: Date.now() });
+    }, heartbeatIntervalMs);
+    heartbeatTimer.unref?.();
+  }
+
+  const origin = `http://127.0.0.1:${boundPort}`;
+  const url = `${origin}/?token=${encodeURIComponent(token)}`;
+
+  return {
+    server,
+    port: boundPort,
+    token,
+    origin,
+    url,
+    clientCount: () => sseClients.size,
+    hasHadSseClient: () => hadSseClient,
+    onSseConnect: (listener) => {
+      sseConnectListeners.add(listener);
+      return () => {
+        sseConnectListeners.delete(listener);
+      };
+    },
+    close,
+    waitForClose: () => closedPromise,
+  };
+}
+
+export async function runUi(args: string[], options: UiCommandOptions = {}): Promise<number> {
+  const parsed = parseUiArgs(args);
+  const cwd = options.cwd || process.cwd();
+  const stdout = options.stdout || process.stdout;
+  const env = options.env || process.env;
+  const startupGraceMs = options.startupGraceMs ?? DEFAULT_UI_STARTUP_GRACE_MS;
+  const launchImpl = options.launchAppWindow || launchAppWindow;
+
+  const uiServer = await startUiServer({
+    cwd,
+    env,
+    port: parsed.port,
+    version: options.version,
+    adapterProvider: options.adapterProvider,
+    idleGraceMs: options.idleGraceMs,
+    heartbeatIntervalMs: options.heartbeatIntervalMs,
+  });
+
+  let launched: LaunchAppWindowResult;
+  try {
+    launched = launchImpl(uiServer.url, {
+      browser: parsed.browser,
+      env,
+    });
+  } catch (error) {
+    await uiServer.close();
+    throw error;
+  }
+
+  stdout.write(`OpenBaton UI listening at ${uiServer.origin}/ (browser: ${launched.browser})\n`);
+
+  let startupGraceTimer: NodeJS.Timeout | null = null;
+  let spawnError: Error | null = null;
+  let earlyBrowserExitCode: number | null = null;
+
+  const clearStartupGrace = () => {
+    if (startupGraceTimer) {
+      clearTimeout(startupGraceTimer);
+      startupGraceTimer = null;
+    }
+  };
+
+  const unsubscribeSse = uiServer.onSseConnect(() => {
+    earlyBrowserExitCode = null;
+    clearStartupGrace();
+  });
+
+  startupGraceTimer = setTimeout(() => {
+    startupGraceTimer = null;
+    if (!uiServer.hasHadSseClient() && uiServer.clientCount() === 0) {
+      void uiServer.close();
+    }
+  }, startupGraceMs);
+  startupGraceTimer.unref?.();
+
+  const onChildError = (err: Error) => {
+    if (!uiServer.hasHadSseClient()) {
+      spawnError = err;
+      clearStartupGrace();
+      void uiServer.close();
+    }
+  };
+
+  const onChildExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (uiServer.hasHadSseClient() || uiServer.clientCount() > 0) return;
+    if ((code !== null && code !== 0) || signal !== null) {
+      earlyBrowserExitCode = code && code > 0 ? code : 1;
+      clearStartupGrace();
+      void uiServer.close();
+    }
+  };
+
+  const onSignal = () => {
+    void uiServer.close();
+  };
+
+  launched.child.on("error", onChildError);
+  launched.child.on("exit", onChildExit);
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
+  try {
+    await uiServer.waitForClose();
+    if (spawnError) throw spawnError;
+    if (earlyBrowserExitCode !== null) return earlyBrowserExitCode;
+    return 0;
+  } finally {
+    clearStartupGrace();
+    unsubscribeSse();
+    launched.child.removeListener("error", onChildError);
+    launched.child.removeListener("exit", onChildExit);
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+  }
+}

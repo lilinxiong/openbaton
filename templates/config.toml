@@ -1,12 +1,28 @@
 # Baton installation config. Only profiles explicitly selected by the user are stored.
 schema_version = 4
 
+# Optional global proxy settings (applies only to Baton adapter model discovery & capacity probes):
+# [proxy]
+# enabled = false
+# http_proxy = "http://127.0.0.1:7890"
+# https_proxy = "http://127.0.0.1:7890"
+# all_proxy = "socks5h://127.0.0.1:1080"
+# no_proxy = "localhost,127.0.0.1"
+
 # A selected [cli.<id>] profile stores:
 # enabled = true
 # max_concurrent_subagents = 3 # optional test in config; Baton ceiling is 20
 # execution_models = ["<model-id>"]
 # implementation_models = ["<model-id>"]
 # investigation_models = ["<model-id>"]
+
+# Optional per-CLI proxy override:
+# [cli.<id>.proxy]
+# mode = "inherit" # "inherit" | "custom" | "direct"
+# http_proxy = "http://127.0.0.1:7890"
+# https_proxy = "http://127.0.0.1:7890"
+# all_proxy = "socks5h://127.0.0.1:1080"
+# no_proxy = "localhost,127.0.0.1"
 
 # Each mode is an independent ordered candidate pool; no cross-mode fallback.
 # The root selects effort per task; modes do not imply an effort level.

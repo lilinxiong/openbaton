@@ -8,6 +8,7 @@ import {
 } from "../adapters/registry.js";
 import { cliProfileForHost, loadConfig, DEFAULT_SUBAGENTS } from "./config.js";
 import { batonHomeDir } from "./paths.js";
+import { applyProxyEnv, resolveEffectiveProxy } from "./proxy.js";
 
 export type WorkMode = "execution" | "implementation" | "investigation";
 export type NativeResultStatus = "completed" | "blocked" | "failed";
@@ -132,7 +133,8 @@ export async function selectNativeModels(
   const env = options.env || process.env;
   const snapshot = createCliAdapterRegistrySnapshot(env);
   const host = resolveNativeHost(options.host, env, snapshot);
-  const profile = cliProfileForHost(loadConfig(options.cwd, { env }), host);
+  const config = loadConfig(options.cwd, { env });
+  const profile = cliProfileForHost(config, host);
   if (!profile.enabled) throw new Error(`HOST_PROFILE_DISABLED: ${host}`);
   const priorities = requests.map((request) => {
     const mode = request.workMode || "execution";
@@ -149,7 +151,8 @@ export async function selectNativeModels(
   });
 
   const provider = options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot));
-  const catalog = await provider(host).discoverModels({ cwd: options.cwd, env });
+  const discoveryEnv = applyProxyEnv(env, resolveEffectiveProxy(config, host));
+  const catalog = await provider(host).discoverModels({ cwd: options.cwd, env: discoveryEnv });
   if ((catalog.cli && catalog.cli !== host) || (catalog.adapter_id && catalog.adapter_id !== host)) {
     throw new Error(`CATALOG_HOST_MISMATCH: requested ${host}, received ${catalog.cli || catalog.adapter_id}`);
   }

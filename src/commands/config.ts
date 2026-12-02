@@ -21,7 +21,13 @@ import {
   type PromptChoice,
   type SelectPrompt,
 } from "../lib/prompt.js";
+import {
+  applyProxyEnv,
+  resolveEffectiveProxy,
+  type EffectiveProxy,
+} from "../lib/proxy.js";
 import type { WritableLike } from "../types.js";
+import { runUi, type UiCommandOptions } from "./ui.js";
 
 export interface ConfigCommandOptions {
   cwd: string;
@@ -32,6 +38,9 @@ export interface ConfigCommandOptions {
   adapterProvider?: CliAdapterProvider;
   prompt?: SelectPrompt;
   clis?: CliId[];
+  launchAppWindow?: UiCommandOptions["launchAppWindow"];
+  idleGraceMs?: number;
+  startupGraceMs?: number;
 }
 const modelFlags = [
   "execution-model",
@@ -197,6 +206,7 @@ async function configure(
     ...(execution.length ? { execution_models: execution } : {}),
     ...(implementation.length ? { implementation_models: implementation } : {}),
     ...(investigation.length ? { investigation_models: investigation } : {}),
+    ...(current.proxy ? { proxy: current.proxy } : {}),
   };
 }
 
@@ -208,6 +218,7 @@ async function configureCapacity(
   ask: () => SelectPrompt,
   adapter: ReturnType<CliAdapterProvider>,
   options: ConfigCommandOptions,
+  effectiveProxy: EffectiveProxy | null,
 ): Promise<number> {
   const report = (message: string) => (options.stderr || process.stderr).write(`${message}\n`);
   const retained = current.max_concurrent_subagents ?? DEFAULT_SUBAGENTS;
@@ -239,7 +250,9 @@ async function configureCapacity(
   process.on("SIGINT", cancel);
   let result;
   try {
-    result = await adapter.testSubagents({ cwd: options.cwd, env: options.env, signal: controller.signal });
+    const baseEnv = options.env ?? process.env;
+    const probeEnv = effectiveProxy ? applyProxyEnv(baseEnv, effectiveProxy) : options.env;
+    result = await adapter.testSubagents({ cwd: options.cwd, env: probeEnv, signal: controller.signal });
     if (controller.signal.aborted) throw new Error("SUBAGENT_TEST_CANCELLED");
     validateSubagents(result.capacity);
     if (result.ceiling_reached !== (result.capacity === MAX_SUBAGENTS)) throw new Error("invalid test ceiling");
@@ -275,6 +288,19 @@ export async function runConfig(
   args: string[],
   options: ConfigCommandOptions,
 ): Promise<number> {
+  if (args.includes("--ui")) {
+    const uiArgs = args.filter((arg) => arg !== "--ui");
+    return await runUi(uiArgs, {
+      cwd: options.cwd,
+      stdout: options.stdout,
+      stderr: options.stderr,
+      env: options.env,
+      adapterProvider: options.adapterProvider,
+      launchAppWindow: options.launchAppWindow,
+      idleGraceMs: options.idleGraceMs,
+      startupGraceMs: options.startupGraceMs,
+    });
+  }
   validateArgs(args);
   const {
     cwd,
@@ -313,7 +339,9 @@ export async function runConfig(
   const profiles: Array<{ cli: CliId; profile: CliProfileSettings }> = [];
   for (const cli of selected) {
     const adapter = discover(cli);
-    const catalog = await adapter.discoverModels({ cwd, env });
+    const effectiveProxy = resolveEffectiveProxy(config, cli);
+    const discoveryEnv = applyProxyEnv(env, effectiveProxy);
+    const catalog = await adapter.discoverModels({ cwd, env: discoveryEnv });
     const profile = await configure(
       cli,
       catalog,
@@ -321,7 +349,7 @@ export async function runConfig(
       cliProfileForHost(config, cli),
       ask,
       interactive,
-      () => configureCapacity(cli, args, cliProfileForHost(config, cli), interactive, ask, adapter, options),
+      () => configureCapacity(cli, args, cliProfileForHost(config, cli), interactive, ask, adapter, options, effectiveProxy),
     );
     config.cli[cli] = profile;
     profiles.push({ cli, profile });
