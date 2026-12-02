@@ -17,7 +17,7 @@ Baton 帮助你的编程 agent 选择模型、准备聚焦的任务，并通过�
 
 ## 安装
 
-需要 Node.js **22.5+**，以及支持原生子 agent 执行的宿主。目前捆绑支持 **Codex**。
+需要 Node.js **22.5+**，以及支持原生子 agent 执行的宿主。目前捆绑支持 **Codex** 和 **Antigravity**（`agy` CLI 与 Antigravity App；精确模型派工通过原生 `swarm` 工具执行，模型目录发现需要 `agy` 在 `PATH` 中或配置 `BATON_AGY_PATH`）。
 
 ```bash
 npm install -g @zhouliuya/openbaton@latest

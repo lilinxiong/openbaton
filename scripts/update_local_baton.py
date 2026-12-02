@@ -54,6 +54,11 @@ class InstallationFootprint:
     def mode(self) -> str:
         return "clean-reinstalled" if self.has_prior_installation else "installed"
 
+    def mode_for(self, clean: bool) -> str:
+        if not self.has_prior_installation:
+            return "installed"
+        return "clean-reinstalled" if clean else "updated"
+
 
 @dataclass(frozen=True)
 class PlannedAction:
@@ -76,15 +81,19 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Install this OpenBaton checkout. Existing installations are cleanly "
-            "removed after the replacement build passes all safety checks."
+            "Install or incrementally update this OpenBaton checkout. Existing installations "
+            "preserve user configuration by default; pass --clean to reset runtime state."
         )
     )
     parser.add_argument("--skip-install", action="store_true", help="skip 'bun install --frozen-lockfile'")
     parser.add_argument("--skip-tests", action="store_true", help="skip 'bun run test' (explicit opt-out)")
     parser.add_argument(
+        "--clean", action="store_true",
+        help="remove existing Baton runtime state and config before reinstalling (resets CLI profiles)",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true",
-        help="render the ordered install/reinstall plan without changing the machine",
+        help="render the ordered install/update plan without changing the machine",
     )
     return parser.parse_args(argv)
 
@@ -142,7 +151,7 @@ def resolve_linked_baton(*, env: Mapping[str, str] | None = None, repo_root: Pat
     expected = (repo_root / "dist" / "bin" / "baton.js").resolve()
     if actual != expected:
         raise RuntimeError(
-            "'bun link' completed, but the baton command on PATH does not point "
+            "link command completed, but the baton command on PATH does not point "
             f"to this checkout:\n  command: {command}\n  target:  {actual}\n  expected: {expected}"
         )
     return str(command)
@@ -389,33 +398,99 @@ def _bun_path(env: Mapping[str, str]) -> str:
     return str(find_visible_command("bun", env) or "bun")
 
 
+def _path_entries(env: Mapping[str, str]) -> set[Path]:
+    entries: set[Path] = set()
+    for entry in env.get("PATH", os.defpath).split(os.pathsep):
+        if not entry:
+            continue
+        try:
+            entries.add(Path(entry).expanduser().resolve(strict=False))
+        except OSError:
+            entries.add(Path(entry).expanduser())
+    return entries
+
+
+def _npm_global_bin(npm: str, env: Mapping[str, str], runner: Runner | None) -> Path | None:
+    try:
+        result = invoke([npm, "prefix", "-g"], env=env, runner=runner, capture=True)
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if lines:
+            prefix = Path(lines[-1]).expanduser().resolve(strict=False)
+            return prefix if os.name == "nt" else prefix / "bin"
+    except (OSError, subprocess.CalledProcessError):
+        pass
+    root = _npm_global_root(npm, env, runner)
+    if root is None:
+        return None
+    base = root.parent.parent if root.parent.name == "lib" else root.parent
+    return base if os.name == "nt" else base / "bin"
+
+
+def _select_link_command(env: Mapping[str, str], runner: Runner | None = None) -> tuple[str, ...]:
+    bun = _bun_path(env)
+    path_dirs = _path_entries(env)
+    bun_install = Path(env.get("BUN_INSTALL", str(host_home(env) / ".bun"))).expanduser()
+    bun_bin = (bun_install / "bin").resolve(strict=False)
+    if bun_bin in path_dirs:
+        return (bun, "link")
+    npm = find_visible_command("npm", env)
+    if npm:
+        npm_bin = _npm_global_bin(str(npm), env, runner)
+        if npm_bin is not None and npm_bin.resolve(strict=False) in path_dirs:
+            return (str(npm), "link", "--ignore-scripts", "--no-audit", "--no-fund")
+    return (bun, "link")
+
+
+def _cli_profile_sections(config_file: Path) -> set[str]:
+    if not config_file.is_file():
+        return set()
+    try:
+        content = config_file.read_text(encoding="utf-8")
+    except OSError:
+        return set()
+    return {
+        match.group(1).strip()
+        for match in re.finditer(r"(?m)^\s*\[(cli\.[^\]]+)\]\s*(?:#.*)?$", content)
+    }
+
+
 def build_plan(
     args: argparse.Namespace,
     footprint: InstallationFootprint,
     *,
     env: Mapping[str, str] | None = None,
     repo_root: Path = REPO_ROOT,
+    runner: Runner | None = None,
 ) -> InstallPlan:
     values = env if env is not None else os.environ
     bun = _bun_path(values)
     cli = repo_root / "dist" / "bin" / "baton.js"
+    mode = footprint.mode_for(bool(getattr(args, "clean", False)))
+    link_command = _select_link_command(values, runner)
     actions: list[PlannedAction] = []
     if not args.skip_install:
         actions.append(PlannedAction("install locked dependencies", (bun, "install", "--frozen-lockfile")))
     if not args.skip_tests:
         actions.append(PlannedAction("run tests and type checking", (bun, "run", "test")))
     actions.append(PlannedAction("build the distribution", (bun, "run", "build")))
-    if footprint.has_prior_installation:
+    if mode == "clean-reinstalled":
         actions.append(PlannedAction("plan clean uninstall with the newly built CLI", (str(cli), "uninstall", "--clean", "--dry-run", "--json"), capture=True))
         actions.append(PlannedAction("apply clean uninstall with the newly built CLI", (str(cli), "uninstall", "--clean", "--json"), capture=True))
         if footprint.registration:
             actions.append(PlannedAction("remove the recognized old package registration", footprint.registration.remove_command))
-    actions.extend([
-        PlannedAction("link this checkout globally", (bun, "link")),
-        PlannedAction("initialize Baton and host skills without a CLI profile", (str(cli), "init"), noninteractive=True),
-        PlannedAction("verify the linked CLI and installed files", (str(cli), "version"), capture=True),
-    ])
-    return InstallPlan(footprint.mode, footprint, tuple(actions))
+        actions.append(PlannedAction("link this checkout globally", link_command))
+        actions.append(PlannedAction("initialize Baton and host skills without a CLI profile", (str(cli), "init"), noninteractive=True))
+    elif mode == "updated":
+        if footprint.registration:
+            actions.append(PlannedAction("remove the recognized old package registration", footprint.registration.remove_command))
+        actions.append(PlannedAction("link this checkout globally", link_command))
+        actions.append(PlannedAction("install any new bundled adapters and host skills while keeping existing config", (str(cli), "init"), noninteractive=True))
+        actions.append(PlannedAction("refresh Baton skills and manifest while preserving CLI profiles", (str(cli), "update"), noninteractive=True))
+    else:
+        actions.append(PlannedAction("link this checkout globally", link_command))
+        actions.append(PlannedAction("initialize Baton and host skills without a CLI profile", (str(cli), "init"), noninteractive=True))
+    actions.append(PlannedAction("verify the linked CLI and installed files", (str(cli), "version"), capture=True))
+    return InstallPlan(mode, footprint, tuple(actions))
 
 
 def run(
@@ -563,6 +638,7 @@ def _manifest_host_files(home: Path) -> list[Path]:
 def verify_installation(
     *, env: Mapping[str, str] | None = None, repo_root: Path = REPO_ROOT,
     expected_mode: str, runner: Runner | None = None,
+    prior_cli_sections: set[str] | None = None,
 ) -> tuple[Path, str]:
     values = env if env is not None else os.environ
     command = find_visible_command("baton", values)
@@ -590,9 +666,21 @@ def verify_installation(
     if missing_hosts:
         raise RuntimeError("verification failed: missing manifest-owned host skills: " + ", ".join(missing_hosts))
     config = baton_home(values) / "config.toml"
-    if not config.is_file() or re.search(r"(?m)^\s*\[cli(?:\.|\s*\])", config.read_text(encoding="utf-8")):
-        raise RuntimeError("verification failed: initialization restored a CLI profile")
-    if expected_mode not in {"installed", "clean-reinstalled"}:
+    if not config.is_file():
+        raise RuntimeError(f"verification failed: missing config file: {config}")
+    if expected_mode in {"installed", "clean-reinstalled"}:
+        if re.search(r"(?m)^\s*\[cli(?:\.|\s*\])", config.read_text(encoding="utf-8")):
+            raise RuntimeError("verification failed: initialization restored a CLI profile")
+    elif expected_mode == "updated":
+        if prior_cli_sections:
+            current_sections = _cli_profile_sections(config)
+            missing_profiles = sorted(prior_cli_sections - current_sections)
+            if missing_profiles:
+                raise RuntimeError(
+                    "verification failed: existing CLI profiles were not preserved: "
+                    + ", ".join(missing_profiles)
+                )
+    else:
         raise RuntimeError(f"verification failed: invalid installation mode {expected_mode}")
     return command, version
 
@@ -601,8 +689,8 @@ def recovery_guidance(repo_root: Path = REPO_ROOT) -> str:
     cli = repo_root / "dist" / "bin" / "baton.js"
     return (
         "Recovery (cleanup has begun): inspect `command -v baton` and `~/.baton`, "
-        f"then repair the link with `bun link` and initialize with `{cli} init`; "
-        "verify with `baton version`. Existing CLI profiles are not restored automatically."
+        f"then repair the global link (`bun link` or `npm link`) and run `{cli} init && {cli} update`; "
+        "verify with `baton version`."
     )
 
 
@@ -627,7 +715,7 @@ def install(
             f"cannot establish supported package ownership for Baton command {command}; "
             "refusing cleanup or executable deletion"
         )
-    plan = build_plan(args, footprint, env=values, repo_root=repo_root)
+    plan = build_plan(args, footprint, env=values, repo_root=repo_root, runner=runner)
     print(f"Installation mode: {plan.mode}")
     if footprint.command:
         print(f"  existing command: {footprint.command} -> {footprint.resolved_command}")
@@ -644,8 +732,14 @@ def install(
 
     _require_runtime(values)
     cleanup_started = False
+    prior_cli_sections = (
+        _cli_profile_sections(footprint.baton_home / "config.toml")
+        if plan.mode == "updated"
+        else set()
+    )
     try:
         bun = _bun_path(values)
+        link_command = _select_link_command(values, runner)
         if not args.skip_install:
             run([bun, "install", "--frozen-lockfile"], env=values, runner=runner, cwd=repo_root)
         if not args.skip_tests:
@@ -654,7 +748,7 @@ def install(
         built_cli = repo_root / "dist" / "bin" / "baton.js"
         if not built_cli.is_file():
             raise RuntimeError(f"build did not create the expected CLI: {built_cli}")
-        if footprint.has_prior_installation:
+        if plan.mode == "clean-reinstalled":
             preflight_output = run([str(built_cli), "uninstall", "--clean", "--dry-run", "--json"], env=values, runner=runner, capture=True, cwd=repo_root)
             validate_uninstall_plan(
                 _parse_json_output(preflight_output), expected_dry_run=True, expected_applied=False,
@@ -669,10 +763,18 @@ def install(
             )
             if footprint.registration is not None:
                 run(footprint.registration.remove_command, env=values, runner=runner, cwd=repo_root)
+        elif plan.mode == "updated" and footprint.registration is not None:
+            cleanup_started = True
+            run(footprint.registration.remove_command, env=values, runner=runner, cwd=repo_root)
         cleanup_started = True
-        run([bun, "link"], env=values, runner=runner, cwd=repo_root)
+        run(link_command, env=values, runner=runner, cwd=repo_root)
         run([str(built_cli), "init"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
-        command, version = verify_installation(env=values, repo_root=repo_root, expected_mode=plan.mode, runner=runner)
+        if plan.mode == "updated":
+            run([str(built_cli), "update"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
+        command, version = verify_installation(
+            env=values, repo_root=repo_root, expected_mode=plan.mode, runner=runner,
+            prior_cli_sections=prior_cli_sections,
+        )
     except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
         if cleanup_started:
             raise RuntimeError(f"{error}\n{recovery_guidance(repo_root)}") from error
@@ -683,8 +785,12 @@ def install(
     print(f"  command:  {command}")
     print(f"  target:   {resolve_path_without_following_links(command)}")
     print(f"  version:  {version}")
-    print("  initialized: yes (no CLI profile selected)")
-    print("  next: baton config")
+    if plan.mode == "updated":
+        print("  config:   kept existing profiles")
+        print("  next:     baton config --cli <adapter-id> ... (for newly added adapters)")
+    else:
+        print("  initialized: yes (no CLI profile selected)")
+        print("  next: baton config")
     return 0
 
 

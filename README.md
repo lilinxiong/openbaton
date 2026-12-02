@@ -24,7 +24,7 @@ work through the current host's native subagents.
 ## Install
 
 Requires Node.js **22.5+** and a supported host with native subagent execution.
-The bundled host is **Codex**.
+Bundled hosts are **Codex** and **Antigravity** (`agy` CLI and Antigravity App; exact-model handoffs use native `swarm`, and model discovery requires `agy` on `PATH` or `BATON_AGY_PATH`).
 
 ```bash
 npm install -g @zhouliuya/openbaton@latest

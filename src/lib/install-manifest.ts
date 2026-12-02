@@ -112,7 +112,8 @@ export function buildInstallManifest(
   const selected = new Set(hosts);
   const skipped = new Set(skippedHostFiles.map(normalizedPath));
   const files: InstallManifestFile[] = (prior?.files || []).filter((entry) =>
-    entry.kind === "adapter-package" || (entry.host !== null && !selected.has(entry.host))
+    (entry.kind === "adapter-package" || (entry.host !== null && !selected.has(entry.host)))
+    && fs.existsSync(entry.path)
   );
   const shared = skillPath(cwd, { env });
   const sharedFingerprint = digestFile(shared);
