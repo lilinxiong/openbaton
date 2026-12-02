@@ -970,7 +970,7 @@ describe("CLI dispatch and proxy integration", () => {
     const { cwd, env } = isolated();
     assert.deepEqual(parseUiArgs(["--foreground", "--port", "0"]), { foreground: true, port: 0 });
 
-    // 1. Verify /favicon.png serves PNG bytes
+    // 1. Verify /favicon.png serves PNG bytes and /api/ui-prefs persists lang across random ports
     const srv = await startUiServer({ cwd, env, autoShutdown: false, heartbeatIntervalMs: 0 });
     try {
       const iconRes = await fetch(`${srv.origin}/favicon.png`);
@@ -981,8 +981,38 @@ describe("CLI dispatch and proxy integration", () => {
       assert.equal(bytes[1], 0x50); // P
       assert.equal(bytes[2], 0x4e); // N
       assert.equal(bytes[3], 0x47); // G
+
+      const prefPut = await fetch(`${srv.origin}/api/ui-prefs`, {
+        method: "PUT",
+        headers: { "X-Baton-Token": srv.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ lang: "en" }),
+      });
+      assert.equal(prefPut.status, 200);
+      assert.deepEqual(await prefPut.json(), { ok: true, uiPrefs: { lang: "en" } });
+
+      const badPref = await fetch(`${srv.origin}/api/ui-prefs`, {
+        method: "PUT",
+        headers: { "X-Baton-Token": srv.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ lang: "fr" }),
+      });
+      assert.equal(badPref.status, 400);
     } finally {
       await srv.close();
+    }
+
+    const srv2 = await startUiServer({ cwd, env, autoShutdown: false, heartbeatIntervalMs: 0 });
+    try {
+      const stateRes = await fetch(`${srv2.origin}/api/state`, {
+        headers: { "X-Baton-Token": srv2.token },
+      });
+      const stateBody = (await stateRes.json()) as { uiPrefs?: { lang?: string } };
+      assert.deepEqual(stateBody.uiPrefs, { lang: "en" });
+
+      const htmlRes = await fetch(srv2.url);
+      const html = await htmlRes.text();
+      assert.ok(html.includes('"lang":"en"'));
+    } finally {
+      await srv2.close();
     }
 
     // 2. Verify default background mode spawns detached --foreground child and handles IPC ready

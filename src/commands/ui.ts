@@ -51,6 +51,10 @@ export interface UiAdapterSummary {
   supports_subagent_test: boolean;
 }
 
+export interface UiPrefs {
+  lang?: "zh-CN" | "en";
+}
+
 export interface UiStatePayload {
   initialized: boolean;
   version: string;
@@ -58,6 +62,7 @@ export interface UiStatePayload {
   configPath: string;
   config: Config | null;
   adapters: UiAdapterSummary[];
+  uiPrefs: UiPrefs;
 }
 
 export interface StartUiServerOptions {
@@ -198,6 +203,47 @@ function loadSavedConfigOptional(cwd: string, env: NodeJS.ProcessEnv): Config | 
   }
 }
 
+function uiPrefsPath(env: NodeJS.ProcessEnv): string {
+  return path.join(batonHomeDir(env), "ui-prefs.json");
+}
+
+function loadUiPrefs(env: NodeJS.ProcessEnv): UiPrefs {
+  const file = uiPrefsPath(env);
+  if (!fs.existsSync(file)) return {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as UnknownRecord;
+    if (isRecord(raw) && (raw.lang === "zh-CN" || raw.lang === "en")) {
+      return { lang: raw.lang };
+    }
+  } catch {
+    // ignore malformed prefs file
+  }
+  return {};
+}
+
+function saveUiPrefs(env: NodeJS.ProcessEnv, prefs: UiPrefs): UiPrefs {
+  const normalized: UiPrefs = {};
+  if (prefs.lang !== undefined) {
+    if (prefs.lang !== "zh-CN" && prefs.lang !== "en") {
+      throw new HttpError(400, "Invalid lang: expected zh-CN or en");
+    }
+    normalized.lang = prefs.lang;
+  }
+  const file = uiPrefsPath(env);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(normalized, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.renameSync(temp, file);
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+  }
+  return normalized;
+}
+
 function buildStatePayload(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -229,6 +275,7 @@ function buildStatePayload(
     configPath: configPath(cwd, { env }),
     config,
     adapters,
+    uiPrefs: loadUiPrefs(env),
   };
 }
 
@@ -445,7 +492,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         sendJson(res, 401, { error: "Unauthorized: invalid or missing token" });
         return;
       }
-      sendHtml(res, 200, renderUiPage({ token, version }));
+      sendHtml(res, 200, renderUiPage({ token, version, initialLang: loadUiPrefs(env).lang }));
       return;
     }
 
@@ -523,6 +570,21 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       }
       await initProject(cwd, { env });
       sendJson(res, 200, buildStatePayload(cwd, env, version, options.adapterProvider));
+      return;
+    }
+
+    if (pathname === "/api/ui-prefs") {
+      if (method !== "PUT") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const body = await readOptionalJsonBody(req);
+      const current = loadUiPrefs(env);
+      const next = saveUiPrefs(env, {
+        ...current,
+        ...(body.lang !== undefined ? { lang: body.lang as UiPrefs["lang"] } : {}),
+      });
+      sendJson(res, 200, { ok: true, uiPrefs: next });
       return;
     }
 

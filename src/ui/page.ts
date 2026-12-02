@@ -1,6 +1,7 @@
 export interface RenderUiPageOptions {
   token: string;
   version: string;
+  initialLang?: "zh-CN" | "en";
 }
 
 function escapeHtml(value: string): string {
@@ -26,6 +27,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
   const bootstrapJson = safeJsonForScript({
     token: String(options.token || ""),
     version: String(options.version || ""),
+    lang: options.initialLang || "",
   });
 
   return `<!doctype html>
@@ -938,9 +940,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           sseError: "连接重连中",
           sseClosed: "连接已关闭",
           sseConnecting: "连接中",
-          navCliSection: "已安装 CLI",
-          navNoCli: "未检测到 CLI 适配器",
-          navSystemSection: "网络与系统",
+          navCliSection: "Agent 列表",
+          navNoCli: "未检测到已接入的 Agent",
+          navSystemSection: "系统",
           navGlobalProxy: "全局代理",
           navSettings: "设置",
           enabled: "已启用",
@@ -1013,7 +1015,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           settingsTitle: "界面设置",
           settingsSubtitle: "自定义 OpenBaton 独立配置窗口的显示偏好。",
           languageLabel: "显示语言",
-          languageHint: "语言偏好保存在本地应用配置目录中，切换后立即生效，不会修改 ~/.baton/config.toml。",
+          languageHint: "语言偏好保存在 ~/.baton/ui-prefs.json 中，切换后立即生效并持久保留，不会修改 ~/.baton/config.toml。",
           langZh: "简体中文",
           langEn: "English",
         },
@@ -1035,9 +1037,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           sseError: "Reconnecting",
           sseClosed: "Disconnected",
           sseConnecting: "Connecting",
-          navCliSection: "Installed CLIs",
-          navNoCli: "No CLI adapters detected",
-          navSystemSection: "Network & System",
+          navCliSection: "Agents",
+          navNoCli: "No agents detected",
+          navSystemSection: "System",
           navGlobalProxy: "Global Proxy",
           navSettings: "Settings",
           enabled: "Enabled",
@@ -1110,13 +1112,14 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           settingsTitle: "Settings",
           settingsSubtitle: "Customize display preferences for the OpenBaton standalone window.",
           languageLabel: "Language",
-          languageHint: "Saved locally in this app window profile. Takes effect immediately without modifying ~/.baton/config.toml.",
+          languageHint: "Saved to ~/.baton/ui-prefs.json. Takes effect immediately and persists across restarts without modifying ~/.baton/config.toml.",
           langZh: "简体中文",
           langEn: "English",
         },
       };
 
       function detectInitialLang() {
+        if (BOOTSTRAP.lang === "zh-CN" || BOOTSTRAP.lang === "en") return BOOTSTRAP.lang;
         try {
           const saved = window.localStorage.getItem(LANG_STORAGE_KEY);
           if (saved === "zh-CN" || saved === "en") return saved;
@@ -1149,6 +1152,12 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         document.documentElement.lang = nextLang;
         document.title = t("pageTitle", { version: state.version });
         render();
+        apiFetch("/api/ui-prefs", {
+          method: "PUT",
+          body: JSON.stringify({ lang: nextLang }),
+        }).catch(() => {
+          // best-effort persistence
+        });
       }
 
       const POOLS = [
@@ -1445,6 +1454,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       function applyServerState(payload) {
         const next = payload && payload.state ? payload.state : payload;
         state.initialized = Boolean(next.initialized);
+        if (next.uiPrefs && (next.uiPrefs.lang === "zh-CN" || next.uiPrefs.lang === "en")) {
+          state.lang = next.uiPrefs.lang;
+        }
         state.version = next.version || state.version;
         state.homeDir = next.homeDir || "";
         state.configPath = next.configPath || "";
