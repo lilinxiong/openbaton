@@ -1453,18 +1453,17 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         state.savedConfig = deepClone(normalized);
         state.draftConfig = deepClone(normalized);
         if (!state.activeTab) {
-          state.activeTab = state.adapters[0]?.id || "__global_proxy__";
+          state.activeTab = state.adapters[0]?.id || "__settings__";
         } else if (
-          state.activeTab !== "__global_proxy__" &&
           state.activeTab !== "__settings__" &&
           !state.adapters.some((a) => a.id === state.activeTab)
         ) {
-          state.activeTab = state.adapters[0]?.id || "__global_proxy__";
+          state.activeTab = state.adapters[0]?.id || "__settings__";
         }
       }
 
       function ensureModelsLoaded(cliId) {
-        if (!state.initialized || !cliId || cliId === "__global_proxy__" || cliId === "__settings__") return;
+        if (!state.initialized || !cliId || cliId === "__settings__") return;
         if (!state.adapters.some((a) => a.id === cliId)) return;
         const current = state.modelsByCli[cliId];
         if (current && (current.loading || current.fetchedAt || current.error)) return;
@@ -1969,10 +1968,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           })
           .join("");
 
-        const globalActive = state.activeTab === "__global_proxy__";
         const settingsActive = state.activeTab === "__settings__";
         const globalEnabledBadge = cfg.proxy?.enabled
-          ? '<span class="badge enabled">' + escapeHtml(t("enabled")) + "</span>"
+          ? '<span class="badge enabled">Proxy</span>'
           : "";
 
         return (
@@ -1991,25 +1989,14 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           (cliItems || '<div class="field-hint" style="padding:6px 8px">' + escapeHtml(t("navNoCli")) + "</div>") +
           '<div class="nav-section-label" style="margin-top:12px">' + escapeHtml(t("navSystemSection")) + "</div>" +
           '<button class="nav-item ' +
-          (globalActive ? "active" : "") +
-          '" data-nav="__global_proxy__">' +
-          '<span class="nav-item-main">' +
-          '<span class="dot ' + (cfg.proxy?.enabled ? "on" : "") + '"></span>' +
-          '<span class="nav-item-label">' + escapeHtml(t("navGlobalProxy")) + "</span>" +
-          "</span>" +
-          '<span class="nav-badges">' +
-          globalEnabledBadge +
-          "</span>" +
-          "</button>" +
-          '<button class="nav-item ' +
           (settingsActive ? "active" : "") +
           '" data-nav="__settings__">' +
           '<span class="nav-item-main">' +
           '<span class="nav-item-label">' + escapeHtml(t("navSettings")) + "</span>" +
           "</span>" +
-          '<span class="nav-badges"><span class="badge mono">' +
-          escapeHtml(state.lang === "en" ? "EN" : "中文") +
-          "</span></span>" +
+          '<span class="nav-badges">' +
+          globalEnabledBadge +
+          "</span>" +
           "</button>" +
           "</div>" +
           '<div class="sidebar-footer-info mono" title="' +
@@ -2022,6 +2009,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       }
 
       function renderSettingsView() {
+        const proxy = state.draftConfig.proxy;
+        const httpErr = validateProxyUrl(proxy.http_proxy, "HTTP Proxy");
+        const httpsErr = validateProxyUrl(proxy.https_proxy, "HTTPS Proxy");
+        const allErr = validateProxyUrl(proxy.all_proxy, "ALL Proxy");
+
         return (
           '<div class="content-container">' +
           '<div class="card">' +
@@ -2040,21 +2032,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="field-hint" style="margin-top:8px">' + escapeHtml(t("languageHint")) + "</div>" +
           "</div>" +
           "</div>" +
-          "</div>"
-        );
-      }
 
-      function renderGlobalProxyView() {
-        const proxy = state.draftConfig.proxy;
-        const httpErr = validateProxyUrl(proxy.http_proxy, "HTTP Proxy");
-        const httpsErr = validateProxyUrl(proxy.https_proxy, "HTTPS Proxy");
-        const allErr = validateProxyUrl(proxy.all_proxy, "ALL Proxy");
-
-        return (
-          '<div class="content-container">' +
-          '<div class="notice info">' +
-          '<div><strong>' + escapeHtml(t("proxyScopeLabel")) + "</strong>" + escapeHtml(t("proxyScopeBody")) + "</div>" +
-          "</div>" +
           '<div class="card">' +
           '<div class="card-header">' +
           "<div>" +
@@ -2068,6 +2046,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<span class="toggle-track"><span class="toggle-thumb"></span></span>' +
           "<span>" + escapeHtml(proxy.enabled ? t("enabled") : t("disabled")) + "</span>" +
           "</label>" +
+          "</div>" +
+          '<div class="notice info" style="margin-bottom:14px">' +
+          '<div><strong>' + escapeHtml(t("proxyScopeLabel")) + "</strong>" + escapeHtml(t("proxyScopeBody")) + "</div>" +
           "</div>" +
           '<div class="form-grid">' +
           '<div class="field">' +
@@ -2476,11 +2457,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       function renderWorkspace() {
         const activeAdapter = state.adapters.find((a) => a.id === state.activeTab);
         const mainHtml =
-          state.activeTab === "__settings__"
+          state.activeTab === "__settings__" || !activeAdapter
             ? renderSettingsView()
-            : state.activeTab === "__global_proxy__" || !activeAdapter
-              ? renderGlobalProxyView()
-              : renderCliView(activeAdapter);
+            : renderCliView(activeAdapter);
 
         const bannerHtml = state.banner
           ? '<div class="content-container" style="margin-bottom:14px"><div class="notice ' +
@@ -2575,10 +2554,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
         // CLI-specific bindings
         const cliId = state.activeTab;
-        const profile =
-          cliId && cliId !== "__global_proxy__" && cliId !== "__settings__"
-            ? state.draftConfig?.cli?.[cliId]
-            : null;
+        const profile = cliId && cliId !== "__settings__" ? state.draftConfig?.cli?.[cliId] : null;
         if (!profile) return;
 
         const cliEnabled = document.getElementById("cli-enabled");
