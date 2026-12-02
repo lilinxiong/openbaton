@@ -85,12 +85,26 @@ if (args[0] === "init") {
   fs.writeFileSync(path.join(home, ".baton", "SKILL.md"), fs.readFileSync(path.join(process.cwd(), "SKILL.md")));
   fs.writeFileSync(path.join(home, ".baton", "adapters", "codex", "adapter.json"), "{}\\n");
   fs.writeFileSync(path.join(home, ".baton", "adapters", "agy", "adapter.json"), "{}\\n");
-  fs.writeFileSync(path.join(home, ".baton", "config.toml"), "schema_version = 3\\ncli = {}\\n");
+  const cfgPath = path.join(home, ".baton", "config.toml");
+  if (!fs.existsSync(cfgPath)) fs.writeFileSync(cfgPath, "schema_version = 4\\ncli = {}\\n");
   fs.mkdirSync(path.join(home, ".codex", "skills", "baton"), { recursive: true });
   fs.writeFileSync(path.join(home, ".codex", "skills", "baton", "SKILL.md"), "codex host skill\\n");
   fs.mkdirSync(path.join(home, ".gemini", "config", "skills", "baton"), { recursive: true });
   fs.writeFileSync(path.join(home, ".gemini", "config", "skills", "baton", "SKILL.md"), "agy host skill\\n");
   const manifestFiles = mode === "malformed-manifest" ? ["not-an-object"] : [
+    { kind: "host-skill", host: "codex", path: path.join(home, ".codex", "skills", "baton", "SKILL.md") },
+    { kind: "host-skill", host: "agy", path: path.join(home, ".gemini", "config", "skills", "baton", "SKILL.md") },
+  ];
+  fs.writeFileSync(path.join(home, ".baton", "install-manifest.json"), JSON.stringify({ files: manifestFiles }));
+  process.exit(0);
+}
+if (args[0] === "update") {
+  fs.mkdirSync(path.join(home, ".baton", "adapters", "codex"), { recursive: true });
+  fs.mkdirSync(path.join(home, ".baton", "adapters", "agy"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".baton", "SKILL.md"), fs.readFileSync(path.join(process.cwd(), "SKILL.md")));
+  fs.writeFileSync(path.join(home, ".codex", "skills", "baton", "SKILL.md"), "codex host skill\\n");
+  fs.writeFileSync(path.join(home, ".gemini", "config", "skills", "baton", "SKILL.md"), "agy host skill\\n");
+  const manifestFiles = [
     { kind: "host-skill", host: "codex", path: path.join(home, ".codex", "skills", "baton", "SKILL.md") },
     { kind: "host-skill", host: "agy", path: path.join(home, ".gemini", "config", "skills", "baton", "SKILL.md") },
   ];
@@ -129,8 +143,15 @@ exit 0
 const FAKE_NPM = `#!/bin/sh
 set -eu
 printf '%s\\n' "npm $*" >> "$FAKE_LOG"
+if [ "\${1:-}" = "prefix" ] && [ "\${2:-}" = "-g" ]; then printf '%s\\n' "\${FAKE_NPM_PREFIX:-$FAKE_BIN}"; exit 0; fi
 if [ "\${1:-}" = "root" ] && [ "\${2:-}" = "--global" ]; then printf '%s\\n' "$FAKE_NPM_ROOT"; exit 0; fi
 if [ "\${1:-}" = "ls" ] && [ "\${2:-}" = "-g" ]; then printf '%s\\n' "\${FAKE_PM_JSON:-{}}"; exit 0; fi
+if [ "\${1:-}" = "link" ]; then
+  TARGET_BIN="\${FAKE_NPM_PREFIX:-$FAKE_BIN}/bin"
+  mkdir -p "$TARGET_BIN"
+  ln -sfn "$FAKE_CHECKOUT/dist/bin/baton.js" "$TARGET_BIN/baton"
+  exit 0
+fi
 if [ "\${1:-}" = "uninstall" ] || [ "\${1:-}" = "remove" ]; then rm -f "$FAKE_BIN/baton"; exit 0; fi
 exit 0
 `;
@@ -248,7 +269,7 @@ describe("isolated local Baton installer", () => {
       fs.unlinkSync(path.join(f.bin, "baton"));
       fs.symlinkSync(path.join(registration, "dist", "bin", "baton.js"), path.join(f.bin, "baton"));
       f.env.FAKE_PM_JSON = JSON.stringify({ packages: [{ name: "@zhouliuya/openbaton", path: registration }] });
-      const reinstall = runInstaller(f, ["--skip-install", "--skip-tests"]);
+      const reinstall = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
       assert.equal(reinstall.status, 0, reinstall.stdout + reinstall.stderr);
       assert.match(reinstall.stdout, /Local Baton clean-reinstalled complete/);
       assert.doesNotMatch(fs.readFileSync(config, "utf8"), /old-choice|\[cli\./);
@@ -278,7 +299,7 @@ describe("isolated local Baton installer", () => {
     assert.match(result.stdout, /link/i);
     assert.match(result.stdout, /init|initial/i);
     assert.deepEqual(fs.readdirSync(f.home), before);
-    assert.deepEqual(logLines(f), []);
+    assert.deepEqual(logLines(f).filter((line) => line !== "npm prefix -g"), []);
   });
 
   it("classifies a partial prior footprint as clean-reinstall without mutation in dry-run", () => {
@@ -287,20 +308,20 @@ describe("isolated local Baton installer", () => {
     fs.writeFileSync(path.join(f.home, ".baton", "partial"), "unchanged\n");
     fs.mkdirSync(path.join(f.home, ".codex", "skills", "baton"), { recursive: true });
     fs.writeFileSync(path.join(f.home, ".codex", "skills", "baton", "SKILL.md"), "existing\n");
-    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--dry-run"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean", "--dry-run"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /clean-reinstall/i);
     assert.match(result.stdout, /\.baton/);
     assert.match(result.stdout, /codex/i);
     assert.equal(fs.readFileSync(path.join(f.home, ".baton", "partial"), "utf8"), "unchanged\n");
-    assert.deepEqual(logLines(f), []);
+    assert.deepEqual(logLines(f).filter((line) => line !== "npm prefix -g"), []);
   });
 
   it("previews a supported npm scoped global registration without mutation", () => {
     const f = fixture();
     const oldCli = setupPriorNpmInstall(f);
     const oldRuntime = fs.readFileSync(path.join(f.home, ".baton", "old-runtime"));
-    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--dry-run"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean", "--dry-run"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /clean-reinstall/i);
     assert.match(result.stdout, /npm uninstall --global @zhouliuya\/openbaton/);
@@ -312,7 +333,7 @@ describe("isolated local Baton installer", () => {
   it("clean-reinstalls an npm scoped global registration before linking and initializing", () => {
     const f = fixture();
     setupPriorNpmInstall(f);
-    const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /clean-reinstalled/i);
     assert.equal(fs.realpathSync(path.join(f.bin, "baton")), fs.realpathSync(path.join(f.checkout, "dist", "bin", "baton.js")));
@@ -338,7 +359,7 @@ describe("isolated local Baton installer", () => {
         dependencies: { "@zhouliuya/openbaton": { version: "0.9.0", path: packageRoot } },
       });
 
-      const result = runInstaller(f, ["--skip-install", "--skip-tests", "--dry-run"]);
+      const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean", "--dry-run"]);
       assert.equal(result.status, 0, `${manager}: ${result.stderr}`);
       assert.match(result.stdout, /clean-reinstall/i);
     }
@@ -349,7 +370,7 @@ describe("isolated local Baton installer", () => {
     setupPriorInstall(f);
     f.env.FAKE_PM_JSON = "not-json";
 
-    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--dry-run"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean", "--dry-run"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /clean-reinstall/i);
   });
@@ -372,7 +393,7 @@ describe("isolated local Baton installer", () => {
     const f = fixture();
     setupPriorInstall(f);
     f.env.FAKE_FAIL = "test";
-    const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
     assert.equal(result.status, 0, result.stderr);
     const lines = logLines(f);
     assert.equal(lines.some((line) => line === "bun run test"), false);
@@ -391,7 +412,7 @@ describe("isolated local Baton installer", () => {
     fs.writeFileSync(path.join(f.home, ".baton", "partial"), "replace me\n");
     assert.equal(fs.existsSync(path.join(f.bin, "baton")), false);
 
-    const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /clean-reinstalled/i);
     assert.equal(fs.realpathSync(path.join(f.bin, "baton")), fs.realpathSync(path.join(f.checkout, "dist", "bin", "baton.js")));
@@ -408,7 +429,7 @@ describe("isolated local Baton installer", () => {
   it("performs clean reinstall in prepare, uninstall, unregister, link, init, verify order", () => {
     const f = fixture();
     setupPriorInstall(f);
-    const result = runInstaller(f, []);
+    const result = runInstaller(f, ["--clean"]);
     assert.equal(result.status, 0, result.stderr);
     const lines = logLines(f);
     const index = (needle: string) => lines.findIndex((line) => line.includes(needle));
@@ -428,7 +449,7 @@ describe("isolated local Baton installer", () => {
       const f = fixture();
       const oldCli = setupPriorInstall(f);
       f.env.FAKE_PLAN_MODE = mode;
-      const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+      const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
       assert.notEqual(result.status, 0, `${mode} unexpectedly succeeded`);
       assert.equal(fs.realpathSync(path.join(f.bin, "baton")), oldCli);
       const lines = logLines(f);
@@ -467,7 +488,7 @@ describe("isolated local Baton installer", () => {
     const oldCli = setupPriorInstall(f);
     const oldRuntime = fs.readFileSync(path.join(f.home, ".baton", "old-runtime"));
     f.env.FAKE_PLAN_MODE = "malformed-preflight";
-    const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
     assert.notEqual(result.status, 0);
     assert.match(`${result.stdout}\n${result.stderr}`, /preflight|applied|schema|omitted/i);
     assert.deepEqual(fs.readFileSync(path.join(f.home, ".baton", "old-runtime")), oldRuntime);
@@ -482,7 +503,7 @@ describe("isolated local Baton installer", () => {
       const oldCli = setupPriorInstall(f);
       const oldRuntime = fs.readFileSync(path.join(f.home, ".baton", "old-runtime"));
       f.env.FAKE_PLAN_MODE = mode;
-      const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+      const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
       assert.notEqual(result.status, 0, `${mode} unexpectedly succeeded`);
       assert.match(`${result.stdout}\n${result.stderr}`, /expected_|invalid JSON schema|preflight/i, mode);
       assert.deepEqual(fs.readFileSync(path.join(f.home, ".baton", "old-runtime")), oldRuntime);
@@ -496,7 +517,7 @@ describe("isolated local Baton installer", () => {
     const f = fixture();
     const oldCli = setupPriorInstall(f);
     f.env.FAKE_PLAN_MODE = "apply-conflict";
-    const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
     assert.notEqual(result.status, 0);
     assert.match(`${result.stdout}\n${result.stderr}`, /conflict|ownership changed/i);
     assert.match(`${result.stdout}\n${result.stderr}`, /recovery|repair the link|cleanup has begun/i);
@@ -520,7 +541,7 @@ describe("isolated local Baton installer", () => {
     const f = fixture();
     setupPriorInstall(f);
     fs.writeFileSync(path.join(f.home, "unrelated.txt"), "do not touch\n");
-    const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--clean"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /clean-reinstalled/i);
     assert.match(result.stdout, /2\.0\.0/);
@@ -547,5 +568,85 @@ describe("isolated local Baton installer", () => {
     const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(fs.readFileSync(unrelated), before);
+  });
+
+  it("incrementally updates an existing installation while preserving CLI profiles and results", () => {
+    const f = fixture();
+    try {
+      execFileSync(path.join(REPO, "node_modules", ".bin", "tsc"), [
+        "-p", path.join(REPO, "tsconfig.json"), "--outDir", path.join(f.checkout, "dist"),
+      ], { cwd: REPO, env: process.env });
+      fs.chmodSync(path.join(f.checkout, "dist", "bin", "baton.js"), 0o755);
+      f.env.FAKE_REAL_CLI = "1";
+      const fresh = runInstaller(f, ["--skip-install", "--skip-tests"]);
+      assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+
+      const config = path.join(f.home, ".baton", "config.toml");
+      const userConfig = [
+        "schema_version = 4",
+        "",
+        "[cli.codex]",
+        "enabled = true",
+        "max_concurrent_subagents = 6",
+        'execution_models = ["gpt-6.1-terra"]',
+        'implementation_models = ["gpt-6-sol", "gpt-6.1-terra"]',
+        "",
+      ].join("\n");
+      fs.writeFileSync(config, userConfig, "utf8");
+      const results = path.join(f.home, ".baton", "results.jsonl");
+      fs.writeFileSync(results, '{"status":"completed"}\n', "utf8");
+
+      const registration = path.join(f.home, ".bun", "install", "global", "node_modules", "@zhouliuya", "openbaton");
+      fs.mkdirSync(path.dirname(registration), { recursive: true });
+      fs.symlinkSync(f.checkout, registration);
+      fs.unlinkSync(path.join(f.bin, "baton"));
+      fs.symlinkSync(path.join(registration, "dist", "bin", "baton.js"), path.join(f.bin, "baton"));
+      f.env.FAKE_PM_JSON = JSON.stringify({ packages: [{ name: "@zhouliuya/openbaton", path: registration }] });
+
+      const updated = runInstaller(f, ["--skip-install", "--skip-tests"]);
+      assert.equal(updated.status, 0, updated.stdout + updated.stderr);
+      assert.match(updated.stdout, /Local Baton updated complete/);
+      assert.match(fs.readFileSync(config, "utf8"), /\[cli\.codex\]/);
+      assert.match(fs.readFileSync(config, "utf8"), /max_concurrent_subagents = 6/);
+      assert.match(fs.readFileSync(config, "utf8"), /gpt-6\.1-terra/);
+      assert.equal(fs.readFileSync(results, "utf8"), '{"status":"completed"}\n');
+      assert.deepEqual(fs.readdirSync(path.join(f.home, ".baton", "adapters")).sort(), ["agy", "codex"]);
+      assert.deepEqual(
+        fs.readFileSync(path.join(f.home, ".gemini", "config", "skills", "baton", "SKILL.md")),
+        fs.readFileSync(path.join(f.checkout, "adapters", "agy", "runtime", "SKILL.md")),
+      );
+    } finally {
+      fs.rmSync(f.root, { recursive: true, force: true });
+    }
+  });
+
+  it("previews default incremental update without clean uninstall", () => {
+    const f = fixture();
+    setupPriorNpmInstall(f);
+    const result = runInstaller(f, ["--skip-install", "--skip-tests", "--dry-run"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Installation mode: updated/);
+    assert.doesNotMatch(result.stdout, /uninstall --clean/);
+    assert.match(result.stdout, /\binit\b/);
+    assert.match(result.stdout, /\bupdate\b/);
+  });
+
+  it("selects npm link automatically when bun global bin is not on PATH but npm global bin is", () => {
+    const f = fixture();
+    const npmPrefix = path.join(f.root, "npm-global");
+    const npmBin = path.join(npmPrefix, "bin");
+    fs.mkdirSync(npmBin, { recursive: true });
+    f.env.FAKE_NPM_PREFIX = npmPrefix;
+    f.env.PATH = `${npmBin}${path.delimiter}${f.env.PATH}`;
+
+    const result = runInstaller(f, ["--skip-install", "--skip-tests"]);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const lines = logLines(f);
+    assert.equal(lines.some((line) => line === "npm link --ignore-scripts --no-audit --no-fund"), true);
+    assert.equal(lines.some((line) => line === "bun link"), false);
+    assert.equal(
+      fs.realpathSync(path.join(npmBin, "baton")),
+      fs.realpathSync(path.join(f.checkout, "dist", "bin", "baton.js")),
+    );
   });
 });

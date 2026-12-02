@@ -9,9 +9,10 @@ import { discoverAdapterManifests } from "../src/adapters/sdk.js";
 import { initProject } from "../src/commands/init.js";
 import { runHost } from "../src/commands/host.js";
 import { runUninstall } from "../src/commands/uninstall.js";
+import { updateProject } from "../src/commands/update.js";
 import { detectInvokingHosts, hostSkillDest } from "../src/lib/hosts.js";
 import { adapterInstallDir } from "../src/lib/adapter-install.js";
-import { readInstallManifest } from "../src/lib/install-manifest.js";
+import { installManifestPath, readInstallManifest } from "../src/lib/install-manifest.js";
 import { loadConfig, saveConfig } from "../src/lib/config.js";
 import { resolveNativeHost } from "../src/lib/native.js";
 
@@ -263,6 +264,48 @@ describe("external Antigravity (agy) adapter package", () => {
       assert.equal(await runUninstall(["--clean"], { cwd, env, stdout: { write() {} } }), 0);
       assert.equal(fs.existsSync(installedSkill), false);
       assert.equal(fs.existsSync(adapterInstallDir("agy", env)), false);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("prunes stale absent entries from install-manifest during incremental init and update", async () => {
+    const { home, cwd, env } = isolatedEnv();
+    try {
+      const ghostAdapter = path.join(home, ".baton", "adapters", "grok");
+      const ghostSkill = path.join(home, ".grok", "skills", "baton", "SKILL.md");
+      fs.mkdirSync(path.join(home, ".baton"), { recursive: true });
+      fs.writeFileSync(installManifestPath(env), JSON.stringify({
+        schema: 1,
+        generated_at: "2026-09-22T03:05:23.176Z",
+        files: [
+          {
+            path: ghostAdapter,
+            kind: "adapter-package",
+            host: null,
+            adapter: "grok",
+            fingerprint: "c".repeat(64),
+          },
+          {
+            path: ghostSkill,
+            kind: "host-skill",
+            host: "grok",
+            fingerprint: "b".repeat(64),
+          },
+        ],
+      }, null, 2));
+
+      await initProject(cwd, { env });
+      updateProject(cwd, { env });
+
+      const updated = readInstallManifest(env);
+      assert.ok(updated);
+      assert.equal(updated.files.some((entry) => entry.path === ghostAdapter || entry.path === ghostSkill), false);
+      assert.equal(updated.files.some((entry) => entry.adapter === "agy"), true);
+      assert.equal(updated.files.some((entry) => entry.adapter === "codex"), true);
+      assert.equal(updated.files.some((entry) => entry.host === "agy"), true);
+      assert.equal(updated.files.some((entry) => entry.host === "codex"), true);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(cwd, { recursive: true, force: true });
