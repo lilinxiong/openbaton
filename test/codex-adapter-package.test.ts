@@ -64,8 +64,11 @@ it("repeated init does not claim user edits to supporting host files", async () 
 function isolatedEnv(): { home: string; cwd: string; env: NodeJS.ProcessEnv } {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-package-home-"));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-package-cwd-"));
-  const env = { ...process.env, HOME: home };
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
   delete env.BATON_ADAPTER_PATHS;
+  delete env.BATON_HOST;
+  delete env.CODEX_THREAD_ID;
+  delete env.ANTIGRAVITY_CONVERSATION_ID;
   return { home, cwd, env };
 }
 

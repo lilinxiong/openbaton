@@ -71,6 +71,7 @@ if (args[0] === "uninstall") {
     fs.rmSync(path.join(batonHome, name), { recursive: true, force: true });
   }
   fs.rmSync(path.join(home, ".codex", "skills", "baton"), { recursive: true, force: true });
+  fs.rmSync(path.join(home, ".gemini", "config", "skills", "baton"), { recursive: true, force: true });
   console.log(JSON.stringify({ ...plan, dry_run: false, applied: true }));
   process.exit(0);
 }
@@ -80,13 +81,18 @@ if (args[0] === "init") {
   record("init-stdin=" + JSON.stringify(stdin) + " args=" + args.join(" "));
   fs.mkdirSync(path.join(home, ".baton", "adapters"), { recursive: true });
   fs.mkdirSync(path.join(home, ".baton", "adapters", "codex"), { recursive: true });
+  fs.mkdirSync(path.join(home, ".baton", "adapters", "agy"), { recursive: true });
   fs.writeFileSync(path.join(home, ".baton", "SKILL.md"), fs.readFileSync(path.join(process.cwd(), "SKILL.md")));
   fs.writeFileSync(path.join(home, ".baton", "adapters", "codex", "adapter.json"), "{}\\n");
+  fs.writeFileSync(path.join(home, ".baton", "adapters", "agy", "adapter.json"), "{}\\n");
   fs.writeFileSync(path.join(home, ".baton", "config.toml"), "schema_version = 3\\ncli = {}\\n");
   fs.mkdirSync(path.join(home, ".codex", "skills", "baton"), { recursive: true });
   fs.writeFileSync(path.join(home, ".codex", "skills", "baton", "SKILL.md"), "codex host skill\\n");
+  fs.mkdirSync(path.join(home, ".gemini", "config", "skills", "baton"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".gemini", "config", "skills", "baton", "SKILL.md"), "agy host skill\\n");
   const manifestFiles = mode === "malformed-manifest" ? ["not-an-object"] : [
     { kind: "host-skill", host: "codex", path: path.join(home, ".codex", "skills", "baton", "SKILL.md") },
+    { kind: "host-skill", host: "agy", path: path.join(home, ".gemini", "config", "skills", "baton", "SKILL.md") },
   ];
   fs.writeFileSync(path.join(home, ".baton", "install-manifest.json"), JSON.stringify({ files: manifestFiles }));
   process.exit(0);
@@ -230,7 +236,7 @@ describe("isolated local Baton installer", () => {
       const fresh = runInstaller(f, ["--skip-install", "--skip-tests"]);
       assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
       assert.match(fresh.stdout, /Local Baton installed complete/);
-      assert.deepEqual(fs.readdirSync(path.join(f.home, ".baton", "adapters")), ["codex"]);
+      assert.deepEqual(fs.readdirSync(path.join(f.home, ".baton", "adapters")).sort(), ["agy", "codex"]);
       const config = path.join(f.home, ".baton", "config.toml");
       fs.writeFileSync(config, 'schema_version = 3\n[cli.codex]\nenabled = true\ncoding_models = ["old-choice"]\n');
       const results = path.join(f.home, ".baton", "results.jsonl");
@@ -251,6 +257,10 @@ describe("isolated local Baton installer", () => {
       assert.deepEqual(
         fs.readFileSync(path.join(f.home, ".codex", "skills", "baton", "SKILL.md")),
         fs.readFileSync(path.join(f.checkout, "adapters", "codex", "runtime", "SKILL.md")),
+      );
+      assert.deepEqual(
+        fs.readFileSync(path.join(f.home, ".gemini", "config", "skills", "baton", "SKILL.md")),
+        fs.readFileSync(path.join(f.checkout, "adapters", "agy", "runtime", "SKILL.md")),
       );
       assert.equal(fs.realpathSync(path.join(f.bin, "baton")), fs.realpathSync(path.join(f.checkout, "dist", "bin", "baton.js")));
     } finally {
@@ -518,7 +528,9 @@ describe("isolated local Baton installer", () => {
     assert.equal(fs.realpathSync(path.join(f.bin, "baton")), fs.realpathSync(path.join(f.checkout, "dist", "bin", "baton.js")));
     assert.deepEqual(fs.readFileSync(path.join(f.home, ".baton", "SKILL.md")), fs.readFileSync(path.join(f.checkout, "SKILL.md")));
     assert.equal(fs.existsSync(path.join(f.home, ".baton", "adapters", "codex", "adapter.json")), true);
+    assert.equal(fs.existsSync(path.join(f.home, ".baton", "adapters", "agy", "adapter.json")), true);
     assert.equal(fs.existsSync(path.join(f.home, ".codex", "skills", "baton", "SKILL.md")), true);
+    assert.equal(fs.existsSync(path.join(f.home, ".gemini", "config", "skills", "baton", "SKILL.md")), true);
     const config = fs.readFileSync(path.join(f.home, ".baton", "config.toml"), "utf8");
     assert.match(config, /^cli = \{\}$/m);
     assert.doesNotMatch(config, /\[cli\./);

@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "adapter": {
+    "id": "agy",
+    "display_name": "Antigravity",
+    "package_name": "@zhouliuya/openbaton-agy-adapter",
+    "package_version": "2.0.0",
+    "sdk_version": "1.0"
+  },
+  "catalog": {
+    "command": "catalog.mjs",
+    "args": [],
+    "protocol": "json",
+    "timeout_ms": 30000
+  },
+  "invocation": {
+    "signal": "ANTIGRAVITY_CONVERSATION_ID",
+    "environment": "Antigravity App and CLI conversation runtime"
+  },
+  "native": {
+    "execution_handle_kind": "swarm_worker_name"
+  },
+  "runtime_skill": {
+    "source": "runtime/SKILL.md",
+    "destination": ".gemini/config/skills/baton/SKILL.md"
+  },
+  "quota": {
+    "max_depth": 1,
+    "backpressure": "defer"
+  }
+}
