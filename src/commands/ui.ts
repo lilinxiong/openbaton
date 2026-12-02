@@ -17,6 +17,7 @@ import {
   type LaunchAppWindowOptions,
   type LaunchAppWindowResult,
 } from "../lib/app-window.js";
+import { isMacOsNativeShellAvailable } from "../lib/macos-app.js";
 import {
   loadConfig,
   MAX_SUBAGENTS,
@@ -41,7 +42,7 @@ import { initProject } from "./init.js";
 export const DEFAULT_UI_IDLE_GRACE_MS = 3000;
 export const DEFAULT_UI_STARTUP_GRACE_MS = 15_000;
 export const DEFAULT_UI_HEARTBEAT_MS = 15_000;
-const DEFAULT_UI_BACKGROUND_HANDSHAKE_MS = 15_000;
+const DEFAULT_UI_BACKGROUND_HANDSHAKE_MS = 45_000;
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
 
 export interface UiAdapterSummary {
@@ -807,7 +808,12 @@ function runUiBackground(
 ): Promise<number> {
   // Validate browser synchronously before spawning a background daemon so
   // missing/invalid browsers fail closed immediately with UI_BROWSER_NOT_FOUND.
-  resolveChromiumBrowser({ browser: parsed.browser, env: options.env });
+  // On macOS without explicit --browser / BATON_UI_BROWSER, allow native OpenBaton.app.
+  const hasExplicitBrowser =
+    Boolean(parsed.browser) || Boolean(String(options.env.BATON_UI_BROWSER || "").trim());
+  if (hasExplicitBrowser || !isMacOsNativeShellAvailable(options.env)) {
+    resolveChromiumBrowser({ browser: parsed.browser, env: options.env });
+  }
 
   const entry = resolveBatonEntryScript();
   const childArgs = [

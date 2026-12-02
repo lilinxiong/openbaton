@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import type { CodedError } from "../types.js";
 import { batonHomeDir, hostHome } from "./paths.js";
+import { ensureMacOsAppBundle } from "./macos-app.js";
 
 export const UI_BROWSER_NOT_FOUND = "UI_BROWSER_NOT_FOUND";
 export const DEFAULT_APP_WINDOW_SIZE = "980,720";
@@ -24,11 +25,12 @@ export interface LaunchAppWindowOptions extends ResolveChromiumBrowserOptions {
   windowSize?: string;
   detached?: boolean;
   spawnImpl?: typeof spawn;
+  useNativeMacApp?: boolean;
 }
 
 export interface LaunchAppWindowResult {
   browser: string;
-  source: ChromiumBrowserMatch["source"];
+  source: ChromiumBrowserMatch["source"] | "macos-native";
   args: string[];
   userDataDir: string;
   child: ChildProcess;
@@ -272,19 +274,55 @@ export function launchAppWindow(
   options: LaunchAppWindowOptions = {},
 ): LaunchAppWindowResult {
   const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const spawnImpl = options.spawnImpl || spawn;
+  const windowSize = options.windowSize || DEFAULT_APP_WINDOW_SIZE;
+  const trimmedUrl = String(url || "").trim();
+  if (!trimmedUrl) {
+    throw new Error("App window URL must be a non-empty string");
+  }
+
+  const hasExplicitBrowser =
+    Boolean(String(options.browser || "").trim()) ||
+    Boolean(String(env.BATON_UI_BROWSER || "").trim());
+  const allowNativeMacApp =
+    options.useNativeMacApp ??
+    (platform === "darwin" &&
+      !hasExplicitBrowser &&
+      options.existsSync === undefined &&
+      options.spawnImpl === undefined);
+
+  if (allowNativeMacApp) {
+    const bundle = ensureMacOsAppBundle({ env, platform });
+    if (bundle) {
+      const args = ["--url", trimmedUrl, "--window-size", windowSize];
+      const child = spawnImpl(bundle.executable, args, {
+        env,
+        stdio: "ignore",
+        detached: options.detached ?? false,
+      });
+      return {
+        browser: bundle.appDir,
+        source: "macos-native",
+        args,
+        userDataDir: bundle.appDir,
+        child,
+      };
+    }
+  }
+
   const resolved = resolveChromiumBrowser({
     browser: options.browser,
     env,
-    platform: options.platform,
+    platform,
     existsSync: options.existsSync,
   });
   const userDataDir = options.userDataDir || resolveUiProfileDir(env);
-  const args = buildAppWindowArgs(url, {
+  const args = buildAppWindowArgs(trimmedUrl, {
     userDataDir,
     env,
-    windowSize: options.windowSize,
+    windowSize,
   });
-  const spawnImpl = options.spawnImpl || spawn;
   const child = spawnImpl(resolved.executable, args, {
     env,
     stdio: "ignore",
