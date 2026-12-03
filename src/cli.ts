@@ -9,6 +9,7 @@ import { runUninstall } from "./commands/uninstall.js";
 import { updateProject } from "./commands/update.js";
 import { prepareBrief, type WorkerBrief } from "./lib/brief.js";
 import { loadConfig } from "./lib/config.js";
+import { trySaveUiModelCacheEntry } from "./lib/model-cache.js";
 import {
   appendNativeResult,
   recentNativeResults,
@@ -55,9 +56,9 @@ Usage:
   baton models [--host HOST] [--json]
   baton match [--host HOST] [--work-mode execution|implementation|investigation]
               [--model ID] [--effort LEVEL] [--context-tokens N]
-              [--unavailable-model ID ...] [--service-tier T] [--json]
+              [--unavailable-model ID ...] [--service-tier T] [--live-catalog] [--json]
   baton spawn (--brief FILE | --briefs FILE) [same selection flags]
-              [--brief-budget-chars N] [--json]
+              [--brief-budget-chars N] [--live-catalog] [--json]
   baton record --host HOST --handle H --model ID
                --status completed|blocked|failed --text TEXT [--json]
   baton status [--host HOST] [--limit N | --handle H] [--full] [--json]
@@ -139,6 +140,7 @@ function selectionInput(flags: Flags, cwd: string, env: NodeJS.ProcessEnv, adapt
     contextTokens: parseContextTokens(one(flags, "context-tokens")),
     unavailableModels: many(flags, "unavailable-model"),
     serviceTier: one(flags, "service-tier"),
+    liveCatalog: Boolean(flags["live-catalog"]),
     adapterProvider,
   };
 }
@@ -283,6 +285,11 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       if ((catalog.cli && catalog.cli !== host) || (catalog.adapter_id && catalog.adapter_id !== host)) {
         throw new Error(`CATALOG_HOST_MISMATCH: requested ${host}`);
       }
+      trySaveUiModelCacheEntry(env, host, {
+        version: catalog.version ?? null,
+        models: catalog.models,
+        fetchedAt: new Date().toISOString(),
+      });
       output(stdout, catalog, Boolean(flags.json), [
         `${host} models:`,
         ...catalog.models.filter((model) => !model.hidden).map((model) => `  ${model.id}`),
@@ -290,7 +297,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "match") {
-      const flags = parseArgs(args, SELECTION_VALUES, ["json"]);
+      const flags = parseArgs(args, SELECTION_VALUES, ["json", "live-catalog"]);
       const selected = await selectNativeModel(selectionInput(flags, cwd, env, options.adapterProvider));
       output(stdout, selected, Boolean(flags.json), [
         `host: ${selected.host}`,
@@ -303,7 +310,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "spawn") {
-      const flags = parseArgs(args, ["brief", "briefs", "brief-budget-chars", ...SELECTION_VALUES], ["json"]);
+      const flags = parseArgs(args, ["brief", "briefs", "brief-budget-chars", ...SELECTION_VALUES], ["json", "live-catalog"]);
       const briefs = readSpawnBriefs(flags);
       const briefBudgetChars = parseBriefBudgetChars(one(flags, "brief-budget-chars"));
       const prepared = briefs.map(({ brief }) => prepareBrief(brief, briefBudgetChars));

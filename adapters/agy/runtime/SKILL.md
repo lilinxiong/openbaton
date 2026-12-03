@@ -66,11 +66,13 @@ N, never truncate/reject.
 `baton spawn --host agy --brief <file> --work-mode <mode> --json` prepares
 native parameters, never starts agents. Its `execution_contract` guides the
 caller; do not forward that metadata as `swarm` arguments or inside `brief`.
-When host and selection are configured, call `baton spawn` directly; use
+When host and selection are configured, call `baton spawn` directly (it selects
+from `~/.baton/config.toml` and local cache without live catalog discovery; pass
+`--live-catalog` only when you need to force a live refresh); use
 `baton models` or `baton match` only for setup or selection diagnosis. For a
 batch, use `baton spawn --briefs FILE --host agy --work-mode MODE --json`
 (`FILE` is a JSON array of 1–128 plain briefs or `{brief,selection}` envelopes;
-one catalog discovery selects each task independently).
+each task is selected independently from configured mode pools).
 
 Map each handoff payload directly to `swarm`:
 - Start a fresh worker: `swarm(action="add", name=<short-worker-name>, model=<exact model_id>, brief=<exact prompt>, workspace=<"inherit" for read-only or single writer | "share" for parallel disjoint writers>)`.

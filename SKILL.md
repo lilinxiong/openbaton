@@ -50,10 +50,12 @@ when scope, model, or context changes. Reuse settled evidence with source/versio
 native parameters, never starts agents. Its `execution_contract` guides the caller;
 do not forward that metadata as native tool arguments or as the worker prompt.
 When host and selection are configured,
-call `baton spawn` directly; use `baton models` or `baton match` only for setup or selection
+call `baton spawn` directly (it selects from `~/.baton/config.toml` and local
+cache without live catalog discovery; pass `--live-catalog` only to force a live
+refresh); use `baton models` or `baton match` only for setup or selection
 diagnosis. For a batch, use `baton spawn --briefs FILE --host HOST --work-mode MODE
 --json`; `FILE` is a JSON array of 1–128 plain briefs or `{brief,selection}`
-envelopes. One catalog discovery selects each task independently. Start independent
+envelopes. Each task is selected independently from configured mode pools. Start independent
 workers in parallel through the native host API with returned parameters in fresh
 context. Native handles/activity/completion are authority; no tickets, receipts,
 queues, scheduler, automatic routing, or another state machine.

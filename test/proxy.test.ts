@@ -512,6 +512,7 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
         cwd,
         env,
         host: "alpha",
+        liveCatalog: true,
         adapterProvider: () => ({
           discoverModels: async (opts) => {
             seenNativeEnvs.push(opts?.env);

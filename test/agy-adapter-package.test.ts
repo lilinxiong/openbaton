@@ -242,7 +242,7 @@ describe("external Antigravity (agy) adapter package", () => {
 
       const effortErr: string[] = [];
       const effortCode = await run(
-        ["spawn", "--brief", briefFile, "--host", "agy", "--work-mode", "implementation", "--model", "claude-sonnet-5-5-high", "--effort", "high", "--json"],
+        ["spawn", "--brief", briefFile, "--host", "agy", "--work-mode", "implementation", "--model", "claude-sonnet-5-5-high", "--effort", "high", "--live-catalog", "--json"],
         { cwd, env, stdout: { write() {} }, stderr: { write: (chunk) => effortErr.push(chunk) } },
       );
       assert.equal(effortCode, 1);
