@@ -1518,6 +1518,25 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         return data;
       }
 
+      function formatFetchedAt(raw) {
+        if (!raw) return "";
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return String(raw);
+        const now = new Date();
+        const sameDay =
+          d.getFullYear() === now.getFullYear() &&
+          d.getMonth() === now.getMonth() &&
+          d.getDate() === now.getDate();
+        if (sameDay) {
+          return d.toLocaleTimeString(state.lang === "en" ? "en-US" : "zh-CN", { hour12: false });
+        }
+        const mm = String(d.getMonth() + 1).padStart(2, "0");
+        const dd = String(d.getDate()).padStart(2, "0");
+        const hh = String(d.getHours()).padStart(2, "0");
+        const mi = String(d.getMinutes()).padStart(2, "0");
+        return mm + "-" + dd + " " + hh + ":" + mi;
+      }
+
       function applyServerState(payload) {
         const next = payload && payload.state ? payload.state : payload;
         state.initialized = Boolean(next.initialized);
@@ -1528,6 +1547,20 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         state.homeDir = next.homeDir || "";
         state.configPath = next.configPath || "";
         state.adapters = Array.isArray(next.adapters) ? next.adapters : [];
+        if (next.modelCatalogCache && typeof next.modelCatalogCache === "object") {
+          for (const [cliId, entry] of Object.entries(next.modelCatalogCache)) {
+            if (!entry || !Array.isArray(entry.models) || !entry.fetchedAt) continue;
+            const existing = state.modelsByCli[cliId];
+            if (existing && (existing.loading || existing.fetchedAt)) continue;
+            state.modelsByCli[cliId] = {
+              loading: false,
+              version: entry.version || null,
+              models: entry.models,
+              error: null,
+              fetchedAt: entry.fetchedAt,
+            };
+          }
+        }
         const normalized = normalizeConfigForUi(next.config, state.adapters);
         state.savedConfig = deepClone(normalized);
         state.draftConfig = deepClone(normalized);
@@ -1796,7 +1829,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             version: res.version || null,
             models,
             error: null,
-            fetchedAt: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+            fetchedAt: res.fetchedAt || new Date().toISOString(),
           };
         } catch (err) {
           state.modelsByCli[cliId] = {
@@ -2384,7 +2417,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="card-subtitle">' +
           escapeHtml(
             modelState.fetchedAt
-              ? t("cliLoadedModels", { count: visibleModels.length, time: modelState.fetchedAt })
+              ? t("cliLoadedModels", { count: visibleModels.length, time: formatFetchedAt(modelState.fetchedAt) })
               : t("cliClickRefresh"),
           ) +
           "</div>" +

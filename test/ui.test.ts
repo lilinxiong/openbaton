@@ -526,6 +526,75 @@ describe("baton ui HTTP/SSE server", () => {
     assert.equal(disabledSaved.config.proxy?.enabled, false);
   });
 
+  it("persists discovered model catalogs to ui-model-cache.json and returns them in GET /api/state", async () => {
+    const { cwd, env } = isolated();
+    await initProject(cwd, { env });
+    let shouldFail = false;
+    const ui1 = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      adapterProvider: (cli) => ({
+        discoverModels: async () => {
+          if (shouldFail) throw new Error("temporary network timeout");
+          return makeCatalog(cli, "3.1.0");
+        },
+      }),
+    });
+    openServers.push(ui1);
+
+    const initialState = (await (
+      await fetch(`${ui1.origin}/api/state`, {
+        headers: { "X-Baton-Token": ui1.token },
+      })
+    ).json()) as { modelCatalogCache: Record<string, unknown> };
+    assert.deepEqual(initialState.modelCatalogCache, {});
+
+    const discoverRes = await fetch(`${ui1.origin}/api/models/alpha`, {
+      method: "POST",
+      headers: { "X-Baton-Token": ui1.token },
+    });
+    assert.equal(discoverRes.status, 200);
+    const discoverBody = (await discoverRes.json()) as {
+      cli: string;
+      version: string | null;
+      models: Array<{ id: string }>;
+      fetchedAt: string;
+    };
+    assert.equal(discoverBody.cli, "alpha");
+    assert.equal(discoverBody.version, "3.1.0");
+    assert.ok(discoverBody.fetchedAt);
+
+    // Failed refresh must NOT clobber cached catalog
+    shouldFail = true;
+    const failedRes = await fetch(`${ui1.origin}/api/models/alpha`, {
+      method: "POST",
+      headers: { "X-Baton-Token": ui1.token },
+    });
+    assert.equal(failedRes.status, 502);
+
+    // A brand-new UI server instance loads persisted cache immediately on GET /api/state
+    const ui2 = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+    });
+    openServers.push(ui2);
+    const nextState = (await (
+      await fetch(`${ui2.origin}/api/state`, {
+        headers: { "X-Baton-Token": ui2.token },
+      })
+    ).json()) as {
+      modelCatalogCache: Record<
+        string,
+        { version: string | null; models: Array<{ id: string }>; fetchedAt: string }
+      >;
+    };
+    assert.equal(nextState.modelCatalogCache.alpha?.version, "3.1.0");
+    assert.equal(nextState.modelCatalogCache.alpha?.fetchedAt, discoverBody.fetchedAt);
+    assert.equal(nextState.modelCatalogCache.alpha?.models.length, discoverBody.models.length);
+  });
+
   it("discovers models with unsaved proxy draft and redacts proxy credentials on error", async () => {
     const { cwd, env } = isolated();
     await initProject(cwd, { env });
@@ -1658,6 +1727,11 @@ async function mountUiScript(options: {
   initialLang: "zh-CN" | "en";
   putResponses?: Array<{ ok: boolean; status?: number; body: unknown }>;
   modelsCount?: number;
+  adapters?: Array<{ id: string; display_name: string; supports_subagent_test: boolean }>;
+  modelCatalogCache?: Record<
+    string,
+    { version: string | null; models: Array<{ id: string; display_name?: string }>; fetchedAt: string }
+  >;
 }) {
   const html = renderUiPage({
     token: "test-token",
@@ -1679,19 +1753,28 @@ async function mountUiScript(options: {
     hidden: false,
   }));
 
+  const adapters = options.adapters || [
+    { id: "alpha", display_name: "Alpha CLI", supports_subagent_test: false },
+  ];
+  const cliConfig: Record<string, unknown> = {};
+  for (const a of adapters) {
+    cliConfig[a.id] = { enabled: true };
+  }
   const currentStatePayload = {
     initialized: true,
     version: "2.1.2",
     homeDir: "/tmp/baton-home",
     configPath: "/tmp/baton-home/config.toml",
     uiPrefs: { lang: options.initialLang },
-    adapters: [{ id: "alpha", display_name: "Alpha CLI", supports_subagent_test: false }],
+    adapters,
     config: {
       schema_version: 4,
       proxy: { enabled: false },
-      cli: { alpha: { enabled: true } },
+      cli: cliConfig,
     },
+    modelCatalogCache: options.modelCatalogCache || {},
   };
+  const modelFetchCalls: string[] = [];
 
   class FakeEventSource {
     onopen: (() => void) | null = null;
@@ -1721,10 +1804,16 @@ async function mountUiScript(options: {
         return { ok: true, status: 200, text: async () => JSON.stringify(currentStatePayload) };
       }
       if (url.startsWith("/api/models/")) {
+        modelFetchCalls.push(url.slice("/api/models/".length));
         return {
           ok: true,
           status: 200,
-          text: async () => JSON.stringify({ version: "1.0.0", models: catalogModels }),
+          text: async () =>
+            JSON.stringify({
+              version: "1.0.0",
+              models: catalogModels,
+              fetchedAt: new Date().toISOString(),
+            }),
         };
       }
       if (url === "/api/config" && init?.method === "PUT") {
@@ -1776,6 +1865,7 @@ async function mountUiScript(options: {
     html,
     dom,
     activeTimers,
+    modelFetchCalls,
     flushTimer(id: number) {
       const entry = activeTimers.get(id);
       assert.ok(entry && !entry.cleared, `Expected timer ${id} to be active`);
@@ -1928,5 +2018,60 @@ describe("renderUiPage layout, banner auto-dismiss, proxy validation, and scroll
     // Typing in catalog search preserves #catalog-list scrollTop
     ui.dom.getById("catalog-search")!.oninput?.({ target: { value: "model-" } });
     assert.equal(ui.dom.getById("catalog-list")?.scrollTop, 240);
+  });
+
+  it("reuses cached model catalogs across initial load and tab switches, only fetching on manual refresh", async () => {
+    const ui = await mountUiScript({
+      initialLang: "zh-CN",
+      adapters: [
+        { id: "alpha", display_name: "Alpha", supports_subagent_test: false },
+        { id: "beta", display_name: "Beta", supports_subagent_test: false },
+      ],
+      modelCatalogCache: {
+        alpha: {
+          version: "1.0.0",
+          models: [{ id: "alpha-cached-1", display_name: "Alpha Cached 1" }],
+          fetchedAt: new Date().toISOString(),
+        },
+        beta: {
+          version: "2.0.0",
+          models: [{ id: "beta-cached-1", display_name: "Beta Cached 1" }],
+          fetchedAt: new Date().toISOString(),
+        },
+      },
+    });
+
+    // Initial load hits cache: zero /api/models/* calls
+    assert.deepEqual(ui.modelFetchCalls, []);
+    assert.match(ui.dom.appEl.innerHTML, /alpha-cached-1/);
+
+    // Switch to beta -> hits cache, still zero /api/models/* calls
+    const betaNav = ui.dom.appEl
+      .querySelectorAll("[data-nav]")
+      .find((b) => b.getAttribute("data-nav") === "beta");
+    assert.ok(betaNav);
+    betaNav.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ui.modelFetchCalls, []);
+    assert.match(ui.dom.appEl.innerHTML, /beta-cached-1/);
+
+    // Switch to settings and back to alpha -> still zero calls
+    const settingsNav = ui.dom.appEl
+      .querySelectorAll("[data-nav]")
+      .find((b) => b.getAttribute("data-nav") === "__settings__");
+    assert.ok(settingsNav);
+    settingsNav.click();
+    const alphaNav = ui.dom.appEl
+      .querySelectorAll("[data-nav]")
+      .find((b) => b.getAttribute("data-nav") === "alpha");
+    assert.ok(alphaNav);
+    alphaNav.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ui.modelFetchCalls, []);
+
+    // Manual refresh explicitly fetches /api/models/alpha
+    ui.dom.getById("btn-catalog-refresh")!.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(ui.modelFetchCalls, ["alpha"]);
   });
 });
