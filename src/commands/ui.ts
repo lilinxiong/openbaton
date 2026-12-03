@@ -24,6 +24,7 @@ import {
 import {
   loadConfig,
   MAX_SUBAGENTS,
+  normalizeConfig,
   saveConfig,
   validateSubagents,
   type Config,
@@ -31,6 +32,7 @@ import {
 import { batonHomeDir, configPath, packageRoot } from "../lib/paths.js";
 import {
   applyProxyEnv,
+  hasProxyUrlFields,
   normalizeCliProxy,
   normalizeGlobalProxy,
   redactProxyCredentials,
@@ -601,6 +603,18 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       const body = await readOptionalJsonBody(req);
       if (!body || !isRecord(body.config)) {
         throw new HttpError(400, "Invalid request body: expected { config }");
+      }
+      let normalized: Config;
+      try {
+        normalized = normalizeConfig(body.config);
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+      if (normalized.proxy?.enabled && !hasProxyUrlFields(normalized.proxy)) {
+        throw new HttpError(
+          400,
+          "Global proxy is enabled, so at least one of http_proxy, https_proxy, or all_proxy must be configured",
+        );
       }
       let file: string;
       try {

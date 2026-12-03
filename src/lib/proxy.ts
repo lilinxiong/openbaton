@@ -124,6 +124,15 @@ export function hasProxyFields(proxy?: ProxySettings | null): boolean {
   );
 }
 
+export function hasProxyUrlFields(proxy?: ProxySettings | null): boolean {
+  if (!proxy) return false;
+  return Boolean(
+    (typeof proxy.http_proxy === "string" && proxy.http_proxy.trim()) ||
+      (typeof proxy.https_proxy === "string" && proxy.https_proxy.trim()) ||
+      (typeof proxy.all_proxy === "string" && proxy.all_proxy.trim()),
+  );
+}
+
 function normalizeProxyFields(raw: UnknownRecord, contextLabel: string): ProxySettings {
   const result: ProxySettings = {};
   for (const field of ["http_proxy", "https_proxy", "all_proxy"] as const) {

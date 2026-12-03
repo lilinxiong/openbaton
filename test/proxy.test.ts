@@ -11,6 +11,7 @@ import { selectNativeModels } from "../src/lib/native.js";
 import { configPath } from "../src/lib/paths.js";
 import {
   applyProxyEnv,
+  hasProxyUrlFields,
   redactProxyCredentials,
   resolveEffectiveProxy,
   validateProxyUrl,
@@ -608,5 +609,42 @@ describe("proxy validation, redaction, resolution, and env injection", () => {
     assert.equal(directDiscoverEnv?.ALL_PROXY, undefined);
     assert.equal(directDiscoverEnv?.NO_PROXY, undefined);
     assert.equal(envWithShellProxy.HTTP_PROXY, "http://shell:3128");
+  });
+
+  it("distinguishes proxy URL fields from no_proxy while still loading legacy enabled-empty configs", () => {
+    assert.equal(hasProxyUrlFields(undefined), false);
+    assert.equal(hasProxyUrlFields(null), false);
+    assert.equal(hasProxyUrlFields({}), false);
+    assert.equal(hasProxyUrlFields({ no_proxy: "localhost,127.0.0.1" }), false);
+    assert.equal(
+      hasProxyUrlFields({ http_proxy: "   ", https_proxy: "", all_proxy: "  ", no_proxy: "localhost" }),
+      false,
+    );
+    assert.equal(hasProxyUrlFields({ http_proxy: " http://127.0.0.1:7890 " }), true);
+    assert.equal(hasProxyUrlFields({ https_proxy: "https://127.0.0.1:7890" }), true);
+    assert.equal(hasProxyUrlFields({ all_proxy: "socks5h://127.0.0.1:1080" }), true);
+
+    const { cwd, env } = isolated();
+    const cfgFile = configPath(cwd, { env });
+    fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+    fs.writeFileSync(
+      cfgFile,
+      [
+        "schema_version = 4",
+        "",
+        "[proxy]",
+        "enabled = true",
+        'no_proxy = "localhost,127.0.0.1"',
+        "",
+        "[cli.alpha]",
+        "enabled = false",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const loaded = loadConfig(cwd, { env });
+    assert.equal(loaded.proxy?.enabled, true);
+    assert.equal(loaded.proxy?.no_proxy, "localhost,127.0.0.1");
+    assert.equal(hasProxyUrlFields(loaded.proxy), false);
   });
 });
