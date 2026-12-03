@@ -78,10 +78,14 @@ Map each handoff payload directly to `swarm`:
 - Delta follow-up on the same task: reuse the existing waiting worker on the
   board with only the delta (or switch its model via `swarm(action="model", ...)`
   if requested); start a fresh worker when scope or context changes.
-- Concurrency budget: respect `max_concurrent_subagents` returned by
-  `baton spawn` (default 3, maximum 20). It is not a live host-capacity
-  guarantee; keep no more than this many workers active/open and honor host
-  capacity or quota errors first.
+- Concurrency budget: do not pre-cap batch decomposition to 3 before checking
+  config or running `baton spawn`. Either read `[cli.agy].max_concurrent_subagents`
+  from `~/.baton/config.toml` first, or pass all independent disjoint briefs to
+  `baton spawn --briefs` in one call and launch up to the returned
+  `max_concurrent_subagents` (default 3 if unset, maximum 20) in parallel,
+  queuing any remainder until active workers finish. It is not a live
+  host-capacity guarantee; keep no more than this many workers active/open and
+  honor host capacity or quota errors first.
 - Safe teardown: `swarm(action="kill", name=...)` permanently deletes `share`
   or `branch` workspaces. Always land or merge the worker's verified changes
   into your working copy before calling `kill`.

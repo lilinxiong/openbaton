@@ -65,7 +65,11 @@ Root preserves user changes, checks integration and makes authorized commits.
 Report static review, build, tests and native execution separately; never claim
 prompt contracts enforce write isolation.
 
-Respect `max_concurrent_subagents` returned by `baton spawn` as the user-selected
-concurrent budget (default 3, maximum 20). It is not a live host-capacity guarantee.
-Keep no more than this many native workers open; close finished workers before
-starting queued work. Host capacity errors still take precedence.
+Do not pre-cap batch decomposition to 3 before checking config or running
+`baton spawn`: either read `[cli.<host>].max_concurrent_subagents` from
+`~/.baton/config.toml` first, or pass all independent disjoint briefs to
+`baton spawn --briefs` in one call and launch up to the returned
+`max_concurrent_subagents` (default 3 if unset, maximum 20) in parallel. It is
+not a live host-capacity guarantee. Keep no more than this many native workers
+open; close finished workers before starting queued work. Host capacity errors
+still take precedence.
