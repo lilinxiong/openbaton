@@ -15,6 +15,7 @@ import {
   type CliProfileSettings,
 } from "../lib/config.js";
 import { detectInvokingHost } from "../lib/hosts.js";
+import { trySaveUiModelCacheEntry } from "../lib/model-cache.js";
 import {
   createTerminalPrompt,
   isInteractiveIo,
@@ -342,6 +343,11 @@ export async function runConfig(
     const effectiveProxy = resolveEffectiveProxy(config, cli);
     const discoveryEnv = applyProxyEnv(env, effectiveProxy);
     const catalog = await adapter.discoverModels({ cwd, env: discoveryEnv });
+    trySaveUiModelCacheEntry(env, cli, {
+      version: catalog.version ?? null,
+      models: catalog.models,
+      fetchedAt: new Date().toISOString(),
+    });
     const profile = await configure(
       cli,
       catalog,

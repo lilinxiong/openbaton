@@ -102,7 +102,7 @@ describe("native Baton CLI", () => {
       discoveries += 1;
       return provider(host).discoverModels(options);
     } });
-    const result = await invoke(["spawn", "--briefs", file, "--host", "alpha", "--model", "large", "--effort", "high", "--context-tokens", "200", "--service-tier", "priority", "--json"], context);
+    const result = await invoke(["spawn", "--briefs", file, "--host", "alpha", "--model", "large", "--effort", "high", "--context-tokens", "200", "--service-tier", "priority", "--live-catalog", "--json"], context);
     assert.equal(result.code, 0, result.stderr);
     const { handoffs } = JSON.parse(result.stdout);
     assert.equal(discoveries, 1);
@@ -128,7 +128,7 @@ describe("native Baton CLI", () => {
 
     discoveries = 0;
     fs.writeFileSync(file, JSON.stringify([brief, { brief, selection: { model: "small", effort: "high" } }]));
-    const lateFailure = await invoke(["spawn", "--briefs", file, "--host", "alpha", "--json"], context);
+    const lateFailure = await invoke(["spawn", "--briefs", file, "--host", "alpha", "--live-catalog", "--json"], context);
     assert.equal(lateFailure.code, 1);
     assert.match(lateFailure.stderr, /EFFORT_UNSUPPORTED/);
     assert.equal(lateFailure.stdout, "");
@@ -204,7 +204,7 @@ describe("native Baton CLI", () => {
     const explicit = await invoke(["match", "--host", "alpha", "--model", "large"], context);
     assert.equal(explicit.code, 1);
     assert.match(explicit.stderr, /MODEL_NOT_ALLOWED/);
-    const unsupported = await invoke(["match", "--host", "alpha", "--effort", "high"], context);
+    const unsupported = await invoke(["match", "--host", "alpha", "--effort", "high", "--live-catalog"], context);
     assert.equal(unsupported.code, 1);
     assert.match(unsupported.stderr, /NO_ELIGIBLE_MODEL/);
   });
@@ -235,16 +235,16 @@ describe("native Baton CLI", () => {
     assert.equal(byMode.code, 0);
     assert.equal(JSON.parse(byMode.stdout).model_id, "large");
 
-    const byContext = await invoke(["match", "--host", "alpha", "--context-tokens", "200", "--json"], context);
+    const byContext = await invoke(["match", "--host", "alpha", "--context-tokens", "200", "--live-catalog", "--json"], context);
     assert.equal(JSON.parse(byContext.stdout).model_id, "large");
-    const byEffort = await invoke(["match", "--host", "alpha", "--effort", "high", "--json"], context);
+    const byEffort = await invoke(["match", "--host", "alpha", "--effort", "high", "--live-catalog", "--json"], context);
     assert.equal(JSON.parse(byEffort.stdout).model_id, "large");
-    const byTier = await invoke(["match", "--host", "alpha", "--service-tier", "priority", "--json"], context);
+    const byTier = await invoke(["match", "--host", "alpha", "--service-tier", "priority", "--live-catalog", "--json"], context);
     assert.equal(JSON.parse(byTier.stdout).model_id, "large");
     const unavailable = await invoke(["match", "--host", "alpha", "--unavailable-model", "small", "--json"], context);
     assert.equal(JSON.parse(unavailable.stdout).model_id, "large");
 
-    const mismatch = await invoke(["match", "--host", "alpha", "--model", "small", "--effort", "high"], context);
+    const mismatch = await invoke(["match", "--host", "alpha", "--model", "small", "--effort", "high", "--live-catalog"], context);
     assert.equal(mismatch.code, 1);
     assert.match(mismatch.stderr, /EFFORT_UNSUPPORTED/);
   });
@@ -312,7 +312,7 @@ describe("native Baton CLI", () => {
     assert.equal("brief_diagnostics" in singlePayload, false);
 
     discoveries = 0;
-    const batch = await invoke(["spawn", "--briefs", batchFile, "--host", "alpha", "--json"], context);
+    const batch = await invoke(["spawn", "--briefs", batchFile, "--host", "alpha", "--live-catalog", "--json"], context);
     assert.equal(batch.code, 0, batch.stderr);
     const batchPayload = JSON.parse(batch.stdout);
     assert.deepEqual(Object.keys(batchPayload), ["handoffs"]);
@@ -459,7 +459,7 @@ describe("native Baton CLI", () => {
       ["--model", "small", "--unavailable-model", "small"],
       ["--model", "small", "--service-tier", "fast"],
     ]) {
-      assert.equal((await invoke(["match", "--host", "alpha", ...args], context)).code, 1);
+      assert.equal((await invoke(["match", "--host", "alpha", "--live-catalog", ...args], context)).code, 1);
     }
     assert.equal((await invoke(["dispatch", "next", "--host", "alpha"], context)).code, 2);
     assert.deepEqual(fs.readdirSync(path.join(context.home, ".baton")), ["config.toml"]);
@@ -488,6 +488,75 @@ describe("native Baton CLI", () => {
     assert.equal(payload.context_capacity, "unknown");
     assert.deepEqual(payload.disclosures, selected.disclosures);
 
+  });
+
+  it("selects directly from config.toml without live discovery even when adapter login fails", async () => {
+    const context = setup();
+    try {
+      let discoveries = 0;
+      context.provider = () => ({
+        discoverModels: async () => {
+          discoveries += 1;
+          throw new Error("CLI session requires login");
+        },
+      });
+      const brief = path.join(context.cwd, "offline-brief.json");
+      fs.writeFileSync(brief, JSON.stringify({ goal: "Run offline", acceptance: ["Works"] }));
+
+      const spawnRes = await invoke(["spawn", "--brief", brief, "--host", "alpha", "--json"], context);
+      assert.equal(spawnRes.code, 0, spawnRes.stderr);
+      assert.equal(discoveries, 0);
+      assert.equal(JSON.parse(spawnRes.stdout).model_id, "small");
+
+      const fallbackRes = await invoke(
+        ["spawn", "--brief", brief, "--host", "alpha", "--unavailable-model", "small", "--json"],
+        context,
+      );
+      assert.equal(fallbackRes.code, 0, fallbackRes.stderr);
+      assert.equal(discoveries, 0);
+      assert.equal(JSON.parse(fallbackRes.stdout).model_id, "large");
+
+      const liveRes = await invoke(
+        ["spawn", "--brief", brief, "--host", "alpha", "--live-catalog", "--json"],
+        context,
+      );
+      assert.equal(liveRes.code, 1);
+      assert.equal(discoveries, 1);
+      assert.match(liveRes.stderr, /CLI session requires login/);
+    } finally {
+      fs.rmSync(context.home, { recursive: true, force: true });
+    }
+  });
+
+  it("uses locally cached catalog metadata populated by baton models without re-discovering", async () => {
+    const context = setup();
+    try {
+      let discoveries = 0;
+      const baseProvider = context.provider;
+      context.provider = (host) => ({
+        discoverModels: async (opts) => {
+          discoveries += 1;
+          return baseProvider(host).discoverModels(opts);
+        },
+      });
+
+      const modelsRes = await invoke(["models", "--host", "alpha", "--json"], context);
+      assert.equal(modelsRes.code, 0, modelsRes.stderr);
+      assert.equal(discoveries, 1);
+
+      // Subsequent match uses cached metadata for constraints with zero live discoveries
+      const byContext = await invoke(["match", "--host", "alpha", "--context-tokens", "200", "--json"], context);
+      assert.equal(byContext.code, 0, byContext.stderr);
+      assert.equal(JSON.parse(byContext.stdout).model_id, "large");
+      assert.equal(discoveries, 1);
+
+      const mismatch = await invoke(["match", "--host", "alpha", "--model", "small", "--effort", "high"], context);
+      assert.equal(mismatch.code, 1);
+      assert.match(mismatch.stderr, /EFFORT_UNSUPPORTED/);
+      assert.equal(discoveries, 1);
+    } finally {
+      fs.rmSync(context.home, { recursive: true, force: true });
+    }
   });
 
 });
