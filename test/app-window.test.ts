@@ -13,6 +13,7 @@ import {
 import {
   ensureMacOsAppBundle,
   isMacOsNativeShellAvailable,
+  MACOS_APP_BUILD_TIMEOUT_MS,
   resolveMacOsAppBinary,
   resolveMacOsAppBundleDir,
 } from "../src/lib/macos-app.js";
@@ -321,6 +322,7 @@ describe("app-window launch args and process spawning", () => {
 
   it("resolves macOS native OpenBaton.app bundle paths and returns null on non-darwin", () => {
     const env = { HOME: "/tmp/baton-macos-app-test" };
+    assert.equal(MACOS_APP_BUILD_TIMEOUT_MS, 60_000);
     assert.equal(resolveMacOsAppBundleDir(env), "/tmp/baton-macos-app-test/.baton/OpenBaton.app");
     assert.equal(
       resolveMacOsAppBinary(env),
