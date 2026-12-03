@@ -7,6 +7,7 @@ import { batonHomeDir, packageRoot } from "./paths.js";
 
 export const MACOS_APP_SHELL_VERSION = "1";
 export const MACOS_APP_NAME = "OpenBaton";
+export const MACOS_APP_BUILD_TIMEOUT_MS = 60_000;
 
 export interface MacOsAppBundleResult {
   appDir: string;
@@ -381,7 +382,7 @@ export function ensureMacOsAppBundle(options: EnsureMacOsAppOptions = {}): MacOs
     execFileSync(
       swiftc,
       ["-O", "-framework", "Cocoa", "-framework", "WebKit", srcFile, "-o", stageExecutable],
-      { stdio: "pipe", timeout: 60_000, env },
+      { stdio: "pipe", timeout: MACOS_APP_BUILD_TIMEOUT_MS, env },
     );
     fs.chmodSync(stageExecutable, 0o755);
     fs.writeFileSync(path.join(resourcesDir, "shell-stamp.txt"), `${expectedStamp}\n`, "utf8");
