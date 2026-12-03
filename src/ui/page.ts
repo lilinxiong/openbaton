@@ -334,6 +334,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
     .workspace-scroll {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
       padding: 20px 24px 28px;
     }
@@ -590,11 +591,6 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       gap: 14px;
       align-items: start;
     }
-    @media (max-width: 780px) {
-      .model-workbench {
-        grid-template-columns: 1fr;
-      }
-    }
     .catalog-pane {
       border: 1px solid var(--border);
       border-radius: var(--radius-sm);
@@ -604,13 +600,16 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       flex-direction: column;
       gap: 10px;
       position: sticky;
-      top: 0;
+      top: 16px;
+      max-height: calc(100vh - 112px);
+      min-height: 0;
     }
     .catalog-pane-header {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-shrink: 0;
     }
     .catalog-pane-title {
       font-weight: 650;
@@ -621,14 +620,17 @@ export function renderUiPage(options: RenderUiPageOptions): string {
     }
     .catalog-search {
       width: 100%;
+      flex-shrink: 0;
     }
     .catalog-list {
       display: flex;
       flex-direction: column;
       gap: 6px;
-      max-height: 520px;
+      flex: 1 1 auto;
+      min-height: 0;
       overflow-y: auto;
-      padding-right: 2px;
+      overscroll-behavior: contain;
+      padding: 2px 6px 2px 2px;
     }
     .catalog-item {
       border: 1px solid var(--border);
@@ -639,7 +641,18 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       display: flex;
       flex-direction: column;
       gap: 6px;
+      flex-shrink: 0;
       transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
+    }
+    @media (max-width: 780px) {
+      .model-workbench {
+        grid-template-columns: 1fr;
+      }
+      .catalog-pane {
+        position: static;
+        top: auto;
+        max-height: min(420px, 55vh);
+      }
     }
     .catalog-item:hover {
       border-color: var(--accent);
@@ -958,6 +971,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           globalProxyDisabledSummary: "当前全局代理未启用，将直接连接。",
           globalProxyInheritSummary: "当前将继承全局代理：{parts}",
           globalProxyEmptySummary: "全局代理已启用，但尚未填写具体代理地址。",
+          globalProxyRequiredError: "已启用全局代理，请至少填写 HTTP Proxy、HTTPS Proxy 或 ALL Proxy 中的一项。",
           catalogLoading: "正在从本地 CLI 拉取可用模型列表...",
           catalogError: "拉取模型失败：{err}",
           catalogRetry: "重试拉取",
@@ -1055,6 +1069,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           globalProxyDisabledSummary: "Global proxy is disabled; connections will go direct.",
           globalProxyInheritSummary: "Inheriting global proxy: {parts}",
           globalProxyEmptySummary: "Global proxy is enabled, but no proxy URLs are configured yet.",
+          globalProxyRequiredError: "Global proxy is enabled. Provide at least one of HTTP Proxy, HTTPS Proxy, or ALL Proxy.",
           catalogLoading: "Fetching available models from local CLI...",
           catalogError: "Failed to fetch models: {err}",
           catalogRetry: "Retry",
@@ -1191,6 +1206,46 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       };
 
       let eventSource = null;
+      const BANNER_AUTO_DISMISS_MS = 3800;
+      let bannerDismissTimer = null;
+      let lastRenderedTab = null;
+
+      function clearBannerTimer() {
+        if (bannerDismissTimer !== null) {
+          clearTimeout(bannerDismissTimer);
+          bannerDismissTimer = null;
+        }
+      }
+
+      function dismissBanner() {
+        clearBannerTimer();
+        state.banner = null;
+        const bannerEl = document.getElementById("workspace-banner");
+        if (bannerEl) {
+          bannerEl.remove();
+        } else {
+          render();
+        }
+      }
+
+      function setBanner(banner) {
+        clearBannerTimer();
+        state.banner = banner || null;
+        if (state.banner && (state.banner.type === "success" || state.banner.type === "info")) {
+          const expectedBanner = state.banner;
+          bannerDismissTimer = setTimeout(() => {
+            bannerDismissTimer = null;
+            if (state.banner === expectedBanner) {
+              dismissBanner();
+            }
+          }, BANNER_AUTO_DISMISS_MS);
+        }
+      }
+
+      function clearBanner() {
+        clearBannerTimer();
+        state.banner = null;
+      }
 
       function escapeHtml(value) {
         return String(value == null ? "" : value)
@@ -1391,10 +1446,22 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         return false;
       }
 
+      function hasGlobalProxyUrl(proxy) {
+        if (!proxy) return false;
+        return Boolean(
+          trimStr(proxy.http_proxy) ||
+            trimStr(proxy.https_proxy) ||
+            trimStr(proxy.all_proxy),
+        );
+      }
+
       function validateDraftConfig() {
         const errors = [];
         const cfg = state.draftConfig;
         if (!cfg) return errors;
+        if (cfg.proxy?.enabled && !hasGlobalProxyUrl(cfg.proxy)) {
+          errors.push(t("globalProxyRequiredError"));
+        }
         for (const [key, label] of [
           ["http_proxy", "全局 HTTP Proxy"],
           ["https_proxy", "全局 HTTPS Proxy"],
@@ -1451,6 +1518,25 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         return data;
       }
 
+      function formatFetchedAt(raw) {
+        if (!raw) return "";
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return String(raw);
+        const now = new Date();
+        const sameDay =
+          d.getFullYear() === now.getFullYear() &&
+          d.getMonth() === now.getMonth() &&
+          d.getDate() === now.getDate();
+        if (sameDay) {
+          return d.toLocaleTimeString(state.lang === "en" ? "en-US" : "zh-CN", { hour12: false });
+        }
+        const mm = String(d.getMonth() + 1).padStart(2, "0");
+        const dd = String(d.getDate()).padStart(2, "0");
+        const hh = String(d.getHours()).padStart(2, "0");
+        const mi = String(d.getMinutes()).padStart(2, "0");
+        return mm + "-" + dd + " " + hh + ":" + mi;
+      }
+
       function applyServerState(payload) {
         const next = payload && payload.state ? payload.state : payload;
         state.initialized = Boolean(next.initialized);
@@ -1461,6 +1547,20 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         state.homeDir = next.homeDir || "";
         state.configPath = next.configPath || "";
         state.adapters = Array.isArray(next.adapters) ? next.adapters : [];
+        if (next.modelCatalogCache && typeof next.modelCatalogCache === "object") {
+          for (const [cliId, entry] of Object.entries(next.modelCatalogCache)) {
+            if (!entry || !Array.isArray(entry.models) || !entry.fetchedAt) continue;
+            const existing = state.modelsByCli[cliId];
+            if (existing && (existing.loading || existing.fetchedAt)) continue;
+            state.modelsByCli[cliId] = {
+              loading: false,
+              version: entry.version || null,
+              models: entry.models,
+              error: null,
+              fetchedAt: entry.fetchedAt,
+            };
+          }
+        }
         const normalized = normalizeConfigForUi(next.config, state.adapters);
         state.savedConfig = deepClone(normalized);
         state.draftConfig = deepClone(normalized);
@@ -1645,7 +1745,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         try {
           const data = await apiFetch("/api/init", { method: "POST" });
           applyServerState(data);
-          state.banner = { type: "success", text: "Baton 初始化完成，可以开始配置各 CLI 模型与代理。" };
+          setBanner({ type: "success", text: t("initDoneBanner") });
         } catch (err) {
           state.initError = err instanceof Error ? err.message : String(err);
         } finally {
@@ -1729,7 +1829,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             version: res.version || null,
             models,
             error: null,
-            fetchedAt: new Date().toLocaleTimeString("zh-CN", { hour12: false }),
+            fetchedAt: res.fetchedAt || new Date().toISOString(),
           };
         } catch (err) {
           state.modelsByCli[cliId] = {
@@ -1810,12 +1910,12 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       async function handleSaveConfig() {
         const errors = validateDraftConfig();
         if (errors.length) {
-          state.banner = { type: "error", text: errors[0] };
+          setBanner({ type: "error", text: errors[0] });
           render();
           return;
         }
         state.saving = true;
-        state.banner = null;
+        clearBanner();
         render();
         try {
           const payload = { config: serializeConfigForSave(state.draftConfig) };
@@ -1827,12 +1927,12 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           state.savedConfig = deepClone(saved);
           state.draftConfig = deepClone(saved);
           if (res.configPath) state.configPath = res.configPath;
-          state.banner = { type: "success", text: t("savedBanner") };
+          setBanner({ type: "success", text: t("savedBanner") });
         } catch (err) {
-          state.banner = {
+          setBanner({
             type: "error",
             text: t("saveFailedBanner", { err: err instanceof Error ? err.message : String(err) }),
-          };
+          });
         } finally {
           state.saving = false;
           render();
@@ -1842,7 +1942,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       function handleResetConfig() {
         if (!state.savedConfig) return;
         state.draftConfig = deepClone(state.savedConfig);
-        state.banner = { type: "info", text: t("resetBanner") };
+        setBanner({ type: "info", text: t("resetBanner") });
         render();
       }
 
@@ -2025,6 +2125,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         const httpErr = validateProxyUrl(proxy.http_proxy, "HTTP Proxy");
         const httpsErr = validateProxyUrl(proxy.https_proxy, "HTTPS Proxy");
         const allErr = validateProxyUrl(proxy.all_proxy, "ALL Proxy");
+        const missingGlobalUrl = Boolean(proxy.enabled && !hasGlobalProxyUrl(proxy));
 
         return (
           '<div class="content-container">' +
@@ -2061,6 +2162,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           "</div>" +
           '<div class="notice info" style="margin-bottom:14px">' +
           '<div><strong>' + escapeHtml(t("proxyScopeLabel")) + "</strong>" + escapeHtml(t("proxyScopeBody")) + "</div>" +
+          "</div>" +
+          '<div id="gp-required-error" class="notice error" style="margin-bottom:12px' +
+          (missingGlobalUrl ? "" : ";display:none") +
+          '">' +
+          (missingGlobalUrl ? escapeHtml(t("globalProxyRequiredError")) : "") +
           "</div>" +
           '<div class="form-grid">' +
           '<div class="field">' +
@@ -2311,7 +2417,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           '<div class="card-subtitle">' +
           escapeHtml(
             modelState.fetchedAt
-              ? t("cliLoadedModels", { count: visibleModels.length, time: modelState.fetchedAt })
+              ? t("cliLoadedModels", { count: visibleModels.length, time: formatFetchedAt(modelState.fetchedAt) })
               : t("cliClickRefresh"),
           ) +
           "</div>" +
@@ -2474,7 +2580,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             : renderCliView(activeAdapter);
 
         const bannerHtml = state.banner
-          ? '<div class="content-container" style="margin-bottom:14px"><div class="notice ' +
+          ? '<div class="content-container" id="workspace-banner" style="margin-bottom:14px"><div class="notice ' +
             escapeHtml(state.banner.type || "info") +
             '"><span>' +
             escapeHtml(state.banner.text) +
@@ -2507,10 +2613,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
         const btnDismissBanner = document.getElementById("btn-dismiss-banner");
         if (btnDismissBanner) {
-          btnDismissBanner.onclick = () => {
-            state.banner = null;
-            render();
-          };
+          btnDismissBanner.onclick = dismissBanner;
         }
 
         root.querySelectorAll("[data-nav]").forEach((el) => {
@@ -2701,8 +2804,10 @@ export function renderUiPage(options: RenderUiPageOptions): string {
               const visibleModels = Array.isArray(modelState.models)
                 ? modelState.models.filter((m) => m && !m.hidden)
                 : [];
+              const prevScrollTop = catalogList.scrollTop;
               catalogList.innerHTML = renderCatalogListItems(cliId, profile, modelState, visibleModels);
               bindCatalogListEvents();
+              catalogList.scrollTop = prevScrollTop;
             }
           };
         }
@@ -2813,6 +2918,16 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         all_proxy: "ALL Proxy",
       };
 
+      function syncGlobalProxyRequiredHint() {
+        const el = document.getElementById("gp-required-error");
+        if (!el || !state.draftConfig?.proxy) return;
+        const missing = Boolean(
+          state.draftConfig.proxy.enabled && !hasGlobalProxyUrl(state.draftConfig.proxy),
+        );
+        el.textContent = missing ? t("globalProxyRequiredError") : "";
+        el.style.display = missing ? "" : "none";
+      }
+
       function updateValidationAndFooterWithoutBlur(input, key, value) {
         if (input && key) {
           const label = PROXY_FIELD_LABELS[key];
@@ -2833,6 +2948,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             }
           }
         }
+        syncGlobalProxyRequiredHint();
         syncFooterControls();
       }
 
@@ -2891,12 +3007,30 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           return;
         }
         if (!state.initialized) {
+          lastRenderedTab = null;
           root.innerHTML = renderWelcome();
           bindEvents();
           return;
         }
+        const sameTab = lastRenderedTab === state.activeTab;
+        const prevSidebarScroll = document.querySelector(".sidebar-scroll")?.scrollTop ?? 0;
+        const prevWorkspaceScroll = sameTab
+          ? document.querySelector(".workspace-scroll")?.scrollTop ?? 0
+          : 0;
+        const prevCatalogScroll = sameTab
+          ? document.getElementById("catalog-list")?.scrollTop ?? 0
+          : 0;
         root.innerHTML = renderWorkspace();
         bindEvents();
+        lastRenderedTab = state.activeTab;
+        const nextSidebar = document.querySelector(".sidebar-scroll");
+        if (nextSidebar && prevSidebarScroll > 0) nextSidebar.scrollTop = prevSidebarScroll;
+        if (sameTab) {
+          const nextWorkspace = document.querySelector(".workspace-scroll");
+          if (nextWorkspace && prevWorkspaceScroll > 0) nextWorkspace.scrollTop = prevWorkspaceScroll;
+          const nextCatalog = document.getElementById("catalog-list");
+          if (nextCatalog && prevCatalogScroll > 0) nextCatalog.scrollTop = prevCatalogScroll;
+        }
       }
 
       window.addEventListener("keydown", (e) => {
@@ -2906,7 +3040,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           if (state.saving) return;
           const errors = validateDraftConfig();
           if (errors.length) {
-            state.banner = { type: "error", text: errors[0] };
+            setBanner({ type: "error", text: errors[0] });
             render();
             return;
           }
@@ -2922,10 +3056,12 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           e.returnValue = "";
           return "";
         }
+        clearBannerTimer();
         closeEventSource();
       });
 
       window.addEventListener("pagehide", () => {
+        clearBannerTimer();
         closeEventSource();
       });
 

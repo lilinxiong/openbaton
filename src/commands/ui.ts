@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
+import type { CliModel } from "../adapters/contract.js";
 import {
   createCliAdapterRegistrySnapshot,
   getCliAdapter,
@@ -24,6 +25,7 @@ import {
 import {
   loadConfig,
   MAX_SUBAGENTS,
+  normalizeConfig,
   saveConfig,
   validateSubagents,
   type Config,
@@ -31,6 +33,7 @@ import {
 import { batonHomeDir, configPath, packageRoot } from "../lib/paths.js";
 import {
   applyProxyEnv,
+  hasProxyUrlFields,
   normalizeCliProxy,
   normalizeGlobalProxy,
   redactProxyCredentials,
@@ -60,6 +63,12 @@ export interface UiPrefs {
   lang?: "zh-CN" | "en";
 }
 
+export interface CachedCliModelCatalog {
+  version: string | null;
+  models: CliModel[];
+  fetchedAt: string;
+}
+
 export interface UiStatePayload {
   initialized: boolean;
   version: string;
@@ -68,6 +77,7 @@ export interface UiStatePayload {
   config: Config | null;
   adapters: UiAdapterSummary[];
   uiPrefs: UiPrefs;
+  modelCatalogCache: Record<string, CachedCliModelCatalog>;
 }
 
 export interface StartUiServerOptions {
@@ -249,6 +259,61 @@ function saveUiPrefs(env: NodeJS.ProcessEnv, prefs: UiPrefs): UiPrefs {
   return normalized;
 }
 
+function uiModelCachePath(env: NodeJS.ProcessEnv): string {
+  return path.join(batonHomeDir(env), "ui-model-cache.json");
+}
+
+function loadUiModelCache(env: NodeJS.ProcessEnv): Record<string, CachedCliModelCatalog> {
+  const file = uiModelCachePath(env);
+  if (!fs.existsSync(file)) return {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+    if (!isRecord(raw)) return {};
+    const out: Record<string, CachedCliModelCatalog> = {};
+    for (const [cliId, entry] of Object.entries(raw)) {
+      if (cliId === "__proto__" || cliId === "constructor" || cliId === "prototype") continue;
+      if (!isRecord(entry) || !Array.isArray(entry.models) || typeof entry.fetchedAt !== "string") {
+        continue;
+      }
+      const models = entry.models.filter(
+        (m): m is CliModel => isRecord(m) && typeof m.id === "string" && m.id.length > 0,
+      );
+      out[cliId] = {
+        version: typeof entry.version === "string" ? entry.version : null,
+        models,
+        fetchedAt: entry.fetchedAt,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveUiModelCacheEntry(
+  env: NodeJS.ProcessEnv,
+  cli: CliId,
+  entry: CachedCliModelCatalog,
+): void {
+  const file = uiModelCachePath(env);
+  const current = loadUiModelCache(env);
+  const next: Record<string, CachedCliModelCatalog> = {
+    ...current,
+    [cli]: entry,
+  };
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.renameSync(temp, file);
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+  }
+}
+
 function buildStatePayload(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -273,6 +338,13 @@ function buildStatePayload(
       supports_subagent_test: supportsSubagentTest,
     };
   });
+  const allCache = loadUiModelCache(env);
+  const modelCatalogCache: Record<string, CachedCliModelCatalog> = {};
+  for (const adapter of adapters) {
+    if (Object.prototype.hasOwnProperty.call(allCache, adapter.id)) {
+      modelCatalogCache[adapter.id] = allCache[adapter.id];
+    }
+  }
   return {
     initialized: config !== null,
     version,
@@ -281,6 +353,7 @@ function buildStatePayload(
     config,
     adapters,
     uiPrefs: loadUiPrefs(env),
+    modelCatalogCache,
   };
 }
 
@@ -602,6 +675,18 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       if (!body || !isRecord(body.config)) {
         throw new HttpError(400, "Invalid request body: expected { config }");
       }
+      let normalized: Config;
+      try {
+        normalized = normalizeConfig(body.config);
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+      if (normalized.proxy?.enabled && !hasProxyUrlFields(normalized.proxy)) {
+        throw new HttpError(
+          400,
+          "Global proxy is enabled, so at least one of http_proxy, https_proxy, or all_proxy must be configured",
+        );
+      }
       let file: string;
       try {
         file = saveConfig(cwd, body.config, { env });
@@ -637,10 +722,21 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       if ((catalog.cli && catalog.cli !== cli) || (catalog.adapter_id && catalog.adapter_id !== cli)) {
         throw new HttpError(502, `CATALOG_HOST_MISMATCH: requested ${cli}`);
       }
+      const fetchedAt = new Date().toISOString();
+      try {
+        saveUiModelCacheEntry(env, cli, {
+          version: catalog.version ?? null,
+          models: catalog.models,
+          fetchedAt,
+        });
+      } catch {
+        // Non-fatal: cache write failure should not fail live model discovery
+      }
       sendJson(res, 200, {
         cli,
         version: catalog.version ?? null,
         models: catalog.models,
+        fetchedAt,
       });
       return;
     }
