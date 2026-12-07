@@ -91,6 +91,8 @@ function extractBatonWorkModes(raw: string): string[] {
     for (const m of raw.matchAll(re)) {
       const candidate = (m[1] || "").trim().toLowerCase();
       if (!candidate || IGNORED_WORK_MODE_TOKENS.has(candidate)) continue;
+      // Drop truncated prefixes of known work modes (e.g. "implemen" from truncated logs)
+      if (WORK_MODES.some((known) => known !== candidate && known.startsWith(candidate))) continue;
       matches.push({ index: m.index ?? 0, mode: candidate });
     }
   }

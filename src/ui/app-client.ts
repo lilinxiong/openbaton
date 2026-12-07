@@ -1830,15 +1830,18 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
                       );
                     })
                     .join("");
-                const rect = trendWrap.getBoundingClientRect();
-                const relX = (evt.clientX || rect.left) - rect.left;
-                const relY = (evt.clientY || rect.top) - rect.top;
-                const tipW = 248;
-                const left = relX + 14 + tipW > rect.width ? Math.max(6, relX - tipW - 12) : relX + 14;
-                const top = Math.max(6, Math.min(Math.max(6, rect.height - 150), relY - 24));
+                trendTooltip.classList.add("visible");
+                const tipRect = trendTooltip.getBoundingClientRect ? trendTooltip.getBoundingClientRect() : { width: 250, height: 180 };
+                const tipW = tipRect.width || 250;
+                const tipH = tipRect.height || 180;
+                const vw = window.innerWidth || 1024;
+                const vh = window.innerHeight || 740;
+                const cx = Number(evt.clientX || 0);
+                const cy = Number(evt.clientY || 0);
+                const left = cx + 16 + tipW > vw - 12 ? Math.max(12, cx - tipW - 14) : cx + 16;
+                const top = cy + 12 + tipH > vh - 12 ? Math.max(12, vh - tipH - 12) : Math.max(12, cy - 16);
                 trendTooltip.style.left = left + "px";
                 trendTooltip.style.top = top + "px";
-                trendTooltip.classList.add("visible");
               };
               hit.addEventListener("mouseenter", showAt);
               hit.addEventListener("mousemove", showAt);

@@ -1142,8 +1142,8 @@ export const UI_STYLES = `    :root {
       display: block;
     }
     .insights-chart-tooltip {
-      position: absolute;
-      z-index: 20;
+      position: fixed;
+      z-index: 999;
       pointer-events: none;
       background: var(--bg-surface);
       border: 1px solid var(--border-strong);
@@ -1153,7 +1153,10 @@ export const UI_STYLES = `    :root {
       font-size: 11.5px;
       line-height: 1.5;
       color: var(--text-primary);
-      min-width: 168px;
+      min-width: 210px;
+      max-width: 300px;
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
       font-variant-numeric: tabular-nums;
       opacity: 0;
       transform: translateY(2px);
