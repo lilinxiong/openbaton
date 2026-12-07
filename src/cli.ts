@@ -43,7 +43,7 @@ interface RunOptions {
 
 type Flags = Record<string, string | boolean | Array<string | boolean>>;
 
-export const VERSION = "2.2.0";
+export const VERSION = "2.3.0";
 
 const HELP = `baton — host-native subagent selection
 
