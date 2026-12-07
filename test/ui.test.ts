@@ -2074,4 +2074,50 @@ describe("renderUiPage layout, banner auto-dismiss, proxy validation, and scroll
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(ui.modelFetchCalls, ["alpha"]);
   });
+
+  it("localizes work mode quick-pill short labels and poolEmpty while keeping pool titles unchanged", async () => {
+    const cases = [
+      {
+        lang: "zh-CN" as const,
+        expectedShorts: {
+          execution_models: "执行",
+          implementation_models: "实现",
+          investigation_models: "调研",
+        },
+        emptyTemplate: (short: string) => `将左侧模型拖拽到此处，或点击模型上的 + ${short} 添加`,
+      },
+      {
+        lang: "en" as const,
+        expectedShorts: {
+          execution_models: "exec",
+          implementation_models: "impl",
+          investigation_models: "inv",
+        },
+        emptyTemplate: (short: string) => `Drag models from the left pool here, or click + ${short} on a model`,
+      },
+    ];
+
+    for (const c of cases) {
+      const ui = await mountUiScript({ initialLang: c.lang, modelsCount: 1 });
+
+      // Right-side pool titles remain unchanged in both languages
+      for (const title of ["execution", "implementation", "investigation"]) {
+        assert.ok(ui.dom.appEl.innerHTML.includes(`<span class="mono">${title}</span>`));
+      }
+
+      // Empty pool placeholders and initial '+' quick-pill buttons use localized short labels
+      for (const [poolKey, short] of Object.entries(c.expectedShorts)) {
+        assert.ok(ui.dom.appEl.innerHTML.includes(c.emptyTemplate(short)));
+        const pill = ui.dom.appEl
+          .querySelectorAll("[data-catalog-toggle-pool]")
+          .find((el) => el.getAttribute("data-catalog-toggle-pool") === poolKey);
+        assert.ok(pill);
+        assert.ok(ui.dom.appEl.innerHTML.includes(`+ ${short}`));
+
+        // Toggling adds the model to the pool and switches pill to '✓ <short>'
+        pill.click();
+        assert.ok(ui.dom.appEl.innerHTML.includes(`✓ ${short}`));
+      }
+    }
+  });
 });
