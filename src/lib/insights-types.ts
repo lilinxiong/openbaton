@@ -51,6 +51,7 @@ export interface InsightTask {
   status: "completed" | "retry" | "failed" | "unknown";
   note: string;
   usage: TokenUsage | null;
+  work_mode?: string | null;
 }
 
 export interface InsightRun {
@@ -60,7 +61,7 @@ export interface InsightRun {
   cwd: string | null;
   title: string;
   source: "baton+host" | "host-session" | "baton-dispatch";
-  work_mode: WorkMode | null;
+  work_mode: string | null;
   root_model: string | null;
   worker_model: string;
   worker_tier: ModelTier;
@@ -94,7 +95,7 @@ export interface InsightTrendPoint {
 
 export interface InsightTuningHint {
   host: string;
-  work_mode: WorkMode;
+  work_mode: string;
   retry_rate_pct: number;
   sample_count: number;
 }

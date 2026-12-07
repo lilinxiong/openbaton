@@ -55,6 +55,53 @@ export interface HostSessionRecord {
   status: "completed" | "retry" | "failed" | "unknown";
   agentName?: string | null;
   batonAttributed?: boolean;
+  detectedWorkModes?: string[];
+}
+
+const IGNORED_WORK_MODE_TOKENS = new Set([
+  "mode",
+  "work_mode",
+  "workmode",
+  "string",
+  "null",
+  "unknown",
+  "unspecified",
+  "must",
+  "is",
+  "be",
+  "for",
+  "to",
+  "in",
+  "of",
+  "or",
+  "and",
+  "the",
+  "invalid",
+]);
+
+function extractBatonWorkModes(raw: string): string[] {
+  if (!raw) return [];
+  const found: string[] = [];
+  const patterns = [
+    /"work_mode"\s*:\s*"([a-z][a-z0-9_-]{1,31})"/g,
+    /\bbaton\s+(?:spawn|match)\b[^\n]{0,240}?--work-mode(?:=|\s+)(?:["'])?([a-z][a-z0-9_-]{1,31})(?:["'])?/g,
+  ];
+  const matches: Array<{ index: number; mode: string }> = [];
+  for (const re of patterns) {
+    for (const m of raw.matchAll(re)) {
+      const candidate = (m[1] || "").trim().toLowerCase();
+      if (!candidate || IGNORED_WORK_MODE_TOKENS.has(candidate)) continue;
+      matches.push({ index: m.index ?? 0, mode: candidate });
+    }
+  }
+  matches.sort((a, b) => a.index - b.index);
+  for (const item of matches) {
+    // Collapse immediate duplicates from command + JSON response right next to each other
+    if (found.length === 0 || found[found.length - 1] !== item.mode) {
+      found.push(item.mode);
+    }
+  }
+  return found;
 }
 
 function hasBatonMarker(raw: string): boolean {
@@ -467,6 +514,7 @@ export async function scanAntigravitySessions(
     const elapsedMs =
       firstAt && lastAt ? Math.max(0, Date.parse(lastAt) - Date.parse(firstAt)) : null;
 
+    const isBaton = hasBatonMarker(raw);
     sessions.push({
       id: item.id,
       host: "agy",
@@ -481,7 +529,8 @@ export async function scanAntigravitySessions(
       usage,
       status: lastStatus,
       agentName: summary?.agentName || null,
-      batonAttributed: hasBatonMarker(raw),
+      batonAttributed: isBaton,
+      detectedWorkModes: isBaton ? extractBatonWorkModes(raw) : [],
     });
   }
 
@@ -746,6 +795,7 @@ export async function scanCodexSessions(
       title ||
       (cwd ? `${path.basename(cwd)}${agentNickname ? ` · ${agentNickname}` : ""}` : id);
 
+    const isBaton = hasBatonMarker(raw);
     sessions.push({
       id,
       host: "codex",
@@ -759,7 +809,8 @@ export async function scanCodexSessions(
       elapsedMs,
       usage,
       status: completed ? "completed" : usage ? "completed" : "unknown",
-      batonAttributed: hasBatonMarker(raw),
+      batonAttributed: isBaton,
+      detectedWorkModes: isBaton ? extractBatonWorkModes(raw) : [],
     });
   }
 
@@ -969,7 +1020,7 @@ function computeTuningHint(
 ): InsightTuningHint | null {
   const groups = new Map<
     string,
-    { host: string; work_mode: WorkMode; samples: number; retriedOrFailed: number }
+    { host: string; work_mode: string; samples: number; retriedOrFailed: number }
   >();
 
   for (const run of runs) {
@@ -1190,6 +1241,7 @@ export async function buildInsightsReport(
       sortedWorkers.some((worker) => Boolean(worker.batonAttributed));
     if (!isBatonGroup) continue;
 
+    const rootModes = rootSession?.detectedWorkModes || [];
     const workerTasks: InsightTask[] = sortedWorkers.map((worker, index) => {
       const matchedDispatch = correlatedDispatches[index] || primaryDispatch;
       const matchedRes = matchedDispatch
@@ -1204,6 +1256,11 @@ export async function buildInsightsReport(
               status: worker.status,
             };
       const workerModel = worker.model || matchedDispatch?.model_id || "unknown";
+      const taskWorkMode =
+        matchedDispatch?.work_mode ||
+        worker.detectedWorkModes?.[0] ||
+        rootModes[index] ||
+        (rootModes.length > 0 ? rootModes[rootModes.length - 1] : null);
       return {
         id: worker.id,
         role: "worker",
@@ -1213,6 +1270,7 @@ export async function buildInsightsReport(
         status: resSummary.status,
         note: worker.title || matchedDispatch?.goal || worker.agentName || worker.id,
         usage: worker.usage,
+        work_mode: taskWorkMode,
       };
     });
 
@@ -1267,7 +1325,11 @@ export async function buildInsightsReport(
       cwd: rootSession?.cwd || sortedWorkers[0].cwd || primaryDispatch?.cwd || null,
       title: rootSession?.title || primaryDispatch?.goal || sortedWorkers[0].title,
       source: correlatedDispatches.length > 0 ? "baton+host" : "host-session",
-      work_mode: primaryDispatch?.work_mode || null,
+      work_mode:
+        primaryDispatch?.work_mode ||
+        workerTasks.find((t) => Boolean(t.work_mode))?.work_mode ||
+        rootModes[0] ||
+        null,
       root_model: rootSession?.model || null,
       worker_model: workerModel,
       worker_tier: classifyModelTier(workerModel),
@@ -1421,9 +1483,10 @@ export async function buildInsightsReport(
       modelBucket.tokens += tokens;
       modelBuckets.set(modelKey, modelBucket);
 
-      const entryMode = run.work_mode ? String(run.work_mode) : "other";
-      if (run.work_mode) {
-        observedModes.add(String(run.work_mode));
+      const taskMode = task.work_mode || run.work_mode || null;
+      const entryMode = taskMode ? String(taskMode) : "other";
+      if (taskMode) {
+        observedModes.add(String(taskMode));
       } else {
         hasOtherMode = true;
       }
