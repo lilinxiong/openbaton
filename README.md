@@ -62,7 +62,8 @@ baton config --cli codex --implementation-model MODEL_ID --enable
 ```
 
 Replace `MODEL_ID` with your chosen ID. Configure `--execution-model` for settled
-steps and `--investigation-model` for open questions as needed. Each work mode has
+steps, `--investigation-model` for open questions, and `--review-model` for
+code review and verification as needed. Each work mode has
 its own ordered pool; selection stays within that pool. Run `baton config` without
 `--cli` in a terminal to use the interactive picker.
 

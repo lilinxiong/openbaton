@@ -11,7 +11,8 @@ import { loadUiModelCache, trySaveUiModelCacheEntry } from "./model-cache.js";
 import { batonHomeDir } from "./paths.js";
 import { applyProxyEnv, resolveEffectiveProxy } from "./proxy.js";
 
-export type WorkMode = "execution" | "implementation" | "investigation";
+export type WorkMode = "execution" | "implementation" | "investigation" | "review";
+const WORK_MODES: readonly WorkMode[] = ["execution", "implementation", "investigation", "review"];
 export type NativeResultStatus = "completed" | "blocked" | "failed";
 
 export interface NativeModelRequirements {
@@ -106,12 +107,16 @@ function positiveContext(model: CliModel): number | null {
 }
 
 function modePriority(profile: ReturnType<typeof cliProfileForHost>, mode: WorkMode): string[] {
-  const configured = mode === "execution"
-    ? profile.execution_models
-    : mode === "implementation"
-      ? profile.implementation_models
-      : profile.investigation_models;
-  return configured || [];
+  switch (mode) {
+    case "execution":
+      return profile.execution_models || [];
+    case "implementation":
+      return profile.implementation_models || [];
+    case "investigation":
+      return profile.investigation_models || [];
+    case "review":
+      return profile.review_models || [];
+  }
 }
 
 function supportedEfforts(model: CliModel): string[] {
@@ -149,7 +154,7 @@ export async function selectNativeModels(
   if (!profile.enabled) throw new Error(`HOST_PROFILE_DISABLED: ${host}`);
   const priorities = requests.map((request) => {
     const mode = request.workMode || "execution";
-    if (!(["execution", "implementation", "investigation"] as string[]).includes(mode)) {
+    if (!(WORK_MODES as readonly string[]).includes(mode)) {
       throw new Error(`INVALID_WORK_MODE: ${mode}`);
     }
     if (request.contextTokens !== undefined && (!Number.isSafeInteger(request.contextTokens) || request.contextTokens < 1)) {

@@ -86,6 +86,9 @@ export async function initProject(
       ...(existing?.investigation_models?.length
         ? { investigation_models: [...existing.investigation_models] }
         : {}),
+      ...(existing?.review_models?.length
+        ? { review_models: [...existing.review_models] }
+        : {}),
     };
   }
   // An ordinary init must not silently rewrite the model pools.

@@ -583,6 +583,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       display: flex;
       flex-direction: column;
       gap: 12px;
+      min-width: 0;
     }
     /* Model Workbench: Available Catalog Pool -> Work Mode Pools */
     .model-workbench {
@@ -642,6 +643,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       flex-direction: column;
       gap: 6px;
       flex-shrink: 0;
+      min-width: 0;
       transition: border-color 0.12s ease, background 0.12s ease, opacity 0.12s ease;
     }
     @media (max-width: 780px) {
@@ -668,9 +670,12 @@ export function renderUiPage(options: RenderUiPageOptions): string {
     .catalog-item-pills {
       display: flex;
       align-items: center;
+      align-content: flex-start;
       gap: 5px;
       flex-wrap: wrap;
       padding-left: 18px;
+      min-width: 0;
+      max-width: 100%;
     }
     .pool-quick-pill {
       border: 1px solid var(--border-strong);
@@ -679,6 +684,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       border-radius: 999px;
       padding: 1px 7px;
       font-size: 11px;
+      line-height: 1.4;
+      white-space: nowrap;
+      flex-shrink: 0;
       cursor: pointer;
       transition: all 0.12s ease;
     }
@@ -706,6 +714,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       border-radius: var(--radius-sm);
       background: var(--bg-subtle);
       padding: 12px;
+      min-width: 0;
       transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
     }
     .pool-box.pool-drop-active {
@@ -988,9 +997,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           poolExecDesc: "常规执行 — 适合确定性命令、脚本任务与标准修改",
           poolImplDesc: "复杂实现 — 适合架构设计、跨文件开发与复杂重构",
           poolInvDesc: "调研分析 — 适合代码探索、缺陷定位与只读审计",
+          poolReviewDesc: "代码审查 — 适合代码评审、变更验收与风险检查",
           poolExecShort: "执行",
           poolImplShort: "实现",
           poolInvShort: "调研",
+          poolReviewShort: "审查",
           poolCount: "{count} 个模型",
           poolEmpty: "将左侧模型拖拽到此处，或点击模型上的 + {short} 添加",
           poolDragHint: "拖拽调整优先级或拖到其他模式",
@@ -1089,9 +1100,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           poolExecDesc: "Execution — deterministic commands, scripts, and routine edits",
           poolImplDesc: "Implementation — architecture design, multi-file features, and refactors",
           poolInvDesc: "Investigation — code exploration, debugging, and read-only audits",
+          poolReviewDesc: "Review — code review, diff inspection, and verification",
           poolExecShort: "exec",
           poolImplShort: "impl",
           poolInvShort: "inv",
+          poolReviewShort: "rev",
           poolCount: "{count} models",
           poolEmpty: "Drag models from the left pool here, or click + {short} on a model",
           poolDragHint: "Drag to reorder priority or copy to another mode",
@@ -1185,6 +1198,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         { key: "execution_models", title: "execution", descKey: "poolExecDesc", shortKey: "poolExecShort" },
         { key: "implementation_models", title: "implementation", descKey: "poolImplDesc", shortKey: "poolImplShort" },
         { key: "investigation_models", title: "investigation", descKey: "poolInvDesc", shortKey: "poolInvShort" },
+        { key: "review_models", title: "review", descKey: "poolReviewDesc", shortKey: "poolReviewShort" },
       ];
       const ALLOWED_PROXY_SCHEMES = ["http:", "https:", "socks4:", "socks5:", "socks5h:"];
 
@@ -1335,6 +1349,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           execution_models: unique(src.execution_models),
           implementation_models: unique(src.implementation_models),
           investigation_models: unique(src.investigation_models),
+          review_models: unique(src.review_models),
           proxy: normalizeCliProxy(src.proxy),
         };
       }
@@ -1414,6 +1429,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           if (profile.investigation_models.length) {
             entry.investigation_models = [...profile.investigation_models];
           }
+          if (profile.review_models.length) {
+            entry.review_models = [...profile.review_models];
+          }
           const cliProxy = serializeCliProxyDraft(profile.proxy);
           if (cliProxy.mode !== "inherit") {
             entry.proxy = cliProxy;
@@ -1424,6 +1442,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
             entry.execution_models ||
             entry.implementation_models ||
             entry.investigation_models ||
+            entry.review_models ||
             entry.proxy;
           if (hasMeaningfulContent) {
             out.cli[id] = entry;

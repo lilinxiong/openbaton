@@ -37,6 +37,7 @@ export interface CliProfileSettings {
   execution_models?: string[];
   implementation_models?: string[];
   investigation_models?: string[];
+  review_models?: string[];
   proxy?: CliProxySettings;
 }
 export type CliProfiles = Partial<Record<CliId, CliProfileSettings>>;
@@ -71,7 +72,7 @@ function stringList(value: unknown): string[] {
 function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSettings {
   const profile = isUnknownRecord(value) ? value : {};
   const optional = (
-    name: "execution_models" | "implementation_models" | "investigation_models",
+    name: "execution_models" | "implementation_models" | "investigation_models" | "review_models",
   ) => {
     const models = stringList(profile[name]);
     return models.length ? { [name]: models } : {};
@@ -88,6 +89,7 @@ function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSetting
     ...optional("execution_models"),
     ...optional("implementation_models"),
     ...optional("investigation_models"),
+    ...optional("review_models"),
     ...(proxy ? { proxy } : {}),
   };
 }
@@ -164,6 +166,9 @@ function serializeConfig(config: Config): UnknownRecord {
           : {}),
         ...(profile.investigation_models?.length
           ? { investigation_models: profile.investigation_models }
+          : {}),
+        ...(profile.review_models?.length
+          ? { review_models: profile.review_models }
           : {}),
         ...(profile.proxy && shouldSerializeCliProxy(profile.proxy)
           ? {

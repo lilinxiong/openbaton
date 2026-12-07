@@ -15,6 +15,7 @@ schema_version = 4
 # execution_models = ["<model-id>"]
 # implementation_models = ["<model-id>"]
 # investigation_models = ["<model-id>"]
+# review_models = ["<model-id>"]
 
 # Optional per-CLI proxy override:
 # [cli.<id>.proxy]

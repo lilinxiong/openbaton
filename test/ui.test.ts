@@ -526,6 +526,45 @@ describe("baton ui HTTP/SSE server", () => {
     assert.equal(disabledSaved.config.proxy?.enabled, false);
   });
 
+  it("round-trips review_models via PUT /api/config", async () => {
+    const { cwd, env } = isolated();
+    await initProject(cwd, { env });
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0 });
+    openServers.push(ui);
+
+    const putRes = await fetch(`${ui.origin}/api/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        config: {
+          schema_version: 4,
+          cli: {
+            alpha: {
+              enabled: true,
+              review_models: ["alpha-pro", "alpha-fast"],
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+    const saved = (await putRes.json()) as {
+      ok: boolean;
+      config: ReturnType<typeof loadConfig> & {
+        cli: Record<string, { review_models?: string[] } | undefined>;
+      };
+    };
+    assert.equal(saved.ok, true);
+    const diskConfig = loadConfig(cwd, { env }) as ReturnType<typeof loadConfig> & {
+      cli: Record<string, { review_models?: string[] } | undefined>;
+    };
+    assert.deepEqual(saved.config.cli.alpha?.review_models, ["alpha-pro", "alpha-fast"]);
+    assert.deepEqual(diskConfig.cli.alpha?.review_models, ["alpha-pro", "alpha-fast"]);
+  });
+
   it("persists discovered model catalogs to ui-model-cache.json and returns them in GET /api/state", async () => {
     const { cwd, env } = isolated();
     await initProject(cwd, { env });
@@ -1775,6 +1814,7 @@ async function mountUiScript(options: {
     modelCatalogCache: options.modelCatalogCache || {},
   };
   const modelFetchCalls: string[] = [];
+  const putRequests: Array<unknown> = [];
 
   class FakeEventSource {
     onopen: (() => void) | null = null;
@@ -1817,6 +1857,7 @@ async function mountUiScript(options: {
         };
       }
       if (url === "/api/config" && init?.method === "PUT") {
+        putRequests.push(JSON.parse(init.body || "{}"));
         const nextRes = putQueue.shift() || {
           ok: true,
           status: 200,
@@ -1866,6 +1907,7 @@ async function mountUiScript(options: {
     dom,
     activeTimers,
     modelFetchCalls,
+    putRequests,
     flushTimer(id: number) {
       const entry = activeTimers.get(id);
       assert.ok(entry && !entry.cleared, `Expected timer ${id} to be active`);
@@ -2083,6 +2125,7 @@ describe("renderUiPage layout, banner auto-dismiss, proxy validation, and scroll
           execution_models: "执行",
           implementation_models: "实现",
           investigation_models: "调研",
+          review_models: "审查",
         },
         emptyTemplate: (short: string) => `将左侧模型拖拽到此处，或点击模型上的 + ${short} 添加`,
       },
@@ -2092,6 +2135,7 @@ describe("renderUiPage layout, banner auto-dismiss, proxy validation, and scroll
           execution_models: "exec",
           implementation_models: "impl",
           investigation_models: "inv",
+          review_models: "rev",
         },
         emptyTemplate: (short: string) => `Drag models from the left pool here, or click + ${short} on a model`,
       },
@@ -2101,7 +2145,7 @@ describe("renderUiPage layout, banner auto-dismiss, proxy validation, and scroll
       const ui = await mountUiScript({ initialLang: c.lang, modelsCount: 1 });
 
       // Right-side pool titles remain unchanged in both languages
-      for (const title of ["execution", "implementation", "investigation"]) {
+      for (const title of ["execution", "implementation", "investigation", "review"]) {
         assert.ok(ui.dom.appEl.innerHTML.includes(`<span class="mono">${title}</span>`));
       }
 
@@ -2119,5 +2163,65 @@ describe("renderUiPage layout, banner auto-dismiss, proxy validation, and scroll
         assert.ok(ui.dom.appEl.innerHTML.includes(`✓ ${short}`));
       }
     }
+  });
+
+  it("renders review_models pool, bilingual labels, wrapping pill styles, and serializes review_models", async () => {
+    const html = renderUiPage({ token: "t", version: "2.1.2", initialLang: "en" });
+    assert.ok(html.includes("review_models"));
+    assert.ok(html.includes("poolReviewDesc"));
+    assert.ok(html.includes("poolReviewShort"));
+    assert.ok(html.includes("代码审查 — 适合代码评审、变更验收与风险检查"));
+    assert.ok(html.includes("审查"));
+    assert.ok(html.includes("Review — code review, diff inspection, and verification"));
+    assert.ok(html.includes("rev"));
+    assert.match(html, /\.catalog-item-pills\s*\{[^}]*flex-wrap:\s*wrap;[^}]*min-width:\s*0;/s);
+    assert.match(html, /\.pool-quick-pill\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s);
+
+    const ui = await mountUiScript({
+      initialLang: "en",
+      modelsCount: 1,
+      putResponses: [
+        {
+          ok: true,
+          body: {
+            ok: true,
+            config: {
+              schema_version: 4,
+              proxy: { enabled: false },
+              cli: { alpha: { enabled: false, review_models: ["model-1"] } },
+            },
+          },
+        },
+      ],
+    });
+    assert.ok(ui.dom.appEl.innerHTML.includes("Review — code review, diff inspection, and verification"));
+    assert.ok(ui.dom.appEl.innerHTML.includes('data-drop-pool="review_models"'));
+
+    // Disable CLI so only review_models keeps hasMeaningfulContent true, then toggle review_models
+    ui.dom.getById("cli-enabled")!.onchange?.({ target: { checked: false } });
+    const reviewPill = ui.dom.appEl
+      .querySelectorAll("[data-catalog-toggle-pool]")
+      .find((el) => el.getAttribute("data-catalog-toggle-pool") === "review_models");
+    assert.ok(reviewPill);
+    reviewPill.click();
+    assert.ok(ui.dom.appEl.innerHTML.includes("✓ rev"));
+
+    // Verify dirty state enabled save and saving serializes review_models
+    assert.equal(ui.dom.getById("btn-save")?.disabled, false);
+    ui.dom.getById("btn-save")!.click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.match(ui.dom.appEl.innerHTML, /Configuration saved\./);
+    assert.equal(ui.putRequests.length, 1);
+    assert.deepEqual(ui.putRequests[0], {
+      config: {
+        schema_version: 4,
+        cli: {
+          alpha: {
+            enabled: false,
+            review_models: ["model-1"],
+          },
+        },
+      },
+    });
   });
 });
