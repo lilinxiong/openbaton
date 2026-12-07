@@ -988,6 +988,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           poolExecDesc: "常规执行 — 适合确定性命令、脚本任务与标准修改",
           poolImplDesc: "复杂实现 — 适合架构设计、跨文件开发与复杂重构",
           poolInvDesc: "调研分析 — 适合代码探索、缺陷定位与只读审计",
+          poolExecShort: "执行",
+          poolImplShort: "实现",
+          poolInvShort: "调研",
           poolCount: "{count} 个模型",
           poolEmpty: "将左侧模型拖拽到此处，或点击模型上的 + {short} 添加",
           poolDragHint: "拖拽调整优先级或拖到其他模式",
@@ -1086,6 +1089,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           poolExecDesc: "Execution — deterministic commands, scripts, and routine edits",
           poolImplDesc: "Implementation — architecture design, multi-file features, and refactors",
           poolInvDesc: "Investigation — code exploration, debugging, and read-only audits",
+          poolExecShort: "exec",
+          poolImplShort: "impl",
+          poolInvShort: "inv",
           poolCount: "{count} models",
           poolEmpty: "Drag models from the left pool here, or click + {short} on a model",
           poolDragHint: "Drag to reorder priority or copy to another mode",
@@ -1176,9 +1182,9 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       }
 
       const POOLS = [
-        { key: "execution_models", title: "execution", descKey: "poolExecDesc" },
-        { key: "implementation_models", title: "implementation", descKey: "poolImplDesc" },
-        { key: "investigation_models", title: "investigation", descKey: "poolInvDesc" },
+        { key: "execution_models", title: "execution", descKey: "poolExecDesc", shortKey: "poolExecShort" },
+        { key: "implementation_models", title: "implementation", descKey: "poolImplDesc", shortKey: "poolImplShort" },
+        { key: "investigation_models", title: "investigation", descKey: "poolInvDesc", shortKey: "poolInvShort" },
       ];
       const ALLOWED_PROXY_SCHEMES = ["http:", "https:", "socks4:", "socks5:", "socks5h:"];
 
@@ -2215,12 +2221,6 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           : t("globalProxyEmptySummary");
       }
 
-      const POOL_SHORT_LABELS = {
-        execution_models: "exec",
-        implementation_models: "impl",
-        investigation_models: "inv",
-      };
-
       function renderCatalogListItems(cliId, profile, modelState, visibleModels) {
         if (modelState.loading) {
           return '<div class="catalog-empty">' + escapeHtml(t("catalogLoading")) + "</div>";
@@ -2260,7 +2260,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
               model.display_name && model.display_name !== model.id ? model.display_name : "";
             const pillsHtml = POOLS.map((pool) => {
               const added = Array.isArray(profile[pool.key]) && profile[pool.key].includes(model.id);
-              const shortLabel = POOL_SHORT_LABELS[pool.key] || pool.title;
+              const shortLabel = t(pool.shortKey);
               return (
                 '<button type="button" class="pool-quick-pill ' +
                 (added ? "added" : "") +
@@ -2272,7 +2272,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
                 escapeHtml(added ? t("catalogRemoveTitle", { pool: pool.title }) : t("catalogAddTitle", { pool: pool.title })) +
                 '">' +
                 (added ? "✓ " : "+ ") +
-                shortLabel +
+                escapeHtml(shortLabel) +
                 "</button>"
               );
             }).join("");
@@ -2369,7 +2369,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
               })
               .join("") +
             "</div>"
-          : '<div class="pool-empty">' + escapeHtml(t("poolEmpty", { short: POOL_SHORT_LABELS[pool.key] || pool.title })) + "</div>";
+          : '<div class="pool-empty">' + escapeHtml(t("poolEmpty", { short: t(pool.shortKey) })) + "</div>";
 
         return (
           '<div class="pool-box" data-drop-pool="' + pool.key + '">' +
