@@ -83,6 +83,7 @@ export interface UiPrefs {
   theme?: UiTheme;
   insightsRefreshSec?: number;
   insightsPageSize?: number;
+  lastActiveTab?: string;
 }
 
 export interface UiStatePayload {
@@ -264,6 +265,9 @@ function loadUiPrefs(env: NodeJS.ProcessEnv): UiPrefs {
       ) {
         prefs.insightsPageSize = raw.insightsPageSize;
       }
+      if (typeof raw.lastActiveTab === "string" && raw.lastActiveTab.trim() && raw.lastActiveTab.length <= 64) {
+        prefs.lastActiveTab = raw.lastActiveTab.trim();
+      }
       return prefs;
     }
   } catch {
@@ -303,6 +307,12 @@ function saveUiPrefs(env: NodeJS.ProcessEnv, prefs: UiPrefs): UiPrefs {
       throw new HttpError(400, "Invalid insightsPageSize: expected one of 5, 10, 20, 50");
     }
     normalized.insightsPageSize = prefs.insightsPageSize;
+  }
+  if (prefs.lastActiveTab !== undefined) {
+    if (typeof prefs.lastActiveTab !== "string" || !prefs.lastActiveTab.trim() || prefs.lastActiveTab.length > 64) {
+      throw new HttpError(400, "Invalid lastActiveTab: expected a non-empty string");
+    }
+    normalized.lastActiveTab = prefs.lastActiveTab.trim();
   }
   const file = uiPrefsPath(env);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -607,6 +617,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           initialTheme: initialPrefs.theme,
           initialInsightsRefreshSec: initialPrefs.insightsRefreshSec,
           initialInsightsPageSize: initialPrefs.insightsPageSize,
+          initialActiveTab: initialPrefs.lastActiveTab,
         }),
       );
       return;
@@ -718,6 +729,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           : {}),
         ...(body.insightsPageSize !== undefined
           ? { insightsPageSize: Number(body.insightsPageSize) }
+          : {}),
+        ...(body.lastActiveTab !== undefined
+          ? { lastActiveTab: String(body.lastActiveTab) }
           : {}),
       });
       sendJson(res, 200, { ok: true, uiPrefs: next });

@@ -41,8 +41,35 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
       }
 
       const THEME_STORAGE_KEY = "openbaton.ui.theme";
+      const ACTIVE_TAB_STORAGE_KEY = "openbaton.ui.activeTab";
       const ALLOWED_REFRESH_SECS = [0, 15, 30, 60, 300];
       const ALLOWED_PAGE_SIZES = [5, 10, 20, 50];
+
+      function detectInitialActiveTab() {
+        if (typeof BOOTSTRAP.activeTab === "string" && BOOTSTRAP.activeTab.trim()) {
+          return BOOTSTRAP.activeTab.trim();
+        }
+        try {
+          const saved = window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+          if (saved && saved.trim()) return saved.trim();
+        } catch {
+          // ignore
+        }
+        return null;
+      }
+
+      function persistActiveTab(nextTab) {
+        if (!nextTab || typeof nextTab !== "string") return;
+        try {
+          window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, nextTab);
+        } catch {
+          // ignore
+        }
+        apiFetch("/api/ui-prefs", {
+          method: "PUT",
+          body: JSON.stringify({ lastActiveTab: nextTab }),
+        }).catch(() => {});
+      }
 
       function detectInitialTheme() {
         if (BOOTSTRAP.theme === "light" || BOOTSTRAP.theme === "dark" || BOOTSTRAP.theme === "system") {
@@ -159,7 +186,7 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
         adapters: [],
         savedConfig: null,
         draftConfig: null,
-        activeTab: null, // "__insights__", adapter id, or "__settings__"
+        activeTab: detectInitialActiveTab(), // "__insights__", adapter id, or "__settings__"
         sseStatus: "connecting", // connecting | open | error | closed
         modelsByCli: {}, // { [cli]: { loading, version, models, error, fetchedAt } }
         probeByCli: {}, // { [cli]: { status, message, capacity, ceiling_reached } }
@@ -550,6 +577,9 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
         const normalized = normalizeConfigForUi(next.config, state.adapters);
         state.savedConfig = deepClone(normalized);
         state.draftConfig = deepClone(normalized);
+        if (!state.activeTab && typeof next.uiPrefs?.lastActiveTab === "string" && next.uiPrefs.lastActiveTab.trim()) {
+          state.activeTab = next.uiPrefs.lastActiveTab.trim();
+        }
         if (!state.activeTab) {
           state.activeTab = state.adapters[0]?.id || "__settings__";
         } else if (
@@ -633,7 +663,10 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
         } finally {
           state.loading = false;
           render();
-          if (state.initialized) ensureModelsLoaded(state.activeTab);
+          if (state.initialized) {
+            if (state.activeTab === "__insights__") ensureInsightsLoaded();
+            else ensureModelsLoaded(state.activeTab);
+          }
         }
       }
 
@@ -790,7 +823,10 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
         } finally {
           state.initializing = false;
           render();
-          if (state.initialized) ensureModelsLoaded(state.activeTab);
+          if (state.initialized) {
+            if (state.activeTab === "__insights__") ensureInsightsLoaded();
+            else ensureModelsLoaded(state.activeTab);
+          }
         }
       }
 
@@ -1687,7 +1723,10 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
 
         root.querySelectorAll("[data-nav]").forEach((el) => {
           el.addEventListener("click", () => {
-            state.activeTab = el.getAttribute("data-nav");
+            const nextTab = el.getAttribute("data-nav");
+            if (!nextTab) return;
+            state.activeTab = nextTab;
+            persistActiveTab(nextTab);
             render();
             if (state.activeTab === "__insights__") {
               ensureInsightsLoaded();
@@ -1871,6 +1910,7 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
                 state.adapters[0];
               if (!target) return;
               state.activeTab = target.id;
+              persistActiveTab(target.id);
               render();
               ensureModelsLoaded(target.id);
             });

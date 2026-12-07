@@ -10,6 +10,7 @@ export interface RenderUiPageOptions {
   initialTheme?: "system" | "light" | "dark";
   initialInsightsRefreshSec?: number;
   initialInsightsPageSize?: number;
+  initialActiveTab?: string;
 }
 
 function escapeHtml(value: string): string {
@@ -45,6 +46,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       typeof options.initialInsightsRefreshSec === "number" ? options.initialInsightsRefreshSec : 0,
     insightsPageSize:
       typeof options.initialInsightsPageSize === "number" ? options.initialInsightsPageSize : 10,
+    activeTab: typeof options.initialActiveTab === "string" ? options.initialActiveTab : "",
   });
 
   return `<!doctype html>
