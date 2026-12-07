@@ -1,0 +1,752 @@
+export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
+        if (value === null || value === undefined || !Number.isFinite(Number(value))) return "—";
+        const num = Number(value);
+        if (num >= 1000000) return Number((num / 1000000).toFixed(2)) + "M";
+        if (num >= 1000) return Number((num / 1000).toFixed(1)) + "K";
+        return Math.round(num).toLocaleString();
+      }
+
+      function formatUsd(value) {
+        if (value === null || value === undefined || !Number.isFinite(Number(value))) return "—";
+        const num = Number(value);
+        if (num >= 100) return "$" + num.toFixed(0);
+        if (num >= 1) return "$" + num.toFixed(2);
+        if (num > 0) return "$" + num.toFixed(3);
+        return "$0.00";
+      }
+
+      function formatDurationMs(ms) {
+        if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return "";
+        const num = Number(ms);
+        if (num < 1000) return Math.round(num) + "ms";
+        if (num < 60000) return Number((num / 1000).toFixed(1)) + "s";
+        return Math.floor(num / 60000) + "m " + Math.round((num % 60000) / 1000) + "s";
+      }
+
+      function computeCacheHitPct(usage) {
+        if (!usage || !Number.isFinite(Number(usage.input_tokens)) || Number(usage.input_tokens) <= 0) {
+          return null;
+        }
+        const cached = Number(usage.cached_input_tokens || 0);
+        const input = Number(usage.input_tokens);
+        return Math.max(0, Math.min(100, Math.round((cached / input) * 100)));
+      }
+
+      const MODEL_PALETTE = [
+        "var(--accent)",
+        "var(--success)",
+        "var(--chart-purple)",
+        "var(--warning)",
+        "#0ea5e9",
+        "#ec4899",
+        "#14b8a6",
+        "var(--text-muted)",
+      ];
+
+      function getInsightsDistColor(mode, key, index) {
+        if (mode === "model") {
+          return MODEL_PALETTE[(index || 0) % MODEL_PALETTE.length];
+        }
+        if (mode === "tier") {
+          if (key === "light") return "var(--success)";
+          if (key === "balanced") return "var(--accent)";
+          if (key === "flagship") return "var(--warning)";
+          return "var(--text-muted)";
+        }
+        if (key === "execution") return "var(--success)";
+        if (key === "implementation") return "var(--accent)";
+        if (key === "investigation") return "var(--chart-purple)";
+        if (key === "review") return "var(--warning)";
+        return "var(--text-muted)";
+      }
+
+      function getInsightsDistLabel(mode, key) {
+        if (mode === "model") {
+          return String(key || "unknown");
+        }
+        if (mode === "tier") {
+          if (key === "light") return t("insightsTierLight");
+          if (key === "balanced") return t("insightsTierBalanced");
+          if (key === "flagship") return t("insightsTierFlagship");
+          return String(key || "");
+        }
+        if (key === "execution") return t("insightsModeExecution");
+        if (key === "implementation") return t("insightsModeImplementation");
+        if (key === "investigation") return t("insightsModeInvestigation");
+        if (key === "review") return t("insightsModeReview");
+        return key === "unknown" || key === "unspecified" || !key ? t("insightsModeUnknown") : String(key);
+      }
+
+      function getInsightStatusInfo(status) {
+        if (status === "completed") return { cls: "enabled", label: t("insightsStatusCompleted") };
+        if (status === "retry") return { cls: "warn", label: t("insightsStatusRetry") };
+        if (status === "failed") return { cls: "direct", label: t("insightsStatusFailed") };
+        return { cls: "", label: t("insightsStatusUnknown") };
+      }
+
+      function renderInsightsTrendSvg(trend, metric, usageAvailable, chartType) {
+        const activeMetric = metric === "tokens" && usageAvailable ? "tokens" : "dispatches";
+        const activeChartType = chartType === "bar" ? "bar" : "line";
+        const rows = Array.isArray(trend) ? trend : [];
+        const getLight = (pt) =>
+          activeMetric === "tokens" ? Number(pt?.light_tokens || 0) : Number(pt?.light_runs || 0);
+        const getHeavy = (pt) =>
+          activeMetric === "tokens" ? Number(pt?.heavy_tokens || 0) : Number(pt?.heavy_runs || 0);
+        const maxVal =
+          activeChartType === "bar"
+            ? rows.reduce((max, pt) => Math.max(max, getLight(pt) + getHeavy(pt)), 0)
+            : rows.reduce((max, pt) => Math.max(max, getLight(pt), getHeavy(pt)), 0);
+
+        if (!rows.length || maxVal <= 0) {
+          return '<div class="insights-empty">' + escapeHtml(t("insightsNoData")) + "</div>";
+        }
+
+        const W = 740;
+        const H = 205;
+        const padL = 66;
+        const padR = 18;
+        const padT = 16;
+        const padB = 30;
+        const plotW = W - padL - padR;
+        const plotH = H - padT - padB;
+        const slotW = plotW / rows.length;
+        const labelStep = Math.max(1, Math.ceil(rows.length / 8));
+
+        const ticks = [0, 0.5, 1]
+          .map((ratio) => {
+            const val = maxVal * ratio;
+            const y = padT + plotH * (1 - ratio);
+            const text =
+              activeMetric === "tokens" ? formatCompactTokens(val) : String(Math.round(val));
+            return (
+              '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"></line>' +
+              '<text x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" fill="var(--text-muted)" font-size="11" style="font-variant-numeric:tabular-nums">' +
+              escapeHtml(text) +
+              "</text>"
+            );
+          })
+          .join("");
+
+        let seriesHtml = "";
+        if (activeChartType === "line") {
+          const lightPts = [];
+          const heavyPts = [];
+          for (let i = 0; i < rows.length; i += 1) {
+            const cx = rows.length === 1 ? padL + plotW / 2 : padL + i * slotW + slotW / 2;
+            const lVal = Math.max(0, getLight(rows[i]));
+            const hVal = Math.max(0, getHeavy(rows[i]));
+            const ly = padT + plotH - (lVal / maxVal) * plotH;
+            const hy = padT + plotH - (hVal / maxVal) * plotH;
+            lightPts.push([cx, ly]);
+            heavyPts.push([cx, hy]);
+          }
+          const toLinePath = (pts) =>
+            pts.map((p, idx) => (idx === 0 ? "M" : "L") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+          const toAreaPath = (pts) => {
+            if (pts.length < 2) return "";
+            const baseY = (padT + plotH).toFixed(1);
+            return (
+              toLinePath(pts) +
+              " L" + pts[pts.length - 1][0].toFixed(1) + " " + baseY +
+              " L" + pts[0][0].toFixed(1) + " " + baseY + " Z"
+            );
+          };
+
+          const lightArea = toAreaPath(lightPts);
+          const heavyArea = toAreaPath(heavyPts);
+          seriesHtml =
+            (lightArea ? '<path d="' + lightArea + '" fill="var(--success)" fill-opacity="0.12"></path>' : "") +
+            (heavyArea ? '<path d="' + heavyArea + '" fill="var(--accent)" fill-opacity="0.10"></path>' : "") +
+            (lightPts.length >= 2
+              ? '<path d="' + toLinePath(lightPts) + '" fill="none" stroke="var(--success)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"></path>'
+              : "") +
+            (heavyPts.length >= 2
+              ? '<path d="' + toLinePath(heavyPts) + '" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>'
+              : "") +
+            lightPts
+              .map(
+                (p) =>
+                  '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3.5" fill="var(--bg-surface)" stroke="var(--success)" stroke-width="2"></circle>',
+              )
+              .join("") +
+            heavyPts
+              .map(
+                (p) =>
+                  '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3" fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="2"></circle>',
+              )
+              .join("");
+        } else {
+          const barW = Math.max(6, Math.min(30, slotW * 0.56));
+          seriesHtml = rows
+            .map((pt, i) => {
+              const light = Math.max(0, getLight(pt));
+              const heavy = Math.max(0, getHeavy(pt));
+              const lightH = (light / maxVal) * plotH;
+              const heavyH = (heavy / maxVal) * plotH;
+              const x = padL + i * slotW + (slotW - barW) / 2;
+              const lightY = padT + plotH - lightH;
+              const heavyY = lightY - heavyH;
+              return (
+                "<g>" +
+                (lightH > 0
+                  ? '<rect x="' + x.toFixed(1) + '" y="' + lightY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(2, lightH).toFixed(1) + '" rx="' + (heavyH > 0 ? "0" : "2.5") + '" fill="var(--success)"></rect>'
+                  : "") +
+                (heavyH > 0
+                  ? '<rect x="' + x.toFixed(1) + '" y="' + heavyY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(2, heavyH).toFixed(1) + '" rx="2.5" fill="var(--accent)"></rect>'
+                  : "") +
+                "</g>"
+              );
+            })
+            .join("");
+        }
+
+        const xLabelsAndTargets = rows
+          .map((pt, i) => {
+            const cx = padL + i * slotW + slotW / 2;
+            const slotX = padL + i * slotW;
+            const dayRaw = String(pt?.day || "");
+            const dayShort = dayRaw.length >= 10 ? dayRaw.slice(5, 10) : dayRaw;
+            const light = Math.max(0, getLight(pt));
+            const heavy = Math.max(0, getHeavy(pt));
+            const showXLabel = i % labelStep === 0 || i === rows.length - 1;
+            return (
+              "<g>" +
+              (showXLabel
+                ? '<text x="' + cx.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--text-muted)" font-size="11">' + escapeHtml(dayShort) + "</text>"
+                : "") +
+              '<line class="insights-hover-guide" data-guide-idx="' + i + '" x1="' + cx.toFixed(1) + '" y1="' + padT + '" x2="' + cx.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--border-strong)" stroke-dasharray="3 2" stroke-width="1" opacity="0"></line>' +
+              '<rect class="insights-hover-hit" data-trend-idx="' + i + '" data-day="' + escapeHtml(dayRaw) + '" data-light="' + light + '" data-heavy="' + heavy + '" data-metric="' + activeMetric + '" x="' + slotX.toFixed(1) + '" y="' + padT + '" width="' + slotW.toFixed(1) + '" height="' + plotH + '" fill="transparent" style="cursor:crosshair"></rect>' +
+              "</g>"
+            );
+          })
+          .join("");
+
+        return (
+          '<div class="insights-chart-wrap" id="insights-trend-wrap">' +
+          '<svg class="insights-chart-svg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + escapeHtml(t("insightsTrendTitle")) + '">' +
+          ticks +
+          seriesHtml +
+          xLabelsAndTargets +
+          "</svg>" +
+          '<div class="insights-chart-tooltip" id="insights-trend-tooltip"></div>' +
+          "</div>"
+        );
+      }
+
+      function renderInsightsView() {
+        const ins = state.insights;
+        const report = ins.report;
+        const kpis = report?.kpis || {
+          total_dispatches: 0,
+          offload_pct: 0,
+          avg_brief_chars: null,
+          total_tokens: null,
+          worker_tokens: null,
+          cached_tokens: null,
+          cache_hit_pct: null,
+          accepted_rate_pct: null,
+          est_saved_pct: null,
+          est_saved_usd: null,
+        };
+        const usageAvailable = Boolean(report?.usage_available);
+        const hasRealWorkModes = Array.isArray(report?.distribution?.by_mode) &&
+          report.distribution.by_mode.some((it) => it && it.key && it.key !== "unspecified" && it.key !== "unknown");
+        const hasModelDist = Array.isArray(report?.distribution?.by_model) && report.distribution.by_model.length > 0;
+        let distMode = ins.distMode;
+        if (distMode === "mode" && !hasRealWorkModes) distMode = hasModelDist ? "model" : "tier";
+        if (distMode === "model" && !hasModelDist) distMode = "tier";
+        const trendMetric =
+          ins.trendMetric === "tokens" && usageAvailable ? "tokens" : "dispatches";
+        const trendChartType = ins.trendChartType === "bar" ? "bar" : "line";
+
+        const refreshOptions = [
+          { val: 0, label: t("insightsAutoRefreshOff") },
+          { val: 15, label: t("insightsAutoRefreshEvery", { label: "15s" }) },
+          { val: 30, label: t("insightsAutoRefreshEvery", { label: "30s" }) },
+          { val: 60, label: t("insightsAutoRefreshEvery", { label: "1m" }) },
+          { val: 300, label: t("insightsAutoRefreshEvery", { label: "5m" }) },
+        ];
+
+        // Block 1: Header Bar
+        const headerCard =
+          '<div class="card">' +
+          '<div class="card-header" style="margin-bottom:0">' +
+          "<div>" +
+          '<h2 class="card-title">' + escapeHtml(t("insightsTitle")) + "</h2>" +
+          '<div class="card-subtitle">' +
+          escapeHtml(t("insightsSubtitle")) +
+          (report?.generated_at
+            ? " · " + escapeHtml(t("insightsUpdatedAt", { time: formatFetchedAt(report.generated_at) }))
+            : "") +
+          "</div>" +
+          "</div>" +
+          '<div class="insights-toolbar">' +
+          '<div class="segmented" role="group" aria-label="Host filter">' +
+          '<button type="button" data-insights-host="all" class="' + (ins.host === "all" ? "active" : "") + '">' + escapeHtml(t("insightsHostAll")) + "</button>" +
+          '<button type="button" data-insights-host="codex" class="' + (ins.host === "codex" ? "active" : "") + '">' + escapeHtml(t("insightsHostCodex")) + "</button>" +
+          '<button type="button" data-insights-host="agy" class="' + (ins.host === "agy" ? "active" : "") + '">' + escapeHtml(t("insightsHostAgy")) + "</button>" +
+          "</div>" +
+          '<div class="segmented" role="group" aria-label="Time range">' +
+          '<button type="button" data-insights-range="7d" class="' + (ins.range === "7d" ? "active" : "") + '">' + escapeHtml(t("insightsRange7d")) + "</button>" +
+          '<button type="button" data-insights-range="30d" class="' + (ins.range === "30d" ? "active" : "") + '">' + escapeHtml(t("insightsRange30d")) + "</button>" +
+          '<button type="button" data-insights-range="all" class="' + (ins.range === "all" ? "active" : "") + '">' + escapeHtml(t("insightsRangeAll")) + "</button>" +
+          "</div>" +
+          '<select id="insights-refresh-select" class="insights-inline-select" aria-label="Auto refresh interval">' +
+          refreshOptions
+            .map(
+              (opt) =>
+                '<option value="' + opt.val + '" ' + (Number(ins.refreshSec || 0) === opt.val ? "selected" : "") + ">" + escapeHtml(opt.label) + "</option>",
+            )
+            .join("") +
+          "</select>" +
+          '<button type="button" class="btn btn-sm" id="btn-insights-refresh" ' + (ins.loading ? "disabled" : "") + ">" +
+          escapeHtml(ins.loading ? t("insightsRefreshing") : t("insightsRefresh")) +
+          "</button>" +
+          "</div>" +
+          "</div>" +
+          (ins.error
+            ? '<div class="notice error" style="margin-top:12px"><span>' +
+              escapeHtml(t("insightsLoadError", { err: ins.error })) +
+              '</span><button type="button" class="btn btn-sm" id="btn-insights-retry">' +
+              escapeHtml(t("insightsRetry")) +
+              "</button></div>"
+            : "") +
+          "</div>";
+
+        if (!report && ins.loading) {
+          return (
+            '<div class="content-container" id="insights-view">' +
+            headerCard +
+            '<div class="card"><div class="insights-empty">' + escapeHtml(t("insightsRefreshing")) + "</div></div>" +
+            "</div>"
+          );
+        }
+
+        // Block 2: 4 KPI Cards
+        const rawDispatchCount = Number(kpis.total_dispatches || 0);
+        const totalRunCount = Array.isArray(report?.runs) ? report.runs.length : 0;
+        const displayDispatchCount = rawDispatchCount > 0 ? rawDispatchCount : totalRunCount;
+        const dispatchesVal = displayDispatchCount.toLocaleString();
+        const dispatchesSub =
+          rawDispatchCount === 0 && totalRunCount > 0
+            ? t("insightsCollabRuns")
+            : kpis.accepted_rate_pct !== null && kpis.accepted_rate_pct !== undefined
+              ? t("insightsAcceptedRate", { pct: Math.round(kpis.accepted_rate_pct) })
+              : t("insightsNoDispatches");
+        const dispatchesBadge = usageAvailable
+          ? '<span class="badge observed">' + escapeHtml(t("insightsBadgeObserved")) + "</span>"
+          : '<span class="badge route-only">' + escapeHtml(t("insightsBadgeRouteOnly")) + "</span>";
+
+        const hasIsolation = Number(kpis.total_dispatches || 0) > 0 || (report?.runs?.length || 0) > 0;
+        const isolationVal = hasIsolation ? Math.round(Number(kpis.offload_pct || 0)) + "%" : "—";
+        const isolationSub =
+          kpis.avg_brief_chars !== null && kpis.avg_brief_chars !== undefined
+            ? t("insightsAvgBriefChars", { chars: Math.round(kpis.avg_brief_chars).toLocaleString() })
+            : t("insightsIsolationSub");
+        const isolationBadge =
+          kpis.avg_brief_chars !== null && kpis.avg_brief_chars !== undefined
+            ? '<span class="badge observed">' + escapeHtml(t("insightsBadgeObserved")) + "</span>"
+            : '<span class="badge route-only">' + escapeHtml(t("insightsBadgeRouteOnly")) + "</span>";
+
+        const rawWorkerTokens =
+          kpis.worker_tokens !== null && kpis.worker_tokens !== undefined
+            ? kpis.worker_tokens
+            : kpis.total_tokens;
+        const tokensVal = usageAvailable ? formatCompactTokens(rawWorkerTokens) : "—";
+        const tokensSubParts = [];
+        if (usageAvailable) {
+          if (kpis.cache_hit_pct !== null && kpis.cache_hit_pct !== undefined) {
+            tokensSubParts.push(t("insightsCacheHit", { pct: Math.round(kpis.cache_hit_pct) }));
+          }
+          if (
+            kpis.total_tokens !== null &&
+            kpis.total_tokens !== undefined &&
+            kpis.total_tokens !== rawWorkerTokens
+          ) {
+            tokensSubParts.push(t("insightsTotalTokensSub", { total: formatCompactTokens(kpis.total_tokens) }));
+          }
+        }
+        const tokensSub = usageAvailable
+          ? tokensSubParts.join(" · ") || t("insightsTotalTokensSub", { total: formatCompactTokens(rawWorkerTokens) })
+          : t("insightsNoUsageHint");
+        const tokensBadge = usageAvailable
+          ? '<span class="badge observed">' + escapeHtml(t("insightsBadgeObserved")) + "</span>"
+          : '<span class="badge route-only">' + escapeHtml(t("insightsBadgeRouteOnly")) + "</span>";
+
+        const hasSaving =
+          usageAvailable &&
+          ((kpis.est_saved_pct !== null && kpis.est_saved_pct !== undefined) ||
+            (kpis.est_saved_usd !== null && kpis.est_saved_usd !== undefined));
+        const savingVal = hasSaving
+          ? kpis.est_saved_pct !== null && kpis.est_saved_pct !== undefined
+            ? Math.round(kpis.est_saved_pct) + "%"
+            : formatUsd(kpis.est_saved_usd)
+          : "—";
+        const savingSub = hasSaving
+          ? kpis.est_saved_usd !== null && kpis.est_saved_usd !== undefined
+            ? t("insightsEstSavedUsd", { usd: formatUsd(kpis.est_saved_usd) })
+            : t("insightsSavingDesc")
+          : t("insightsSavingUnavailable");
+        const savingBadge = hasSaving
+          ? '<span class="badge estimated">' + escapeHtml(t("insightsBadgeEstimated")) + "</span>"
+          : '<span class="badge route-only">' + escapeHtml(t("insightsBadgeRouteOnly")) + "</span>";
+
+        const kpiGrid =
+          '<div class="insights-kpi-grid">' +
+          '<div class="kpi-card">' +
+          '<div class="kpi-top"><span class="kpi-label">' + escapeHtml(t("insightsKpiDispatches")) + "</span>" + dispatchesBadge + "</div>" +
+          '<div class="kpi-value">' + escapeHtml(dispatchesVal) + "</div>" +
+          '<div class="kpi-sub">' + escapeHtml(dispatchesSub) + "</div>" +
+          "</div>" +
+          '<div class="kpi-card">' +
+          '<div class="kpi-top"><span class="kpi-label">' + escapeHtml(t("insightsKpiIsolation")) + "</span>" + isolationBadge + "</div>" +
+          '<div class="kpi-value">' + escapeHtml(isolationVal) + "</div>" +
+          '<div class="kpi-sub">' + escapeHtml(isolationSub) + "</div>" +
+          "</div>" +
+          '<div class="kpi-card ' + (usageAvailable ? "" : "dimmed") + '">' +
+          '<div class="kpi-top"><span class="kpi-label">' + escapeHtml(t("insightsKpiTokens")) + "</span>" + tokensBadge + "</div>" +
+          '<div class="kpi-value">' + escapeHtml(tokensVal) + "</div>" +
+          '<div class="kpi-sub">' + escapeHtml(tokensSub) + "</div>" +
+          "</div>" +
+          '<div class="kpi-card ' + (hasSaving ? "" : "dimmed") + '">' +
+          '<div class="kpi-top"><span class="kpi-label">' + escapeHtml(t("insightsKpiSaving")) + "</span>" + savingBadge + "</div>" +
+          '<div class="kpi-value">' + escapeHtml(savingVal) + "</div>" +
+          '<div class="kpi-sub">' + escapeHtml(savingSub) + "</div>" +
+          "</div>" +
+          "</div>";
+
+        // Block 3: Optional Gentle Tuning Hint Banner
+        const hint = report?.tuning_hint;
+        const tuningBanner = hint
+          ? '<div class="notice info insights-tuning-banner" id="insights-tuning-banner">' +
+            "<span>" +
+            escapeHtml(
+              t("insightsTuningTip", {
+                host: hint.host,
+                mode: hint.work_mode,
+                rate: Math.round(Number(hint.retry_rate_pct || 0)),
+                count: Number(hint.sample_count || 0),
+              }),
+            ) +
+            "</span>" +
+            '<button type="button" class="btn btn-sm" data-insights-goto-host="' + escapeHtml(hint.host) + '">' +
+            escapeHtml(t("insightsConfigureHost", { host: hint.host })) +
+            "</button>" +
+            "</div>"
+          : "";
+
+        // Block 4a: Distribution Card
+        const distItemsRaw =
+          distMode === "model"
+            ? report?.distribution?.by_model || []
+            : distMode === "mode"
+              ? (report?.distribution?.by_mode || []).filter((it) => it && it.key !== "unspecified")
+              : report?.distribution?.by_tier || [];
+        const distTotalPct = distItemsRaw.reduce((s, it) => s + Number(it.pct || 0), 0);
+        const distTotalRuns = distItemsRaw.reduce((s, it) => s + Number(it.runs || 0), 0);
+        const distSegmentsHtml = distItemsRaw
+          .filter((it) => Number(it.pct || 0) > 0 || (distTotalPct === 0 && Number(it.runs || 0) > 0))
+          .map((it, idx) => {
+            const widthPct =
+              Number(it.pct || 0) > 0
+                ? Number(it.pct)
+                : distTotalRuns > 0
+                  ? (Number(it.runs || 0) / distTotalRuns) * 100
+                  : 0;
+            const color = getInsightsDistColor(distMode, it.key, idx);
+            const label = getInsightsDistLabel(distMode, it.key);
+            return (
+              '<div class="insights-dist-seg" style="width:' +
+              widthPct.toFixed(1) +
+              "%;background:" +
+              color +
+              '" title="' +
+              escapeHtml(label + ": " + Math.round(widthPct) + "%") +
+              '"></div>'
+            );
+          })
+          .join("");
+
+        const distLegendsHtml = distItemsRaw.length
+          ? '<div class="insights-legend-grid">' +
+            distItemsRaw
+              .map((it, idx) => {
+                const color = getInsightsDistColor(distMode, it.key, idx);
+                const label = getInsightsDistLabel(distMode, it.key);
+                const pctText = Math.round(Number(it.pct || 0)) + "%";
+                const metaParts = [t("insightsRunsCount", { count: Number(it.runs || 0) })];
+                if (usageAvailable && Number(it.tokens || 0) > 0) {
+                  metaParts.push(t("insightsTokensShort", { tokens: formatCompactTokens(it.tokens) }));
+                }
+                return (
+                  '<div class="insights-legend-card">' +
+                  '<div class="insights-legend-head">' +
+                  '<span class="insights-legend-title" title="' + escapeHtml(label) + '"><span class="insights-legend-dot" style="background:' + color + '"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(label) + "</span></span>" +
+                  '<span class="tabular-nums">' + escapeHtml(pctText) + "</span>" +
+                  "</div>" +
+                  '<div class="insights-legend-meta">' + escapeHtml(metaParts.join(" · ")) + "</div>" +
+                  "</div>"
+                );
+              })
+              .join("") +
+            "</div>"
+          : "";
+
+        const distCard =
+          '<div class="card">' +
+          '<div class="card-header">' +
+          "<div>" +
+          '<h3 class="card-title">' + escapeHtml(t("insightsDistTitle")) + "</h3>" +
+          '<div class="card-subtitle">' + escapeHtml(t("insightsDistSubtitle")) + "</div>" +
+          "</div>" +
+          '<div class="segmented" role="group" aria-label="' + escapeHtml(t("insightsDistTitle")) + '">' +
+          (hasModelDist
+            ? '<button type="button" data-insights-dist="model" class="' + (distMode === "model" ? "active" : "") + '">' + escapeHtml(t("insightsDistByModel")) + "</button>"
+            : "") +
+          '<button type="button" data-insights-dist="tier" class="' + (distMode === "tier" ? "active" : "") + '">' + escapeHtml(t("insightsDistByTier")) + "</button>" +
+          (hasRealWorkModes
+            ? '<button type="button" data-insights-dist="mode" class="' + (distMode === "mode" ? "active" : "") + '">' + escapeHtml(t("insightsDistByMode")) + "</button>"
+            : "") +
+          "</div>" +
+          "</div>" +
+          (distItemsRaw.length
+            ? '<div class="insights-dist-bar">' + distSegmentsHtml + "</div>" + distLegendsHtml
+            : '<div class="insights-empty">' + escapeHtml(t("insightsNoData")) + "</div>") +
+          "</div>";
+
+        // Block 4b: Native Inline SVG Trend Chart Card (Line / Bar + Hover Tooltip)
+        const trendCard =
+          '<div class="card">' +
+          '<div class="card-header">' +
+          "<div>" +
+          '<h3 class="card-title">' + escapeHtml(t("insightsTrendTitle")) + "</h3>" +
+          '<div class="card-subtitle">' + escapeHtml(t("insightsTrendSubtitle")) + "</div>" +
+          "</div>" +
+          '<div class="insights-toolbar">' +
+          '<div class="segmented" role="group" aria-label="Chart type">' +
+          '<button type="button" data-insights-chart-type="line" class="' + (trendChartType === "line" ? "active" : "") + '">' + escapeHtml(t("insightsChartLine")) + "</button>" +
+          '<button type="button" data-insights-chart-type="bar" class="' + (trendChartType === "bar" ? "active" : "") + '">' + escapeHtml(t("insightsChartBar")) + "</button>" +
+          "</div>" +
+          '<div class="segmented" role="group" aria-label="' + escapeHtml(t("insightsTrendTitle")) + '">' +
+          '<button type="button" data-insights-metric="dispatches" class="' + (trendMetric === "dispatches" ? "active" : "") + '">' + escapeHtml(t("insightsMetricDispatches")) + "</button>" +
+          '<button type="button" data-insights-metric="tokens" class="' + (trendMetric === "tokens" ? "active" : "") + '" ' +
+          (usageAvailable ? "" : 'disabled title="' + escapeHtml(t("insightsTokensDisabledTip")) + '"') +
+          ">" +
+          escapeHtml(t("insightsMetricTokens")) +
+          "</button>" +
+          "</div>" +
+          "</div>" +
+          "</div>" +
+          '<div class="insights-chart-legend">' +
+          '<span class="insights-legend-title"><span class="insights-legend-dot" style="background:var(--success)"></span>' + escapeHtml(t("insightsLegendLight")) + "</span>" +
+          '<span class="insights-legend-title"><span class="insights-legend-dot" style="background:var(--accent)"></span>' + escapeHtml(t("insightsLegendHeavy")) + "</span>" +
+          (!usageAvailable
+            ? '<span class="field-hint">' + escapeHtml(t("insightsTokensDisabledTip")) + "</span>"
+            : "") +
+          "</div>" +
+          renderInsightsTrendSvg(report?.trend || [], trendMetric, usageAvailable, trendChartType) +
+          "</div>";
+
+        // Block 4c: Expandable Recent Runs List (with Pagination & Conditional Host Badge)
+        const runs = Array.isArray(report?.runs) ? report.runs : [];
+        const pageSize = ALLOWED_PAGE_SIZES.includes(Number(ins.pageSize)) ? Number(ins.pageSize) : 10;
+        const totalPages = Math.max(1, Math.ceil(runs.length / pageSize));
+        const currentPage = Math.max(1, Math.min(totalPages, Number(ins.page || 1)));
+        const pageStart = (currentPage - 1) * pageSize;
+        const pagedRuns = runs.slice(pageStart, pageStart + pageSize);
+        const showHostBadge = ins.host === "all";
+
+        const runsHtml = pagedRuns.length
+          ? '<div class="insights-runs-list">' +
+            pagedRuns
+              .map((run) => {
+                const expanded = Boolean(ins.expandedRuns[run.id]);
+                const runUsage = run.worker_usage || run.usage;
+                const cacheHit = computeCacheHitPct(runUsage || run.usage);
+                const savedVal =
+                  run.saving?.saved_pct !== null && run.saving?.saved_pct !== undefined
+                    ? Math.round(run.saving.saved_pct) + "%"
+                    : run.saving?.saved_usd !== null && run.saving?.saved_usd !== undefined
+                      ? formatUsd(run.saving.saved_usd)
+                      : null;
+                const durationStr = formatDurationMs(run.elapsed_ms);
+
+                const tasks =
+                  Array.isArray(run.tasks) && run.tasks.length > 0
+                    ? run.tasks
+                    : [
+                        ...(run.root_model
+                          ? [
+                              {
+                                id: run.id + ":root",
+                                role: "root",
+                                model: run.root_model,
+                                tier: "flagship",
+                                effort: null,
+                                status: "completed",
+                                note: "",
+                                usage: null,
+                              },
+                            ]
+                          : []),
+                        {
+                          id: run.id + ":worker",
+                          role: "worker",
+                          model: run.worker_model,
+                          tier: run.worker_tier || "balanced",
+                          effort: run.effort || null,
+                          status: run.accepted ? "completed" : run.retries > 0 ? "retry" : "unknown",
+                          note: "",
+                          usage: run.worker_usage || run.usage || null,
+                        },
+                      ];
+
+                const tasksHtml =
+                  '<div class="insights-task-tree">' +
+                  tasks
+                    .map((task) => {
+                      const isWorker = task.role === "worker";
+                      const st = getInsightStatusInfo(task.status);
+                      const taskCache = computeCacheHitPct(task.usage);
+                      const taskTokens = task.usage ? formatCompactTokens(task.usage.total_tokens) : "";
+                      return (
+                        '<div class="insights-task-node ' + (isWorker ? "worker" : "root") + '">' +
+                        '<div class="insights-task-left">' +
+                        '<span class="badge ' + (isWorker ? "custom" : "") + '">' +
+                        escapeHtml(isWorker ? t("insightsRoleWorker") : t("insightsRoleRoot")) +
+                        "</span>" +
+                        '<span class="mono" style="font-size:12px;font-weight:600">' + escapeHtml(task.model || "—") + "</span>" +
+                        '<span class="badge">' + escapeHtml(task.tier || "balanced") + "</span>" +
+                        (task.effort ? '<span class="badge mono">' + escapeHtml(task.effort) + "</span>" : "") +
+                        '<span class="badge ' + st.cls + '">' + escapeHtml(st.label) + "</span>" +
+                        (task.note ? '<span class="field-hint">' + escapeHtml(task.note) + "</span>" : "") +
+                        "</div>" +
+                        '<div class="insights-task-right">' +
+                        (taskTokens ? "<span>" + escapeHtml(taskTokens) + " tok</span>" : "") +
+                        (taskCache !== null
+                          ? '<span class="badge observed">' + escapeHtml(t("insightsCacheHitShort", { pct: taskCache })) + "</span>"
+                          : "") +
+                        "</div>" +
+                        "</div>"
+                      );
+                    })
+                    .join("") +
+                  "</div>";
+
+                const metaItems = [];
+                if (run.cwd) metaItems.push(t("insightsMetaCwd") + ": " + run.cwd);
+                if (durationStr) metaItems.push(t("insightsMetaElapsed") + ": " + durationStr);
+                if (run.brief_chars !== null && run.brief_chars !== undefined) {
+                  metaItems.push(t("insightsMetaBrief") + ": " + run.brief_chars + " chars");
+                }
+                if (run.saving?.baseline_model) {
+                  metaItems.push(t("insightsMetaBaseline") + ": " + run.saving.baseline_model);
+                }
+                if (
+                  run.saving?.actual_usd !== null &&
+                  run.saving?.actual_usd !== undefined &&
+                  run.saving?.baseline_usd !== null &&
+                  run.saving?.baseline_usd !== undefined
+                ) {
+                  metaItems.push(
+                    t("insightsCostBreakdown", {
+                      actual: formatUsd(run.saving.actual_usd),
+                      baseline: formatUsd(run.saving.baseline_usd),
+                    }),
+                  );
+                }
+
+                return (
+                  '<div class="insights-run-item">' +
+                  '<button type="button" class="insights-run-summary" data-insights-toggle-run="' +
+                  escapeHtml(run.id) +
+                  '" aria-expanded="' +
+                  (expanded ? "true" : "false") +
+                  '">' +
+                  '<span class="insights-run-left">' +
+                  '<span class="insights-run-chevron">' + (expanded ? "▾" : "▸") + "</span>" +
+                  '<span class="insights-run-title" title="' + escapeHtml(run.title || run.id) + '">' + escapeHtml(run.title || run.id) + "</span>" +
+                  (showHostBadge ? '<span class="badge mono">' + escapeHtml(run.host) + "</span>" : "") +
+                  (run.work_mode ? '<span class="badge mono">' + escapeHtml(run.work_mode) + "</span>" : "") +
+                  (run.retries > 0
+                    ? '<span class="badge warn">' + escapeHtml(t("insightsRetriesBadge", { count: run.retries })) + "</span>"
+                    : "") +
+                  "</span>" +
+                  '<span class="insights-run-right">' +
+                  '<span class="mono" style="font-size:11.5px">' + escapeHtml(run.worker_model) + "</span>" +
+                  (runUsage ? "<span>" + escapeHtml(formatCompactTokens(runUsage.total_tokens)) + " tok</span>" : "") +
+                  (cacheHit !== null
+                    ? '<span class="badge observed">' + escapeHtml(t("insightsCacheHitShort", { pct: cacheHit })) + "</span>"
+                    : "") +
+                  (savedVal !== null
+                    ? '<span class="badge estimated">' + escapeHtml(t("insightsSavedShort", { val: savedVal })) + "</span>"
+                    : "") +
+                  '<span class="field-hint">' + escapeHtml(formatFetchedAt(run.timestamp)) + "</span>" +
+                  "</span>" +
+                  "</button>" +
+                  (expanded
+                    ? '<div class="insights-run-detail">' +
+                      (metaItems.length
+                        ? '<div class="insights-run-meta">' +
+                          metaItems.map((m) => '<span class="mono">' + escapeHtml(m) + "</span>").join("") +
+                          "</div>"
+                        : "") +
+                      tasksHtml +
+                      "</div>"
+                    : "") +
+                  "</div>"
+                );
+              })
+              .join("") +
+            "</div>"
+          : '<div class="insights-empty">' + escapeHtml(t("insightsNoRuns")) + "</div>";
+
+        const paginationHtml = runs.length
+          ? '<div class="insights-pagination">' +
+            "<span>" +
+            escapeHtml(
+              t("insightsPageSummary", {
+                from: pageStart + 1,
+                to: Math.min(runs.length, pageStart + pagedRuns.length),
+                total: runs.length,
+              }),
+            ) +
+            "</span>" +
+            '<div class="insights-pagination-controls">' +
+            '<select id="insights-page-size-select" class="insights-inline-select" aria-label="Page size">' +
+            ALLOWED_PAGE_SIZES.map(
+              (sz) =>
+                '<option value="' + sz + '" ' + (pageSize === sz ? "selected" : "") + ">" + escapeHtml(t("insightsPageSizeLabel", { size: sz })) + "</option>",
+            ).join("") +
+            "</select>" +
+            '<button type="button" class="btn btn-sm" data-insights-page="' + (currentPage - 1) + '" ' + (currentPage <= 1 ? "disabled" : "") + ">" + escapeHtml(t("insightsPrevPage")) + "</button>" +
+            '<span>' + escapeHtml(t("insightsPageOf", { page: currentPage, total: totalPages })) + "</span>" +
+            '<button type="button" class="btn btn-sm" data-insights-page="' + (currentPage + 1) + '" ' + (currentPage >= totalPages ? "disabled" : "") + ">" + escapeHtml(t("insightsNextPage")) + "</button>" +
+            "</div>" +
+            "</div>"
+          : "";
+
+        const runsCard =
+          '<div class="card">' +
+          '<div class="card-header">' +
+          "<div>" +
+          '<h3 class="card-title">' + escapeHtml(t("insightsRunsTitle")) + ' <span class="badge">' + runs.length + "</span></h3>" +
+          '<div class="card-subtitle">' + escapeHtml(t("insightsRunsSubtitle")) + "</div>" +
+          "</div>" +
+          "</div>" +
+          runsHtml +
+          paginationHtml +
+          "</div>";
+
+        return (
+          '<div class="content-container" id="insights-view">' +
+          headerCard +
+          kpiGrid +
+          tuningBanner +
+          distCard +
+          trendCard +
+          runsCard +
+          "</div>"
+        );
+      }
+`;

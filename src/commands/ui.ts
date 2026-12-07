@@ -73,8 +73,16 @@ export interface UiAdapterSummary {
 
 export type { CachedCliModelCatalog };
 
+export type UiTheme = "system" | "light" | "dark";
+
+export const ALLOWED_INSIGHTS_REFRESH_SECS = [0, 15, 30, 60, 300] as const;
+export const ALLOWED_INSIGHTS_PAGE_SIZES = [5, 10, 20, 50] as const;
+
 export interface UiPrefs {
   lang?: "zh-CN" | "en";
+  theme?: UiTheme;
+  insightsRefreshSec?: number;
+  insightsPageSize?: number;
 }
 
 export interface UiStatePayload {
@@ -236,8 +244,27 @@ function loadUiPrefs(env: NodeJS.ProcessEnv): UiPrefs {
   if (!fs.existsSync(file)) return {};
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as UnknownRecord;
-    if (isRecord(raw) && (raw.lang === "zh-CN" || raw.lang === "en")) {
-      return { lang: raw.lang };
+    if (isRecord(raw)) {
+      const prefs: UiPrefs = {};
+      if (raw.lang === "zh-CN" || raw.lang === "en") {
+        prefs.lang = raw.lang;
+      }
+      if (raw.theme === "system" || raw.theme === "light" || raw.theme === "dark") {
+        prefs.theme = raw.theme;
+      }
+      if (
+        typeof raw.insightsRefreshSec === "number" &&
+        (ALLOWED_INSIGHTS_REFRESH_SECS as readonly number[]).includes(raw.insightsRefreshSec)
+      ) {
+        prefs.insightsRefreshSec = raw.insightsRefreshSec;
+      }
+      if (
+        typeof raw.insightsPageSize === "number" &&
+        (ALLOWED_INSIGHTS_PAGE_SIZES as readonly number[]).includes(raw.insightsPageSize)
+      ) {
+        prefs.insightsPageSize = raw.insightsPageSize;
+      }
+      return prefs;
     }
   } catch {
     // ignore malformed prefs file
@@ -252,6 +279,30 @@ function saveUiPrefs(env: NodeJS.ProcessEnv, prefs: UiPrefs): UiPrefs {
       throw new HttpError(400, "Invalid lang: expected zh-CN or en");
     }
     normalized.lang = prefs.lang;
+  }
+  if (prefs.theme !== undefined) {
+    if (prefs.theme !== "system" && prefs.theme !== "light" && prefs.theme !== "dark") {
+      throw new HttpError(400, "Invalid theme: expected system, light, or dark");
+    }
+    normalized.theme = prefs.theme;
+  }
+  if (prefs.insightsRefreshSec !== undefined) {
+    if (
+      typeof prefs.insightsRefreshSec !== "number" ||
+      !(ALLOWED_INSIGHTS_REFRESH_SECS as readonly number[]).includes(prefs.insightsRefreshSec)
+    ) {
+      throw new HttpError(400, "Invalid insightsRefreshSec: expected one of 0, 15, 30, 60, 300");
+    }
+    normalized.insightsRefreshSec = prefs.insightsRefreshSec;
+  }
+  if (prefs.insightsPageSize !== undefined) {
+    if (
+      typeof prefs.insightsPageSize !== "number" ||
+      !(ALLOWED_INSIGHTS_PAGE_SIZES as readonly number[]).includes(prefs.insightsPageSize)
+    ) {
+      throw new HttpError(400, "Invalid insightsPageSize: expected one of 5, 10, 20, 50");
+    }
+    normalized.insightsPageSize = prefs.insightsPageSize;
   }
   const file = uiPrefsPath(env);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -545,7 +596,19 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         sendJson(res, 401, { error: "Unauthorized: invalid or missing token" });
         return;
       }
-      sendHtml(res, 200, renderUiPage({ token, version, initialLang: loadUiPrefs(env).lang }));
+      const initialPrefs = loadUiPrefs(env);
+      sendHtml(
+        res,
+        200,
+        renderUiPage({
+          token,
+          version,
+          initialLang: initialPrefs.lang,
+          initialTheme: initialPrefs.theme,
+          initialInsightsRefreshSec: initialPrefs.insightsRefreshSec,
+          initialInsightsPageSize: initialPrefs.insightsPageSize,
+        }),
+      );
       return;
     }
 
@@ -649,6 +712,13 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       const next = saveUiPrefs(env, {
         ...current,
         ...(body.lang !== undefined ? { lang: body.lang as UiPrefs["lang"] } : {}),
+        ...(body.theme !== undefined ? { theme: body.theme as UiPrefs["theme"] } : {}),
+        ...(body.insightsRefreshSec !== undefined
+          ? { insightsRefreshSec: Number(body.insightsRefreshSec) }
+          : {}),
+        ...(body.insightsPageSize !== undefined
+          ? { insightsPageSize: Number(body.insightsPageSize) }
+          : {}),
       });
       sendJson(res, 200, { ok: true, uiPrefs: next });
       return;

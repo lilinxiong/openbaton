@@ -119,6 +119,7 @@ export interface InsightsReport {
   distribution: {
     by_tier: InsightDistItem[];
     by_mode: InsightDistItem[];
+    by_model?: InsightDistItem[];
   };
   trend: InsightTrendPoint[];
   runs: InsightRun[];

@@ -1288,6 +1288,7 @@ export async function buildInsightsReport(
   // Distributions and trend across all correlated worker tasks / runs
   const tierBuckets = new Map<string, { runs: number; tokens: number }>();
   const modeBuckets = new Map<string, { runs: number; tokens: number }>();
+  const modelBuckets = new Map<string, { runs: number; tokens: number }>();
   const trendEntries: Array<{ day: string; tier: ModelTier; tokens: number }> = [];
 
   let totalTaskCount = 0;
@@ -1309,6 +1310,12 @@ export async function buildInsightsReport(
       tierBucket.runs += 1;
       tierBucket.tokens += tokens;
       tierBuckets.set(task.tier, tierBucket);
+
+      const modelKey = (task.model || "unknown").trim() || "unknown";
+      const modelBucket = modelBuckets.get(modelKey) || { runs: 0, tokens: 0 };
+      modelBucket.runs += 1;
+      modelBucket.tokens += tokens;
+      modelBuckets.set(modelKey, modelBucket);
 
       trendEntries.push({ day, tier: task.tier, tokens });
     }
@@ -1416,6 +1423,7 @@ export async function buildInsightsReport(
     distribution: {
       by_tier: toDistItems(tierBuckets, totalTaskCount, totalTaskTokens),
       by_mode: toDistItems(modeBuckets, runs.length, totalRunTokensForMode),
+      by_model: toDistItems(modelBuckets, totalTaskCount, totalTaskTokens),
     },
     trend: buildTrend(trendEntries),
     runs: runs.slice(0, maxRuns),
