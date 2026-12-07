@@ -1183,6 +1183,22 @@ export const UI_STYLES = `    :root {
       color: var(--text-primary);
       font-weight: 600;
     }
+    .insights-chart-tooltip-models {
+      margin: 2px 0 5px 14px;
+      padding-left: 8px;
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .insights-chart-tooltip-model {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
     .insights-inline-select {
       width: auto;
       padding: 4px 8px;

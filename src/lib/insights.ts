@@ -1054,6 +1054,7 @@ function buildTrend(
     day: string;
     tier: ModelTier;
     mode: string;
+    model: string;
     tokens: number;
   }>,
   range: InsightsRange,
@@ -1061,6 +1062,7 @@ function buildTrend(
   trendModes: readonly string[],
 ): InsightTrendPoint[] {
   const byDay = new Map<string, InsightTrendPoint>();
+  const dayModeModels = new Map<string, Map<string, Map<string, { runs: number; tokens: number }>>>();
 
   const makeEmptyPoint = (day: string): InsightTrendPoint => {
     const by_mode_runs: Record<string, number> = {};
@@ -1077,6 +1079,7 @@ function buildTrend(
       heavy_tokens: 0,
       by_mode_runs,
       by_mode_tokens,
+      by_mode_models: {},
     };
   };
 
@@ -1109,7 +1112,35 @@ function buildTrend(
       point.by_mode_runs[entry.mode] = (point.by_mode_runs[entry.mode] || 0) + 1;
       point.by_mode_tokens[entry.mode] = (point.by_mode_tokens[entry.mode] || 0) + entry.tokens;
     }
+    let modeMap = dayModeModels.get(entry.day);
+    if (!modeMap) {
+      modeMap = new Map();
+      dayModeModels.set(entry.day, modeMap);
+    }
+    let modelMap = modeMap.get(entry.mode);
+    if (!modelMap) {
+      modelMap = new Map();
+      modeMap.set(entry.mode, modelMap);
+    }
+    const modelName = (entry.model || "unknown").trim() || "unknown";
+    const cur = modelMap.get(modelName) || { runs: 0, tokens: 0 };
+    cur.runs += 1;
+    cur.tokens += entry.tokens;
+    modelMap.set(modelName, cur);
   }
+
+  for (const [day, point] of byDay.entries()) {
+    const modeMap = dayModeModels.get(day);
+    if (!modeMap) continue;
+    const byModeModels: Record<string, Array<{ model: string; runs: number; tokens: number }>> = {};
+    for (const [mode, modelMap] of modeMap.entries()) {
+      byModeModels[mode] = [...modelMap.entries()]
+        .map(([model, stats]) => ({ model, runs: stats.runs, tokens: stats.tokens }))
+        .sort((a, b) => b.tokens - a.tokens || b.runs - a.runs);
+    }
+    point.by_mode_models = byModeModels;
+  }
+
   return [...byDay.values()].sort((left, right) => left.day.localeCompare(right.day));
 }
 
@@ -1332,11 +1363,8 @@ export async function buildInsightsReport(
   const runs: InsightRun[] = [];
   const observedRunIds = new Set<string>();
 
-  // 1. Multi-agent host groups that went through Baton (correlated dispatch or Baton marker in root/worker)
+  // 1. Multi-agent host groups: include the full tree when correlated with dispatches or when root/any worker has Baton attribution
   for (const [parentId, workers] of childrenByParent.entries()) {
-    const sortedWorkers = [...workers].sort(
-      (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
-    );
     const rootSession = rootById.get(parentId) || null;
     const correlatedDispatches = matchedDispatchesByParent.get(parentId) || [];
     const primaryDispatch = correlatedDispatches[0] || null;
@@ -1344,8 +1372,12 @@ export async function buildInsightsReport(
     const isBatonGroup =
       correlatedDispatches.length > 0 ||
       Boolean(rootSession?.batonAttributed) ||
-      sortedWorkers.some((worker) => Boolean(worker.batonAttributed));
+      workers.some((worker) => Boolean(worker.batonAttributed));
     if (!isBatonGroup) continue;
+
+    const sortedWorkers = [...workers].sort(
+      (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
+    );
 
     const rootModes = rootSession?.detectedWorkModes || [];
     const workerTasks: InsightTask[] = sortedWorkers.map((worker, index) => {
@@ -1560,7 +1592,7 @@ export async function buildInsightsReport(
   const tierBuckets = new Map<string, { runs: number; tokens: number }>();
   const modeBuckets = new Map<string, { runs: number; tokens: number }>();
   const modelBuckets = new Map<string, { runs: number; tokens: number }>();
-  const trendEntries: Array<{ day: string; tier: ModelTier; mode: string; tokens: number }> = [];
+  const trendEntries: Array<{ day: string; tier: ModelTier; mode: string; model: string; tokens: number }> = [];
   const observedModes = new Set<string>();
   let hasOtherMode = false;
 
@@ -1598,7 +1630,7 @@ export async function buildInsightsReport(
       } else {
         hasOtherMode = true;
       }
-      trendEntries.push({ day: taskDay, tier: task.tier, mode: entryMode, tokens });
+      trendEntries.push({ day: taskDay, tier: task.tier, mode: entryMode, model: modelKey, tokens });
     }
 
     const modeKey = run.work_mode || "unspecified";

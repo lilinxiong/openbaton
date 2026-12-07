@@ -308,11 +308,21 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
             const dayRaw = String(pt?.day || "");
             const dayShort = dayRaw.length >= 10 ? dayRaw.slice(5, 10) : dayRaw;
             const showXLabel = i % labelStep === 0 || i === rows.length - 1;
-            const payload = series.map((def) => ({
-              label: def.label,
-              color: def.color,
-              val: getSeriesVal(pt, def),
-            }));
+            const payload = series.map((def) => {
+              const rawModels = def.source === "mode" ? pt?.by_mode_models?.[def.key] : null;
+              const models = Array.isArray(rawModels)
+                ? rawModels.slice(0, 4).map((m) => ({
+                    model: m.model,
+                    val: activeMetric === "tokens" ? Number(m.tokens || 0) : Number(m.runs || 0),
+                  }))
+                : [];
+              return {
+                label: def.label,
+                color: def.color,
+                val: getSeriesVal(pt, def),
+                models,
+              };
+            });
             return (
               "<g>" +
               (showXLabel

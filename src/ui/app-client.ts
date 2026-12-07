@@ -1801,23 +1801,41 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
                 trendTooltip.innerHTML =
                   '<div class="insights-chart-tooltip-day"><span>' + escapeHtml(day) + "</span><span>" + escapeHtml(t("insightsTrendTotal") + ": " + fmt(total)) + "</span></div>" +
                   seriesRows
-                    .map(
-                      (r) =>
+                    .map((r) => {
+                      const rowVal = Number(r.val || 0);
+                      const modelsHtml =
+                        rowVal > 0 && Array.isArray(r.models) && r.models.length > 0
+                          ? '<div class="insights-chart-tooltip-models">' +
+                            r.models
+                              .map(
+                                (m) =>
+                                  '<div class="insights-chart-tooltip-model"><span class="mono">' +
+                                  escapeHtml(m.model) +
+                                  "</span><span>" +
+                                  escapeHtml(fmt(Number(m.val || 0))) +
+                                  "</span></div>",
+                              )
+                              .join("") +
+                            "</div>"
+                          : "";
+                      return (
                         '<div class="insights-chart-tooltip-row"><span><span class="insights-legend-dot" style="background:' +
                         escapeHtml(r.color || "var(--accent)") +
                         ';margin-right:5px"></span>' +
                         escapeHtml(r.label || "") +
                         "</span><strong>" +
-                        escapeHtml(fmt(Number(r.val || 0)) + (total > 0 ? " (" + pct(Number(r.val || 0)) + ")" : "")) +
-                        "</strong></div>",
-                    )
+                        escapeHtml(fmt(rowVal) + (total > 0 ? " (" + pct(rowVal) + ")" : "")) +
+                        "</strong></div>" +
+                        modelsHtml
+                      );
+                    })
                     .join("");
                 const rect = trendWrap.getBoundingClientRect();
                 const relX = (evt.clientX || rect.left) - rect.left;
                 const relY = (evt.clientY || rect.top) - rect.top;
-                const tipW = 215;
+                const tipW = 248;
                 const left = relX + 14 + tipW > rect.width ? Math.max(6, relX - tipW - 12) : relX + 14;
-                const top = Math.max(6, Math.min(rect.height - 110, relY - 24));
+                const top = Math.max(6, Math.min(Math.max(6, rect.height - 150), relY - 24));
                 trendTooltip.style.left = left + "px";
                 trendTooltip.style.top = top + "px";
                 trendTooltip.classList.add("visible");

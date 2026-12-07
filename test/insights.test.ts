@@ -460,6 +460,12 @@ describe("Antigravity and Codex local session scanning", () => {
       path.join(agyDir, "brain", "agy-child-2", ".system_generated", "logs", "transcript_full.jsonl"),
       [
         {
+          step_index: 0,
+          type: "USER_INPUT",
+          created_at: "2026-12-07T11:01:50Z",
+          content: "[Baton worker brief]\nGoal: Write tests",
+        },
+        {
           step_index: 1,
           type: "PLANNER_RESPONSE",
           status: "DONE",

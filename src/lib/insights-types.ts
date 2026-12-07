@@ -92,6 +92,7 @@ export interface InsightTrendPoint {
   heavy_tokens: number;
   by_mode_runs?: Record<string, number>;
   by_mode_tokens?: Record<string, number>;
+  by_mode_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
 }
 
 export interface InsightTuningHint {
