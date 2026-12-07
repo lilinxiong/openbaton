@@ -169,6 +169,7 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
           range: "7d",
           host: "all",
           distMode: "model", // "model" | "tier" | "mode"
+          modelViewType: "line", // "line" | "list"
           distExpanded: false,
           trendMetric: "tokens", // "dispatches" | "tokens"
           trendChartType: "line", // "line" | "bar"
@@ -1743,6 +1744,15 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
             });
           });
 
+          root.querySelectorAll("[data-insights-model-view]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const nextView = btn.getAttribute("data-insights-model-view");
+              if (nextView !== "line" && nextView !== "list") return;
+              state.insights.modelViewType = nextView;
+              render();
+            });
+          });
+
           root.querySelectorAll("[data-insights-dist-toggle]").forEach((btn) => {
             btn.addEventListener("click", () => {
               state.insights.distExpanded = !state.insights.distExpanded;
@@ -1769,10 +1779,10 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
             });
           });
 
-          // Interactive hover tooltip for trend chart
-          const trendWrap = document.getElementById("insights-trend-wrap");
-          const trendTooltip = document.getElementById("insights-trend-tooltip");
-          if (trendWrap && trendTooltip) {
+          // Interactive hover tooltips for all Insights charts (Model Usage line chart + Daily Trend chart)
+          root.querySelectorAll("[data-insights-chart-wrap]").forEach((trendWrap) => {
+            const trendTooltip = trendWrap.querySelector("[data-insights-chart-tooltip]");
+            if (!trendTooltip) return;
             const guides = trendWrap.querySelectorAll(".insights-hover-guide");
             const hideTooltip = () => {
               trendTooltip.classList.remove("visible");
@@ -1848,7 +1858,7 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
               hit.addEventListener("mouseleave", hideTooltip);
             });
             trendWrap.addEventListener("mouseleave", hideTooltip);
-          }
+          });
 
           root.querySelectorAll("[data-insights-goto-host]").forEach((btn) => {
             btn.addEventListener("click", () => {

@@ -1082,6 +1082,8 @@ function buildTrend(
       by_mode_runs,
       by_mode_tokens,
       by_mode_models: {},
+      by_model_runs: {},
+      by_model_tokens: {},
     };
   };
 
@@ -1125,6 +1127,10 @@ function buildTrend(
       modeMap.set(entry.mode, modelMap);
     }
     const modelName = (entry.model || "unknown").trim() || "unknown";
+    if (point.by_model_runs && point.by_model_tokens) {
+      point.by_model_runs[modelName] = (point.by_model_runs[modelName] || 0) + 1;
+      point.by_model_tokens[modelName] = (point.by_model_tokens[modelName] || 0) + entry.tokens;
+    }
     const cur = modelMap.get(modelName) || { runs: 0, tokens: 0 };
     cur.runs += 1;
     cur.tokens += entry.tokens;

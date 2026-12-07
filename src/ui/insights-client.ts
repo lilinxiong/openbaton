@@ -171,6 +171,10 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
             ];
 
         const getSeriesVal = (pt, def) => {
+          if (def.source === "model") {
+            const map = activeMetric === "tokens" ? pt?.by_model_tokens : pt?.by_model_runs;
+            return Math.max(0, Number(map?.[def.key] || 0));
+          }
           if (def.source === "mode") {
             const map = activeMetric === "tokens" ? pt?.by_mode_tokens : pt?.by_mode_runs;
             return Math.max(0, Number(map?.[def.key] || 0));
@@ -209,7 +213,7 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
         const slotW = plotW / rows.length;
         const labelStep = rows.length <= 10 ? 1 : Math.max(1, Math.ceil(rows.length / 8));
 
-        const ticks = [0, 0.5, 1]
+        const ticks = [0, 0.25, 0.5, 0.75, 1]
           .map((ratio) => {
             const val = maxVal > 0 ? maxVal * ratio : ratio;
             const y = padT + plotH * (1 - ratio);
@@ -220,9 +224,9 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
                   ? formatCompactTokens(val)
                   : String(Math.round(val));
             return (
-              '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"></line>' +
+              '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--border)" stroke-opacity="' + (ratio === 0 ? "0.8" : "0.55") + '" stroke-dasharray="' + (ratio === 0 ? "0" : "2 3") + '" stroke-width="1"></line>' +
               (text
-                ? '<text x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" fill="var(--text-muted)" font-size="11" style="font-variant-numeric:tabular-nums">' +
+                ? '<text x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" fill="var(--text-muted)" font-size="10.5" style="font-variant-numeric:tabular-nums">' +
                   escapeHtml(text) +
                   "</text>"
                 : "")
@@ -230,22 +234,102 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
           })
           .join("");
 
+        let defsHtml = "";
         let seriesHtml = "";
         if (activeChartType === "line") {
-          const toLinePath = (pts) =>
-            pts.map((p, idx) => (idx === 0 ? "M" : "L") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
-          const toAreaPath = (pts) => {
-            if (pts.length < 2) return "";
-            const baseY = (padT + plotH).toFixed(1);
+          const baseY = padT + plotH;
+          // Fritsch-Carlson monotone cubic spline: silky smooth without overshooting below 0
+          const toSmoothLinePath = (pts) => {
+            if (pts.length === 0) return "";
+            if (pts.length === 1) return "M" + pts[0][0].toFixed(1) + " " + pts[0][1].toFixed(1);
+            if (pts.length === 2) {
+              return (
+                "M" + pts[0][0].toFixed(1) + " " + pts[0][1].toFixed(1) +
+                " L" + pts[1][0].toFixed(1) + " " + pts[1][1].toFixed(1)
+              );
+            }
+            const n = pts.length;
+            const dx = [];
+            const dy = [];
+            const m = [];
+            for (let i = 0; i < n - 1; i += 1) {
+              dx.push(pts[i + 1][0] - pts[i][0]);
+              dy.push(pts[i + 1][1] - pts[i][1]);
+              m.push(dx[i] === 0 ? 0 : dy[i] / dx[i]);
+            }
+            const tangents = new Array(n).fill(0);
+            tangents[0] = m[0];
+            tangents[n - 1] = m[n - 2];
+            for (let i = 1; i < n - 1; i += 1) {
+              if (m[i - 1] * m[i] <= 0) {
+                tangents[i] = 0;
+              } else {
+                tangents[i] = (m[i - 1] + m[i]) / 2;
+              }
+            }
+            for (let i = 0; i < n - 1; i += 1) {
+              if (m[i] === 0) {
+                tangents[i] = 0;
+                tangents[i + 1] = 0;
+              } else {
+                const a = tangents[i] / m[i];
+                const b = tangents[i + 1] / m[i];
+                const h = Math.hypot(a, b);
+                if (h > 3) {
+                  const t = 3 / h;
+                  tangents[i] = t * a * m[i];
+                  tangents[i + 1] = t * b * m[i];
+                }
+              }
+            }
+            let d = "M" + pts[0][0].toFixed(1) + " " + pts[0][1].toFixed(1);
+            for (let i = 0; i < n - 1; i += 1) {
+              const step = dx[i] / 3;
+              const cp1x = pts[i][0] + step;
+              const cp1y = Math.max(padT, Math.min(baseY, pts[i][1] + tangents[i] * step));
+              const cp2x = pts[i + 1][0] - step;
+              const cp2y = Math.max(padT, Math.min(baseY, pts[i + 1][1] - tangents[i + 1] * step));
+              d +=
+                " C" +
+                cp1x.toFixed(1) + " " + cp1y.toFixed(1) + ", " +
+                cp2x.toFixed(1) + " " + cp2y.toFixed(1) + ", " +
+                pts[i + 1][0].toFixed(1) + " " + pts[i + 1][1].toFixed(1);
+            }
+            return d;
+          };
+          const toAreaPath = (linePath, pts) => {
+            if (!linePath || pts.length < 2) return "";
+            const baseStr = baseY.toFixed(1);
             return (
-              toLinePath(pts) +
-              " L" + pts[pts.length - 1][0].toFixed(1) + " " + baseY +
-              " L" + pts[0][0].toFixed(1) + " " + baseY + " Z"
+              linePath +
+              " L" + pts[pts.length - 1][0].toFixed(1) + " " + baseStr +
+              " L" + pts[0][0].toFixed(1) + " " + baseStr + " Z"
             );
           };
 
+          const gradPrefix =
+            "ins-grad-" +
+            (series[0]?.source || "s") +
+            "-" +
+            (activeMetric === "tokens" ? "t" : "r") +
+            "-" +
+            series.length +
+            "-";
+          defsHtml =
+            "<defs>" +
+            series
+              .map(
+                (def, idx) =>
+                  '<linearGradient id="' + gradPrefix + idx + '" x1="0" y1="0" x2="0" y2="1">' +
+                  '<stop offset="0%" stop-color="' + def.color + '" stop-opacity="0.22"></stop>' +
+                  '<stop offset="100%" stop-color="' + def.color + '" stop-opacity="0.0"></stop>' +
+                  "</linearGradient>",
+              )
+              .join("") +
+            "</defs>";
+
           seriesHtml = series
-            .map((def) => {
+            .map((def, idx) => {
               const pts = [];
               let hasAny = false;
               for (let i = 0; i < rows.length; i += 1) {
@@ -255,21 +339,17 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
                 const y = padT + plotH - (val / safeMax) * plotH;
                 pts.push([cx, y, val]);
               }
-              const area = hasAny ? toAreaPath(pts) : "";
+              const linePath = pts.length >= 2 ? toSmoothLinePath(pts) : "";
+              const area = hasAny ? toAreaPath(linePath, pts) : "";
               return (
                 "<g>" +
-                (area ? '<path d="' + area + '" fill="' + def.color + '" fill-opacity="0.08"></path>' : "") +
-                (pts.length >= 2
-                  ? '<path d="' + toLinePath(pts) + '" fill="none" stroke="' + def.color + '" stroke-width="' + (hasAny ? "2" : "1.2") + '" stroke-opacity="' + (hasAny ? "1" : "0.35") + '" stroke-linejoin="round" stroke-linecap="round"></path>'
+                (area ? '<path d="' + area + '" fill="url(#' + gradPrefix + idx + ')"></path>' : "") +
+                (linePath
+                  ? '<path d="' + linePath + '" fill="none" stroke="' + def.color + '" stroke-width="' + (hasAny ? "1.5" : "1") + '" stroke-opacity="' + (hasAny ? "0.95" : "0.3") + '" stroke-linejoin="round" stroke-linecap="round"></path>'
                   : "") +
-                pts
-                  .map(
-                    (p) =>
-                      p[2] > 0 || rows.length <= 10
-                        ? '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="' + (p[2] > 0 ? "3.2" : "2") + '" fill="var(--bg-surface)" stroke="' + def.color + '" stroke-opacity="' + (p[2] > 0 ? "1" : "0.45") + '" stroke-width="1.8"></circle>'
-                        : "",
-                  )
-                  .join("") +
+                (pts.length === 1 && hasAny
+                  ? '<circle cx="' + pts[0][0].toFixed(1) + '" cy="' + pts[0][1].toFixed(1) + '" r="2.8" fill="' + def.color + '"></circle>'
+                  : "") +
                 "</g>"
               );
             })
@@ -336,13 +416,14 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
           .join("");
 
         return (
-          '<div class="insights-chart-wrap" id="insights-trend-wrap">' +
+          '<div class="insights-chart-wrap" data-insights-chart-wrap="1">' +
           '<svg class="insights-chart-svg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + escapeHtml(t("insightsTrendTitle")) + '">' +
+          defsHtml +
           ticks +
           seriesHtml +
           xLabelsAndTargets +
           "</svg>" +
-          '<div class="insights-chart-tooltip" id="insights-trend-tooltip"></div>' +
+          '<div class="insights-chart-tooltip" data-insights-chart-tooltip="1"></div>' +
           "</div>"
         );
       }
@@ -628,6 +709,39 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
               : "")
           : "";
 
+        const modelViewType = ins.modelViewType === "list" ? "list" : "line";
+        const topModelSeries = hasModelDist
+          ? distItemsRaw.slice(0, 6).map((it, idx) => ({
+              key: it.key,
+              label: it.key,
+              color: getInsightsDistColor("model", it.key, idx),
+              pct: Number(it.pct || 0),
+              source: "model",
+            }))
+          : [];
+        const modelLegendHtml = topModelSeries
+          .map((def) => {
+            const pctText = def.pct > 0 && def.pct < 1 ? "<1%" : Math.round(def.pct) + "%";
+            return (
+              '<span class="insights-legend-title mono" style="font-size:11.5px">' +
+              renderModelBrandIcon(def.key, def.color) +
+              "<span>" + escapeHtml(def.label) + "</span>" +
+              '<span style="color:var(--text-muted)">' + escapeHtml(pctText) + "</span>" +
+              "</span>"
+            );
+          })
+          .join("");
+        const modelLineHtml = topModelSeries.length
+          ? '<div class="insights-chart-legend">' + modelLegendHtml + "</div>" +
+            renderInsightsTrendSvg(
+              report?.trend || [],
+              usageAvailable ? "tokens" : "dispatches",
+              usageAvailable,
+              "line",
+              topModelSeries,
+            )
+          : '<div class="insights-empty">' + escapeHtml(t("insightsNoData")) + "</div>";
+
         const distCard =
           '<div class="card">' +
           '<div class="card-header">' +
@@ -635,9 +749,16 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
           '<h3 class="card-title">' + escapeHtml(t("insightsDistTitle")) + "</h3>" +
           '<div class="card-subtitle">' + escapeHtml(t("insightsDistSubtitle")) + "</div>" +
           "</div>" +
+          (hasModelDist
+            ? '<div class="segmented" role="group" aria-label="Model view type">' +
+              '<button type="button" data-insights-model-view="line" class="' + (modelViewType === "line" ? "active" : "") + '">' + escapeHtml(t("insightsChartLine")) + "</button>" +
+              '<button type="button" data-insights-model-view="list" class="' + (modelViewType === "list" ? "active" : "") + '">' + escapeHtml(t("insightsViewList")) + "</button>" +
+              "</div>"
+            : "") +
           "</div>" +
           (distItemsRaw.length
-            ? '<div class="insights-dist-bar">' + distSegmentsHtml + "</div>" + distLegendsHtml
+            ? '<div class="insights-dist-bar">' + distSegmentsHtml + "</div>" +
+              (hasModelDist && modelViewType === "line" ? modelLineHtml : distLegendsHtml)
             : '<div class="insights-empty">' + escapeHtml(t("insightsNoData")) + "</div>") +
           "</div>";
 

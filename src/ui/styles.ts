@@ -338,12 +338,15 @@ export const UI_STYLES = `    :root {
 
     .content-container {
       width: 100%;
-      max-width: 820px;
+      max-width: 980px;
       min-width: 0;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
       gap: 16px;
+    }
+    #insights-view.content-container {
+      max-width: none;
     }
 
     .card {
