@@ -52,6 +52,7 @@ export interface InsightTask {
   note: string;
   usage: TokenUsage | null;
   work_mode?: string | null;
+  timestamp?: string | null;
 }
 
 export interface InsightRun {

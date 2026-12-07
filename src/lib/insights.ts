@@ -382,11 +382,46 @@ export function codexHomeDir(env: NodeJS.ProcessEnv = process.env): string {
   return override || path.join(hostHome(env), ".codex");
 }
 
+interface FileCacheEntry {
+  mtimeMs: number;
+  size: number;
+  metaRev: string;
+  record: HostSessionRecord;
+}
+
+const agySessionCache = new Map<string, FileCacheEntry>();
+const codexSessionCache = new Map<string, FileCacheEntry>();
+
+function fileStatRev(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+export interface ScanHostOptions {
+  cutoffMs?: number | null;
+  limit?: number | null;
+}
+
+function normalizeScanOptions(arg?: number | ScanHostOptions): { cutoffMs: number | null; limit: number | null } {
+  if (typeof arg === "number") {
+    return { cutoffMs: null, limit: arg > 0 ? arg : null };
+  }
+  return {
+    cutoffMs: arg?.cutoffMs ?? null,
+    limit: arg?.limit && arg.limit > 0 ? arg.limit : null,
+  };
+}
+
 /** Scan Antigravity transcripts and optional readonly SQLite metadata into session records. */
 export async function scanAntigravitySessions(
   env: NodeJS.ProcessEnv = process.env,
-  limit = MAX_FILES_PER_HOST,
+  options?: number | ScanHostOptions,
 ): Promise<HostSessionRecord[]> {
+  const { cutoffMs, limit } = normalizeScanOptions(options);
   const agyDir = agyDataDir(env);
   const brainDir = path.join(agyDir, "brain");
   let entries: fs.Dirent[];
@@ -397,7 +432,8 @@ export async function scanAntigravitySessions(
     return [];
   }
 
-  const candidates: Array<{ id: string; transcriptPath: string; mtimeMs: number }> = [];
+  const mtimeCutoff = cutoffMs !== null ? cutoffMs - DAY_MS : null;
+  const candidates: Array<{ id: string; transcriptPath: string; mtimeMs: number; size: number }> = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const transcriptPath = path.join(
@@ -409,9 +445,9 @@ export async function scanAntigravitySessions(
     );
     try {
       const stat = fs.statSync(transcriptPath);
-      if (stat.isFile()) {
-        candidates.push({ id: entry.name, transcriptPath, mtimeMs: stat.mtimeMs });
-      }
+      if (!stat.isFile()) continue;
+      if (mtimeCutoff !== null && stat.mtimeMs < mtimeCutoff) continue;
+      candidates.push({ id: entry.name, transcriptPath, mtimeMs: stat.mtimeMs, size: stat.size });
     } catch {
       // Skip missing or unreadable transcript_full.jsonl.
     }
@@ -419,12 +455,28 @@ export async function scanAntigravitySessions(
 
   if (candidates.length === 0) return [];
   candidates.sort((left, right) => right.mtimeMs - left.mtimeMs);
-  const recent = candidates.slice(0, Math.max(1, limit));
+  const selected = limit !== null ? candidates.slice(0, limit) : candidates;
 
-  const summaries = await readAgySummaryMetadata(agyDir);
+  const summaryRev = `${fileStatRev(path.join(agyDir, "conversation_summaries.db"))}|${fileStatRev(path.join(agyDir, "conversation_summaries.db-wal"))}`;
+  let summaries: Map<string, AgySummaryMeta> | null = null;
   const sessions: HostSessionRecord[] = [];
 
-  for (const item of recent) {
+  for (const item of selected) {
+    const cached = agySessionCache.get(item.transcriptPath);
+    if (
+      cached &&
+      cached.mtimeMs === item.mtimeMs &&
+      cached.size === item.size &&
+      cached.metaRev === summaryRev
+    ) {
+      sessions.push(cached.record);
+      continue;
+    }
+
+    if (summaries === null) {
+      summaries = await readAgySummaryMetadata(agyDir);
+    }
+
     let raw: string;
     try {
       raw = fs.readFileSync(item.transcriptPath, "utf8");
@@ -515,7 +567,7 @@ export async function scanAntigravitySessions(
       firstAt && lastAt ? Math.max(0, Date.parse(lastAt) - Date.parse(firstAt)) : null;
 
     const isBaton = hasBatonMarker(raw);
-    sessions.push({
+    const record: HostSessionRecord = {
       id: item.id,
       host: "agy",
       parentId: summary?.parentId || null,
@@ -531,7 +583,14 @@ export async function scanAntigravitySessions(
       agentName: summary?.agentName || null,
       batonAttributed: isBaton,
       detectedWorkModes: isBaton ? extractBatonWorkModes(raw) : [],
+    };
+    agySessionCache.set(item.transcriptPath, {
+      mtimeMs: item.mtimeMs,
+      size: item.size,
+      metaRev: summaryRev,
+      record,
     });
+    sessions.push(record);
   }
 
   return sessions;
@@ -539,7 +598,8 @@ export async function scanAntigravitySessions(
 
 function walkJsonlFiles(
   rootDir: string,
-  out: Array<{ filePath: string; mtimeMs: number }>,
+  out: Array<{ filePath: string; mtimeMs: number; size: number }>,
+  mtimeCutoff: number | null = null,
 ): void {
   let entries: fs.Dirent[];
   try {
@@ -551,11 +611,12 @@ function walkJsonlFiles(
   for (const entry of entries) {
     const fullPath = path.join(rootDir, entry.name);
     if (entry.isDirectory()) {
-      walkJsonlFiles(fullPath, out);
+      walkJsonlFiles(fullPath, out, mtimeCutoff);
     } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
       try {
         const stat = fs.statSync(fullPath);
-        out.push({ filePath: fullPath, mtimeMs: stat.mtimeMs });
+        if (mtimeCutoff !== null && stat.mtimeMs < mtimeCutoff) continue;
+        out.push({ filePath: fullPath, mtimeMs: stat.mtimeMs, size: stat.size });
       } catch {
         // Ignore stat failures.
       }
@@ -605,29 +666,50 @@ function readCodexSessionIndex(codexHome: string): Map<string, string> {
   return indexMap;
 }
 
-/** Scan Codex rollout JSONL logs into session records. */
+/** Scan Codex rollout JSONL logs (both sessions and archived_sessions) into session records. */
 export async function scanCodexSessions(
   env: NodeJS.ProcessEnv = process.env,
-  limit = MAX_FILES_PER_HOST,
+  options?: number | ScanHostOptions,
 ): Promise<HostSessionRecord[]> {
+  const { cutoffMs, limit } = normalizeScanOptions(options);
   const codexHome = codexHomeDir(env);
-  const sessionsDir = path.join(codexHome, "sessions");
-  try {
-    if (!fs.existsSync(sessionsDir)) return [];
-  } catch {
-    return [];
+  const scanDirs = [
+    path.join(codexHome, "sessions"),
+    path.join(codexHome, "archived_sessions"),
+  ];
+  const mtimeCutoff = cutoffMs !== null ? cutoffMs - DAY_MS : null;
+  const allFiles: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
+  for (const dir of scanDirs) {
+    try {
+      if (fs.existsSync(dir)) walkJsonlFiles(dir, allFiles, mtimeCutoff);
+    } catch {
+      // Ignore unreadable directory
+    }
   }
-
-  const sessionIndex = readCodexSessionIndex(codexHome);
-  const allFiles: Array<{ filePath: string; mtimeMs: number }> = [];
-  walkJsonlFiles(sessionsDir, allFiles);
   if (allFiles.length === 0) return [];
 
   allFiles.sort((left, right) => right.mtimeMs - left.mtimeMs);
-  const recent = allFiles.slice(0, Math.max(1, limit));
-  const sessions: HostSessionRecord[] = [];
+  const selected = limit !== null ? allFiles.slice(0, limit) : allFiles;
+  const indexRev = fileStatRev(path.join(codexHome, "session_index.jsonl"));
+  let sessionIndex: Map<string, string> | null = null;
+  const byId = new Map<string, HostSessionRecord>();
 
-  for (const file of recent) {
+  for (const file of selected) {
+    const cached = codexSessionCache.get(file.filePath);
+    if (
+      cached &&
+      cached.mtimeMs === file.mtimeMs &&
+      cached.size === file.size &&
+      cached.metaRev === indexRev
+    ) {
+      if (!byId.has(cached.record.id)) byId.set(cached.record.id, cached.record);
+      continue;
+    }
+
+    if (sessionIndex === null) {
+      sessionIndex = readCodexSessionIndex(codexHome);
+    }
+
     let raw: string;
     try {
       raw = fs.readFileSync(file.filePath, "utf8");
@@ -796,7 +878,7 @@ export async function scanCodexSessions(
       (cwd ? `${path.basename(cwd)}${agentNickname ? ` · ${agentNickname}` : ""}` : id);
 
     const isBaton = hasBatonMarker(raw);
-    sessions.push({
+    const record: HostSessionRecord = {
       id,
       host: "codex",
       parentId,
@@ -811,10 +893,17 @@ export async function scanCodexSessions(
       status: completed ? "completed" : usage ? "completed" : "unknown",
       batonAttributed: isBaton,
       detectedWorkModes: isBaton ? extractBatonWorkModes(raw) : [],
+    };
+    codexSessionCache.set(file.filePath, {
+      mtimeMs: file.mtimeMs,
+      size: file.size,
+      metaRev: indexRev,
+      record,
     });
+    if (!byId.has(record.id)) byId.set(record.id, record);
   }
 
-  return sessions;
+  return [...byId.values()];
 }
 
 function readAllNativeResults(
@@ -947,8 +1036,17 @@ function toDistItems(
     );
 }
 
-function formatUtcDay(date: Date): string {
-  return date.toISOString().slice(0, 10);
+function formatLocalDay(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function toLocalDay(iso: string): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso.slice(0, 10);
+  return formatLocalDay(new Date(ms));
 }
 
 function buildTrend(
@@ -982,12 +1080,13 @@ function buildTrend(
     };
   };
 
-  // Pre-fill continuous calendar days for 7d / 30d ranges
+  // Pre-fill continuous local calendar days for 7d / 30d ranges
   const spanDays = range === "7d" ? 7 : range === "30d" ? 30 : 0;
   if (spanDays > 0) {
-    const endUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const endLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     for (let offset = spanDays - 1; offset >= 0; offset -= 1) {
-      const day = formatUtcDay(new Date(endUtc - offset * DAY_MS));
+      const dt = new Date(endLocal.getTime() - offset * DAY_MS);
+      const day = formatLocalDay(dt);
       byDay.set(day, makeEmptyPoint(day));
     }
   }
@@ -1094,14 +1193,21 @@ export async function buildInsightsReport(
   const results = readAllNativeResults(env, host, cutoffMs);
 
   const [agySessions, codexSessions] = await Promise.all([
-    host === "all" || host === "agy" ? scanAntigravitySessions(env) : Promise.resolve([]),
-    host === "all" || host === "codex" ? scanCodexSessions(env) : Promise.resolve([]),
+    host === "all" || host === "agy"
+      ? scanAntigravitySessions(env, { cutoffMs })
+      : Promise.resolve([]),
+    host === "all" || host === "codex"
+      ? scanCodexSessions(env, { cutoffMs })
+      : Promise.resolve([]),
   ]);
 
-  const allHostSessions = [...agySessions, ...codexSessions].filter((session) => {
+  const rawHostSessions = [...agySessions, ...codexSessions];
+  const allHostSessions = rawHostSessions.filter((session) => {
     if (cutoffMs === null) return true;
-    const ts = Date.parse(session.timestamp);
-    return !Number.isNaN(ts) && ts >= cutoffMs;
+    const endTs = session.endTimestamp ? Date.parse(session.endTimestamp) : NaN;
+    const startTs = Date.parse(session.timestamp);
+    const activeTs = !Number.isNaN(endTs) ? endTs : startTs;
+    return !Number.isNaN(activeTs) && activeTs >= cutoffMs;
   });
 
   const hostsWithUsageSet = new Set<string>();
@@ -1271,6 +1377,7 @@ export async function buildInsightsReport(
         note: worker.title || matchedDispatch?.goal || worker.agentName || worker.id,
         usage: worker.usage,
         work_mode: taskWorkMode,
+        timestamp: worker.endTimestamp || worker.timestamp,
       };
     });
 
@@ -1468,6 +1575,7 @@ export async function buildInsightsReport(
 
     for (const task of items) {
       const tokens = task.usage?.total_tokens ?? 0;
+      const taskDay = toLocalDay(task.timestamp || run.timestamp);
       totalTaskCount += 1;
       totalTaskTokens += tokens;
       if (task.tier !== "flagship") offloadedCount += 1;
@@ -1490,7 +1598,7 @@ export async function buildInsightsReport(
       } else {
         hasOtherMode = true;
       }
-      trendEntries.push({ day, tier: task.tier, mode: entryMode, tokens });
+      trendEntries.push({ day: taskDay, tier: task.tier, mode: entryMode, tokens });
     }
 
     const modeKey = run.work_mode || "unspecified";

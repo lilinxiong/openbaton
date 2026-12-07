@@ -389,7 +389,6 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
           '<div class="segmented" role="group" aria-label="Time range">' +
           '<button type="button" data-insights-range="7d" class="' + (ins.range === "7d" ? "active" : "") + '">' + escapeHtml(t("insightsRange7d")) + "</button>" +
           '<button type="button" data-insights-range="30d" class="' + (ins.range === "30d" ? "active" : "") + '">' + escapeHtml(t("insightsRange30d")) + "</button>" +
-          '<button type="button" data-insights-range="all" class="' + (ins.range === "all" ? "active" : "") + '">' + escapeHtml(t("insightsRangeAll")) + "</button>" +
           "</div>" +
           '<select id="insights-refresh-select" class="insights-inline-select" aria-label="Auto refresh interval">' +
           refreshOptions
