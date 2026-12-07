@@ -467,29 +467,57 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
           })
           .join("");
 
-        const distLegendsHtml = distItemsRaw.length
-          ? '<div class="insights-legend-grid">' +
-            distItemsRaw
+        const DIST_DEFAULT_LIMIT = 6;
+        const distExpanded = Boolean(ins.distExpanded);
+        const visibleDistItems = distExpanded
+          ? distItemsRaw
+          : distItemsRaw.slice(0, DIST_DEFAULT_LIMIT);
+        const hiddenDistCount = Math.max(0, distItemsRaw.length - visibleDistItems.length);
+        const maxDistValue = distItemsRaw.reduce(
+          (max, it) => Math.max(max, usageAvailable ? Number(it.tokens || 0) : Number(it.runs || 0)),
+          0,
+        );
+
+        const distLegendsHtml = visibleDistItems.length
+          ? '<div class="insights-rank-list">' +
+            visibleDistItems
               .map((it, idx) => {
                 const color = getInsightsDistColor(distMode, it.key, idx);
                 const label = getInsightsDistLabel(distMode, it.key);
-                const pctText = Math.round(Number(it.pct || 0)) + "%";
-                const metaParts = [t("insightsRunsCount", { count: Number(it.runs || 0) })];
+                const pctNum = Number(it.pct || 0);
+                const pctText = pctNum > 0 && pctNum < 1 ? "<1%" : Math.round(pctNum) + "%";
+                const val = usageAvailable ? Number(it.tokens || 0) : Number(it.runs || 0);
+                const barPct = maxDistValue > 0 ? Math.max(1.5, (val / maxDistValue) * 100) : 0;
+                const metaParts = [];
                 if (usageAvailable && Number(it.tokens || 0) > 0) {
-                  metaParts.push(t("insightsTokensShort", { tokens: formatCompactTokens(it.tokens) }));
+                  metaParts.push(formatCompactTokens(it.tokens) + " tok");
                 }
+                metaParts.push(t("insightsRunsCount", { count: Number(it.runs || 0) }));
                 return (
-                  '<div class="insights-legend-card">' +
-                  '<div class="insights-legend-head">' +
-                  '<span class="insights-legend-title" title="' + escapeHtml(label) + '"><span class="insights-legend-dot" style="background:' + color + '"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(label) + "</span></span>" +
-                  '<span class="tabular-nums">' + escapeHtml(pctText) + "</span>" +
-                  "</div>" +
-                  '<div class="insights-legend-meta">' + escapeHtml(metaParts.join(" · ")) + "</div>" +
+                  '<div class="insights-rank-row">' +
+                  '<span class="insights-rank-name ' + (distMode === "model" ? "mono" : "") + '" title="' + escapeHtml(label) + '">' +
+                  '<span class="insights-legend-dot" style="background:' + color + '"></span>' +
+                  '<span class="insights-rank-name-text">' + escapeHtml(label) + "</span>" +
+                  "</span>" +
+                  '<div class="insights-rank-track"><div class="insights-rank-fill" style="width:' + barPct.toFixed(1) + "%;background:" + color + '"></div></div>' +
+                  '<span class="insights-rank-meta">' +
+                  "<span>" + escapeHtml(metaParts.join(" · ")) + "</span>" +
+                  '<span class="insights-rank-pct">' + escapeHtml(pctText) + "</span>" +
+                  "</span>" +
                   "</div>"
                 );
               })
               .join("") +
-            "</div>"
+            "</div>" +
+            (hiddenDistCount > 0 || (distExpanded && distItemsRaw.length > DIST_DEFAULT_LIMIT)
+              ? '<div class="insights-rank-toggle"><button type="button" class="btn btn-sm" data-insights-dist-toggle="1">' +
+                escapeHtml(
+                  distExpanded
+                    ? t("insightsShowLessDist")
+                    : t("insightsShowMoreDist", { count: hiddenDistCount }),
+                ) +
+                "</button></div>"
+              : "")
           : "";
 
         const distCard =

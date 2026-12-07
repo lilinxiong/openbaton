@@ -1045,6 +1045,76 @@ export const UI_STYLES = `    :root {
       color: var(--text-secondary);
       font-variant-numeric: tabular-nums;
     }
+    .insights-rank-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .insights-rank-row {
+      display: grid;
+      grid-template-columns: minmax(150px, 230px) minmax(80px, 1fr) auto;
+      align-items: center;
+      gap: 12px;
+      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+    .insights-rank-name {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .insights-rank-name-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .insights-rank-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bg-app);
+      overflow: hidden;
+    }
+    .insights-rank-fill {
+      height: 100%;
+      border-radius: 999px;
+      min-width: 3px;
+      transition: width 0.2s ease;
+    }
+    .insights-rank-meta {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .insights-rank-pct {
+      font-weight: 650;
+      color: var(--text-primary);
+      min-width: 34px;
+      text-align: right;
+    }
+    .insights-rank-toggle {
+      margin-top: 8px;
+      display: flex;
+      justify-content: center;
+    }
+    @media (max-width: 680px) {
+      .insights-rank-row {
+        grid-template-columns: 1fr auto;
+        row-gap: 4px;
+      }
+      .insights-rank-track {
+        grid-column: 1 / -1;
+      }
+    }
     .insights-chart-legend {
       display: flex;
       align-items: center;
@@ -1116,6 +1186,66 @@ export const UI_STYLES = `    :root {
       background: var(--bg-surface);
       color: var(--text-primary);
       cursor: pointer;
+    }
+    .pref-rows {
+      display: flex;
+      flex-direction: column;
+    }
+    .pref-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 0;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .pref-row:first-child {
+      border-top: none;
+      padding-top: 2px;
+    }
+    .pref-row-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-primary);
+    }
+    .theme-segmented {
+      display: inline-flex;
+      align-items: center;
+      padding: 3px;
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+    .theme-seg-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .theme-seg-btn:hover {
+      color: var(--text-primary);
+    }
+    .theme-seg-btn.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-weight: 600;
+      box-shadow: var(--shadow-sm);
+    }
+    .theme-seg-icon {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      display: inline-block;
     }
     .insights-pagination {
       display: flex;

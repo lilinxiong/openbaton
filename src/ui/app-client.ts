@@ -162,6 +162,7 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
           range: "7d",
           host: "all",
           distMode: "model", // "model" | "tier" | "mode"
+          distExpanded: false,
           trendMetric: "tokens", // "dispatches" | "tokens"
           trendChartType: "line", // "line" | "bar"
           refreshSec: detectInitialRefreshSec(),
@@ -1164,26 +1165,33 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
           '<div class="card-subtitle">' + escapeHtml(t("settingsSubtitle")) + "</div>" +
           "</div>" +
           "</div>" +
-          '<div class="form-grid">' +
-          '<div class="field">' +
-          '<label class="field-label" for="ui-lang-select">' + escapeHtml(t("languageLabel")) + "</label>" +
-          '<select id="ui-lang-select" class="select">' +
-          '<option value="zh-CN" ' + (state.lang === "zh-CN" ? "selected" : "") + ">" + escapeHtml(t("langZh")) + "</option>" +
-          '<option value="en" ' + (state.lang === "en" ? "selected" : "") + ">" + escapeHtml(t("langEn")) + "</option>" +
-          "</select>" +
-          "</div>" +
-          '<div class="field">' +
-          '<label class="field-label" for="ui-theme-select">' + escapeHtml(t("themeLabel")) + "</label>" +
-          '<select id="ui-theme-select" class="select">' +
-          '<option value="system" ' + (state.theme === "system" ? "selected" : "") + ">" + escapeHtml(t("themeSystem")) + "</option>" +
-          '<option value="light" ' + (state.theme === "light" ? "selected" : "") + ">" + escapeHtml(t("themeLight")) + "</option>" +
-          '<option value="dark" ' + (state.theme === "dark" ? "selected" : "") + ">" + escapeHtml(t("themeDark")) + "</option>" +
-          "</select>" +
-          "</div>" +
-          '<div class="field full">' +
-          '<div class="field-hint">' + escapeHtml(t("languageHint")) + "</div>" +
+          '<div class="pref-rows">' +
+          '<div class="pref-row">' +
+          '<span class="pref-row-label">' + escapeHtml(t("themeLabel")) + "</span>" +
+          '<div class="theme-segmented" role="group" aria-label="' + escapeHtml(t("themeLabel")) + '">' +
+          '<button type="button" class="theme-seg-btn ' + (state.theme === "system" ? "active" : "") + '" data-ui-theme="system">' +
+          '<svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"></rect><path d="M5.5 13.5h5M8 11v2.5"></path></svg>' +
+          "<span>" + escapeHtml(t("themeSystem")) + "</span>" +
+          "</button>" +
+          '<button type="button" class="theme-seg-btn ' + (state.theme === "light" ? "active" : "") + '" data-ui-theme="light">' +
+          '<svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="3"></circle><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"></path></svg>' +
+          "<span>" + escapeHtml(t("themeLight")) + "</span>" +
+          "</button>" +
+          '<button type="button" class="theme-seg-btn ' + (state.theme === "dark" ? "active" : "") + '" data-ui-theme="dark">' +
+          '<svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8Z"></path></svg>' +
+          "<span>" + escapeHtml(t("themeDark")) + "</span>" +
+          "</button>" +
           "</div>" +
           "</div>" +
+          '<div class="pref-row">' +
+          '<label class="pref-row-label" for="ui-lang-select">' + escapeHtml(t("languageLabel")) + "</label>" +
+          '<div class="theme-segmented" role="group" aria-label="' + escapeHtml(t("languageLabel")) + '">' +
+          '<button type="button" class="theme-seg-btn ' + (state.lang === "zh-CN" ? "active" : "") + '" data-ui-lang="zh-CN">' + escapeHtml(t("langZh")) + "</button>" +
+          '<button type="button" class="theme-seg-btn ' + (state.lang === "en" ? "active" : "") + '" data-ui-lang="en">' + escapeHtml(t("langEn")) + "</button>" +
+          "</div>" +
+          "</div>" +
+          "</div>" +
+          '<div class="field-hint" style="margin-top:8px">' + escapeHtml(t("languageHint")) + "</div>" +
           "</div>" +
 
           '<div class="card">' +
@@ -1717,6 +1725,14 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
               const nextDist = btn.getAttribute("data-insights-dist");
               if (nextDist !== "model" && nextDist !== "tier" && nextDist !== "mode") return;
               state.insights.distMode = nextDist;
+              state.insights.distExpanded = false;
+              render();
+            });
+          });
+
+          root.querySelectorAll("[data-insights-dist-toggle]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              state.insights.distExpanded = !state.insights.distExpanded;
               render();
             });
           });
@@ -1818,12 +1834,19 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
           };
         }
 
-        const themeSelect = document.getElementById("ui-theme-select");
-        if (themeSelect) {
-          themeSelect.onchange = (e) => {
-            setTheme(e.target.value);
-          };
-        }
+        root.querySelectorAll("[data-ui-lang]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const nextLang = btn.getAttribute("data-ui-lang");
+            if (nextLang) setLanguage(nextLang);
+          });
+        });
+
+        root.querySelectorAll("[data-ui-theme]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const nextTheme = btn.getAttribute("data-ui-theme");
+            if (nextTheme) setTheme(nextTheme);
+          });
+        });
 
         syncInsightsAutoRefreshTimer();
 

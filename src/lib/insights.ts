@@ -515,18 +515,45 @@ function parseTokenSnapshot(raw: unknown): TokenUsage | null {
   };
 }
 
+function readCodexSessionIndex(codexHome: string): Map<string, string> {
+  const indexMap = new Map<string, string>();
+  const indexPath = path.join(codexHome, "session_index.jsonl");
+  let raw: string;
+  try {
+    if (!fs.existsSync(indexPath)) return indexMap;
+    raw = fs.readFileSync(indexPath, "utf8");
+  } catch {
+    return indexMap;
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      const name = typeof obj.thread_name === "string" ? obj.thread_name.trim() : "";
+      if (id && name) indexMap.set(id, name);
+    } catch {
+      // ignore malformed lines
+    }
+  }
+  return indexMap;
+}
+
 /** Scan Codex rollout JSONL logs into session records. */
 export async function scanCodexSessions(
   env: NodeJS.ProcessEnv = process.env,
   limit = MAX_FILES_PER_HOST,
 ): Promise<HostSessionRecord[]> {
-  const sessionsDir = path.join(codexHomeDir(env), "sessions");
+  const codexHome = codexHomeDir(env);
+  const sessionsDir = path.join(codexHome, "sessions");
   try {
     if (!fs.existsSync(sessionsDir)) return [];
   } catch {
     return [];
   }
 
+  const sessionIndex = readCodexSessionIndex(codexHome);
   const allFiles: Array<{ filePath: string; mtimeMs: number }> = [];
   walkJsonlFiles(sessionsDir, allFiles);
   if (allFiles.length === 0) return [];
@@ -551,6 +578,7 @@ export async function scanCodexSessions(
     let startTimestamp: string | null = null;
     let endTimestamp: string | null = null;
     let title = "";
+    let agentNickname = "";
     let completed = false;
     let latestTotalUsage: TokenUsage | null = null;
     let accumulatedLastInput = 0;
@@ -604,6 +632,9 @@ export async function scanCodexSessions(
 
         if (typeof payload.cwd === "string" && payload.cwd.trim()) {
           cwd = payload.cwd.trim();
+        }
+        if (typeof payload.agent_nickname === "string" && payload.agent_nickname.trim()) {
+          agentNickname = payload.agent_nickname.trim();
         }
         const metaTs = normalizeIsoTimestamp(payload.timestamp);
         if (metaTs) startTimestamp = metaTs;
@@ -691,12 +722,20 @@ export async function scanCodexSessions(
         ? Math.max(0, Date.parse(endTimestamp) - Date.parse(startTimestamp))
         : null;
 
+    const indexedSelf = sessionIndex.get(id) || "";
+    const indexedParent = parentId ? sessionIndex.get(parentId) || "" : "";
+    const resolvedTitle =
+      indexedSelf ||
+      (indexedParent ? (agentNickname ? `${indexedParent} · ${agentNickname}` : indexedParent) : "") ||
+      title ||
+      (cwd ? `${path.basename(cwd)}${agentNickname ? ` · ${agentNickname}` : ""}` : id);
+
     sessions.push({
       id,
       host: "codex",
       parentId,
       cwd,
-      title: title || id,
+      title: resolvedTitle,
       model,
       effort: effort || (model ? extractModelEffort(model) : null),
       timestamp: effectiveTimestamp,
@@ -833,7 +872,11 @@ function toDistItems(
       tokens: bucket.tokens,
       pct: denom > 0 ? round1(((useTokens ? bucket.tokens : bucket.runs) / denom) * 100) : 0,
     }))
-    .sort((left, right) => right.runs - left.runs || right.tokens - left.tokens);
+    .sort((left, right) =>
+      useTokens
+        ? right.tokens - left.tokens || right.runs - left.runs
+        : right.runs - left.runs || right.tokens - left.tokens,
+    );
 }
 
 function buildTrend(
