@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { batonHomeDir, packageRoot } from "./paths.js";
 
-export const MACOS_APP_SHELL_VERSION = "1";
+export const MACOS_APP_SHELL_VERSION = "2";
 export const MACOS_APP_NAME = "OpenBaton";
 export const MACOS_APP_BUILD_TIMEOUT_MS = 60_000;
 
@@ -24,7 +24,7 @@ export interface EnsureMacOsAppOptions {
 const SWIFT_APP_SOURCE = String.raw`import Cocoa
 import WebKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
   private let targetURL: URL
   private let initialSize: NSSize
   private var window: NSWindow!
@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .default()
+    config.userContentController.add(self, name: "openbatonTheme")
 
     let contentRect = NSRect(origin: .zero, size: initialSize)
     let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -74,6 +75,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return true
+  }
+
+  func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+    guard message.name == "openbatonTheme", let mode = message.body as? String else { return }
+    DispatchQueue.main.async { [weak self] in
+      self?.applyWindowAppearance(mode)
+    }
+  }
+
+  private func applyWindowAppearance(_ mode: String) {
+    guard let win = window else { return }
+    switch mode {
+    case "dark":
+      win.appearance = NSAppearance(named: .darkAqua)
+      win.backgroundColor = NSColor(srgbRed: 0.071, green: 0.078, blue: 0.094, alpha: 1.0)
+    case "light":
+      win.appearance = NSAppearance(named: .aqua)
+      win.backgroundColor = NSColor(srgbRed: 0.953, green: 0.961, blue: 0.973, alpha: 1.0)
+    default:
+      win.appearance = nil
+      win.backgroundColor = .windowBackgroundColor
+    }
   }
 
   func webView(

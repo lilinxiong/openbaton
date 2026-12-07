@@ -53,6 +53,20 @@ export interface HostSessionRecord {
   usage: TokenUsage | null;
   status: "completed" | "retry" | "failed" | "unknown";
   agentName?: string | null;
+  batonAttributed?: boolean;
+}
+
+function hasBatonMarker(raw: string): boolean {
+  if (!raw) return false;
+  return (
+    raw.includes("[Baton worker brief]") ||
+    raw.includes("baton spawn") ||
+    raw.includes("$baton ") ||
+    raw.includes("$baton\n") ||
+    raw.includes("/baton ") ||
+    raw.includes("/baton\n") ||
+    raw.includes("/baton<")
+  );
 }
 
 interface ReadonlySqlite {
@@ -466,6 +480,7 @@ export async function scanAntigravitySessions(
       usage,
       status: lastStatus,
       agentName: summary?.agentName || null,
+      batonAttributed: hasBatonMarker(raw),
     });
   }
 
@@ -743,6 +758,7 @@ export async function scanCodexSessions(
       elapsedMs,
       usage,
       status: completed ? "completed" : usage ? "completed" : "unknown",
+      batonAttributed: hasBatonMarker(raw),
     });
   }
 
@@ -1122,7 +1138,7 @@ export async function buildInsightsReport(
   const runs: InsightRun[] = [];
   const observedRunIds = new Set<string>();
 
-  // 1. Multi-agent host groups (root + >=1 worker, either baton+host or host-session)
+  // 1. Multi-agent host groups that went through Baton (correlated dispatch or Baton marker in root/worker)
   for (const [parentId, workers] of childrenByParent.entries()) {
     const sortedWorkers = [...workers].sort(
       (left, right) => Date.parse(left.timestamp) - Date.parse(right.timestamp),
@@ -1130,6 +1146,12 @@ export async function buildInsightsReport(
     const rootSession = rootById.get(parentId) || null;
     const correlatedDispatches = matchedDispatchesByParent.get(parentId) || [];
     const primaryDispatch = correlatedDispatches[0] || null;
+
+    const isBatonGroup =
+      correlatedDispatches.length > 0 ||
+      Boolean(rootSession?.batonAttributed) ||
+      sortedWorkers.some((worker) => Boolean(worker.batonAttributed));
+    if (!isBatonGroup) continue;
 
     const workerTasks: InsightTask[] = sortedWorkers.map((worker, index) => {
       const matchedDispatch = correlatedDispatches[index] || primaryDispatch;
@@ -1387,21 +1409,29 @@ export async function buildInsightsReport(
         )
       : null;
 
+  const batonHostsWithUsage = new Set<string>();
+  for (const run of runs) {
+    if (run.usage || run.worker_usage) {
+      batonHostsWithUsage.add(run.host);
+    }
+  }
+  const effectiveUsageAvailable = batonHostsWithUsage.size > 0;
+  const effectiveHostsWithUsage = [...batonHostsWithUsage].sort();
+
   let total_tokens: number | null = null;
   let worker_tokens: number | null = null;
   let cached_tokens: number | null = null;
   let cache_hit_pct: number | null = null;
 
-  if (usage_available) {
+  if (effectiveUsageAvailable) {
     const runUsageSum = sumUsage(runs.map((run) => run.usage));
     const workerUsageSum = sumUsage(runs.map((run) => run.worker_usage));
-    const fallbackAllUsage = sumUsage(allHostSessions.map((session) => session.usage));
 
-    total_tokens = runUsageSum?.total_tokens ?? fallbackAllUsage?.total_tokens ?? 0;
+    total_tokens = runUsageSum?.total_tokens ?? workerUsageSum?.total_tokens ?? 0;
     worker_tokens = workerUsageSum?.total_tokens ?? 0;
 
     const cacheSource =
-      workerUsageSum && workerUsageSum.input_tokens > 0 ? workerUsageSum : fallbackAllUsage;
+      workerUsageSum && workerUsageSum.input_tokens > 0 ? workerUsageSum : runUsageSum;
     if (cacheSource && cacheSource.input_tokens > 0) {
       cached_tokens = cacheSource.cached_input_tokens;
       cache_hit_pct = round1(
@@ -1448,8 +1478,8 @@ export async function buildInsightsReport(
     generated_at: now.toISOString(),
     range,
     host,
-    usage_available,
-    hosts_with_usage,
+    usage_available: effectiveUsageAvailable,
+    hosts_with_usage: effectiveHostsWithUsage,
     kpis: {
       total_dispatches: dispatches.length,
       offload_pct,

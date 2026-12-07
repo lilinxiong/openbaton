@@ -69,7 +69,14 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
 
       function applyThemeToDom(theme) {
         const safe = theme === "light" || theme === "dark" ? theme : "system";
-        document.documentElement.setAttribute("data-theme", safe);
+        if (typeof document.documentElement?.setAttribute === "function") {
+          document.documentElement.setAttribute("data-theme", safe);
+        }
+        try {
+          window.webkit?.messageHandlers?.openbatonTheme?.postMessage(safe);
+        } catch {
+          // ignore outside macOS WKWebView
+        }
       }
 
       function setTheme(nextTheme) {
@@ -171,12 +178,14 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
           loading: false,
           error: null,
           report: null,
+          cache: {},
           lastKey: null,
           expandedRuns: {},
         },
       };
 
       let eventSource = null;
+      applyThemeToDom(state.theme);
       const BANNER_AUTO_DISMISS_MS = 3800;
       let bannerDismissTimer = null;
       let lastRenderedTab = null;
@@ -561,7 +570,20 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
 
       async function fetchInsights(force, silent) {
         const key = state.insights.range + "|" + state.insights.host;
+        if (!force && state.insights.cache[key]) {
+          state.insights.report = state.insights.cache[key];
+          state.insights.lastKey = key;
+          state.insights.error = null;
+          if (!state.insights.report?.usage_available && state.insights.trendMetric === "tokens") {
+            state.insights.trendMetric = "dispatches";
+          }
+          render();
+          return;
+        }
         if (!force && state.insights.loading && state.insights.lastKey === key) return;
+        if (force) {
+          state.insights.cache = {};
+        }
         state.insights.loading = true;
         if (!silent) state.insights.error = null;
         state.insights.lastKey = key;
@@ -573,6 +595,7 @@ export const UI_APP_SCRIPT_HEAD = `      function detectInitialLang() {
             "&host=" +
             encodeURIComponent(state.insights.host);
           const data = await apiFetch(query);
+          state.insights.cache[key] = data;
           if (key === state.insights.range + "|" + state.insights.host) {
             state.insights.report = data;
             if (!data?.usage_available && state.insights.trendMetric === "tokens") {
@@ -1687,7 +1710,7 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
               if (!nextHost || nextHost === state.insights.host) return;
               state.insights.host = nextHost;
               state.insights.page = 1;
-              fetchInsights(true);
+              fetchInsights(false);
             });
           });
 
@@ -1697,7 +1720,7 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
               if (!nextRange || nextRange === state.insights.range) return;
               state.insights.range = nextRange;
               state.insights.page = 1;
-              fetchInsights(true);
+              fetchInsights(false);
             });
           });
 
