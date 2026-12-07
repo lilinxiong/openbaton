@@ -18,6 +18,7 @@ import type {
   TokenUsage,
 } from "./insights-types.js";
 import {
+  WORK_MODES,
   resultsPath,
   type NativeResultRecord,
   type NativeResultStatus,
@@ -895,24 +896,56 @@ function toDistItems(
     );
 }
 
+function formatUtcDay(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
 function buildTrend(
   entries: ReadonlyArray<{
     day: string;
     tier: ModelTier;
+    mode: string;
     tokens: number;
   }>,
+  range: InsightsRange,
+  now: Date,
+  trendModes: readonly string[],
 ): InsightTrendPoint[] {
   const byDay = new Map<string, InsightTrendPoint>();
+
+  const makeEmptyPoint = (day: string): InsightTrendPoint => {
+    const by_mode_runs: Record<string, number> = {};
+    const by_mode_tokens: Record<string, number> = {};
+    for (const m of trendModes) {
+      by_mode_runs[m] = 0;
+      by_mode_tokens[m] = 0;
+    }
+    return {
+      day,
+      light_runs: 0,
+      heavy_runs: 0,
+      light_tokens: 0,
+      heavy_tokens: 0,
+      by_mode_runs,
+      by_mode_tokens,
+    };
+  };
+
+  // Pre-fill continuous calendar days for 7d / 30d ranges
+  const spanDays = range === "7d" ? 7 : range === "30d" ? 30 : 0;
+  if (spanDays > 0) {
+    const endUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    for (let offset = spanDays - 1; offset >= 0; offset -= 1) {
+      const day = formatUtcDay(new Date(endUtc - offset * DAY_MS));
+      byDay.set(day, makeEmptyPoint(day));
+    }
+  }
+
   for (const entry of entries) {
     let point = byDay.get(entry.day);
     if (!point) {
-      point = {
-        day: entry.day,
-        light_runs: 0,
-        heavy_runs: 0,
-        light_tokens: 0,
-        heavy_tokens: 0,
-      };
+      if (spanDays > 0) continue; // Outside continuous window
+      point = makeEmptyPoint(entry.day);
       byDay.set(entry.day, point);
     }
     if (entry.tier === "light") {
@@ -921,6 +954,10 @@ function buildTrend(
     } else {
       point.heavy_runs += 1;
       point.heavy_tokens += entry.tokens;
+    }
+    if (point.by_mode_runs && point.by_mode_tokens) {
+      point.by_mode_runs[entry.mode] = (point.by_mode_runs[entry.mode] || 0) + 1;
+      point.by_mode_tokens[entry.mode] = (point.by_mode_tokens[entry.mode] || 0) + entry.tokens;
     }
   }
   return [...byDay.values()].sort((left, right) => left.day.localeCompare(right.day));
@@ -1354,7 +1391,9 @@ export async function buildInsightsReport(
   const tierBuckets = new Map<string, { runs: number; tokens: number }>();
   const modeBuckets = new Map<string, { runs: number; tokens: number }>();
   const modelBuckets = new Map<string, { runs: number; tokens: number }>();
-  const trendEntries: Array<{ day: string; tier: ModelTier; tokens: number }> = [];
+  const trendEntries: Array<{ day: string; tier: ModelTier; mode: string; tokens: number }> = [];
+  const observedModes = new Set<string>();
+  let hasOtherMode = false;
 
   let totalTaskCount = 0;
   let totalTaskTokens = 0;
@@ -1382,7 +1421,13 @@ export async function buildInsightsReport(
       modelBucket.tokens += tokens;
       modelBuckets.set(modelKey, modelBucket);
 
-      trendEntries.push({ day, tier: task.tier, tokens });
+      const entryMode = run.work_mode ? String(run.work_mode) : "other";
+      if (run.work_mode) {
+        observedModes.add(String(run.work_mode));
+      } else {
+        hasOtherMode = true;
+      }
+      trendEntries.push({ day, tier: task.tier, mode: entryMode, tokens });
     }
 
     const modeKey = run.work_mode || "unspecified";
@@ -1474,6 +1519,14 @@ export async function buildInsightsReport(
     0,
   );
 
+  const trendModes: string[] = [...WORK_MODES];
+  for (const observed of observedModes) {
+    if (!trendModes.includes(observed)) trendModes.push(observed);
+  }
+  if (hasOtherMode && !trendModes.includes("other")) {
+    trendModes.push("other");
+  }
+
   return {
     generated_at: now.toISOString(),
     range,
@@ -1498,7 +1551,8 @@ export async function buildInsightsReport(
       by_mode: toDistItems(modeBuckets, runs.length, totalRunTokensForMode),
       by_model: toDistItems(modelBuckets, totalTaskCount, totalTaskTokens),
     },
-    trend: buildTrend(trendEntries),
+    trend_modes: trendModes,
+    trend: buildTrend(trendEntries, range, now, trendModes),
     runs: runs.slice(0, maxRuns),
   };
 }

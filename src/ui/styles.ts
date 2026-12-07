@@ -1074,6 +1074,12 @@ export const UI_STYLES = `    :root {
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .model-brand-icon {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      display: inline-block;
+    }
     .insights-rank-track {
       height: 8px;
       border-radius: 999px;

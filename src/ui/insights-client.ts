@@ -84,25 +84,122 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
         return { cls: "", label: t("insightsStatusUnknown") };
       }
 
-      function renderInsightsTrendSvg(trend, metric, usageAvailable, chartType) {
+      function renderModelBrandIcon(modelId, color) {
+        const lower = String(modelId || "").toLowerCase();
+        const style = 'style="color:' + (color || "currentColor") + '"';
+        if (lower.includes("gemini") || lower.includes("gemma")) {
+          return (
+            '<svg class="model-brand-icon" ' + style + ' viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">' +
+            '<path d="M8 1.2c.4 3.4 1.9 5.3 6.8 6.8-4.9 1.5-6.4 3.4-6.8 6.8-.4-3.4-1.9-5.3-6.8-6.8C6.1 6.5 7.6 4.6 8 1.2z"/>' +
+            "</svg>"
+          );
+        }
+        if (
+          lower.includes("gpt") ||
+          lower.includes("codex") ||
+          /(^|[^a-z])o[134]([-_.]|$)/.test(lower)
+        ) {
+          return (
+            '<svg class="model-brand-icon" ' + style + ' viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M8 2.2a2.7 2.7 0 0 1 2.5 1.7l2.2 1.3a2.7 2.7 0 0 1 1 3.7l-1.3 2.2a2.7 2.7 0 0 1-3.7 1L6.5 13.4a2.7 2.7 0 0 1-3.7-1l-1.3-2.2a2.7 2.7 0 0 1 1-3.7l1.3-2.2a2.7 2.7 0 0 1 3.7-1Z"/>' +
+            '<circle cx="8" cy="8" r="1.9"/>' +
+            "</svg>"
+          );
+        }
+        if (lower.includes("claude")) {
+          return (
+            '<svg class="model-brand-icon" ' + style + ' viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">' +
+            '<path d="M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8"/>' +
+            "</svg>"
+          );
+        }
+        return '<span class="insights-legend-dot" style="background:' + (color || "var(--text-muted)") + '"></span>';
+      }
+
+      const EXTRA_MODE_PALETTE = [
+        "#0ea5e9",
+        "#ec4899",
+        "#14b8a6",
+        "#eab308",
+        "#f97316",
+        "#6366f1",
+      ];
+
+      function getTrendSeriesColor(modeKey, index) {
+        if (modeKey === "execution") return "var(--success)";
+        if (modeKey === "implementation") return "var(--accent)";
+        if (modeKey === "investigation") return "var(--chart-purple)";
+        if (modeKey === "review") return "var(--warning)";
+        if (modeKey === "other") return "var(--text-muted)";
+        if (modeKey === "light") return "var(--success)";
+        if (modeKey === "heavy") return "var(--accent)";
+        return EXTRA_MODE_PALETTE[(index || 0) % EXTRA_MODE_PALETTE.length];
+      }
+
+      function getTrendSeriesLabel(modeKey) {
+        if (modeKey === "light") return t("insightsLegendLight");
+        if (modeKey === "heavy") return t("insightsLegendHeavy");
+        if (modeKey === "other") return t("insightsModeUnknown");
+        return getInsightsDistLabel("mode", modeKey);
+      }
+
+      function resolveTrendSeries(report) {
+        const modes = Array.isArray(report?.trend_modes) ? report.trend_modes.filter(Boolean) : [];
+        if (modes.length > 0) {
+          return modes.map((key, idx) => ({
+            key,
+            label: getTrendSeriesLabel(key),
+            color: getTrendSeriesColor(key, idx),
+            source: "mode",
+          }));
+        }
+        return [
+          { key: "light", label: t("insightsLegendLight"), color: "var(--success)", source: "tier" },
+          { key: "heavy", label: t("insightsLegendHeavy"), color: "var(--accent)", source: "tier" },
+        ];
+      }
+
+      function renderInsightsTrendSvg(trend, metric, usageAvailable, chartType, seriesDefs) {
         const activeMetric = metric === "tokens" && usageAvailable ? "tokens" : "dispatches";
         const activeChartType = chartType === "bar" ? "bar" : "line";
         const rows = Array.isArray(trend) ? trend : [];
-        const getLight = (pt) =>
-          activeMetric === "tokens" ? Number(pt?.light_tokens || 0) : Number(pt?.light_runs || 0);
-        const getHeavy = (pt) =>
-          activeMetric === "tokens" ? Number(pt?.heavy_tokens || 0) : Number(pt?.heavy_runs || 0);
+        const series = Array.isArray(seriesDefs) && seriesDefs.length
+          ? seriesDefs
+          : [
+              { key: "light", label: t("insightsLegendLight"), color: "var(--success)", source: "tier" },
+              { key: "heavy", label: t("insightsLegendHeavy"), color: "var(--accent)", source: "tier" },
+            ];
+
+        const getSeriesVal = (pt, def) => {
+          if (def.source === "mode") {
+            const map = activeMetric === "tokens" ? pt?.by_mode_tokens : pt?.by_mode_runs;
+            return Math.max(0, Number(map?.[def.key] || 0));
+          }
+          if (def.key === "light") {
+            return Math.max(0, activeMetric === "tokens" ? Number(pt?.light_tokens || 0) : Number(pt?.light_runs || 0));
+          }
+          return Math.max(0, activeMetric === "tokens" ? Number(pt?.heavy_tokens || 0) : Number(pt?.heavy_runs || 0));
+        };
+
         const maxVal =
           activeChartType === "bar"
-            ? rows.reduce((max, pt) => Math.max(max, getLight(pt) + getHeavy(pt)), 0)
-            : rows.reduce((max, pt) => Math.max(max, getLight(pt), getHeavy(pt)), 0);
+            ? rows.reduce(
+                (max, pt) => Math.max(max, series.reduce((sum, def) => sum + getSeriesVal(pt, def), 0)),
+                0,
+              )
+            : rows.reduce(
+                (max, pt) =>
+                  Math.max(max, ...series.map((def) => getSeriesVal(pt, def))),
+                0,
+              );
 
-        if (!rows.length || maxVal <= 0) {
+        if (!rows.length) {
           return '<div class="insights-empty">' + escapeHtml(t("insightsNoData")) + "</div>";
         }
 
+        const safeMax = maxVal > 0 ? maxVal : 1;
         const W = 740;
-        const H = 205;
+        const H = 210;
         const padL = 66;
         const padR = 18;
         const padT = 16;
@@ -110,36 +207,31 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
         const plotW = W - padL - padR;
         const plotH = H - padT - padB;
         const slotW = plotW / rows.length;
-        const labelStep = Math.max(1, Math.ceil(rows.length / 8));
+        const labelStep = rows.length <= 10 ? 1 : Math.max(1, Math.ceil(rows.length / 8));
 
         const ticks = [0, 0.5, 1]
           .map((ratio) => {
-            const val = maxVal * ratio;
+            const val = maxVal > 0 ? maxVal * ratio : ratio;
             const y = padT + plotH * (1 - ratio);
             const text =
-              activeMetric === "tokens" ? formatCompactTokens(val) : String(Math.round(val));
+              maxVal <= 0
+                ? ratio === 0 ? "0" : ""
+                : activeMetric === "tokens"
+                  ? formatCompactTokens(val)
+                  : String(Math.round(val));
             return (
               '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"></line>' +
-              '<text x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" fill="var(--text-muted)" font-size="11" style="font-variant-numeric:tabular-nums">' +
-              escapeHtml(text) +
-              "</text>"
+              (text
+                ? '<text x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" fill="var(--text-muted)" font-size="11" style="font-variant-numeric:tabular-nums">' +
+                  escapeHtml(text) +
+                  "</text>"
+                : "")
             );
           })
           .join("");
 
         let seriesHtml = "";
         if (activeChartType === "line") {
-          const lightPts = [];
-          const heavyPts = [];
-          for (let i = 0; i < rows.length; i += 1) {
-            const cx = rows.length === 1 ? padL + plotW / 2 : padL + i * slotW + slotW / 2;
-            const lVal = Math.max(0, getLight(rows[i]));
-            const hVal = Math.max(0, getHeavy(rows[i]));
-            const ly = padT + plotH - (lVal / maxVal) * plotH;
-            const hy = padT + plotH - (hVal / maxVal) * plotH;
-            lightPts.push([cx, ly]);
-            heavyPts.push([cx, hy]);
-          }
           const toLinePath = (pts) =>
             pts.map((p, idx) => (idx === 0 ? "M" : "L") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
           const toAreaPath = (pts) => {
@@ -152,48 +244,57 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
             );
           };
 
-          const lightArea = toAreaPath(lightPts);
-          const heavyArea = toAreaPath(heavyPts);
-          seriesHtml =
-            (lightArea ? '<path d="' + lightArea + '" fill="var(--success)" fill-opacity="0.12"></path>' : "") +
-            (heavyArea ? '<path d="' + heavyArea + '" fill="var(--accent)" fill-opacity="0.10"></path>' : "") +
-            (lightPts.length >= 2
-              ? '<path d="' + toLinePath(lightPts) + '" fill="none" stroke="var(--success)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"></path>'
-              : "") +
-            (heavyPts.length >= 2
-              ? '<path d="' + toLinePath(heavyPts) + '" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></path>'
-              : "") +
-            lightPts
-              .map(
-                (p) =>
-                  '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3.5" fill="var(--bg-surface)" stroke="var(--success)" stroke-width="2"></circle>',
-              )
-              .join("") +
-            heavyPts
-              .map(
-                (p) =>
-                  '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3" fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="2"></circle>',
-              )
-              .join("");
-        } else {
-          const barW = Math.max(6, Math.min(30, slotW * 0.56));
-          seriesHtml = rows
-            .map((pt, i) => {
-              const light = Math.max(0, getLight(pt));
-              const heavy = Math.max(0, getHeavy(pt));
-              const lightH = (light / maxVal) * plotH;
-              const heavyH = (heavy / maxVal) * plotH;
-              const x = padL + i * slotW + (slotW - barW) / 2;
-              const lightY = padT + plotH - lightH;
-              const heavyY = lightY - heavyH;
+          seriesHtml = series
+            .map((def) => {
+              const pts = [];
+              let hasAny = false;
+              for (let i = 0; i < rows.length; i += 1) {
+                const cx = rows.length === 1 ? padL + plotW / 2 : padL + i * slotW + slotW / 2;
+                const val = getSeriesVal(rows[i], def);
+                if (val > 0) hasAny = true;
+                const y = padT + plotH - (val / safeMax) * plotH;
+                pts.push([cx, y, val]);
+              }
+              const area = hasAny ? toAreaPath(pts) : "";
               return (
                 "<g>" +
-                (lightH > 0
-                  ? '<rect x="' + x.toFixed(1) + '" y="' + lightY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(2, lightH).toFixed(1) + '" rx="' + (heavyH > 0 ? "0" : "2.5") + '" fill="var(--success)"></rect>'
+                (area ? '<path d="' + area + '" fill="' + def.color + '" fill-opacity="0.08"></path>' : "") +
+                (pts.length >= 2
+                  ? '<path d="' + toLinePath(pts) + '" fill="none" stroke="' + def.color + '" stroke-width="' + (hasAny ? "2" : "1.2") + '" stroke-opacity="' + (hasAny ? "1" : "0.35") + '" stroke-linejoin="round" stroke-linecap="round"></path>'
                   : "") +
-                (heavyH > 0
-                  ? '<rect x="' + x.toFixed(1) + '" y="' + heavyY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(2, heavyH).toFixed(1) + '" rx="2.5" fill="var(--accent)"></rect>'
-                  : "") +
+                pts
+                  .map(
+                    (p) =>
+                      p[2] > 0 || rows.length <= 10
+                        ? '<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="' + (p[2] > 0 ? "3.2" : "2") + '" fill="var(--bg-surface)" stroke="' + def.color + '" stroke-opacity="' + (p[2] > 0 ? "1" : "0.45") + '" stroke-width="1.8"></circle>'
+                        : "",
+                  )
+                  .join("") +
+                "</g>"
+              );
+            })
+            .join("");
+        } else {
+          const barW = Math.max(5, Math.min(28, slotW * 0.56));
+          seriesHtml = rows
+            .map((pt, i) => {
+              const x = padL + i * slotW + (slotW - barW) / 2;
+              let cursorY = padT + plotH;
+              const nonZero = series
+                .map((def) => ({ def, val: getSeriesVal(pt, def) }))
+                .filter((item) => item.val > 0);
+              return (
+                "<g>" +
+                nonZero
+                  .map((item, idx) => {
+                    const h = Math.max(2, (item.val / safeMax) * plotH);
+                    cursorY -= h;
+                    const isTop = idx === nonZero.length - 1;
+                    return (
+                      '<rect x="' + x.toFixed(1) + '" y="' + Math.max(padT, cursorY).toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + h.toFixed(1) + '" rx="' + (isTop ? "2.5" : "0") + '" fill="' + item.def.color + '"></rect>'
+                    );
+                  })
+                  .join("") +
                 "</g>"
               );
             })
@@ -206,16 +307,19 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
             const slotX = padL + i * slotW;
             const dayRaw = String(pt?.day || "");
             const dayShort = dayRaw.length >= 10 ? dayRaw.slice(5, 10) : dayRaw;
-            const light = Math.max(0, getLight(pt));
-            const heavy = Math.max(0, getHeavy(pt));
             const showXLabel = i % labelStep === 0 || i === rows.length - 1;
+            const payload = series.map((def) => ({
+              label: def.label,
+              color: def.color,
+              val: getSeriesVal(pt, def),
+            }));
             return (
               "<g>" +
               (showXLabel
                 ? '<text x="' + cx.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--text-muted)" font-size="11">' + escapeHtml(dayShort) + "</text>"
                 : "") +
               '<line class="insights-hover-guide" data-guide-idx="' + i + '" x1="' + cx.toFixed(1) + '" y1="' + padT + '" x2="' + cx.toFixed(1) + '" y2="' + (padT + plotH) + '" stroke="var(--border-strong)" stroke-dasharray="3 2" stroke-width="1" opacity="0"></line>' +
-              '<rect class="insights-hover-hit" data-trend-idx="' + i + '" data-day="' + escapeHtml(dayRaw) + '" data-light="' + light + '" data-heavy="' + heavy + '" data-metric="' + activeMetric + '" x="' + slotX.toFixed(1) + '" y="' + padT + '" width="' + slotW.toFixed(1) + '" height="' + plotH + '" fill="transparent" style="cursor:crosshair"></rect>' +
+              '<rect class="insights-hover-hit" data-trend-idx="' + i + '" data-day="' + escapeHtml(dayRaw) + '" data-metric="' + activeMetric + '" data-series="' + escapeHtml(JSON.stringify(payload)) + '" x="' + slotX.toFixed(1) + '" y="' + padT + '" width="' + slotW.toFixed(1) + '" height="' + plotH + '" fill="transparent" style="cursor:crosshair"></rect>' +
               "</g>"
             );
           })
@@ -496,7 +600,9 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
                 return (
                   '<div class="insights-rank-row">' +
                   '<span class="insights-rank-name ' + (distMode === "model" ? "mono" : "") + '" title="' + escapeHtml(label) + '">' +
-                  '<span class="insights-legend-dot" style="background:' + color + '"></span>' +
+                  (distMode === "model"
+                    ? renderModelBrandIcon(it.key, color)
+                    : '<span class="insights-legend-dot" style="background:' + color + '"></span>') +
                   '<span class="insights-rank-name-text">' + escapeHtml(label) + "</span>" +
                   "</span>" +
                   '<div class="insights-rank-track"><div class="insights-rank-fill" style="width:' + barPct.toFixed(1) + "%;background:" + color + '"></div></div>' +
@@ -542,7 +648,15 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
             : '<div class="insights-empty">' + escapeHtml(t("insightsNoData")) + "</div>") +
           "</div>";
 
-        // Block 4b: Native Inline SVG Trend Chart Card (Line / Bar + Hover Tooltip)
+        // Block 4b: Native Inline SVG Trend Chart Card (Dynamic Work Modes + Line / Bar + Hover Tooltip)
+        const trendSeries = resolveTrendSeries(report);
+        const trendLegendHtml = trendSeries
+          .map(
+            (def) =>
+              '<span class="insights-legend-title"><span class="insights-legend-dot" style="background:' + def.color + '"></span>' + escapeHtml(def.label) + "</span>",
+          )
+          .join("");
+
         const trendCard =
           '<div class="card">' +
           '<div class="card-header">' +
@@ -566,13 +680,12 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
           "</div>" +
           "</div>" +
           '<div class="insights-chart-legend">' +
-          '<span class="insights-legend-title"><span class="insights-legend-dot" style="background:var(--success)"></span>' + escapeHtml(t("insightsLegendLight")) + "</span>" +
-          '<span class="insights-legend-title"><span class="insights-legend-dot" style="background:var(--accent)"></span>' + escapeHtml(t("insightsLegendHeavy")) + "</span>" +
+          trendLegendHtml +
           (!usageAvailable
             ? '<span class="field-hint">' + escapeHtml(t("insightsTokensDisabledTip")) + "</span>"
             : "") +
           "</div>" +
-          renderInsightsTrendSvg(report?.trend || [], trendMetric, usageAvailable, trendChartType) +
+          renderInsightsTrendSvg(report?.trend || [], trendMetric, usageAvailable, trendChartType, trendSeries) +
           "</div>";
 
         // Block 4c: Expandable Recent Runs List (with Pagination & Conditional Host Badge)

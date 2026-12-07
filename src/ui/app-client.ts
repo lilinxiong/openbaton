@@ -1792,10 +1792,15 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
               const showAt = (evt) => {
                 const idx = hit.getAttribute("data-trend-idx");
                 const day = hit.getAttribute("data-day") || "";
-                const light = Number(hit.getAttribute("data-light") || 0);
-                const heavy = Number(hit.getAttribute("data-heavy") || 0);
-                const total = light + heavy;
                 const metric = hit.getAttribute("data-metric") || "tokens";
+                let seriesRows = [];
+                try {
+                  const parsed = JSON.parse(hit.getAttribute("data-series") || "[]");
+                  if (Array.isArray(parsed)) seriesRows = parsed;
+                } catch {
+                  seriesRows = [];
+                }
+                const total = seriesRows.reduce((s, r) => s + Number(r?.val || 0), 0);
                 const fmt = (v) =>
                   metric === "tokens" ? formatCompactTokens(v) + " tok" : String(Math.round(v));
                 const pct = (v) => (total > 0 ? Math.round((v / total) * 100) + "%" : "0%");
@@ -1805,14 +1810,24 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
                 );
                 trendTooltip.innerHTML =
                   '<div class="insights-chart-tooltip-day"><span>' + escapeHtml(day) + "</span><span>" + escapeHtml(t("insightsTrendTotal") + ": " + fmt(total)) + "</span></div>" +
-                  '<div class="insights-chart-tooltip-row"><span><span class="insights-legend-dot" style="background:var(--success);margin-right:5px"></span>' + escapeHtml(t("insightsLegendLight")) + "</span><strong>" + escapeHtml(fmt(light) + " (" + pct(light) + ")") + "</strong></div>" +
-                  '<div class="insights-chart-tooltip-row"><span><span class="insights-legend-dot" style="background:var(--accent);margin-right:5px"></span>' + escapeHtml(t("insightsLegendHeavy")) + "</span><strong>" + escapeHtml(fmt(heavy) + " (" + pct(heavy) + ")") + "</strong></div>";
+                  seriesRows
+                    .map(
+                      (r) =>
+                        '<div class="insights-chart-tooltip-row"><span><span class="insights-legend-dot" style="background:' +
+                        escapeHtml(r.color || "var(--accent)") +
+                        ';margin-right:5px"></span>' +
+                        escapeHtml(r.label || "") +
+                        "</span><strong>" +
+                        escapeHtml(fmt(Number(r.val || 0)) + (total > 0 ? " (" + pct(Number(r.val || 0)) + ")" : "")) +
+                        "</strong></div>",
+                    )
+                    .join("");
                 const rect = trendWrap.getBoundingClientRect();
                 const relX = (evt.clientX || rect.left) - rect.left;
                 const relY = (evt.clientY || rect.top) - rect.top;
-                const tipW = 185;
+                const tipW = 215;
                 const left = relX + 14 + tipW > rect.width ? Math.max(6, relX - tipW - 12) : relX + 14;
-                const top = Math.max(6, Math.min(rect.height - 86, relY - 24));
+                const top = Math.max(6, Math.min(rect.height - 110, relY - 24));
                 trendTooltip.style.left = left + "px";
                 trendTooltip.style.top = top + "px";
                 trendTooltip.classList.add("visible");

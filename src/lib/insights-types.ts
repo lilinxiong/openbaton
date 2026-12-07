@@ -88,6 +88,8 @@ export interface InsightTrendPoint {
   heavy_runs: number;
   light_tokens: number;
   heavy_tokens: number;
+  by_mode_runs?: Record<string, number>;
+  by_mode_tokens?: Record<string, number>;
 }
 
 export interface InsightTuningHint {
@@ -121,6 +123,7 @@ export interface InsightsReport {
     by_mode: InsightDistItem[];
     by_model?: InsightDistItem[];
   };
+  trend_modes?: string[];
   trend: InsightTrendPoint[];
   runs: InsightRun[];
 }

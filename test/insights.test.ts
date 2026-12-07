@@ -692,7 +692,8 @@ describe("graceful degradation and tuning hints", () => {
     assert.equal(report7d.kpis.est_saved_usd, null);
     assert.equal(report7d.runs.length, 2);
     assert.equal(report7d.runs[0].source, "baton-dispatch");
-    assert.equal(report7d.trend.length, 2);
+    assert.equal(report7d.trend.length, 7);
+    assert.equal(report7d.trend.filter((pt) => pt.light_runs + pt.heavy_runs > 0).length, 2);
     assert.deepEqual(
       report7d.distribution.by_tier.map((item) => ({ key: item.key, runs: item.runs, pct: item.pct })),
       [
@@ -712,7 +713,8 @@ describe("graceful degradation and tuning hints", () => {
     assert.equal(emptyReport.usage_available, false);
     assert.equal(emptyReport.kpis.total_dispatches, 0);
     assert.equal(emptyReport.runs.length, 0);
-    assert.equal(emptyReport.trend.length, 0);
+    assert.equal(emptyReport.trend.length, 7);
+    assert.equal(emptyReport.trend.every((pt) => pt.light_runs === 0 && pt.heavy_runs === 0), true);
     assert.equal(emptyReport.tuning_hint, null);
 
     const root = makeTempDir();

@@ -12,7 +12,7 @@ import { batonHomeDir } from "./paths.js";
 import { applyProxyEnv, resolveEffectiveProxy } from "./proxy.js";
 
 export type WorkMode = "execution" | "implementation" | "investigation" | "review";
-const WORK_MODES: readonly WorkMode[] = ["execution", "implementation", "investigation", "review"];
+export const WORK_MODES: readonly WorkMode[] = ["execution", "implementation", "investigation", "review"];
 export type NativeResultStatus = "completed" | "blocked" | "failed";
 
 export interface NativeModelRequirements {
