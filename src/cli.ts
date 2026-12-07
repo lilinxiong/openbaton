@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createCliAdapterRegistrySnapshot, getCliAdapter, type CliAdapterProvider, type CliId } from "./adapters/registry.js";
@@ -9,6 +10,7 @@ import { runUninstall } from "./commands/uninstall.js";
 import { updateProject } from "./commands/update.js";
 import { prepareBrief, type WorkerBrief } from "./lib/brief.js";
 import { loadConfig } from "./lib/config.js";
+import { tryAppendDispatches } from "./lib/dispatch-log.js";
 import { trySaveUiModelCacheEntry } from "./lib/model-cache.js";
 import {
   appendNativeResult,
@@ -41,7 +43,7 @@ interface RunOptions {
 
 type Flags = Record<string, string | boolean | Array<string | boolean>>;
 
-export const VERSION = "2.2.0";
+export const VERSION = "2.3.0";
 
 const HELP = `baton — host-native subagent selection
 
@@ -318,6 +320,22 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       const selected = await selectNativeModels(input, briefs.map(({ selection }) => mergeSelection(input, selection)));
       const handoffs = briefs.map(({ brief }, index) => handoffPayload(brief, selected[index], prepared[index]));
       const payload = one(flags, "briefs") ? { handoffs } : handoffs[0];
+      const dispatchedAt = new Date().toISOString();
+      tryAppendDispatches(
+        briefs.map(({ brief }, index) => ({
+          id: crypto.randomUUID(),
+          timestamp: dispatchedAt,
+          cwd: path.resolve(cwd),
+          host: selected[index].host,
+          work_mode: selected[index].work_mode,
+          model_id: selected[index].model_id,
+          reasoning_effort: selected[index].reasoning_effort ?? null,
+          brief_chars: prepared[index].prompt.length,
+          goal: brief.goal.slice(0, 200),
+          batch_size: briefs.length,
+        })),
+        env,
+      );
       stdout.write(`${JSON.stringify(payload, null, flags.json ? undefined : 2)}\n`);
       return 0;
     }

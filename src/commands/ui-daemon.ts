@@ -1,0 +1,410 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import type { CliAdapterProvider } from "../adapters/registry.js";
+import {
+  launchAppWindow,
+  resolveChromiumBrowser,
+  type LaunchAppWindowOptions,
+  type LaunchAppWindowResult,
+} from "../lib/app-window.js";
+import {
+  isMacOsNativeShellAvailable,
+  MACOS_APP_BUILD_TIMEOUT_MS,
+} from "../lib/macos-app.js";
+import { packageRoot } from "../lib/paths.js";
+import { redactProxyCredentials } from "../lib/proxy.js";
+import type { CodedError, WritableLike } from "../types.js";
+import { isRecord } from "./ui-prefs.js";
+import { startUiServer, type UiServer } from "./ui.js";
+
+export const DEFAULT_UI_STARTUP_GRACE_MS = 15_000;
+export const DEFAULT_UI_LAUNCH_BUFFER_MS = 15_000;
+export const DEFAULT_UI_BACKGROUND_HANDSHAKE_MS =
+  MACOS_APP_BUILD_TIMEOUT_MS + DEFAULT_UI_STARTUP_GRACE_MS + DEFAULT_UI_LAUNCH_BUFFER_MS;
+
+export interface ParsedUiArgs {
+  browser?: string;
+  port?: number;
+  foreground?: boolean;
+}
+
+export interface UiCommandOptions {
+  cwd?: string;
+  stdout?: WritableLike;
+  stderr?: WritableLike;
+  env?: NodeJS.ProcessEnv;
+  version?: string;
+  adapterProvider?: CliAdapterProvider;
+  idleGraceMs?: number;
+  startupGraceMs?: number;
+  heartbeatIntervalMs?: number;
+  launchAppWindow?: (url: string, options?: LaunchAppWindowOptions) => LaunchAppWindowResult;
+  spawnBackgroundImpl?: typeof spawn;
+}
+
+type UiDaemonIpcMessage =
+  | { type: "baton_ui_ready"; origin: string; browser: string }
+  | { type: "baton_ui_error"; message: string; code?: string };
+
+export function parseUiArgs(args: string[]): ParsedUiArgs {
+  let browser: string | undefined;
+  let port: number | undefined;
+  let foreground = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (!arg.startsWith("--")) {
+      throw new Error(`unknown argument: ${arg}`);
+    }
+    const key = arg.slice(2);
+    if (key === "foreground") {
+      foreground = true;
+      continue;
+    }
+    if (key !== "browser" && key !== "port") {
+      throw new Error(`unknown option: ${arg}`);
+    }
+    const next = args[index + 1];
+    if (next === undefined || next.startsWith("--")) {
+      throw new Error(`${arg} requires a value`);
+    }
+    index += 1;
+
+    if (key === "browser") {
+      const trimmed = next.trim();
+      if (!trimmed) {
+        throw new Error("--browser must not be empty");
+      }
+      browser = trimmed;
+    } else {
+      const trimmed = next.trim();
+      const parsed = Number(trimmed);
+      if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65_535) {
+        throw new Error("--port must be an integer from 0 to 65535");
+      }
+      port = parsed;
+    }
+  }
+
+  return {
+    ...(browser !== undefined ? { browser } : {}),
+    ...(port !== undefined ? { port } : {}),
+    ...(foreground ? { foreground: true } : {}),
+  };
+}
+
+function notifyIpc(message: UiDaemonIpcMessage, disconnectAfter = false): void {
+  if (typeof process.send !== "function") return;
+  try {
+    process.send(message, undefined, undefined, () => {
+      if (disconnectAfter) {
+        try {
+          process.disconnect?.();
+        } catch {
+          // IPC channel already closed
+        }
+      }
+    });
+  } catch {
+    // Parent already disconnected
+  }
+}
+
+function resolveBatonEntryScript(): string {
+  const built = path.join(packageRoot(), "dist", "bin", "baton.js");
+  if (fs.existsSync(built)) return built;
+  const source = path.join(packageRoot(), "bin", "baton.ts");
+  if (fs.existsSync(source)) return source;
+  return built;
+}
+
+export function runUiBackground(
+  parsed: ParsedUiArgs,
+  options: {
+    cwd: string;
+    stdout: WritableLike;
+    env: NodeJS.ProcessEnv;
+    spawnImpl: typeof spawn;
+  },
+): Promise<number> {
+  // Validate browser synchronously before spawning a background daemon so
+  // missing/invalid browsers fail closed immediately with UI_BROWSER_NOT_FOUND.
+  // On macOS without explicit --browser / BATON_UI_BROWSER, allow native OpenBaton.app.
+  const hasExplicitBrowser =
+    Boolean(parsed.browser) || Boolean(String(options.env.BATON_UI_BROWSER || "").trim());
+  if (hasExplicitBrowser || !isMacOsNativeShellAvailable(options.env)) {
+    resolveChromiumBrowser({ browser: parsed.browser, env: options.env });
+  }
+
+  const entry = resolveBatonEntryScript();
+  const childArgs = [
+    ...process.execArgv,
+    entry,
+    "ui",
+    "--foreground",
+    ...(parsed.browser ? ["--browser", parsed.browser] : []),
+    ...(parsed.port !== undefined ? ["--port", String(parsed.port)] : []),
+  ];
+
+  return new Promise<number>((resolve, reject) => {
+    let child: ChildProcess;
+    try {
+      child = options.spawnImpl(process.execPath, childArgs, {
+        cwd: options.cwd,
+        env: options.env,
+        detached: true,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+      });
+    } catch (error) {
+      reject(error);
+      return;
+    }
+
+    let settled = false;
+    const finish = (error: Error | null, code = 0) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.removeListener("message", onMessage);
+      child.removeListener("error", onError);
+      child.removeListener("exit", onExit);
+      if (error) reject(error);
+      else resolve(code);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      const err = new Error(
+        "UI_BACKGROUND_TIMEOUT: timed out waiting for OpenBaton UI background server",
+      ) as CodedError;
+      err.code = "UI_BACKGROUND_TIMEOUT";
+      finish(err);
+    }, DEFAULT_UI_BACKGROUND_HANDSHAKE_MS);
+
+    const onMessage = (raw: unknown) => {
+      if (!isRecord(raw)) return;
+      if (raw.type === "baton_ui_ready") {
+        const origin = typeof raw.origin === "string" ? raw.origin : "";
+        const browser = typeof raw.browser === "string" ? raw.browser : "";
+        options.stdout.write(`OpenBaton UI listening at ${origin}/ (browser: ${browser}, background)\n`);
+        try {
+          child.disconnect?.();
+        } catch {
+          // ignore
+        }
+        child.unref?.();
+        finish(null, 0);
+        return;
+      }
+      if (raw.type === "baton_ui_error") {
+        const err = new Error(typeof raw.message === "string" ? raw.message : "OpenBaton UI failed to start") as CodedError;
+        if (typeof raw.code === "string") err.code = raw.code;
+        finish(err);
+      }
+    };
+
+    const onError = (error: Error) => {
+      finish(error);
+    };
+
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      const err = new Error(
+        `UI_BACKGROUND_EXITED: OpenBaton UI background process exited before ready (code=${code ?? "null"}, signal=${signal ?? "null"})`,
+      ) as CodedError;
+      err.code = "UI_BACKGROUND_EXITED";
+      finish(err);
+    };
+
+    child.on("message", onMessage);
+    child.once("error", onError);
+    child.once("exit", onExit);
+  });
+}
+
+export async function runUi(args: string[], options: UiCommandOptions = {}): Promise<number> {
+  const parsed = parseUiArgs(args);
+  const cwd = options.cwd || process.cwd();
+  const stdout = options.stdout || process.stdout;
+  const env = options.env || process.env;
+
+  const hasInProcessOverrides =
+    options.launchAppWindow !== undefined ||
+    options.adapterProvider !== undefined ||
+    options.idleGraceMs !== undefined ||
+    options.startupGraceMs !== undefined ||
+    options.heartbeatIntervalMs !== undefined;
+  const runForeground =
+    parsed.foreground === true ||
+    env.BATON_UI_FOREGROUND === "1" ||
+    (hasInProcessOverrides && options.spawnBackgroundImpl === undefined);
+
+  if (!runForeground) {
+    return runUiBackground(parsed, {
+      cwd,
+      stdout,
+      env,
+      spawnImpl: options.spawnBackgroundImpl || spawn,
+    });
+  }
+
+  const startupGraceMs = options.startupGraceMs ?? DEFAULT_UI_STARTUP_GRACE_MS;
+  const launchImpl = options.launchAppWindow || launchAppWindow;
+  const isDaemonChild = typeof process.send === "function";
+
+  let uiServer: UiServer;
+  try {
+    uiServer = await startUiServer({
+      cwd,
+      env,
+      port: parsed.port,
+      version: options.version,
+      adapterProvider: options.adapterProvider,
+      idleGraceMs: options.idleGraceMs,
+      heartbeatIntervalMs: options.heartbeatIntervalMs,
+    });
+  } catch (error) {
+    const err = error instanceof Error ? error : new Error(String(error));
+    notifyIpc({ type: "baton_ui_error", message: redactProxyCredentials(err.message), code: (err as CodedError).code }, true);
+    throw error;
+  }
+
+  let launched: LaunchAppWindowResult;
+  try {
+    launched = launchImpl(uiServer.url, {
+      browser: parsed.browser,
+      env,
+      detached: isDaemonChild,
+    });
+    if (isDaemonChild) {
+      launched.child.unref?.();
+    }
+  } catch (error) {
+    await uiServer.close();
+    const err = error instanceof Error ? error : new Error(String(error));
+    notifyIpc({ type: "baton_ui_error", message: redactProxyCredentials(err.message), code: (err as CodedError).code }, true);
+    throw error;
+  }
+
+  if (!isDaemonChild) {
+    stdout.write(`OpenBaton UI listening at ${uiServer.origin}/ (browser: ${launched.browser})\n`);
+  }
+
+  let ipcSettled = false;
+  const sendIpcOnce = (message: UiDaemonIpcMessage) => {
+    if (!isDaemonChild || ipcSettled) return;
+    ipcSettled = true;
+    notifyIpc(message, true);
+  };
+  const sendReadyOnce = () => {
+    sendIpcOnce({ type: "baton_ui_ready", origin: uiServer.origin, browser: launched.browser });
+  };
+  const sendErrorOnce = (message: string, code?: string) => {
+    sendIpcOnce({
+      type: "baton_ui_error",
+      message: redactProxyCredentials(message),
+      ...(code ? { code } : {}),
+    });
+  };
+
+  let startupGraceTimer: NodeJS.Timeout | null = null;
+  let spawnError: Error | null = null;
+  let earlyBrowserExitCode: number | null = null;
+  let startupTimedOut = false;
+
+  const clearStartupGrace = () => {
+    if (startupGraceTimer) {
+      clearTimeout(startupGraceTimer);
+      startupGraceTimer = null;
+    }
+  };
+
+  const unsubscribeSse = uiServer.onSseConnect(() => {
+    earlyBrowserExitCode = null;
+    startupTimedOut = false;
+    clearStartupGrace();
+    sendReadyOnce();
+  });
+
+  if (uiServer.hasHadSseClient()) {
+    earlyBrowserExitCode = null;
+    clearStartupGrace();
+    sendReadyOnce();
+  } else {
+    startupGraceTimer = setTimeout(() => {
+      startupGraceTimer = null;
+      if (!uiServer.hasHadSseClient() && uiServer.clientCount() === 0) {
+        if (isDaemonChild) {
+          startupTimedOut = true;
+          sendErrorOnce(
+            `UI_STARTUP_TIMEOUT: OpenBaton UI did not connect within ${startupGraceMs}ms`,
+            "UI_STARTUP_TIMEOUT",
+          );
+        }
+        void uiServer.close();
+      }
+    }, startupGraceMs);
+    startupGraceTimer.unref?.();
+  }
+
+  const onChildError = (err: Error) => {
+    if (!uiServer.hasHadSseClient()) {
+      spawnError = err;
+      clearStartupGrace();
+      const errCode = (err as CodedError).code || "UI_LAUNCH_ERROR";
+      const message = err.message
+        ? (err.message.startsWith(`${errCode}:`) ? err.message : `${errCode}: ${err.message}`)
+        : `${errCode}: Failed to launch OpenBaton UI window`;
+      sendErrorOnce(message, errCode);
+      void uiServer.close();
+    }
+  };
+
+  const onChildExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    if (uiServer.hasHadSseClient() || uiServer.clientCount() > 0) return;
+    if ((code !== null && code !== 0) || signal !== null) {
+      earlyBrowserExitCode = code && code > 0 ? code : 1;
+      clearStartupGrace();
+      const detail = signal !== null ? `signal=${signal}` : `code=${code}`;
+      sendErrorOnce(
+        `UI_LAUNCHER_EXIT: OpenBaton UI launcher (${launched.browser}) exited before ready (${detail})`,
+        "UI_LAUNCHER_EXIT",
+      );
+      void uiServer.close();
+    }
+  };
+
+  const onSignal = () => {
+    if (isDaemonChild && !uiServer.hasHadSseClient()) {
+      sendErrorOnce(
+        "UI_STARTUP_INTERRUPTED: OpenBaton UI background server was interrupted before ready",
+        "UI_STARTUP_INTERRUPTED",
+      );
+    }
+    void uiServer.close();
+  };
+
+  launched.child.on("error", onChildError);
+  launched.child.on("exit", onChildExit);
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+
+  try {
+    await uiServer.waitForClose();
+    if (spawnError) throw spawnError;
+    if (earlyBrowserExitCode !== null) return earlyBrowserExitCode;
+    if (startupTimedOut) return 1;
+    return 0;
+  } finally {
+    clearStartupGrace();
+    unsubscribeSse();
+    launched.child.removeListener("error", onChildError);
+    launched.child.removeListener("exit", onChildExit);
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+  }
+}
