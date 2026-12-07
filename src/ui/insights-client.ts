@@ -353,12 +353,8 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
           est_saved_usd: null,
         };
         const usageAvailable = Boolean(report?.usage_available);
-        const hasRealWorkModes = Array.isArray(report?.distribution?.by_mode) &&
-          report.distribution.by_mode.some((it) => it && it.key && it.key !== "unspecified" && it.key !== "unknown");
         const hasModelDist = Array.isArray(report?.distribution?.by_model) && report.distribution.by_model.length > 0;
-        let distMode = ins.distMode;
-        if (distMode === "mode" && !hasRealWorkModes) distMode = hasModelDist ? "model" : "tier";
-        if (distMode === "model" && !hasModelDist) distMode = "tier";
+        const distMode = hasModelDist ? "model" : "tier";
         const trendMetric =
           ins.trendMetric === "tokens" && usageAvailable ? "tokens" : "dispatches";
         const trendChartType = ins.trendChartType === "bar" ? "bar" : "line";
@@ -539,13 +535,10 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
             "</div>"
           : "";
 
-        // Block 4a: Distribution Card
-        const distItemsRaw =
-          distMode === "model"
-            ? report?.distribution?.by_model || []
-            : distMode === "mode"
-              ? (report?.distribution?.by_mode || []).filter((it) => it && it.key !== "unspecified")
-              : report?.distribution?.by_tier || [];
+        // Block 4a: Model Usage Ranking Card
+        const distItemsRaw = hasModelDist
+          ? report?.distribution?.by_model || []
+          : report?.distribution?.by_tier || [];
         const distTotalPct = distItemsRaw.reduce((s, it) => s + Number(it.pct || 0), 0);
         const distTotalRuns = distItemsRaw.reduce((s, it) => s + Number(it.runs || 0), 0);
         const distSegmentsHtml = distItemsRaw
@@ -632,15 +625,6 @@ export const UI_INSIGHTS_SCRIPT = `      function formatCompactTokens(value) {
           "<div>" +
           '<h3 class="card-title">' + escapeHtml(t("insightsDistTitle")) + "</h3>" +
           '<div class="card-subtitle">' + escapeHtml(t("insightsDistSubtitle")) + "</div>" +
-          "</div>" +
-          '<div class="segmented" role="group" aria-label="' + escapeHtml(t("insightsDistTitle")) + '">' +
-          (hasModelDist
-            ? '<button type="button" data-insights-dist="model" class="' + (distMode === "model" ? "active" : "") + '">' + escapeHtml(t("insightsDistByModel")) + "</button>"
-            : "") +
-          '<button type="button" data-insights-dist="tier" class="' + (distMode === "tier" ? "active" : "") + '">' + escapeHtml(t("insightsDistByTier")) + "</button>" +
-          (hasRealWorkModes
-            ? '<button type="button" data-insights-dist="mode" class="' + (distMode === "mode" ? "active" : "") + '">' + escapeHtml(t("insightsDistByMode")) + "</button>"
-            : "") +
           "</div>" +
           "</div>" +
           (distItemsRaw.length

@@ -1743,16 +1743,6 @@ export const UI_APP_SCRIPT_TAIL = `      function renderWorkspace() {
             });
           });
 
-          root.querySelectorAll("[data-insights-dist]").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              const nextDist = btn.getAttribute("data-insights-dist");
-              if (nextDist !== "model" && nextDist !== "tier" && nextDist !== "mode") return;
-              state.insights.distMode = nextDist;
-              state.insights.distExpanded = false;
-              render();
-            });
-          });
-
           root.querySelectorAll("[data-insights-dist-toggle]").forEach((btn) => {
             btn.addEventListener("click", () => {
               state.insights.distExpanded = !state.insights.distExpanded;

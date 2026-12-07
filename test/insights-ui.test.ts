@@ -85,6 +85,11 @@ function makeSampleReport(overrides: Partial<InsightsReport> & BuildInsightsOpti
         { key: "investigation", runs: 3, tokens: usageAvailable ? 28000 : 0, pct: 17 },
         { key: "review", runs: 1, tokens: usageAvailable ? 12000 : 0, pct: 5 },
       ],
+      by_model: [
+        { key: "gpt-5.4-mini", runs: 12, tokens: usageAvailable ? 110000 : 0, pct: 57 },
+        { key: "gemini-3-flash", runs: 4, tokens: usageAvailable ? 52000 : 0, pct: 27 },
+        { key: "gpt-5.4", runs: 2, tokens: usageAvailable ? 30000 : 0, pct: 16 },
+      ],
     },
     trend: overrides.trend || [
       {
@@ -642,14 +647,11 @@ describe("Efficiency & Usage Insights UI in page.ts", () => {
     assert.ok(ui.getById("insights-tuning-banner"));
     assert.ok(ui.appEl.innerHTML.includes("Configure codex"));
 
-    // 4) Distribution toggle (Model Tier -> Work Mode)
+    // 4) Model Usage Ranking Card (single clean view without redundant tier/mode toggles)
     assert.ok(ui.appEl.innerHTML.includes("insights-dist-bar"));
-    assert.ok(ui.appEl.innerHTML.includes("Light"));
-    const modeBtn = ui.queryAll("[data-insights-dist]").find((b) => b.getAttribute("data-insights-dist") === "mode");
-    assert.ok(modeBtn);
-    modeBtn.click();
-    assert.ok(ui.appEl.innerHTML.includes("Execution"));
-    assert.ok(ui.appEl.innerHTML.includes("Implementation"));
+    assert.ok(ui.appEl.innerHTML.includes("gpt-5.4-mini"));
+    assert.ok(ui.appEl.innerHTML.includes("gemini-3-flash"));
+    assert.equal(ui.queryAll("[data-insights-dist]").length, 0);
 
     // 4b) Native SVG trend chart & metric toggle (Dispatches -> Tokens)
     assert.ok(ui.appEl.innerHTML.includes("<svg class=\"insights-chart-svg\""));
