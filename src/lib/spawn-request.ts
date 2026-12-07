@@ -25,7 +25,7 @@ export function parseSpawnRequest(value: unknown): SpawnRequest {
   for (const [key, value] of Object.entries(raw)) {
     switch (key) {
       case "work_mode":
-        if (value !== "execution" && value !== "implementation" && value !== "investigation") invalid("invalid work_mode");
+        if (value !== "execution" && value !== "implementation" && value !== "investigation" && value !== "review") invalid("invalid work_mode");
         selection.workMode = value;
         break;
       case "model":

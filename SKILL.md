@@ -27,7 +27,8 @@ the model unavailable. For capacity limits, wait or close finished workers befor
 retrying. A handle proves creation only; inspect subsequent execution failures too.
 
 Choose mode from remaining decisions: execution (settled steps/facts),
-implementation (bounded design), investigation (uncertain cause/design).
+implementation (bounded design), investigation (uncertain cause/design),
+review (code review, diff inspection, and verification).
 
 Select models from the selected mode's candidate pool in list order: no
 cross-mode fallback, and explicit models belong there. Root chooses effort

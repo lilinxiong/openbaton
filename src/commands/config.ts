@@ -47,6 +47,7 @@ const modelFlags = [
   "execution-model",
   "implementation-model",
   "investigation-model",
+  "review-model",
 ] as const;
 
 function repeated(args: string[], name: string): string[] {
@@ -186,6 +187,10 @@ async function configure(
     "investigation-model",
     current.investigation_models || [],
   );
+  const review = await selected(
+    "review-model",
+    current.review_models || [],
+  );
   const max_concurrent_subagents = await capacity();
   const enabled = args.includes("--enable")
     ? true
@@ -207,6 +212,7 @@ async function configure(
     ...(execution.length ? { execution_models: execution } : {}),
     ...(implementation.length ? { implementation_models: implementation } : {}),
     ...(investigation.length ? { investigation_models: investigation } : {}),
+    ...(review.length ? { review_models: review } : {}),
     ...(current.proxy ? { proxy: current.proxy } : {}),
   };
 }
@@ -371,7 +377,7 @@ export async function runConfig(
     stdout.write(`wrote ${file}\n`);
     for (const { cli, profile } of profiles)
       stdout.write(
-        `  ${cli}: ${profile.enabled ? "enabled" : "disabled"}; subagents=${profile.max_concurrent_subagents}; execution=${profile.execution_models?.join(" > ") || "(none)"}; implementation=${profile.implementation_models?.join(" > ") || "(none)"}; investigation=${profile.investigation_models?.join(" > ") || "(none)"}\n`,
+        `  ${cli}: ${profile.enabled ? "enabled" : "disabled"}; subagents=${profile.max_concurrent_subagents}; execution=${profile.execution_models?.join(" > ") || "(none)"}; implementation=${profile.implementation_models?.join(" > ") || "(none)"}; investigation=${profile.investigation_models?.join(" > ") || "(none)"}; review=${profile.review_models?.join(" > ") || "(none)"}\n`,
       );
   }
   return 0;

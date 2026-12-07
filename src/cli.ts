@@ -54,7 +54,7 @@ Usage:
   baton host detect [--json]
   baton uninstall [--host HOST] [--dry-run] [--clean]
   baton models [--host HOST] [--json]
-  baton match [--host HOST] [--work-mode execution|implementation|investigation]
+  baton match [--host HOST] [--work-mode execution|implementation|investigation|review]
               [--model ID] [--effort LEVEL] [--context-tokens N]
               [--unavailable-model ID ...] [--service-tier T] [--live-catalog] [--json]
   baton spawn (--brief FILE | --briefs FILE) [same selection flags]
@@ -109,8 +109,8 @@ function required(flags: Flags, name: string): string {
 
 function parseWorkMode(value: string | undefined): WorkMode | undefined {
   if (value === undefined) return undefined;
-  if (value === "execution" || value === "implementation" || value === "investigation") return value;
-  throw new Error("--work-mode must be execution, implementation, or investigation");
+  if (value === "execution" || value === "implementation" || value === "investigation" || value === "review") return value;
+  throw new Error("--work-mode must be execution, implementation, investigation, or review");
 }
 
 function parseContextTokens(value: string | undefined): number | undefined {

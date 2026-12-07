@@ -209,15 +209,16 @@ describe("native Baton CLI", () => {
     assert.match(unsupported.stderr, /NO_ELIGIBLE_MODEL/);
   });
 
-  it("uses caller effort independently of all three work modes", async () => {
+  it("uses caller effort independently of all four work modes", async () => {
     const context = setup();
     saveConfig(context.cwd, { cli: { alpha: {
       enabled: true,
       execution_models: ["large"],
       implementation_models: ["large"],
       investigation_models: ["large"],
+      review_models: ["large"],
     } } }, { env: context.env });
-    for (const mode of ["execution", "implementation", "investigation"]) {
+    for (const mode of ["execution", "implementation", "investigation", "review"]) {
       const omitted = await invoke(["match", "--host", "alpha", "--work-mode", mode, "--json"], context);
       assert.equal(omitted.code, 0);
       assert.equal("reasoning_effort" in JSON.parse(omitted.stdout), false);
@@ -554,6 +555,87 @@ describe("native Baton CLI", () => {
       assert.equal(mismatch.code, 1);
       assert.match(mismatch.stderr, /EFFORT_UNSUPPORTED/);
       assert.equal(discoveries, 1);
+    } finally {
+      fs.rmSync(context.home, { recursive: true, force: true });
+    }
+  });
+
+  it("supports review as the 4th independent work mode across match, spawn, config, and init", async () => {
+    const context = setup();
+    try {
+      const emptyReview = await invoke(["match", "--host", "alpha", "--work-mode", "review"], context);
+      assert.equal(emptyReview.code, 1);
+      assert.match(emptyReview.stderr, /NO_MODE_MODELS.*review/);
+
+      const batchFile = path.join(context.cwd, "review-batch.json");
+      const brief = { goal: "Inspect diff", acceptance: ["Report findings"] };
+      fs.writeFileSync(batchFile, JSON.stringify([
+        { brief, selection: { work_mode: "review" } },
+      ]));
+      const emptyBatch = await invoke(["spawn", "--briefs", batchFile, "--host", "alpha", "--json"], context);
+      assert.equal(emptyBatch.code, 1);
+      assert.match(emptyBatch.stderr, /NO_MODE_MODELS.*review/);
+
+      const configured = await invoke([
+        "config", "--cli", "alpha", "--review-model", "large,small", "--review-model", "large",
+      ], context);
+      assert.equal(configured.code, 0, configured.stderr);
+      assert.match(configured.stdout, /review=large > small/);
+      assert.deepEqual(loadConfig(context.cwd, { env: context.env }).cli.alpha?.review_models, ["large", "small"]);
+
+      const matchReview = await invoke(["match", "--host", "alpha", "--work-mode", "review", "--json"], context);
+      assert.equal(matchReview.code, 0, matchReview.stderr);
+      const selected = JSON.parse(matchReview.stdout);
+      assert.equal(selected.work_mode, "review");
+      assert.equal(selected.model_id, "large");
+
+      const spawnBatch = await invoke(["spawn", "--briefs", batchFile, "--host", "alpha", "--json"], context);
+      assert.equal(spawnBatch.code, 0, spawnBatch.stderr);
+      const handoffs = JSON.parse(spawnBatch.stdout).handoffs;
+      assert.equal(handoffs.length, 1);
+      assert.equal(handoffs[0].work_mode, "review");
+      assert.equal(handoffs[0].model_id, "large");
+
+      const reinit = await invoke(["init", "--cli", "alpha"], context);
+      assert.equal(reinit.code, 0, reinit.stderr);
+      assert.deepEqual(loadConfig(context.cwd, { env: context.env }).cli.alpha?.review_models, ["large", "small"]);
+
+      const allReview = await invoke(["config", "--cli", "alpha", "--review-model", "all", "--json"], context);
+      assert.equal(allReview.code, 0, allReview.stderr);
+      assert.deepEqual(JSON.parse(allReview.stdout).review_models, ["small", "large"]);
+
+      const clearReview = await invoke(["config", "--cli", "alpha", "--review-model", "none", "--json"], context);
+      assert.equal(clearReview.code, 0, clearReview.stderr);
+      assert.equal("review_models" in JSON.parse(clearReview.stdout), false);
+      assert.equal(loadConfig(context.cwd, { env: context.env }).cli.alpha?.review_models, undefined);
+
+      const prompts: string[] = [];
+      const interactiveOut: string[] = [];
+      const interactiveErr: string[] = [];
+      const interactiveCode = await run(["config"], {
+        cwd: context.cwd,
+        env: context.env,
+        adapterProvider: context.provider,
+        stdout: { write: (text) => interactiveOut.push(text) },
+        stderr: { write: (text) => interactiveErr.push(text) },
+        prompt: {
+          select: async (opts) => (opts.initial ?? opts.choices[0].value) as never,
+          multiSelect: async (opts) => {
+            prompts.push(opts.message);
+            if (opts.message === "Select CLI") return ["alpha"] as never;
+            if (opts.message.includes("review")) return ["large"] as never;
+            return (opts.initial || []) as never;
+          },
+        },
+      });
+      assert.equal(interactiveCode, 0, interactiveErr.join(""));
+      assert.deepEqual(prompts.slice(-4), [
+        "Select execution models in priority order",
+        "Select implementation models in priority order",
+        "Select investigation models in priority order",
+        "Select review models in priority order",
+      ]);
+      assert.deepEqual(loadConfig(context.cwd, { env: context.env }).cli.alpha?.review_models, ["large"]);
     } finally {
       fs.rmSync(context.home, { recursive: true, force: true });
     }

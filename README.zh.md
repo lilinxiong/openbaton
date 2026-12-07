@@ -51,7 +51,7 @@ baton models --host codex
 baton config --cli codex --implementation-model MODEL_ID --enable
 ```
 
-将 `MODEL_ID` 替换为选中的 ID。按需使用 `--execution-model` 配置执行既定步骤的模型，用 `--investigation-model` 配置调查未决问题的模型。每种工作方式有独立且有序的模型池，选择不会跨组回退。在终端运行不带 `--cli` 的 `baton config` 可交互选择。
+将 `MODEL_ID` 替换为选中的 ID。按需使用 `--execution-model` 配置执行既定步骤的模型，用 `--investigation-model` 配置调查未决问题的模型，用 `--review-model` 配置代码审查与变更验收的模型。每种工作方式有独立且有序的模型池，选择不会跨组回退。在终端运行不带 `--cli` 的 `baton config` 可交互选择。
 
 然后在 Codex 对话中显式调用，例如：
 

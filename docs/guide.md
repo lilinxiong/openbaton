@@ -9,6 +9,7 @@ An explicit user invocation of Baton requests delegation. The root establishes s
 | execution | Follow settled steps or narrowly check facts |
 | implementation | Complete a bounded design |
 | investigation | Resolve an uncertain cause or design |
+| review | Code review, diff inspection, and verification |
 
 The root chooses effort for the current task independently of work mode. No mode implies an effort preference. Pass `--effort LEVEL` to request a supported level; if omitted, Baton emits no `reasoning_effort`, leaves the host default unchanged, and does not substitute a catalog default. A multi-file migration with settled steps can use execution mode. Delegate a small task to one worker; group work sharing context and parallelize independent scopes. The root does the boundary checks needed for handoff, without first completing the worker task. If native delegation is unavailable or required information is missing, report the blocker.
 
@@ -20,7 +21,7 @@ baton config --cli codex --execution-model MODEL --enable
 baton match --host codex --work-mode execution --model MODEL --effort low --json
 ```
 
-`MODEL` is a placeholder from the live catalog. Model flags can repeat. Configure `--implementation-model` and `--investigation-model` for their independent ordered candidate pools. Selection stays inside the chosen mode; an explicit model must also belong to that pool. If no candidate is available, Baton reports the reason so the root can decide the next action. There is no cross-mode fallback. Without `--cli`, `baton config` opens the interactive picker in a terminal.
+`MODEL` is a placeholder from the live catalog. Model flags can repeat. Configure `--implementation-model`, `--investigation-model`, and `--review-model` for their independent ordered candidate pools. Selection stays inside the chosen mode; an explicit model must also belong to that pool. If no candidate is available, Baton reports the reason so the root can decide the next action. There is no cross-mode fallback. Without `--cli`, `baton config` opens the interactive picker in a terminal.
 
 Explicit unsupported effort or service tier is rejected. With automatic model selection, candidates failing explicit constraints are skipped. `--unavailable-model ID` excludes a model known by the host to be unavailable; Baton does not invent quota information. `--context-tokens N` checks known capacity and discloses unknown capacity. No context requirement is inferred from task wording.
 
@@ -81,7 +82,7 @@ envelope with a task-specific `brief` and `selection`:
 }
 ```
 
-`work_mode` is `execution`, `implementation`, or `investigation`. `model`,
+`work_mode` is `execution`, `implementation`, `investigation`, or `review`. `model`,
 `effort`, `service_tier`, and `context_tokens` may be `null` to clear the
 corresponding optional command selector for that task. `unavailable_models` is
 always a list and is unioned with command-level unavailable models, so a task

@@ -9,6 +9,7 @@
 | execution | 按已定步骤执行、窄范围核对 |
 | implementation | 在明确契约内补齐局部实现 |
 | investigation | 查明原因或解决设计问题 |
+| review | 代码审查、变更验收与风险检查 |
 
 主 agent 根据当前任务独立选择 effort，工作方式不预设 effort 偏好。通过 `--effort LEVEL` 指定受支持的强度；省略时 Baton 不输出 `reasoning_effort`，保持宿主默认行为，也不代填目录中的默认值。步骤明确的多文件迁移也可以使用 execution。小任务交给一个 worker，共享上下文的工作合并，独立范围的工作并行。主 agent 完成必要的边界检查后交接，避免先完整执行 worker 的任务；宿主无法派工或缺少必要信息时报告阻塞。
 
@@ -20,7 +21,7 @@ baton config --cli codex --execution-model MODEL --enable
 baton match --host codex --work-mode execution --model MODEL --effort low --json
 ```
 
-`MODEL` 替换为目录中的真实 id，模型参数可以重复。`--implementation-model`、`--investigation-model` 设置其他工作方式独立且有序的候选池。选模只在当前组内进行，显式指定的模型也必须属于该组；整组不可用时返回原因，由主 agent 决定下一步，不跨组回退。在终端运行不带 `--cli` 的 `baton config` 可交互选择。
+`MODEL` 替换为目录中的真实 id，模型参数可以重复。`--implementation-model`、`--investigation-model`、`--review-model` 设置其他工作方式独立且有序的候选池。选模只在当前组内进行，显式指定的模型也必须属于该组；整组不可用时返回原因，由主 agent 决定下一步，不跨组回退。在终端运行不带 `--cli` 的 `baton config` 可交互选择。
 
 显式指定的 effort、service tier 必须被模型支持；自动选模会跳过不满足显式条件的候选。宿主已知某模型不可用时，可传 `--unavailable-model ID`，Baton 不猜测额度。`--context-tokens N` 只检查目录中已知的容量，未知则明确披露；不会从“迁移、跨模块”等词猜测上下文需求。
 
@@ -81,7 +82,7 @@ baton spawn --host codex --briefs briefs.json --work-mode implementation --json
 }
 ```
 
-`work_mode` 可为 `execution`、`implementation` 或 `investigation`。
+`work_mode` 可为 `execution`、`implementation`、`investigation` 或 `review`。
 `model`、`effort`、`service_tier` 和 `context_tokens` 可以设为 `null`，清除该任务对应的可选命令选择条件。`unavailable_models` 始终是列表，并与命令级不可用模型取并集，因此任务不能重新启用已知不可用的模型。任务级选择不改变共享宿主或目录查询。Baton 会先校验整批内容，再做一次发现，并且只会一起输出全部 handoff；出错时不会输出部分批次。
 
 `--brief-budget-chars N` 设置建议的 prompt 总量预算，默认 12000 个 Unicode 码点。只有超预算时才返回 `brief_diagnostics`，指出总体积和最大的内容字段。不会截断内容，也不会把字符数转换成 token。它与调用者通过 `--context-tokens` 指定的模型容量要求互相独立。
