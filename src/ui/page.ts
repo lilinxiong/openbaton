@@ -64,6 +64,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       --danger-bg: rgba(198, 40, 40, 0.11);
       --info-bg: rgba(11, 99, 206, 0.08);
       --info-border: rgba(11, 99, 206, 0.25);
+      --chart-purple: #6e56cf;
       --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
       --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
       --radius-sm: 6px;
@@ -98,6 +99,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         --danger-bg: rgba(244, 106, 106, 0.16);
         --info-bg: rgba(76, 154, 255, 0.12);
         --info-border: rgba(76, 154, 255, 0.3);
+        --chart-purple: #8b74ff;
         --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
         --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
       }
@@ -913,6 +915,290 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       gap: 6px;
     }
 
+    /* Insights Dashboard */
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    .insights-toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .insights-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .kpi-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .kpi-card.dimmed {
+      opacity: 0.62;
+      background: var(--bg-subtle);
+    }
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .kpi-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .kpi-value {
+      font-size: 23px;
+      font-weight: 700;
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-primary);
+    }
+    .kpi-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .badge.observed {
+      color: var(--success);
+      background: var(--success-bg);
+      border-color: transparent;
+    }
+    .badge.estimated {
+      color: var(--accent);
+      background: var(--info-bg);
+      border-color: var(--info-border);
+    }
+    .badge.route-only {
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+      border-color: var(--border);
+    }
+    .insights-tuning-banner {
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .insights-dist-bar {
+      height: 12px;
+      border-radius: 999px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      overflow: hidden;
+      display: flex;
+      gap: 2px;
+      padding: 1px;
+    }
+    .insights-dist-seg {
+      height: 100%;
+      border-radius: 999px;
+      min-width: 4px;
+      transition: width 0.2s ease;
+    }
+    .insights-legend-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .insights-legend-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      padding: 9px 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .insights-legend-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .insights-legend-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .insights-legend-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .insights-legend-meta {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .insights-chart-legend {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .insights-chart-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+    .insights-chart-svg {
+      width: 100%;
+      min-width: 420px;
+      height: auto;
+      display: block;
+    }
+    .insights-runs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .insights-run-item {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      overflow: hidden;
+    }
+    .insights-run-summary {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.12s ease;
+    }
+    .insights-run-summary:hover {
+      background: var(--bg-hover);
+    }
+    .insights-run-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+      flex-wrap: wrap;
+    }
+    .insights-run-chevron {
+      font-size: 11px;
+      color: var(--text-muted);
+      width: 12px;
+      text-align: center;
+      flex-shrink: 0;
+    }
+    .insights-run-title {
+      font-weight: 600;
+      font-size: 13px;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 280px;
+    }
+    .insights-run-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+      font-size: 12px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+      flex-wrap: wrap;
+    }
+    .insights-run-detail {
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .insights-run-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .insights-task-tree {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .insights-task-node {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 7px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      flex-wrap: wrap;
+    }
+    .insights-task-node.worker {
+      margin-left: 18px;
+      border-left: 2px solid var(--accent);
+    }
+    .insights-task-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+      flex-wrap: wrap;
+    }
+    .insights-task-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      font-variant-numeric: tabular-nums;
+    }
+    .insights-empty {
+      padding: 20px 14px;
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text-muted);
+      font-size: 12.5px;
+      text-align: center;
+    }
+    @media (max-width: 960px) {
+      .insights-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @media (max-width: 560px) {
+      .insights-kpi-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
     @media (max-width: 720px) {
       .app-shell {
         grid-template-columns: 1fr;
@@ -962,11 +1248,84 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           sseError: "连接重连中",
           sseClosed: "连接已关闭",
           sseConnecting: "连接中",
+          navOverviewSection: "概览",
+          navInsights: "效率概览",
           navCliSection: "Agent 列表",
           navNoCli: "未检测到已接入的 Agent",
           navSystemSection: "系统",
           navGlobalProxy: "全局代理",
           navSettings: "设置",
+          insightsTitle: "效率概览",
+          insightsSubtitle: "本地统计主对话卸载率、Worker 分级分布与等效旗舰成本节省",
+          insightsHostAll: "全部",
+          insightsHostCodex: "Codex",
+          insightsHostAgy: "Antigravity",
+          insightsRange7d: "近 7 天",
+          insightsRange30d: "近 30 天",
+          insightsRangeAll: "全部",
+          insightsRefresh: "刷新",
+          insightsRefreshing: "加载中...",
+          insightsUpdatedAt: "更新于 {time}",
+          insightsLoadError: "效率数据加载失败：{err}",
+          insightsRetry: "重试",
+          insightsBadgeObserved: "实测",
+          insightsBadgeEstimated: "估算",
+          insightsBadgeRouteOnly: "仅路由",
+          insightsKpiDispatches: "卸载调度次数",
+          insightsKpiIsolation: "主上下文隔离",
+          insightsKpiTokens: "Worker 实际用量",
+          insightsKpiSaving: "等效旗舰节省",
+          insightsAcceptedRate: "一次通过率 {pct}%",
+          insightsNoDispatches: "暂无调度记录",
+          insightsAvgBriefChars: "平均简报 {chars} 字符",
+          insightsIsolationSub: "子代理在独立上下文中执行",
+          insightsCacheHit: "缓存命中 {pct}%",
+          insightsTotalTokensSub: "总用量 {total}",
+          insightsNoUsageHint: "未检测到本地宿主 Token 日志",
+          insightsEstSavedUsd: "约省 {usd}（对比旗舰模型）",
+          insightsSavingDesc: "按公开模型定价对比旗舰基线",
+          insightsSavingUnavailable: "需本地宿主 Token 用量以估算",
+          insightsTuningTip: "调优建议：{host} 的 {mode} 模式近期重试率为 {rate}%（样本 {count} 次），建议调整该模式的模型优先级。",
+          insightsConfigureHost: "前往 {host} 配置",
+          insightsDistTitle: "任务与用量分布",
+          insightsDistSubtitle: "按模型分级或工作模式查看调度次数与 Token 占比",
+          insightsDistByTier: "按模型分级",
+          insightsDistByMode: "按工作模式",
+          insightsTierLight: "轻量 (Light)",
+          insightsTierBalanced: "均衡 (Balanced)",
+          insightsTierFlagship: "旗舰 (Flagship)",
+          insightsModeExecution: "执行 (execution)",
+          insightsModeImplementation: "实现 (implementation)",
+          insightsModeInvestigation: "调研 (investigation)",
+          insightsModeReview: "审查 (review)",
+          insightsModeUnknown: "未分类",
+          insightsRunsCount: "{count} 次",
+          insightsTokensShort: "{tokens} tokens",
+          insightsNoData: "当前筛选范围内暂无数据",
+          insightsTrendTitle: "每日趋势",
+          insightsTrendSubtitle: "轻量模型 vs 重度模型每日堆叠柱状图",
+          insightsMetricDispatches: "调度次数",
+          insightsMetricTokens: "Token 用量",
+          insightsTokensDisabledTip: "未检测到本地宿主 Token 日志，自动使用调度次数视图",
+          insightsLegendLight: "轻量模型",
+          insightsLegendHeavy: "均衡 / 旗舰",
+          insightsRunsTitle: "近期运行与协作树",
+          insightsRunsSubtitle: "点击展开 Root → Worker 任务树，查看模型、缓存命中率与等效节省",
+          insightsNoRuns: "当前筛选范围内暂无运行记录",
+          insightsRoleRoot: "主控 Root",
+          insightsRoleWorker: "子代理 Worker",
+          insightsStatusCompleted: "完成",
+          insightsStatusRetry: "重试",
+          insightsStatusFailed: "失败",
+          insightsStatusUnknown: "未知",
+          insightsRetriesBadge: "{count} 次重试",
+          insightsCacheHitShort: "缓存 {pct}%",
+          insightsSavedShort: "省 {val}",
+          insightsMetaCwd: "工作目录",
+          insightsMetaElapsed: "耗时",
+          insightsMetaBrief: "简报长度",
+          insightsMetaBaseline: "对比基线",
+          insightsCostBreakdown: "实际 {actual} vs 基线 {baseline}",
           enabled: "已启用",
           disabled: "未启用",
           badgeCustomProxy: "自定义代理",
@@ -1065,11 +1424,84 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           sseError: "Reconnecting",
           sseClosed: "Disconnected",
           sseConnecting: "Connecting",
+          navOverviewSection: "Overview",
+          navInsights: "Insights",
           navCliSection: "Agents",
           navNoCli: "No agents detected",
           navSystemSection: "System",
           navGlobalProxy: "Global Proxy",
           navSettings: "Settings",
+          insightsTitle: "Efficiency & Usage Insights",
+          insightsSubtitle: "Local overview of main-context offloading, worker tier mix, and equivalent flagship savings",
+          insightsHostAll: "All",
+          insightsHostCodex: "Codex",
+          insightsHostAgy: "Antigravity",
+          insightsRange7d: "7d",
+          insightsRange30d: "30d",
+          insightsRangeAll: "All",
+          insightsRefresh: "Refresh",
+          insightsRefreshing: "Loading...",
+          insightsUpdatedAt: "Updated {time}",
+          insightsLoadError: "Failed to load insights: {err}",
+          insightsRetry: "Retry",
+          insightsBadgeObserved: "Observed",
+          insightsBadgeEstimated: "Estimated",
+          insightsBadgeRouteOnly: "Route-only",
+          insightsKpiDispatches: "Offloaded Dispatches",
+          insightsKpiIsolation: "Main Context Isolation",
+          insightsKpiTokens: "Worker Actual Tokens",
+          insightsKpiSaving: "Equivalent Flagship Saving",
+          insightsAcceptedRate: "{pct}% accepted",
+          insightsNoDispatches: "No dispatches yet",
+          insightsAvgBriefChars: "Avg brief {chars} chars",
+          insightsIsolationSub: "Executed in isolated worker contexts",
+          insightsCacheHit: "{pct}% cache hit",
+          insightsTotalTokensSub: "Total {total}",
+          insightsNoUsageHint: "No local host token logs found",
+          insightsEstSavedUsd: "Est. {usd} saved vs flagship",
+          insightsSavingDesc: "Compared against flagship baseline pricing",
+          insightsSavingUnavailable: "Requires local host token usage",
+          insightsTuningTip: "Tuning tip: {host} {mode} mode saw a {rate}% retry rate across {count} runs. Consider adjusting its model priority.",
+          insightsConfigureHost: "Configure {host}",
+          insightsDistTitle: "Workload Distribution",
+          insightsDistSubtitle: "Breakdown of dispatches and tokens by model tier or work mode",
+          insightsDistByTier: "Model Tier",
+          insightsDistByMode: "Work Mode",
+          insightsTierLight: "Light",
+          insightsTierBalanced: "Balanced",
+          insightsTierFlagship: "Flagship",
+          insightsModeExecution: "Execution",
+          insightsModeImplementation: "Implementation",
+          insightsModeInvestigation: "Investigation",
+          insightsModeReview: "Review",
+          insightsModeUnknown: "Other",
+          insightsRunsCount: "{count} runs",
+          insightsTokensShort: "{tokens} tokens",
+          insightsNoData: "No data for the selected filter",
+          insightsTrendTitle: "Daily Trend",
+          insightsTrendSubtitle: "Daily stacked breakdown of light vs heavy workloads",
+          insightsMetricDispatches: "Dispatches",
+          insightsMetricTokens: "Tokens",
+          insightsTokensDisabledTip: "No host token logs detected; showing dispatch counts",
+          insightsLegendLight: "Light Tier",
+          insightsLegendHeavy: "Balanced / Flagship",
+          insightsRunsTitle: "Recent Runs",
+          insightsRunsSubtitle: "Expand a run to inspect the root → worker task tree, cache hit %, and equivalent savings",
+          insightsNoRuns: "No recent runs in this range",
+          insightsRoleRoot: "Root",
+          insightsRoleWorker: "Worker",
+          insightsStatusCompleted: "Completed",
+          insightsStatusRetry: "Retry",
+          insightsStatusFailed: "Failed",
+          insightsStatusUnknown: "Unknown",
+          insightsRetriesBadge: "{count} retries",
+          insightsCacheHitShort: "Cache {pct}%",
+          insightsSavedShort: "Saved {val}",
+          insightsMetaCwd: "CWD",
+          insightsMetaElapsed: "Elapsed",
+          insightsMetaBrief: "Brief",
+          insightsMetaBaseline: "Baseline",
+          insightsCostBreakdown: "Actual {actual} vs Baseline {baseline}",
           enabled: "Enabled",
           disabled: "Disabled",
           badgeCustomProxy: "Custom Proxy",
@@ -1217,12 +1649,23 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         adapters: [],
         savedConfig: null,
         draftConfig: null,
-        activeTab: null, // adapter id, "__global_proxy__", or "__settings__"
+        activeTab: null, // "__insights__", adapter id, or "__settings__"
         sseStatus: "connecting", // connecting | open | error | closed
         modelsByCli: {}, // { [cli]: { loading, version, models, error, fetchedAt } }
         probeByCli: {}, // { [cli]: { status, message, capacity, ceiling_reached } }
         catalogSearchByCli: {}, // { [cli]: query }
         dragSource: null, // { type: "catalog", cli, modelId } | { type: "pool", cli, poolKey, index, modelId }
+        insights: {
+          range: "7d",
+          host: "all",
+          distMode: "tier", // "tier" | "mode"
+          trendMetric: "dispatches", // "dispatches" | "tokens"
+          loading: false,
+          error: null,
+          report: null,
+          lastKey: null,
+          expandedRuns: {},
+        },
       };
 
       let eventSource = null;
@@ -1593,6 +2036,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           state.activeTab = state.adapters[0]?.id || "__settings__";
         } else if (
           state.activeTab !== "__settings__" &&
+          state.activeTab !== "__insights__" &&
           !state.adapters.some((a) => a.id === state.activeTab)
         ) {
           state.activeTab = state.adapters[0]?.id || "__settings__";
@@ -1600,11 +2044,49 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       }
 
       function ensureModelsLoaded(cliId) {
-        if (!state.initialized || !cliId || cliId === "__settings__") return;
+        if (!state.initialized || !cliId || cliId === "__settings__" || cliId === "__insights__") return;
         if (!state.adapters.some((a) => a.id === cliId)) return;
         const current = state.modelsByCli[cliId];
         if (current && (current.loading || current.fetchedAt || current.error)) return;
         handleRefreshModels(cliId);
+      }
+
+      async function fetchInsights(force) {
+        const key = state.insights.range + "|" + state.insights.host;
+        if (!force && state.insights.loading && state.insights.lastKey === key) return;
+        state.insights.loading = true;
+        state.insights.error = null;
+        state.insights.lastKey = key;
+        render();
+        try {
+          const query =
+            "/api/insights?range=" +
+            encodeURIComponent(state.insights.range) +
+            "&host=" +
+            encodeURIComponent(state.insights.host);
+          const data = await apiFetch(query);
+          if (key === state.insights.range + "|" + state.insights.host) {
+            state.insights.report = data;
+            if (!data?.usage_available && state.insights.trendMetric === "tokens") {
+              state.insights.trendMetric = "dispatches";
+            }
+          }
+        } catch (err) {
+          if (key === state.insights.range + "|" + state.insights.host) {
+            state.insights.error = err instanceof Error ? err.message : String(err);
+          }
+        } finally {
+          state.insights.loading = false;
+          render();
+        }
+      }
+
+      function ensureInsightsLoaded() {
+        if (!state.initialized) return;
+        const key = state.insights.range + "|" + state.insights.host;
+        if (state.insights.loading) return;
+        if (state.insights.report && state.insights.lastKey === key && !state.insights.error) return;
+        fetchInsights(false);
       }
 
       async function loadInitialState() {
@@ -2105,6 +2587,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           })
           .join("");
 
+        const insightsActive = state.activeTab === "__insights__";
         const settingsActive = state.activeTab === "__settings__";
         const globalEnabledBadge = cfg.proxy?.enabled
           ? '<span class="badge enabled">Proxy</span>'
@@ -2122,7 +2605,20 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           "</div>" +
           "</div>" +
           '<div class="sidebar-scroll">' +
-          '<div class="nav-section-label">' + escapeHtml(t("navCliSection")) + "</div>" +
+          '<div class="nav-section-label">' + escapeHtml(t("navOverviewSection")) + "</div>" +
+          '<button class="nav-item ' +
+          (insightsActive ? "active" : "") +
+          '" data-nav="__insights__">' +
+          '<span class="nav-item-main">' +
+          '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style="flex-shrink:0">' +
+          '<rect x="2" y="9" width="3" height="5" rx="1" fill="currentColor" opacity="0.65"></rect>' +
+          '<rect x="6.5" y="5" width="3" height="9" rx="1" fill="currentColor" opacity="0.85"></rect>' +
+          '<rect x="11" y="2" width="3" height="12" rx="1" fill="currentColor"></rect>' +
+          "</svg>" +
+          '<span class="nav-item-label">' + escapeHtml(t("navInsights")) + "</span>" +
+          "</span>" +
+          "</button>" +
+          '<div class="nav-section-label" style="margin-top:12px">' + escapeHtml(t("navCliSection")) + "</div>" +
           (cliItems || '<div class="field-hint" style="padding:6px 8px">' + escapeHtml(t("navNoCli")) + "</div>") +
           '<div class="nav-section-label" style="margin-top:12px">' + escapeHtml(t("navSystemSection")) + "</div>" +
           '<button class="nav-item ' +
@@ -2591,12 +3087,619 @@ export function renderUiPage(options: RenderUiPageOptions): string {
         );
       }
 
+      function formatCompactTokens(value) {
+        if (value === null || value === undefined || !Number.isFinite(Number(value))) return "—";
+        const num = Number(value);
+        if (num >= 1000000) return Number((num / 1000000).toFixed(2)) + "M";
+        if (num >= 1000) return Number((num / 1000).toFixed(1)) + "K";
+        return Math.round(num).toLocaleString();
+      }
+
+      function formatUsd(value) {
+        if (value === null || value === undefined || !Number.isFinite(Number(value))) return "—";
+        const num = Number(value);
+        if (num >= 100) return "$" + num.toFixed(0);
+        if (num >= 1) return "$" + num.toFixed(2);
+        if (num > 0) return "$" + num.toFixed(3);
+        return "$0.00";
+      }
+
+      function formatDurationMs(ms) {
+        if (ms === null || ms === undefined || !Number.isFinite(Number(ms))) return "";
+        const num = Number(ms);
+        if (num < 1000) return Math.round(num) + "ms";
+        if (num < 60000) return Number((num / 1000).toFixed(1)) + "s";
+        return Math.floor(num / 60000) + "m " + Math.round((num % 60000) / 1000) + "s";
+      }
+
+      function computeCacheHitPct(usage) {
+        if (!usage || !Number.isFinite(Number(usage.input_tokens)) || Number(usage.input_tokens) <= 0) {
+          return null;
+        }
+        const cached = Number(usage.cached_input_tokens || 0);
+        const input = Number(usage.input_tokens);
+        return Math.max(0, Math.min(100, Math.round((cached / input) * 100)));
+      }
+
+      function getInsightsDistColor(mode, key) {
+        if (mode === "tier") {
+          if (key === "light") return "var(--success)";
+          if (key === "balanced") return "var(--accent)";
+          if (key === "flagship") return "var(--warning)";
+          return "var(--text-muted)";
+        }
+        if (key === "execution") return "var(--success)";
+        if (key === "implementation") return "var(--accent)";
+        if (key === "investigation") return "var(--chart-purple)";
+        if (key === "review") return "var(--warning)";
+        return "var(--text-muted)";
+      }
+
+      function getInsightsDistLabel(mode, key) {
+        if (mode === "tier") {
+          if (key === "light") return t("insightsTierLight");
+          if (key === "balanced") return t("insightsTierBalanced");
+          if (key === "flagship") return t("insightsTierFlagship");
+          return String(key || "");
+        }
+        if (key === "execution") return t("insightsModeExecution");
+        if (key === "implementation") return t("insightsModeImplementation");
+        if (key === "investigation") return t("insightsModeInvestigation");
+        if (key === "review") return t("insightsModeReview");
+        return key === "unknown" || !key ? t("insightsModeUnknown") : String(key);
+      }
+
+      function getInsightStatusInfo(status) {
+        if (status === "completed") return { cls: "enabled", label: t("insightsStatusCompleted") };
+        if (status === "retry") return { cls: "warn", label: t("insightsStatusRetry") };
+        if (status === "failed") return { cls: "direct", label: t("insightsStatusFailed") };
+        return { cls: "", label: t("insightsStatusUnknown") };
+      }
+
+      function renderInsightsTrendSvg(trend, metric, usageAvailable) {
+        const activeMetric = metric === "tokens" && usageAvailable ? "tokens" : "dispatches";
+        const rows = Array.isArray(trend) ? trend : [];
+        const getLight = (pt) =>
+          activeMetric === "tokens" ? Number(pt?.light_tokens || 0) : Number(pt?.light_runs || 0);
+        const getHeavy = (pt) =>
+          activeMetric === "tokens" ? Number(pt?.heavy_tokens || 0) : Number(pt?.heavy_runs || 0);
+        const maxTotal = rows.reduce((max, pt) => Math.max(max, getLight(pt) + getHeavy(pt)), 0);
+
+        if (!rows.length || maxTotal <= 0) {
+          return '<div class="insights-empty">' + escapeHtml(t("insightsNoData")) + "</div>";
+        }
+
+        const W = 720;
+        const H = 190;
+        const padL = 48;
+        const padR = 16;
+        const padT = 14;
+        const padB = 28;
+        const plotW = W - padL - padR;
+        const plotH = H - padT - padB;
+        const slotW = plotW / rows.length;
+        const barW = Math.max(4, Math.min(28, slotW * 0.62));
+        const labelStep = Math.max(1, Math.ceil(rows.length / 8));
+
+        const ticks = [0, 0.5, 1]
+          .map((ratio) => {
+            const val = maxTotal * ratio;
+            const y = padT + plotH * (1 - ratio);
+            const text =
+              activeMetric === "tokens" ? formatCompactTokens(val) : String(Math.round(val));
+            return (
+              '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1"></line>' +
+              '<text x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end" fill="var(--text-muted)" font-size="10.5" style="font-variant-numeric:tabular-nums">' +
+              escapeHtml(text) +
+              "</text>"
+            );
+          })
+          .join("");
+
+        const bars = rows
+          .map((pt, i) => {
+            const light = Math.max(0, getLight(pt));
+            const heavy = Math.max(0, getHeavy(pt));
+            const lightH = (light / maxTotal) * plotH;
+            const heavyH = (heavy / maxTotal) * plotH;
+            const x = padL + i * slotW + (slotW - barW) / 2;
+            const lightY = padT + plotH - lightH;
+            const heavyY = lightY - heavyH;
+            const dayRaw = String(pt?.day || "");
+            const dayShort = dayRaw.length >= 10 ? dayRaw.slice(5, 10) : dayRaw;
+            const fmtVal = (v) =>
+              activeMetric === "tokens" ? formatCompactTokens(v) : String(Math.round(v));
+            const tooltip =
+              dayRaw +
+              " · " +
+              t("insightsLegendLight") +
+              ": " +
+              fmtVal(light) +
+              " · " +
+              t("insightsLegendHeavy") +
+              ": " +
+              fmtVal(heavy);
+            const showXLabel = i % labelStep === 0 || i === rows.length - 1;
+
+            return (
+              "<g>" +
+              "<title>" + escapeHtml(tooltip) + "</title>" +
+              (lightH > 0
+                ? '<rect x="' + x.toFixed(1) + '" y="' + lightY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(1.5, lightH).toFixed(1) + '" rx="' + (heavyH > 0 ? "0" : "2") + '" fill="var(--success)"></rect>'
+                : "") +
+              (heavyH > 0
+                ? '<rect x="' + x.toFixed(1) + '" y="' + heavyY.toFixed(1) + '" width="' + barW.toFixed(1) + '" height="' + Math.max(1.5, heavyH).toFixed(1) + '" rx="2" fill="var(--accent)"></rect>'
+                : "") +
+              (showXLabel
+                ? '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--text-muted)" font-size="10.5">' + escapeHtml(dayShort) + "</text>"
+                : "") +
+              "</g>"
+            );
+          })
+          .join("");
+
+        return (
+          '<div class="insights-chart-wrap">' +
+          '<svg class="insights-chart-svg" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="' + escapeHtml(t("insightsTrendTitle")) + '">' +
+          ticks +
+          bars +
+          "</svg>" +
+          "</div>"
+        );
+      }
+
+      function renderInsightsView() {
+        const ins = state.insights;
+        const report = ins.report;
+        const kpis = report?.kpis || {
+          total_dispatches: 0,
+          offload_pct: 0,
+          avg_brief_chars: null,
+          total_tokens: null,
+          worker_tokens: null,
+          cached_tokens: null,
+          cache_hit_pct: null,
+          accepted_rate_pct: null,
+          est_saved_pct: null,
+          est_saved_usd: null,
+        };
+        const usageAvailable = Boolean(report?.usage_available);
+        const distMode = ins.distMode === "mode" ? "mode" : "tier";
+        const trendMetric =
+          ins.trendMetric === "tokens" && usageAvailable ? "tokens" : "dispatches";
+
+        // Block 1: Header Bar
+        const headerCard =
+          '<div class="card">' +
+          '<div class="card-header" style="margin-bottom:0">' +
+          "<div>" +
+          '<h2 class="card-title">' + escapeHtml(t("insightsTitle")) + "</h2>" +
+          '<div class="card-subtitle">' +
+          escapeHtml(t("insightsSubtitle")) +
+          (report?.generated_at
+            ? " · " + escapeHtml(t("insightsUpdatedAt", { time: formatFetchedAt(report.generated_at) }))
+            : "") +
+          "</div>" +
+          "</div>" +
+          '<div class="insights-toolbar">' +
+          '<div class="segmented" role="group" aria-label="Host filter">' +
+          '<button type="button" data-insights-host="all" class="' + (ins.host === "all" ? "active" : "") + '">' + escapeHtml(t("insightsHostAll")) + "</button>" +
+          '<button type="button" data-insights-host="codex" class="' + (ins.host === "codex" ? "active" : "") + '">' + escapeHtml(t("insightsHostCodex")) + "</button>" +
+          '<button type="button" data-insights-host="agy" class="' + (ins.host === "agy" ? "active" : "") + '">' + escapeHtml(t("insightsHostAgy")) + "</button>" +
+          "</div>" +
+          '<div class="segmented" role="group" aria-label="Time range">' +
+          '<button type="button" data-insights-range="7d" class="' + (ins.range === "7d" ? "active" : "") + '">' + escapeHtml(t("insightsRange7d")) + "</button>" +
+          '<button type="button" data-insights-range="30d" class="' + (ins.range === "30d" ? "active" : "") + '">' + escapeHtml(t("insightsRange30d")) + "</button>" +
+          '<button type="button" data-insights-range="all" class="' + (ins.range === "all" ? "active" : "") + '">' + escapeHtml(t("insightsRangeAll")) + "</button>" +
+          "</div>" +
+          '<button type="button" class="btn btn-sm" id="btn-insights-refresh" ' + (ins.loading ? "disabled" : "") + ">" +
+          escapeHtml(ins.loading ? t("insightsRefreshing") : t("insightsRefresh")) +
+          "</button>" +
+          "</div>" +
+          "</div>" +
+          (ins.error
+            ? '<div class="notice error" style="margin-top:12px"><span>' +
+              escapeHtml(t("insightsLoadError", { err: ins.error })) +
+              '</span><button type="button" class="btn btn-sm" id="btn-insights-retry">' +
+              escapeHtml(t("insightsRetry")) +
+              "</button></div>"
+            : "") +
+          "</div>";
+
+        if (!report && ins.loading) {
+          return (
+            '<div class="content-container" id="insights-view">' +
+            headerCard +
+            '<div class="card"><div class="insights-empty">' + escapeHtml(t("insightsRefreshing")) + "</div></div>" +
+            "</div>"
+          );
+        }
+
+        // Block 2: 4 KPI Cards
+        const dispatchesVal = Number(kpis.total_dispatches || 0).toLocaleString();
+        const dispatchesSub =
+          kpis.accepted_rate_pct !== null && kpis.accepted_rate_pct !== undefined
+            ? t("insightsAcceptedRate", { pct: Math.round(kpis.accepted_rate_pct) })
+            : t("insightsNoDispatches");
+        const dispatchesBadge = usageAvailable
+          ? '<span class="badge observed">' + escapeHtml(t("insightsBadgeObserved")) + "</span>"
+          : '<span class="badge route-only">' + escapeHtml(t("insightsBadgeRouteOnly")) + "</span>";
+
+        const hasIsolation = Number(kpis.total_dispatches || 0) > 0 || (report?.runs?.length || 0) > 0;
+        const isolationVal = hasIsolation ? Math.round(Number(kpis.offload_pct || 0)) + "%" : "—";
+        const isolationSub =
+          kpis.avg_brief_chars !== null && kpis.avg_brief_chars !== undefined
+            ? t("insightsAvgBriefChars", { chars: Math.round(kpis.avg_brief_chars).toLocaleString() })
+            : t("insightsIsolationSub");
+        const isolationBadge =
+          kpis.avg_brief_chars !== null && kpis.avg_brief_chars !== undefined
+            ? '<span class="badge observed">' + escapeHtml(t("insightsBadgeObserved")) + "</span>"
+            : '<span class="badge route-only">' + escapeHtml(t("insightsBadgeRouteOnly")) + "</span>";
+
+        const rawWorkerTokens =
+          kpis.worker_tokens !== null && kpis.worker_tokens !== undefined
+            ? kpis.worker_tokens
+            : kpis.total_tokens;
+        const tokensVal = usageAvailable ? formatCompactTokens(rawWorkerTokens) : "—";
+        const tokensSubParts = [];
+        if (usageAvailable) {
+          if (kpis.cache_hit_pct !== null && kpis.cache_hit_pct !== undefined) {
+            tokensSubParts.push(t("insightsCacheHit", { pct: Math.round(kpis.cache_hit_pct) }));
+          }
+          if (
+            kpis.total_tokens !== null &&
+            kpis.total_tokens !== undefined &&
+            kpis.total_tokens !== rawWorkerTokens
+          ) {
+            tokensSubParts.push(t("insightsTotalTokensSub", { total: formatCompactTokens(kpis.total_tokens) }));
+          }
+        }
+        const tokensSub = usageAvailable
+          ? tokensSubParts.join(" · ") || t("insightsTotalTokensSub", { total: formatCompactTokens(rawWorkerTokens) })
+          : t("insightsNoUsageHint");
+        const tokensBadge = usageAvailable
+          ? '<span class="badge observed">' + escapeHtml(t("insightsBadgeObserved")) + "</span>"
+          : '<span class="badge route-only">' + escapeHtml(t("insightsBadgeRouteOnly")) + "</span>";
+
+        const hasSaving =
+          usageAvailable &&
+          ((kpis.est_saved_pct !== null && kpis.est_saved_pct !== undefined) ||
+            (kpis.est_saved_usd !== null && kpis.est_saved_usd !== undefined));
+        const savingVal = hasSaving
+          ? kpis.est_saved_pct !== null && kpis.est_saved_pct !== undefined
+            ? Math.round(kpis.est_saved_pct) + "%"
+            : formatUsd(kpis.est_saved_usd)
+          : "—";
+        const savingSub = hasSaving
+          ? kpis.est_saved_usd !== null && kpis.est_saved_usd !== undefined
+            ? t("insightsEstSavedUsd", { usd: formatUsd(kpis.est_saved_usd) })
+            : t("insightsSavingDesc")
+          : t("insightsSavingUnavailable");
+        const savingBadge = hasSaving
+          ? '<span class="badge estimated">' + escapeHtml(t("insightsBadgeEstimated")) + "</span>"
+          : '<span class="badge route-only">' + escapeHtml(t("insightsBadgeRouteOnly")) + "</span>";
+
+        const kpiGrid =
+          '<div class="insights-kpi-grid">' +
+          '<div class="kpi-card">' +
+          '<div class="kpi-top"><span class="kpi-label">' + escapeHtml(t("insightsKpiDispatches")) + "</span>" + dispatchesBadge + "</div>" +
+          '<div class="kpi-value">' + escapeHtml(dispatchesVal) + "</div>" +
+          '<div class="kpi-sub">' + escapeHtml(dispatchesSub) + "</div>" +
+          "</div>" +
+          '<div class="kpi-card">' +
+          '<div class="kpi-top"><span class="kpi-label">' + escapeHtml(t("insightsKpiIsolation")) + "</span>" + isolationBadge + "</div>" +
+          '<div class="kpi-value">' + escapeHtml(isolationVal) + "</div>" +
+          '<div class="kpi-sub">' + escapeHtml(isolationSub) + "</div>" +
+          "</div>" +
+          '<div class="kpi-card ' + (usageAvailable ? "" : "dimmed") + '">' +
+          '<div class="kpi-top"><span class="kpi-label">' + escapeHtml(t("insightsKpiTokens")) + "</span>" + tokensBadge + "</div>" +
+          '<div class="kpi-value">' + escapeHtml(tokensVal) + "</div>" +
+          '<div class="kpi-sub">' + escapeHtml(tokensSub) + "</div>" +
+          "</div>" +
+          '<div class="kpi-card ' + (hasSaving ? "" : "dimmed") + '">' +
+          '<div class="kpi-top"><span class="kpi-label">' + escapeHtml(t("insightsKpiSaving")) + "</span>" + savingBadge + "</div>" +
+          '<div class="kpi-value">' + escapeHtml(savingVal) + "</div>" +
+          '<div class="kpi-sub">' + escapeHtml(savingSub) + "</div>" +
+          "</div>" +
+          "</div>";
+
+        // Block 3: Optional Gentle Tuning Hint Banner
+        const hint = report?.tuning_hint;
+        const tuningBanner = hint
+          ? '<div class="notice info insights-tuning-banner" id="insights-tuning-banner">' +
+            "<span>" +
+            escapeHtml(
+              t("insightsTuningTip", {
+                host: hint.host,
+                mode: hint.work_mode,
+                rate: Math.round(Number(hint.retry_rate_pct || 0)),
+                count: Number(hint.sample_count || 0),
+              }),
+            ) +
+            "</span>" +
+            '<button type="button" class="btn btn-sm" data-insights-goto-host="' + escapeHtml(hint.host) + '">' +
+            escapeHtml(t("insightsConfigureHost", { host: hint.host })) +
+            "</button>" +
+            "</div>"
+          : "";
+
+        // Block 4a: Distribution Card
+        const distItemsRaw =
+          distMode === "mode"
+            ? report?.distribution?.by_mode || []
+            : report?.distribution?.by_tier || [];
+        const distTotalPct = distItemsRaw.reduce((s, it) => s + Number(it.pct || 0), 0);
+        const distTotalRuns = distItemsRaw.reduce((s, it) => s + Number(it.runs || 0), 0);
+        const distSegmentsHtml = distItemsRaw
+          .filter((it) => Number(it.pct || 0) > 0 || (distTotalPct === 0 && Number(it.runs || 0) > 0))
+          .map((it) => {
+            const widthPct =
+              Number(it.pct || 0) > 0
+                ? Number(it.pct)
+                : distTotalRuns > 0
+                  ? (Number(it.runs || 0) / distTotalRuns) * 100
+                  : 0;
+            const color = getInsightsDistColor(distMode, it.key);
+            const label = getInsightsDistLabel(distMode, it.key);
+            return (
+              '<div class="insights-dist-seg" style="width:' +
+              widthPct.toFixed(1) +
+              "%;background:" +
+              color +
+              '" title="' +
+              escapeHtml(label + ": " + Math.round(widthPct) + "%") +
+              '"></div>'
+            );
+          })
+          .join("");
+
+        const distLegendsHtml = distItemsRaw.length
+          ? '<div class="insights-legend-grid">' +
+            distItemsRaw
+              .map((it) => {
+                const color = getInsightsDistColor(distMode, it.key);
+                const label = getInsightsDistLabel(distMode, it.key);
+                const pctText = Math.round(Number(it.pct || 0)) + "%";
+                const metaParts = [t("insightsRunsCount", { count: Number(it.runs || 0) })];
+                if (usageAvailable && Number(it.tokens || 0) > 0) {
+                  metaParts.push(t("insightsTokensShort", { tokens: formatCompactTokens(it.tokens) }));
+                }
+                return (
+                  '<div class="insights-legend-card">' +
+                  '<div class="insights-legend-head">' +
+                  '<span class="insights-legend-title"><span class="insights-legend-dot" style="background:' + color + '"></span>' + escapeHtml(label) + "</span>" +
+                  '<span class="tabular-nums">' + escapeHtml(pctText) + "</span>" +
+                  "</div>" +
+                  '<div class="insights-legend-meta">' + escapeHtml(metaParts.join(" · ")) + "</div>" +
+                  "</div>"
+                );
+              })
+              .join("") +
+            "</div>"
+          : "";
+
+        const distCard =
+          '<div class="card">' +
+          '<div class="card-header">' +
+          "<div>" +
+          '<h3 class="card-title">' + escapeHtml(t("insightsDistTitle")) + "</h3>" +
+          '<div class="card-subtitle">' + escapeHtml(t("insightsDistSubtitle")) + "</div>" +
+          "</div>" +
+          '<div class="segmented" role="group" aria-label="' + escapeHtml(t("insightsDistTitle")) + '">' +
+          '<button type="button" data-insights-dist="tier" class="' + (distMode === "tier" ? "active" : "") + '">' + escapeHtml(t("insightsDistByTier")) + "</button>" +
+          '<button type="button" data-insights-dist="mode" class="' + (distMode === "mode" ? "active" : "") + '">' + escapeHtml(t("insightsDistByMode")) + "</button>" +
+          "</div>" +
+          "</div>" +
+          (distItemsRaw.length
+            ? '<div class="insights-dist-bar">' + distSegmentsHtml + "</div>" + distLegendsHtml
+            : '<div class="insights-empty">' + escapeHtml(t("insightsNoData")) + "</div>") +
+          "</div>";
+
+        // Block 4b: Native Inline SVG Stacked Trend Chart Card
+        const trendCard =
+          '<div class="card">' +
+          '<div class="card-header">' +
+          "<div>" +
+          '<h3 class="card-title">' + escapeHtml(t("insightsTrendTitle")) + "</h3>" +
+          '<div class="card-subtitle">' + escapeHtml(t("insightsTrendSubtitle")) + "</div>" +
+          "</div>" +
+          '<div class="segmented" role="group" aria-label="' + escapeHtml(t("insightsTrendTitle")) + '">' +
+          '<button type="button" data-insights-metric="dispatches" class="' + (trendMetric === "dispatches" ? "active" : "") + '">' + escapeHtml(t("insightsMetricDispatches")) + "</button>" +
+          '<button type="button" data-insights-metric="tokens" class="' + (trendMetric === "tokens" ? "active" : "") + '" ' +
+          (usageAvailable ? "" : 'disabled title="' + escapeHtml(t("insightsTokensDisabledTip")) + '"') +
+          ">" +
+          escapeHtml(t("insightsMetricTokens")) +
+          "</button>" +
+          "</div>" +
+          "</div>" +
+          '<div class="insights-chart-legend">' +
+          '<span class="insights-legend-title"><span class="insights-legend-dot" style="background:var(--success)"></span>' + escapeHtml(t("insightsLegendLight")) + "</span>" +
+          '<span class="insights-legend-title"><span class="insights-legend-dot" style="background:var(--accent)"></span>' + escapeHtml(t("insightsLegendHeavy")) + "</span>" +
+          (!usageAvailable
+            ? '<span class="field-hint">' + escapeHtml(t("insightsTokensDisabledTip")) + "</span>"
+            : "") +
+          "</div>" +
+          renderInsightsTrendSvg(report?.trend || [], trendMetric, usageAvailable) +
+          "</div>";
+
+        // Block 4c: Expandable Recent Runs List
+        const runs = Array.isArray(report?.runs) ? report.runs : [];
+        const runsHtml = runs.length
+          ? '<div class="insights-runs-list">' +
+            runs
+              .map((run) => {
+                const expanded = Boolean(ins.expandedRuns[run.id]);
+                const runUsage = run.worker_usage || run.usage;
+                const cacheHit = computeCacheHitPct(runUsage || run.usage);
+                const savedVal =
+                  run.saving?.saved_pct !== null && run.saving?.saved_pct !== undefined
+                    ? Math.round(run.saving.saved_pct) + "%"
+                    : run.saving?.saved_usd !== null && run.saving?.saved_usd !== undefined
+                      ? formatUsd(run.saving.saved_usd)
+                      : null;
+                const durationStr = formatDurationMs(run.elapsed_ms);
+
+                const tasks =
+                  Array.isArray(run.tasks) && run.tasks.length > 0
+                    ? run.tasks
+                    : [
+                        ...(run.root_model
+                          ? [
+                              {
+                                id: run.id + ":root",
+                                role: "root",
+                                model: run.root_model,
+                                tier: "flagship",
+                                effort: null,
+                                status: "completed",
+                                note: "",
+                                usage: null,
+                              },
+                            ]
+                          : []),
+                        {
+                          id: run.id + ":worker",
+                          role: "worker",
+                          model: run.worker_model,
+                          tier: run.worker_tier || "balanced",
+                          effort: run.effort || null,
+                          status: run.accepted ? "completed" : run.retries > 0 ? "retry" : "unknown",
+                          note: "",
+                          usage: run.worker_usage || run.usage || null,
+                        },
+                      ];
+
+                const tasksHtml =
+                  '<div class="insights-task-tree">' +
+                  tasks
+                    .map((task) => {
+                      const isWorker = task.role === "worker";
+                      const st = getInsightStatusInfo(task.status);
+                      const taskCache = computeCacheHitPct(task.usage);
+                      const taskTokens = task.usage ? formatCompactTokens(task.usage.total_tokens) : "";
+                      return (
+                        '<div class="insights-task-node ' + (isWorker ? "worker" : "root") + '">' +
+                        '<div class="insights-task-left">' +
+                        '<span class="badge ' + (isWorker ? "custom" : "") + '">' +
+                        escapeHtml(isWorker ? t("insightsRoleWorker") : t("insightsRoleRoot")) +
+                        "</span>" +
+                        '<span class="mono" style="font-size:12px;font-weight:600">' + escapeHtml(task.model || "—") + "</span>" +
+                        '<span class="badge">' + escapeHtml(task.tier || "balanced") + "</span>" +
+                        (task.effort ? '<span class="badge mono">' + escapeHtml(task.effort) + "</span>" : "") +
+                        '<span class="badge ' + st.cls + '">' + escapeHtml(st.label) + "</span>" +
+                        (task.note ? '<span class="field-hint">' + escapeHtml(task.note) + "</span>" : "") +
+                        "</div>" +
+                        '<div class="insights-task-right">' +
+                        (taskTokens ? "<span>" + escapeHtml(taskTokens) + " tok</span>" : "") +
+                        (taskCache !== null
+                          ? '<span class="badge observed">' + escapeHtml(t("insightsCacheHitShort", { pct: taskCache })) + "</span>"
+                          : "") +
+                        "</div>" +
+                        "</div>"
+                      );
+                    })
+                    .join("") +
+                  "</div>";
+
+                const metaItems = [];
+                if (run.cwd) metaItems.push(t("insightsMetaCwd") + ": " + run.cwd);
+                if (durationStr) metaItems.push(t("insightsMetaElapsed") + ": " + durationStr);
+                if (run.brief_chars !== null && run.brief_chars !== undefined) {
+                  metaItems.push(t("insightsMetaBrief") + ": " + run.brief_chars + " chars");
+                }
+                if (run.saving?.baseline_model) {
+                  metaItems.push(t("insightsMetaBaseline") + ": " + run.saving.baseline_model);
+                }
+                if (
+                  run.saving?.actual_usd !== null &&
+                  run.saving?.actual_usd !== undefined &&
+                  run.saving?.baseline_usd !== null &&
+                  run.saving?.baseline_usd !== undefined
+                ) {
+                  metaItems.push(
+                    t("insightsCostBreakdown", {
+                      actual: formatUsd(run.saving.actual_usd),
+                      baseline: formatUsd(run.saving.baseline_usd),
+                    }),
+                  );
+                }
+
+                return (
+                  '<div class="insights-run-item">' +
+                  '<button type="button" class="insights-run-summary" data-insights-toggle-run="' +
+                  escapeHtml(run.id) +
+                  '" aria-expanded="' +
+                  (expanded ? "true" : "false") +
+                  '">' +
+                  '<span class="insights-run-left">' +
+                  '<span class="insights-run-chevron">' + (expanded ? "▾" : "▸") + "</span>" +
+                  '<span class="insights-run-title" title="' + escapeHtml(run.title || run.id) + '">' + escapeHtml(run.title || run.id) + "</span>" +
+                  '<span class="badge mono">' + escapeHtml(run.host) + "</span>" +
+                  (run.work_mode ? '<span class="badge mono">' + escapeHtml(run.work_mode) + "</span>" : "") +
+                  (run.retries > 0
+                    ? '<span class="badge warn">' + escapeHtml(t("insightsRetriesBadge", { count: run.retries })) + "</span>"
+                    : "") +
+                  "</span>" +
+                  '<span class="insights-run-right">' +
+                  '<span class="mono" style="font-size:11.5px">' + escapeHtml(run.worker_model) + "</span>" +
+                  (runUsage ? "<span>" + escapeHtml(formatCompactTokens(runUsage.total_tokens)) + " tok</span>" : "") +
+                  (cacheHit !== null
+                    ? '<span class="badge observed">' + escapeHtml(t("insightsCacheHitShort", { pct: cacheHit })) + "</span>"
+                    : "") +
+                  (savedVal !== null
+                    ? '<span class="badge estimated">' + escapeHtml(t("insightsSavedShort", { val: savedVal })) + "</span>"
+                    : "") +
+                  '<span class="field-hint">' + escapeHtml(formatFetchedAt(run.timestamp)) + "</span>" +
+                  "</span>" +
+                  "</button>" +
+                  (expanded
+                    ? '<div class="insights-run-detail">' +
+                      (metaItems.length
+                        ? '<div class="insights-run-meta">' +
+                          metaItems.map((m) => '<span class="mono">' + escapeHtml(m) + "</span>").join("") +
+                          "</div>"
+                        : "") +
+                      tasksHtml +
+                      "</div>"
+                    : "") +
+                  "</div>"
+                );
+              })
+              .join("") +
+            "</div>"
+          : '<div class="insights-empty">' + escapeHtml(t("insightsNoRuns")) + "</div>";
+
+        const runsCard =
+          '<div class="card">' +
+          '<div class="card-header">' +
+          "<div>" +
+          '<h3 class="card-title">' + escapeHtml(t("insightsRunsTitle")) + ' <span class="badge">' + runs.length + "</span></h3>" +
+          '<div class="card-subtitle">' + escapeHtml(t("insightsRunsSubtitle")) + "</div>" +
+          "</div>" +
+          "</div>" +
+          runsHtml +
+          "</div>";
+
+        return (
+          '<div class="content-container" id="insights-view">' +
+          headerCard +
+          kpiGrid +
+          tuningBanner +
+          distCard +
+          trendCard +
+          runsCard +
+          "</div>"
+        );
+      }
+
       function renderWorkspace() {
         const activeAdapter = state.adapters.find((a) => a.id === state.activeTab);
         const mainHtml =
-          state.activeTab === "__settings__" || !activeAdapter
-            ? renderSettingsView()
-            : renderCliView(activeAdapter);
+          state.activeTab === "__insights__"
+            ? renderInsightsView()
+            : state.activeTab === "__settings__" || !activeAdapter
+              ? renderSettingsView()
+              : renderCliView(activeAdapter);
 
         const bannerHtml = state.banner
           ? '<div class="content-container" id="workspace-banner" style="margin-bottom:14px"><div class="notice ' +
@@ -2639,9 +3742,84 @@ export function renderUiPage(options: RenderUiPageOptions): string {
           el.addEventListener("click", () => {
             state.activeTab = el.getAttribute("data-nav");
             render();
-            ensureModelsLoaded(state.activeTab);
+            if (state.activeTab === "__insights__") {
+              ensureInsightsLoaded();
+            } else {
+              ensureModelsLoaded(state.activeTab);
+            }
           });
         });
+
+        // Insights view bindings
+        if (state.activeTab === "__insights__") {
+          const btnInsightsRefresh = document.getElementById("btn-insights-refresh");
+          if (btnInsightsRefresh) btnInsightsRefresh.onclick = () => fetchInsights(true);
+
+          const btnInsightsRetry = document.getElementById("btn-insights-retry");
+          if (btnInsightsRetry) btnInsightsRetry.onclick = () => fetchInsights(true);
+
+          root.querySelectorAll("[data-insights-host]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const nextHost = btn.getAttribute("data-insights-host");
+              if (!nextHost || nextHost === state.insights.host) return;
+              state.insights.host = nextHost;
+              fetchInsights(true);
+            });
+          });
+
+          root.querySelectorAll("[data-insights-range]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const nextRange = btn.getAttribute("data-insights-range");
+              if (!nextRange || nextRange === state.insights.range) return;
+              state.insights.range = nextRange;
+              fetchInsights(true);
+            });
+          });
+
+          root.querySelectorAll("[data-insights-dist]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const nextDist = btn.getAttribute("data-insights-dist");
+              if (nextDist !== "tier" && nextDist !== "mode") return;
+              state.insights.distMode = nextDist;
+              render();
+            });
+          });
+
+          root.querySelectorAll("[data-insights-metric]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const nextMetric = btn.getAttribute("data-insights-metric");
+              if (nextMetric !== "dispatches" && nextMetric !== "tokens") return;
+              if (nextMetric === "tokens" && !state.insights.report?.usage_available) return;
+              state.insights.trendMetric = nextMetric;
+              render();
+            });
+          });
+
+          root.querySelectorAll("[data-insights-goto-host]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const host = btn.getAttribute("data-insights-goto-host") || "";
+              const lower = host.toLowerCase();
+              const target =
+                state.adapters.find((a) => a.id === host) ||
+                state.adapters.find((a) => a.id.toLowerCase() === lower) ||
+                state.adapters.find((a) => lower.includes(a.id.toLowerCase())) ||
+                state.adapters[0];
+              if (!target) return;
+              state.activeTab = target.id;
+              render();
+              ensureModelsLoaded(target.id);
+            });
+          });
+
+          root.querySelectorAll("[data-insights-toggle-run]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const runId = btn.getAttribute("data-insights-toggle-run");
+              if (!runId) return;
+              state.insights.expandedRuns[runId] = !state.insights.expandedRuns[runId];
+              render();
+            });
+          });
+        }
 
         const langSelect = document.getElementById("ui-lang-select");
         if (langSelect) {
@@ -2688,7 +3866,10 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
         // CLI-specific bindings
         const cliId = state.activeTab;
-        const profile = cliId && cliId !== "__settings__" ? state.draftConfig?.cli?.[cliId] : null;
+        const profile =
+          cliId && cliId !== "__settings__" && cliId !== "__insights__"
+            ? state.draftConfig?.cli?.[cliId]
+            : null;
         if (!profile) return;
 
         const cliEnabled = document.getElementById("cli-enabled");

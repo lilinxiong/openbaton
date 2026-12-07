@@ -47,6 +47,13 @@ import {
   type GlobalProxySettings,
 } from "../lib/proxy.js";
 import type { CodedError, UnknownRecord, WritableLike } from "../types.js";
+import { buildInsightsReport } from "../lib/insights.js";
+import type {
+  BuildInsightsOptions,
+  InsightsHostFilter,
+  InsightsRange,
+  InsightsReport,
+} from "../lib/insights-types.js";
 import { renderUiPage } from "../ui/page.js";
 import { initProject } from "./init.js";
 
@@ -88,6 +95,7 @@ export interface StartUiServerOptions {
   token?: string;
   version?: string;
   adapterProvider?: CliAdapterProvider;
+  insightsProvider?: (options: BuildInsightsOptions) => InsightsReport | Promise<InsightsReport>;
   idleGraceMs?: number;
   heartbeatIntervalMs?: number;
   autoShutdown?: boolean;
@@ -326,6 +334,27 @@ function resolveDraftEffectiveProxy(
     }
   }
   return resolveEffectiveProxyFromParts(globalProxy, cliProxy);
+}
+
+const VALID_INSIGHTS_RANGES = new Set<InsightsRange>(["7d", "30d", "all"]);
+const VALID_INSIGHTS_HOSTS = new Set<InsightsHostFilter>(["all", "codex", "agy"]);
+
+function parseInsightsRangeParam(raw: string | null): InsightsRange {
+  if (raw === null || raw.trim() === "") return "7d";
+  const normalized = raw.trim() as InsightsRange;
+  if (!VALID_INSIGHTS_RANGES.has(normalized)) {
+    throw new HttpError(400, "Invalid range parameter: expected 7d, 30d, or all");
+  }
+  return normalized;
+}
+
+function parseInsightsHostParam(raw: string | null): InsightsHostFilter {
+  if (raw === null || raw.trim() === "") return "all";
+  const normalized = raw.trim() as InsightsHostFilter;
+  if (!VALID_INSIGHTS_HOSTS.has(normalized)) {
+    throw new HttpError(400, "Invalid host parameter: expected all, codex, or agy");
+  }
+  return normalized;
 }
 
 function resolveValidatedCli(
@@ -584,6 +613,19 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         return;
       }
       sendJson(res, 200, buildStatePayload(cwd, env, version, options.adapterProvider));
+      return;
+    }
+
+    if (pathname === "/api/insights") {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const range = parseInsightsRangeParam(url.searchParams.get("range"));
+      const host = parseInsightsHostParam(url.searchParams.get("host"));
+      const reportBuilder = options.insightsProvider || buildInsightsReport;
+      const report = await reportBuilder({ env, range, host });
+      sendJson(res, 200, report);
       return;
     }
 
