@@ -515,4 +515,68 @@ describe("auto_trigger feature", () => {
     assert.match(cleanedAgents, /# Local Overrides/);
     assert.match(cleanedAgents, /Prefer minimal diffs\./);
   });
+
+  it("preserves customized host skills and shared SKILL.md ownership when saving config", async () => {
+    const { cwd, env } = isolated();
+    await initProject(cwd, { env });
+
+    const agySkill = hostSkillDest("agy", { cwd, env });
+    const codexSkill = hostSkillDest("codex", { cwd, env });
+    const codexPolicy = path.join(path.dirname(codexSkill), "agents/openai.yaml");
+    const sharedSkill = path.join(env.HOME!, ".baton", "SKILL.md");
+
+    // User customizes AGY skill, Codex policy, and shared ~/.baton/SKILL.md while auto_trigger was never enabled
+    fs.appendFileSync(agySkill, "\n# custom agy note\n");
+    fs.appendFileSync(codexPolicy, "\n# custom codex policy\n");
+    fs.appendFileSync(sharedSkill, "\n# custom shared note\n");
+
+    const priorManifest = readInstallManifest(env)!;
+    const sharedPriorFp = priorManifest.files.find((entry) => entry.path === path.resolve(sharedSkill))?.fingerprint;
+
+    // Ordinary config save with auto_trigger off must NOT clobber user customizations
+    await runConfig(
+      ["--cli", "agy", "--execution-model", "model-a", "--enable"],
+      {
+        cwd,
+        env,
+        stdout: { write() {} },
+        adapterProvider: () => ({ discoverModels: async () => makeCatalog("agy") }),
+      },
+    );
+    await runConfig(
+      ["--cli", "codex", "--execution-model", "model-a", "--enable"],
+      {
+        cwd,
+        env,
+        stdout: { write() {} },
+        adapterProvider: () => ({ discoverModels: async () => makeCatalog("codex") }),
+      },
+    );
+
+    assert.match(fs.readFileSync(agySkill, "utf8"), /# custom agy note/);
+    assert.match(fs.readFileSync(codexPolicy, "utf8"), /# custom codex policy/);
+
+    // Enabling auto_trigger on codex must NOT re-claim ownership of customized shared ~/.baton/SKILL.md
+    await runConfig(
+      ["--cli", "codex", "--review-model", "model-b", "--enable", "--auto-trigger"],
+      {
+        cwd,
+        env,
+        stdout: { write() {} },
+        adapterProvider: () => ({ discoverModels: async () => makeCatalog("codex") }),
+      },
+    );
+    const updatedManifest = readInstallManifest(env)!;
+    const sharedAfterFp = updatedManifest.files.find((entry) => entry.path === path.resolve(sharedSkill))?.fingerprint;
+    assert.equal(sharedAfterFp, sharedPriorFp);
+
+    // Clean uninstall must still detect conflict on the customized shared ~/.baton/SKILL.md
+    const uninstallCode = await runUninstall(["--clean"], {
+      cwd,
+      env,
+      stdout: { write() {} },
+    });
+    assert.equal(uninstallCode, 1);
+    assert.match(fs.readFileSync(sharedSkill, "utf8"), /# custom shared note/);
+  });
 });

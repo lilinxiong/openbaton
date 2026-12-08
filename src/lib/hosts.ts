@@ -5,7 +5,12 @@ import { listCliAdapters, runtimeSkillSource } from "../adapters/registry.js";
 import type { CliAdapter } from "../adapters/contract.js";
 import type { CliProfileSettings, Config, ConfigEnvOptions } from "./config.js";
 import { writeFileAtomicSync } from "./fs-utils.js";
-import { buildInstallManifest, readInstallManifest, writeInstallManifest } from "./install-manifest.js";
+import {
+  manifestOwnsFile,
+  readInstallManifest,
+  updateInstallManifestEntries,
+  type InstallManifestEntryUpdate,
+} from "./install-manifest.js";
 import type { WorkMode } from "./native.js";
 import type { CodedError } from "../types.js";
 
@@ -305,6 +310,17 @@ function renderSkillPolicyFile(template: string): string {
   return template.replace(/^(\s*allow_implicit_invocation:\s*)false\b/m, "$1true");
 }
 
+function isBatonAutoTriggerSkill(content: string): boolean {
+  return (
+    content.includes("per the Baton auto-trigger rule") ||
+    content.includes("on explicit user request or automatic activation.")
+  );
+}
+
+function isBatonAutoTriggerRule(content: string): boolean {
+  return /^# Baton Auto-Trigger\b/m.test(content);
+}
+
 function renderAutoTriggerRule(
   workModes: readonly WorkMode[],
   skillRef: string | undefined,
@@ -405,6 +421,9 @@ export function syncHostAutoTrigger(
   const actions: string[] = [];
   const syncedHosts: HostId[] = [];
   const updatedFiles: string[] = [];
+  const manifestUpserts: InstallManifestEntryUpdate[] = [];
+  const manifestRemovals: string[] = [];
+  const priorManifest = readInstallManifest(env);
 
   for (const adapter of listCliAdapters(env)) {
     if (targetHosts && !targetHosts.has(adapter.id)) continue;
@@ -431,12 +450,14 @@ export function syncHostAutoTrigger(
       if (writeHostTextFile(skillDest, renderedSkill)) {
         actions.push(`updated ${shown(skillDest, { cwd, env })} (auto-trigger enabled)`);
         updatedFiles.push(path.resolve(skillDest));
+        manifestUpserts.push({ path: path.resolve(skillDest), kind: "host-skill", host: adapter.id });
       }
       if (policySrc && policyDest && fs.existsSync(policySrc)) {
         const renderedPolicy = renderSkillPolicyFile(fs.readFileSync(policySrc, "utf8"));
         if (writeHostTextFile(policyDest, renderedPolicy)) {
           actions.push(`updated ${shown(policyDest, { cwd, env })} (allow_implicit_invocation: true)`);
           updatedFiles.push(path.resolve(policyDest));
+          manifestUpserts.push({ path: path.resolve(policyDest), kind: "host-skill", host: adapter.id });
         }
       }
       const ruleText = renderAutoTriggerRule(
@@ -449,26 +470,39 @@ export function syncHostAutoTrigger(
         if (writeHostTextFile(ruleDest, ruleText)) {
           actions.push(`wrote ${shown(ruleDest, { cwd, env })}`);
           updatedFiles.push(path.resolve(ruleDest));
+          manifestUpserts.push({ path: path.resolve(ruleDest), kind: "host-rule", host: adapter.id });
         }
       } else if (upsertManagedBlock(ruleDest, ruleText)) {
         actions.push(`updated ${shown(ruleDest, { cwd, env })} (managed block)`);
       }
     } else {
-      if (!skipInactive.has(path.resolve(skillDest)) && writeHostTextFile(skillDest, skillTmplText)) {
-        actions.push(`restored ${shown(skillDest, { cwd, env })}`);
-        updatedFiles.push(path.resolve(skillDest));
+      if (!skipInactive.has(path.resolve(skillDest))) {
+        const currentSkillText = fs.readFileSync(skillDest, "utf8");
+        if (isBatonAutoTriggerSkill(currentSkillText) && writeHostTextFile(skillDest, skillTmplText)) {
+          actions.push(`restored ${shown(skillDest, { cwd, env })}`);
+          updatedFiles.push(path.resolve(skillDest));
+          manifestUpserts.push({ path: path.resolve(skillDest), kind: "host-skill", host: adapter.id });
+        }
       }
-      if (policySrc && policyDest && fs.existsSync(policySrc) && !skipInactive.has(path.resolve(policyDest))) {
+      if (policySrc && policyDest && fs.existsSync(policySrc) && fs.existsSync(policyDest) && !skipInactive.has(path.resolve(policyDest))) {
         const policyTmplText = fs.readFileSync(policySrc, "utf8");
-        if (writeHostTextFile(policyDest, policyTmplText)) {
+        const currentPolicyText = fs.readFileSync(policyDest, "utf8");
+        if (currentPolicyText === renderSkillPolicyFile(policyTmplText) && writeHostTextFile(policyDest, policyTmplText)) {
           actions.push(`restored ${shown(policyDest, { cwd, env })}`);
           updatedFiles.push(path.resolve(policyDest));
+          manifestUpserts.push({ path: path.resolve(policyDest), kind: "host-skill", host: adapter.id });
         }
       }
       if (autoTrigger.ruleMode === "file") {
         if (fs.existsSync(ruleDest)) {
-          fs.unlinkSync(ruleDest);
-          actions.push(`removed ${shown(ruleDest, { cwd, env })}`);
+          const canRemove =
+            manifestOwnsFile(priorManifest, ruleDest) ||
+            isBatonAutoTriggerRule(fs.readFileSync(ruleDest, "utf8"));
+          if (canRemove) {
+            fs.unlinkSync(ruleDest);
+            actions.push(`removed ${shown(ruleDest, { cwd, env })}`);
+            manifestRemovals.push(path.resolve(ruleDest));
+          }
         }
       } else if (stripManagedBlockFromFile(ruleDest)) {
         actions.push(`stripped auto-trigger block from ${shown(ruleDest, { cwd, env })}`);
@@ -478,8 +512,11 @@ export function syncHostAutoTrigger(
     syncedHosts.push(adapter.id);
   }
 
-  if (options.refreshManifest !== false && syncedHosts.length > 0 && readInstallManifest(env)) {
-    writeInstallManifest(buildInstallManifest(cwd, syncedHosts, env), env);
+  if (options.refreshManifest !== false && (manifestUpserts.length > 0 || manifestRemovals.length > 0)) {
+    updateInstallManifestEntries(env, {
+      upsert: manifestUpserts,
+      remove: manifestRemovals,
+    });
   }
 
   return { actions, syncedHosts, updatedFiles };

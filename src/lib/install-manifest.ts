@@ -224,6 +224,58 @@ export function manifestOwnsFile(manifest: InstallManifest | null, file: string)
   return manifest.files.some((entry) => entry.path === normalizedPath(file) && entry.fingerprint === fingerprint);
 }
 
+export interface InstallManifestEntryUpdate {
+  path: string;
+  kind: "host-skill" | "host-rule";
+  host: HostId;
+}
+
+/**
+ * Incrementally update install-manifest ownership only for files explicitly
+ * written or removed by a targeted synchronization operation. Untouched files
+ * (such as the shared ~/.baton/SKILL.md or customized files) retain their
+ * existing manifest fingerprints.
+ */
+export function updateInstallManifestEntries(
+  env: NodeJS.ProcessEnv | undefined,
+  updates: {
+    upsert?: readonly InstallManifestEntryUpdate[];
+    remove?: readonly string[];
+  },
+): boolean {
+  const prior = readInstallManifest(env);
+  if (!prior) return false;
+  const byPath = new Map<string, InstallManifestFile>();
+  for (const entry of prior.files) byPath.set(entry.path, entry);
+
+  for (const file of updates.remove || []) {
+    byPath.delete(normalizedPath(file));
+  }
+  for (const item of updates.upsert || []) {
+    const file = normalizedPath(item.path);
+    const fingerprint = digestFile(file);
+    if (!fingerprint) continue;
+    byPath.set(file, {
+      path: file,
+      kind: item.kind,
+      host: item.host,
+      fingerprint,
+    });
+  }
+
+  const entries = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
+  if (sameFiles(prior.files, entries)) return false;
+  writeInstallManifest(
+    {
+      schema: INSTALL_MANIFEST_SCHEMA,
+      generated_at: new Date().toISOString(),
+      files: entries,
+    },
+    env,
+  );
+  return true;
+}
+
 export function manifestOwnsDirectory(manifest: InstallManifest | null, directory: string): boolean {
   const actual = directoryFingerprint(normalizedPath(directory));
   if (!manifest || !actual) return false;
