@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { writeFileAtomicSync } from "./fs-utils.js";
 import { batonHomeDir, skillPath } from "./paths.js";
 import { hostSkillFiles, hostIds, type HostId } from "./hosts.js";
 
@@ -201,14 +202,7 @@ export function readInstallManifest(env?: NodeJS.ProcessEnv): InstallManifest | 
 export function writeInstallManifest(manifest: InstallManifest, env?: NodeJS.ProcessEnv): string {
   const value = normalizeManifest(manifest);
   const file = installManifestPath(env);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
-  try {
-    fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(temporary, file);
-  } finally {
-    if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
-  }
+  writeFileAtomicSync(file, `${JSON.stringify(value, null, 2)}\n`);
   return file;
 }
 

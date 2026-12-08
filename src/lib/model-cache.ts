@@ -1,8 +1,8 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { CliId, CliModel } from "../adapters/contract.js";
 import type { UnknownRecord } from "../types.js";
+import { writeFileAtomicSync } from "./fs-utils.js";
 import { batonHomeDir } from "./paths.js";
 
 export interface CachedCliModelCatalog {
@@ -59,17 +59,7 @@ export function saveUiModelCacheEntry(
     ...current,
     [cli]: entry,
   };
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
-  try {
-    fs.writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    fs.renameSync(temp, file);
-  } finally {
-    if (fs.existsSync(temp)) fs.unlinkSync(temp);
-  }
+  writeFileAtomicSync(file, `${JSON.stringify(next, null, 2)}\n`);
 }
 
 export function trySaveUiModelCacheEntry(

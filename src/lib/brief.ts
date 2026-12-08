@@ -1,3 +1,5 @@
+import * as v from "valibot";
+
 export type WorkerBriefMode = "read-only" | "write";
 export type WorkerBriefCheckpoint = "none" | "before-write";
 
@@ -38,126 +40,128 @@ export interface BriefInspection {
 const MAX_TEXT_LENGTH = 20_000;
 const MAX_LIST_ITEMS = 128;
 
-function invalid(path: string, message: string): never {
-  throw new Error(`WORKER_BRIEF_INVALID: ${path} ${message}`);
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
-function record(value: unknown, path = "brief"): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
-  ) {
-    invalid(path, "must be a plain object");
-  }
-  return value as Record<string, unknown>;
+const notPlainObjectSchema = v.custom<never>(() => false, "must be a plain object");
+
+function plainStrictObject<const TEntries extends v.ObjectEntries>(entries: TEntries) {
+  const schema = v.strictObject(entries);
+  return v.lazy((input) => (isPlainObject(input) ? schema : notPlainObjectSchema));
 }
 
-function text(value: unknown, path: string, required = false): string | undefined {
-  if (value === undefined) {
-    if (required) invalid(path, "is required");
-    return undefined;
-  }
-  if (typeof value !== "string") invalid(path, "must be a string");
-  if (!value.trim()) invalid(path, "must not be empty");
-  if (value.length > MAX_TEXT_LENGTH) invalid(path, `must be at most ${MAX_TEXT_LENGTH} characters`);
-  return value;
+function compactObject<T extends Record<string, unknown>>(value: T): T | undefined {
+  const entries = Object.entries(value).filter(([, item]) => item !== undefined);
+  return entries.length ? (Object.fromEntries(entries) as T) : undefined;
 }
 
-function textList(value: unknown, path: string, required = false): string[] {
-  if (value === undefined) {
-    if (required) invalid(path, "is required");
-    return [];
-  }
-  if (!Array.isArray(value)) invalid(path, "must be an array of strings");
-  if (required && value.length === 0) invalid(path, "must not be empty");
-  if (value.length > MAX_LIST_ITEMS) invalid(path, `must contain at most ${MAX_LIST_ITEMS} items`);
-  return value.map((item, index) => text(item, `${path}[${index}]`, true)!);
+const textSchema = v.pipe(
+  v.string("must be a string"),
+  v.check((value) => value.trim().length > 0, "must not be empty"),
+  v.maxLength(MAX_TEXT_LENGTH, `must be at most ${MAX_TEXT_LENGTH} characters`),
+);
+
+function listSchema(itemSchema: v.GenericSchema<unknown, string> = textSchema) {
+  return v.pipe(
+    v.array(itemSchema, "must be an array of strings"),
+    v.maxLength(MAX_LIST_ITEMS, `must contain at most ${MAX_LIST_ITEMS} items`),
+  );
 }
 
-function scopeList(value: unknown): string[] {
-  const scope = textList(value, "scope");
-  for (const [index, item] of scope.entries()) {
-    if (item.startsWith("/") || item.startsWith("\\") || /^[A-Za-z]:/.test(item) || item.includes("\0")) {
-      invalid(`scope[${index}]`, "must be a relative module or directory path");
-    }
-    if (item.split(/[\\/]+/).includes("..")) invalid(`scope[${index}]`, "must not contain '..'");
-  }
-  return scope;
+const scopeItemSchema = v.pipe(
+  textSchema,
+  v.check(
+    (item) => !item.startsWith("/") && !item.startsWith("\\") && !/^[A-Za-z]:/.test(item) && !item.includes("\0"),
+    "must be a relative module or directory path",
+  ),
+  v.check((item) => !item.split(/[\\/]+/).includes(".."), "must not contain '..'"),
+);
+
+function boundedIntSchema(min: number, max: number) {
+  const message = `must be a safe integer between ${min} and ${max}`;
+  return v.pipe(v.number(message), v.safeInteger(message), v.minValue(min, message), v.maxValue(max, message));
 }
 
-function boundedInt(value: unknown, path: string, min: number, max: number): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min || value > max) {
-    invalid(path, `must be a safe integer between ${min} and ${max}`);
+const handoffSchema = v.pipe(
+  plainStrictObject({
+    existingChanges: v.optional(textSchema),
+    checks: v.optional(textSchema),
+    unresolvedIssues: v.optional(textSchema),
+  }),
+  v.transform((value): WorkerBriefHandoff | undefined => compactObject(value)),
+);
+
+const guardrailsSchema = v.pipe(
+  plainStrictObject({
+    checkpoint: v.optional(v.picklist(["none", "before-write"], "must be 'none' or 'before-write'")),
+    maxRetries: v.optional(boundedIntSchema(1, 20)),
+    maxFiles: v.optional(boundedIntSchema(1, 500)),
+    maxDiffLines: v.optional(boundedIntSchema(1, 100_000)),
+    stopOnScopeDrift: v.optional(v.boolean("must be a boolean")),
+    stopConditions: v.optional(listSchema()),
+  }),
+  v.transform((value): WorkerBriefGuardrails | undefined => compactObject(value)),
+);
+
+const briefSchema = v.pipe(
+  plainStrictObject({
+    goal: textSchema,
+    decisions: v.optional(listSchema(), []),
+    scope: v.optional(listSchema(scopeItemSchema), []),
+    acceptance: v.pipe(listSchema(), v.minLength(1, "must not be empty")),
+    context: v.optional(listSchema(), []),
+    constraints: v.optional(listSchema(), []),
+    mode: v.optional(v.picklist(["read-only", "write"], "must be 'read-only' or 'write'"), "read-only"),
+    handoff: v.optional(handoffSchema),
+    guardrails: v.optional(guardrailsSchema),
+  }),
+  v.forward(
+    v.check((input) => input.mode !== "write" || input.scope.length > 0, "is required when mode is 'write'"),
+    ["scope"],
+  ),
+  v.transform(({ handoff: parsedHandoff, guardrails: parsedGuardrails, ...rest }): WorkerBrief => ({
+    goal: rest.goal,
+    decisions: rest.decisions ?? [],
+    scope: rest.scope ?? [],
+    acceptance: rest.acceptance,
+    context: rest.context ?? [],
+    constraints: rest.constraints ?? [],
+    mode: rest.mode ?? "read-only",
+    ...(parsedHandoff ? { handoff: parsedHandoff } : {}),
+    ...(parsedGuardrails ? { guardrails: parsedGuardrails } : {}),
+  })),
+);
+
+function issuePath(issue: v.BaseIssue<unknown>): string {
+  if (!issue.path?.length) return "brief";
+  let result = "";
+  for (const item of issue.path) {
+    if (typeof item.key === "number") result += `[${item.key}]`;
+    else result += result ? `.${String(item.key)}` : String(item.key);
   }
-  return value;
+  return result || "brief";
 }
 
-function handoff(value: unknown): WorkerBriefHandoff | undefined {
-  if (value === undefined) return undefined;
-  const input = record(value, "handoff");
-  for (const key of Object.keys(input)) if (!["existingChanges", "checks", "unresolvedIssues"].includes(key)) invalid(`handoff.${key}`, "is not a supported field");
-  const result: WorkerBriefHandoff = {};
-  const existingChanges = text(input.existingChanges, "handoff.existingChanges");
-  const checks = text(input.checks, "handoff.checks");
-  const unresolvedIssues = text(input.unresolvedIssues, "handoff.unresolvedIssues");
-  if (existingChanges !== undefined) result.existingChanges = existingChanges;
-  if (checks !== undefined) result.checks = checks;
-  if (unresolvedIssues !== undefined) result.unresolvedIssues = unresolvedIssues;
-  return Object.keys(result).length ? result : undefined;
-}
-
-function guardrails(value: unknown): WorkerBriefGuardrails | undefined {
-  if (value === undefined) return undefined;
-  const input = record(value, "guardrails");
-  const allowed = new Set(["checkpoint", "maxRetries", "maxFiles", "maxDiffLines", "stopOnScopeDrift", "stopConditions"]);
-  for (const key of Object.keys(input)) if (!allowed.has(key)) invalid(`guardrails.${key}`, "is not a supported field");
-  const result: WorkerBriefGuardrails = {};
-  if (input.checkpoint !== undefined) {
-    if (input.checkpoint !== "none" && input.checkpoint !== "before-write") {
-      invalid("guardrails.checkpoint", "must be 'none' or 'before-write'");
-    }
-    result.checkpoint = input.checkpoint;
+function formatBriefIssue(issue: v.BaseIssue<unknown>): string {
+  const fieldPath = issuePath(issue);
+  if (issue.type === "strict_object" && issue.expected === "never") {
+    return `${fieldPath} is not a supported field`;
   }
-  const maxRetries = boundedInt(input.maxRetries, "guardrails.maxRetries", 1, 20);
-  const maxFiles = boundedInt(input.maxFiles, "guardrails.maxFiles", 1, 500);
-  const maxDiffLines = boundedInt(input.maxDiffLines, "guardrails.maxDiffLines", 1, 100_000);
-  if (maxRetries !== undefined) result.maxRetries = maxRetries;
-  if (maxFiles !== undefined) result.maxFiles = maxFiles;
-  if (maxDiffLines !== undefined) result.maxDiffLines = maxDiffLines;
-  if (input.stopOnScopeDrift !== undefined) {
-    if (typeof input.stopOnScopeDrift !== "boolean") invalid("guardrails.stopOnScopeDrift", "must be a boolean");
-    result.stopOnScopeDrift = input.stopOnScopeDrift;
+  if ((issue.type === "strict_object" && issue.expected !== "never") || issue.input === undefined) {
+    return `${fieldPath} is required`;
   }
-  if (input.stopConditions !== undefined) {
-    result.stopConditions = textList(input.stopConditions, "guardrails.stopConditions");
-  }
-  return Object.keys(result).length ? result : undefined;
+  return `${fieldPath} ${issue.message}`;
 }
 
 export function parseBrief(value: unknown): WorkerBrief {
-  const input = record(value);
-  const fields = new Set(["goal", "decisions", "scope", "acceptance", "context", "constraints", "mode", "handoff", "guardrails"]);
-  for (const key of Object.keys(input)) if (!fields.has(key)) invalid(key, "is not a supported field");
-  const mode = input.mode === undefined ? "read-only" : input.mode;
-  if (mode !== "read-only" && mode !== "write") invalid("mode", "must be 'read-only' or 'write'");
-  const scope = scopeList(input.scope);
-  if (mode === "write" && !scope.length) invalid("scope", "is required when mode is 'write'");
-  const parsedHandoff = handoff(input.handoff);
-  const parsedGuardrails = guardrails(input.guardrails);
-  return {
-    goal: text(input.goal, "goal", true)!,
-    decisions: textList(input.decisions, "decisions"),
-    scope,
-    acceptance: textList(input.acceptance, "acceptance", true),
-    context: textList(input.context, "context"),
-    constraints: textList(input.constraints, "constraints"),
-    mode,
-    ...(parsedHandoff ? { handoff: parsedHandoff } : {}),
-    ...(parsedGuardrails ? { guardrails: parsedGuardrails } : {}),
-  };
+  const result = v.safeParse(briefSchema, value, { abortEarly: true });
+  if (!result.success) {
+    throw new Error(`WORKER_BRIEF_INVALID: ${formatBriefIssue(result.issues[0])}`);
+  }
+  return result.output;
 }
 
 function section(title: string, items: string[]): string[] {
@@ -202,14 +206,18 @@ function fieldContributions(brief: WorkerBrief): Array<{ field: string; chars: n
     .sort((left, right) => right.chars - left.chars || left.field.localeCompare(right.field));
 }
 
+function assertBudgetChars(budgetChars: number): void {
+  if (!Number.isSafeInteger(budgetChars) || budgetChars < 1) {
+    throw new Error("BRIEF_BUDGET_INVALID: must be a positive safe integer");
+  }
+}
+
 /**
  * Reports prompt size and the source fields that contribute to it. This is
  * advisory only: a brief above budget remains valid and is never truncated.
  */
 export function inspectBrief(brief: WorkerBrief, budgetChars = 12_000): BriefInspection {
-  if (!Number.isSafeInteger(budgetChars) || budgetChars < 1) {
-    throw new Error("BRIEF_BUDGET_INVALID: must be a positive safe integer");
-  }
+  assertBudgetChars(budgetChars);
   const promptChars = codePoints(formatBrief(brief));
   return {
     prompt_chars: promptChars,
@@ -221,9 +229,7 @@ export function inspectBrief(brief: WorkerBrief, budgetChars = 12_000): BriefIns
 
 /** CLI fast path: render once and rank field contributions only on overflow. */
 export function prepareBrief(brief: WorkerBrief, budgetChars = 12_000): { prompt: string; diagnostics?: BriefInspection } {
-  if (!Number.isSafeInteger(budgetChars) || budgetChars < 1) {
-    throw new Error("BRIEF_BUDGET_INVALID: must be a positive safe integer");
-  }
+  assertBudgetChars(budgetChars);
   const prompt = formatBrief(brief);
   const chars = codePoints(prompt);
   return {
