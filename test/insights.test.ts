@@ -17,8 +17,9 @@ import {
   scanAntigravitySessions,
   scanCodexSessions,
 } from "../src/lib/insights.js";
+import { resolveStatusFromResults } from "../src/lib/insights-aggregation.js";
 import type { DispatchRecord, TokenUsage } from "../src/lib/insights-types.js";
-import { appendNativeResult } from "../src/lib/native.js";
+import { appendNativeResult, type NativeResultRecord } from "../src/lib/native.js";
 import {
   calculateEquivalentSaving,
   calculateTokenCostUsd,
@@ -764,6 +765,93 @@ describe("graceful degradation and tuning hints", () => {
       host: "alpha",
       work_mode: "implementation",
       retry_rate_pct: 33.3,
+      sample_count: 3,
+    });
+  });
+
+  it("parses and aggregates checkpoint, needs_decision, and stalled native results without dropping them", async () => {
+    const baseRecord = (status: NativeResultRecord["status"], offsetSec: number): NativeResultRecord => ({
+      cwd: "/repo",
+      host: "alpha",
+      model: "small",
+      native_handle: `h-${status}`,
+      status,
+      result: `status=${status}`,
+      timestamp: new Date(Date.UTC(2026, 11, 7, 10, 0, offsetSec)).toISOString(),
+    });
+
+    for (const status of ["checkpoint", "needs_decision", "stalled", "blocked"] as const) {
+      assert.deepEqual(resolveStatusFromResults([baseRecord(status, 0)]), {
+        accepted: false,
+        retries: 1,
+        status: "retry",
+      });
+    }
+    assert.deepEqual(resolveStatusFromResults([baseRecord("failed", 0)]), {
+      accepted: false,
+      retries: 1,
+      status: "failed",
+    });
+    assert.deepEqual(
+      resolveStatusFromResults([
+        baseRecord("checkpoint", 0),
+        baseRecord("needs_decision", 10),
+        baseRecord("completed", 20),
+      ]),
+      {
+        accepted: true,
+        retries: 2,
+        status: "completed",
+      },
+    );
+
+    const root = makeTempDir();
+    const env = makeEnv(root);
+    const earlyStatuses = ["checkpoint", "needs_decision", "stalled"] as const;
+    const baseMs = Date.now() - 2 * 60 * 60 * 1000;
+    for (const [index, status] of earlyStatuses.entries()) {
+      appendDispatches(
+        [
+          {
+            id: `early-${index}`,
+            timestamp: new Date(baseMs + index * 600_000).toISOString(),
+            cwd: root,
+            host: "alpha",
+            work_mode: "implementation",
+            model_id: "small",
+            reasoning_effort: null,
+            brief_chars: 700,
+            goal: `Early stop ${status}`,
+            batch_size: 1,
+          },
+        ],
+        env,
+      );
+      appendNativeResult(
+        {
+          cwd: root,
+          host: "alpha",
+          model: "small",
+          native_handle: `h-early-${index}`,
+          status,
+          result: `Stopped at ${status}`,
+        },
+        env,
+      );
+    }
+
+    const report = await buildInsightsReport({ env, range: "7d", host: "all" });
+    assert.equal(report.runs.length, 3);
+    assert.equal(report.kpis.accepted_rate_pct, 0);
+    for (const run of report.runs) {
+      assert.equal(run.accepted, false);
+      assert.equal(run.retries, 1);
+      assert.equal(run.tasks[0].status, "retry");
+    }
+    assert.deepEqual(report.tuning_hint, {
+      host: "alpha",
+      work_mode: "implementation",
+      retry_rate_pct: 100,
       sample_count: 3,
     });
   });

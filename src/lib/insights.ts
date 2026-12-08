@@ -24,7 +24,7 @@ import type {
   InsightsHostFilter,
   InsightsReport,
 } from "./insights-types.js";
-import { resultsPath, type NativeResultRecord } from "./native.js";
+import { NATIVE_RESULT_STATUSES, resultsPath, type NativeResultRecord } from "./native.js";
 import {
   calculateTasksEquivalentSaving,
   classifyModelTier,
@@ -62,7 +62,7 @@ function readAllNativeResults(
         typeof item.host !== "string" ||
         typeof item.model !== "string" ||
         typeof item.timestamp !== "string" ||
-        !["completed", "blocked", "failed"].includes(item.status)
+        !(NATIVE_RESULT_STATUSES as readonly string[]).includes(item.status)
       ) {
         continue;
       }

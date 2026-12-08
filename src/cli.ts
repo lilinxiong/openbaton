@@ -11,8 +11,10 @@ import { updateProject } from "./commands/update.js";
 import { prepareBrief, type WorkerBrief } from "./lib/brief.js";
 import { loadConfig } from "./lib/config.js";
 import { tryAppendDispatches } from "./lib/dispatch-log.js";
+import { evaluateGuard } from "./lib/guard.js";
 import { trySaveUiModelCacheEntry } from "./lib/model-cache.js";
 import {
+  NATIVE_RESULT_STATUSES,
   appendNativeResult,
   recentNativeResults,
   summarizeNativeResult,
@@ -61,8 +63,9 @@ Usage:
               [--unavailable-model ID ...] [--service-tier T] [--live-catalog] [--json]
   baton spawn (--brief FILE | --briefs FILE) [same selection flags]
               [--brief-budget-chars N] [--live-catalog] [--json]
+  baton guard --brief FILE [--cwd DIR] [--base REF] [--json]
   baton record --host HOST --handle H --model ID
-               --status completed|blocked|failed --text TEXT [--json]
+               --status completed|checkpoint|needs_decision|stalled|blocked|failed --text TEXT [--json]
   baton status [--host HOST] [--limit N | --handle H] [--full] [--json]
   baton observe --file FILE [--file FILE ...] [--json]
   baton help | --help | -h
@@ -339,6 +342,19 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       stdout.write(`${JSON.stringify(payload, null, flags.json ? undefined : 2)}\n`);
       return 0;
     }
+    if (command === "guard") {
+      const flags = parseArgs(args, ["brief", "cwd", "base"], ["json"]);
+      const briefFile = path.resolve(cwd, required(flags, "brief"));
+      const { brief } = parseSpawnRequest(JSON.parse(fs.readFileSync(briefFile, "utf8")));
+      const targetCwd = one(flags, "cwd") ? path.resolve(cwd, one(flags, "cwd")!) : cwd;
+      const evaluation = evaluateGuard({ brief, cwd: targetCwd, baseRef: one(flags, "base") });
+      output(stdout, evaluation, Boolean(flags.json), [
+        evaluation.ok ? "guard: ok" : `guard: ${evaluation.violations.length} violation(s)`,
+        `changed files: ${evaluation.changed_files.length} (+${evaluation.added_lines} / -${evaluation.deleted_lines})`,
+        ...evaluation.violations.map((item) => `  [${item.type}] ${item.message}`),
+      ]);
+      return evaluation.ok ? 0 : 2;
+    }
     if (command === "observe") {
       const flags = parseArgs(args, ["file"], ["json"]);
       required(flags, "file");
@@ -351,8 +367,8 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       const flags = parseArgs(args, ["host", "handle", "model", "status", "text"], ["json"]);
       const host = resolveNativeHost(required(flags, "host"), env);
       const status = required(flags, "status");
-      if (!(["completed", "blocked", "failed"] as string[]).includes(status)) {
-        throw new Error("--status must be completed, blocked, or failed");
+      if (!(NATIVE_RESULT_STATUSES as readonly string[]).includes(status)) {
+        throw new Error(`--status must be ${NATIVE_RESULT_STATUSES.join(", ")}`);
       }
       const result = appendNativeResult({
         cwd,

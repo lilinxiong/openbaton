@@ -7,7 +7,12 @@ import { run } from "../src/cli.js";
 import type { CliAdapterProvider, CliModel, CliModelCatalog } from "../src/adapters/contract.js";
 import { saveConfig, loadConfig } from "../src/lib/config.js";
 import { fixtureAdapterEnv } from "./home.js";
-import { recentNativeResults, resultsPath } from "../src/lib/native.js";
+import {
+  NATIVE_RESULT_STATUSES,
+  appendNativeResult,
+  recentNativeResults,
+  resultsPath,
+} from "../src/lib/native.js";
 
 function model(id: string, options: Partial<CliModel & Record<string, unknown>> = {}): CliModel {
   return {
@@ -451,6 +456,66 @@ describe("native Baton CLI", () => {
     assert.equal(payload.results[0].native_handle, "task-21");
     assert.equal(payload.results.at(-1).native_handle, "task-2");
     assert.deepEqual(Object.keys(payload.results[0]).sort(), ["cwd", "host", "model", "native_handle", "result", "status", "timestamp"]);
+  });
+
+  it("accepts all six NativeResultStatus values in appendNativeResult and recentNativeResults and rejects unknown ones", () => {
+    const context = setup();
+    try {
+      assert.deepEqual(NATIVE_RESULT_STATUSES, [
+        "completed",
+        "checkpoint",
+        "needs_decision",
+        "stalled",
+        "blocked",
+        "failed",
+      ]);
+      for (const status of NATIVE_RESULT_STATUSES) {
+        const record = appendNativeResult({
+          cwd: context.cwd,
+          host: "alpha",
+          model: "large",
+          native_handle: `handle-${status}`,
+          status,
+          result: `outcome ${status}`,
+        }, context.env);
+        assert.equal(record.status, status);
+      }
+
+      assert.throws(
+        () => appendNativeResult({
+          cwd: context.cwd,
+          host: "alpha",
+          model: "large",
+          native_handle: "handle-invalid",
+          status: "unknown" as never,
+          result: "bad status",
+        }, context.env),
+        /INVALID_RESULT_STATUS/,
+      );
+
+      fs.appendFileSync(
+        resultsPath(context.env),
+        `${JSON.stringify({
+          cwd: context.cwd,
+          host: "alpha",
+          model: "large",
+          native_handle: "handle-foreign",
+          status: "unknown",
+          result: "should be ignored",
+          timestamp: new Date().toISOString(),
+        })}\n`,
+        "utf8",
+      );
+
+      const records = recentNativeResults(context.cwd, "alpha", context.env, 20);
+      assert.equal(records.length, 6);
+      assert.deepEqual(
+        records.map((item) => item.status),
+        [...NATIVE_RESULT_STATUSES].reverse(),
+      );
+    } finally {
+      fs.rmSync(context.home, { recursive: true, force: true });
+    }
   });
   it("rejects unavailable or hidden explicit models and retired commands without creating runtime state", async () => {
     const context = setup();

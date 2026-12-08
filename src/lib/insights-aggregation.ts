@@ -83,6 +83,15 @@ export function modelsMatch(
   return normalizeModelId(left) === normalizeModelId(right);
 }
 
+const STATUS_OUTCOME: Record<NativeResultStatus, InsightTask["status"]> = {
+  completed: "completed",
+  checkpoint: "retry",
+  needs_decision: "retry",
+  stalled: "retry",
+  blocked: "retry",
+  failed: "failed",
+};
+
 /** Summarize accepted status and retry count from chronological native result records. */
 export function resolveStatusFromResults(records: readonly NativeResultRecord[]): {
   accepted: boolean;
@@ -100,8 +109,7 @@ export function resolveStatusFromResults(records: readonly NativeResultRecord[])
   return {
     accepted: lastStatus === "completed",
     retries,
-    status:
-      lastStatus === "completed" ? "completed" : lastStatus === "blocked" ? "retry" : "failed",
+    status: STATUS_OUTCOME[lastStatus],
   };
 }
 

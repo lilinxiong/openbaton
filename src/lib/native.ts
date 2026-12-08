@@ -13,7 +13,15 @@ import { applyProxyEnv, resolveEffectiveProxy } from "./proxy.js";
 
 export type WorkMode = "execution" | "implementation" | "investigation" | "review";
 export const WORK_MODES: readonly WorkMode[] = ["execution", "implementation", "investigation", "review"];
-export type NativeResultStatus = "completed" | "blocked" | "failed";
+export const NATIVE_RESULT_STATUSES = [
+  "completed",
+  "checkpoint",
+  "needs_decision",
+  "stalled",
+  "blocked",
+  "failed",
+] as const;
+export type NativeResultStatus = (typeof NATIVE_RESULT_STATUSES)[number];
 
 export interface NativeModelRequirements {
   workMode?: WorkMode;
@@ -346,7 +354,7 @@ export function appendNativeResult(
   input: Omit<NativeResultRecord, "cwd" | "timestamp"> & { cwd: string },
   env: NodeJS.ProcessEnv = process.env,
 ): NativeResultRecord {
-  if (!(["completed", "blocked", "failed"] as string[]).includes(input.status)) {
+  if (!(NATIVE_RESULT_STATUSES as readonly string[]).includes(input.status)) {
     throw new Error(`INVALID_RESULT_STATUS: ${input.status}`);
   }
   if (!input.model.trim() || !input.native_handle.trim() || !input.result.trim()) {
@@ -409,7 +417,7 @@ export function recentNativeResults(
       if (!item || item.cwd !== resolvedCwd || item.host !== host) continue;
       if (typeof item.result !== "string" || typeof item.native_handle !== "string"
         || typeof item.model !== "string" || typeof item.timestamp !== "string"
-        || !["completed", "blocked", "failed"].includes(item.status)) continue;
+        || !(NATIVE_RESULT_STATUSES as readonly string[]).includes(item.status)) continue;
       if (nativeHandle !== undefined && item.native_handle !== nativeHandle) continue;
       records.push(item);
       if (records.length === limit) break;
