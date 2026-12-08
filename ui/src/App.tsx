@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { AboutView } from "./components/AboutView";
 import InsightsView from "./components/InsightsView";
+import { resolveTabSwitchAction, UnsavedChangesModal } from "./components/UnsavedChangesModal";
 import WorkspaceView, {
   isDraftDirty,
   normalizeCliProfile,
@@ -145,6 +146,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<string>(() =>
     initialStoredTab === "__global_proxy__" ? "__settings__" : initialStoredTab,
   );
+  const [pendingTab, setPendingTab] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [initializing, setInitializing] = useState(false);
@@ -169,6 +171,7 @@ export default function App() {
   tRef.current = t;
   const bannerTimerRef = useRef<number | null>(null);
   const workspaceScrollRef = useRef<HTMLElement | null>(null);
+  const modalReturnFocusRef = useRef<HTMLElement | null>(null);
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   const modelsRef = useRef(modelsByCli);
@@ -411,13 +414,13 @@ export default function App() {
     };
   }, [token, handleSubagentEvent, clearBannerTimer]);
 
-  const handleSaveConfig = useCallback(async () => {
+  const handleSaveConfig = useCallback(async (): Promise<boolean> => {
     const currentDraft = draftRef.current;
-    if (!currentDraft) return;
+    if (!currentDraft) return false;
     const errors = validateDraftConfig(currentDraft, t);
     if (errors.length) {
       showBanner("error", errors[0]);
-      return;
+      return false;
     }
     setSaving(true);
     dismissBanner();
@@ -425,12 +428,18 @@ export default function App() {
       const payload = serializeConfigForSave(currentDraft);
       const res = await saveConfig(token, payload);
       const normalized = normalizeConfigForUi(res.config || payload, adaptersRef.current);
-      setSavedConfig(structuredClone(normalized));
-      setDraftConfig(structuredClone(normalized));
+      const nextSaved = structuredClone(normalized);
+      const nextDraft = structuredClone(normalized);
+      savedRef.current = nextSaved;
+      draftRef.current = nextDraft;
+      setSavedConfig(nextSaved);
+      setDraftConfig(nextDraft);
       if (res.configPath) setConfigPath(res.configPath);
       showBanner("success", t("savedBanner"));
+      return true;
     } catch (err) {
       showBanner("error", t("saveFailedBanner", { err: err instanceof Error ? err.message : String(err) }));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -438,7 +447,9 @@ export default function App() {
 
   const handleResetConfig = useCallback(() => {
     if (!savedRef.current) return;
-    setDraftConfig(structuredClone(savedRef.current));
+    const reverted = structuredClone(savedRef.current);
+    draftRef.current = reverted;
+    setDraftConfig(reverted);
     showBanner("info", t("resetBanner"));
   }, [showBanner, t]);
 
@@ -473,13 +484,65 @@ export default function App() {
     }
   }, [activeTab]);
 
-  const handleSelectTab = (tab: string) => {
-    setActiveTab(tab);
-    persistTab(tab);
-    if (tab !== "__insights__" && tab !== "__settings__" && tab !== "__about__") {
-      ensureModelsLoaded(tab);
+  const commitSelectTab = useCallback(
+    (tab: string) => {
+      setActiveTab(tab);
+      persistTab(tab);
+      if (tab !== "__insights__" && tab !== "__settings__" && tab !== "__about__") {
+        ensureModelsLoaded(tab);
+      }
+    },
+    [persistTab, ensureModelsLoaded],
+  );
+
+  const handleSelectTab = useCallback(
+    (tab: string) => {
+      if (pendingTab !== null) return;
+      const action = resolveTabSwitchAction({
+        activeTab: activeTabRef.current,
+        nextTab: tab,
+        dirty: isDraftDirty(savedRef.current, draftRef.current),
+        saving,
+      });
+      if (action === "noop") return;
+      if (action === "prompt") {
+        modalReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setPendingTab(tab);
+        return;
+      }
+      commitSelectTab(tab);
+    },
+    [pendingTab, saving, commitSelectTab],
+  );
+
+  const handleModalSaveAndSwitch = useCallback(async () => {
+    const targetTab = pendingTab;
+    if (!targetTab || saving) return;
+    const ok = await handleSaveConfig();
+    setPendingTab(null);
+    if (ok) {
+      commitSelectTab(targetTab);
     }
-  };
+  }, [pendingTab, saving, handleSaveConfig, commitSelectTab]);
+
+  const handleModalDiscard = useCallback(() => {
+    if (saving) return;
+    const targetTab = pendingTab;
+    if (savedRef.current) {
+      const reverted = structuredClone(savedRef.current);
+      draftRef.current = reverted;
+      setDraftConfig(reverted);
+    }
+    setPendingTab(null);
+    if (targetTab) {
+      commitSelectTab(targetTab);
+    }
+  }, [saving, pendingTab, commitSelectTab]);
+
+  const handleModalCancel = useCallback(() => {
+    if (saving) return;
+    setPendingTab(null);
+  }, [saving]);
 
   const handleThemeChange = (nextTheme: UiTheme) => {
     setThemeState(nextTheme);
@@ -568,7 +631,7 @@ export default function App() {
 
   return (
     <div class="app-shell">
-      <aside class="sidebar">
+      <aside class="sidebar" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>
         <div class="sidebar-brand">
           <div class="brand-row">
             <div class="brand-title">
@@ -684,7 +747,7 @@ export default function App() {
         </div>
       </aside>
 
-      <div class="workspace">
+      <div class="workspace" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>
         <main class="workspace-scroll" ref={workspaceScrollRef}>
           {banner && (
             <div class="content-container" id="workspace-banner" style={{ marginBottom: "14px" }}>
@@ -774,6 +837,17 @@ export default function App() {
         </footer>
         )}
       </div>
+
+      <UnsavedChangesModal
+        open={pendingTab !== null}
+        saving={saving}
+        validationErrors={validationErrors}
+        t={t}
+        returnFocusRef={modalReturnFocusRef}
+        onSaveAndSwitch={handleModalSaveAndSwitch}
+        onDiscard={handleModalDiscard}
+        onCancel={handleModalCancel}
+      />
     </div>
   );
 }
