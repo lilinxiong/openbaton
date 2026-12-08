@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { run } from "../src/cli.js";
+import { resolveDirectoryOpener, resolveTrustedExecutable } from "../src/lib/fs-utils.js";
 import { evaluateGuard, matchesScope } from "../src/lib/guard.js";
 
 function git(cwd: string, ...args: string[]): string {
@@ -352,5 +353,316 @@ describe("evaluateGuard", () => {
       fs.rmSync(repo, { recursive: true, force: true });
       fs.rmSync(outerDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("resolveTrustedExecutable and resolveDirectoryOpener", () => {
+  function writeExecutable(filePath: string, content = "#!/bin/sh\nexit 0\n"): void {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, content, { encoding: "utf8", mode: 0o755 });
+    fs.chmodSync(filePath, 0o755);
+  }
+
+  it("ignores fake git in excluded cwd even when '.' or cwd is first in PATH, and resolves trusted POSIX binary", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-exec-posix-"));
+    try {
+      const repoDir = path.join(root, "repo");
+      const repoSubDir = path.join(repoDir, "scripts");
+      const trustedBinDir = path.join(root, "trusted-bin");
+      const fakeRepoGit = path.join(repoDir, "git");
+      const fakeSubGit = path.join(repoSubDir, "git");
+      const trustedGit = path.join(trustedBinDir, "git");
+
+      writeExecutable(fakeRepoGit);
+      writeExecutable(fakeSubGit);
+      writeExecutable(trustedGit);
+
+      const resolved = resolveTrustedExecutable("git", {
+        platform: "linux",
+        excludeDirs: [repoDir],
+        env: {
+          PATH: [
+            ".",
+            "..",
+            "./scripts",
+            repoDir,
+            repoSubDir,
+            trustedBinDir,
+          ].join(":"),
+        },
+      });
+
+      assert.equal(resolved, trustedGit);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores fake git.exe in excluded cwd on win32, reads Path case-insensitively, and respects PATHEXT", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-exec-win32-"));
+    try {
+      const repoDir = path.join(root, "untrusted-checkout");
+      const trustedBinDir = path.join(root, "ProgramFilesGit", "cmd");
+      const fakeExe = path.join(repoDir, "git.exe");
+      const fakeCmd = path.join(repoDir, "git.cmd");
+      const trustedExe = path.join(trustedBinDir, "git.exe");
+
+      fs.mkdirSync(repoDir, { recursive: true });
+      fs.writeFileSync(fakeExe, "fake", "utf8");
+      fs.writeFileSync(fakeCmd, "fake", "utf8");
+      fs.mkdirSync(trustedBinDir, { recursive: true });
+      fs.writeFileSync(trustedExe, "trusted", "utf8");
+
+      const resolved = resolveTrustedExecutable("git", {
+        platform: "win32",
+        excludeDirs: [repoDir],
+        env: {
+          Path: [".", "..", "relative\\bin", repoDir, trustedBinDir].join(";"),
+          PATHEXT: ".EXE;.CMD;.BAT;.COM",
+        },
+      });
+
+      assert.equal(resolved, trustedExe);
+
+      const customExtDir = path.join(root, "custom-ext-bin");
+      const trustedCmd = path.join(customExtDir, "git.cmd");
+      fs.mkdirSync(customExtDir, { recursive: true });
+      fs.writeFileSync(trustedCmd, "cmd", "utf8");
+
+      const resolvedCmd = resolveTrustedExecutable("git", {
+        platform: "win32",
+        excludeDirs: [repoDir],
+        env: {
+          Path: `${repoDir};${customExtDir}`,
+          PATHEXT: ".CMD;.EXE",
+        },
+      });
+
+      assert.equal(resolvedCmd, trustedCmd);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("returns null when only excluded, relative, non-executable, or bare-name targets exist", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-exec-null-"));
+    try {
+      const repoDir = path.join(root, "repo");
+      const nonExecDir = path.join(root, "non-exec");
+      const dirCollision = path.join(root, "dir-collision");
+      writeExecutable(path.join(repoDir, "git"));
+      fs.writeFileSync(path.join(repoDir, "git.exe"), "fake", "utf8");
+
+      fs.mkdirSync(nonExecDir, { recursive: true });
+      fs.writeFileSync(path.join(nonExecDir, "git"), "not executable", { mode: 0o644 });
+      fs.chmodSync(path.join(nonExecDir, "git"), 0o644);
+
+      fs.mkdirSync(path.join(dirCollision, "git"), { recursive: true });
+
+      assert.equal(
+        resolveTrustedExecutable("git", {
+          platform: "linux",
+          excludeDirs: [repoDir],
+          env: { PATH: `.:..:rel/bin:${repoDir}:${nonExecDir}:${dirCollision}` },
+        }),
+        null,
+      );
+
+      assert.equal(
+        resolveTrustedExecutable("git", {
+          platform: "win32",
+          excludeDirs: [repoDir],
+          env: { PATH: `.;..;rel\\bin;${repoDir}` },
+        }),
+        null,
+      );
+
+      assert.equal(
+        resolveTrustedExecutable("./git", {
+          platform: "linux",
+          env: { PATH: root },
+        }),
+        null,
+      );
+      assert.equal(
+        resolveTrustedExecutable("../git", {
+          platform: "win32",
+          env: { PATH: root },
+        }),
+        null,
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("supports fallbackPaths only when absolute and outside excludeDirs", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-exec-fallback-"));
+    try {
+      const repoDir = path.join(root, "repo");
+      const fallbackDir = path.join(root, "fallback-bin");
+      const excludedGit = path.join(repoDir, "git");
+      const trustedGit = path.join(fallbackDir, "git");
+
+      writeExecutable(excludedGit);
+      writeExecutable(trustedGit);
+
+      assert.equal(
+        resolveTrustedExecutable("git", {
+          platform: "linux",
+          excludeDirs: [repoDir],
+          env: { PATH: "" },
+          fallbackPaths: ["./git", excludedGit, trustedGit],
+        }),
+        trustedGit,
+      );
+
+      assert.equal(
+        resolveTrustedExecutable("git", {
+          platform: "linux",
+          excludeDirs: [repoDir],
+          env: { PATH: "" },
+          fallbackPaths: ["relative/git", excludedGit],
+        }),
+        null,
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("resolveDirectoryOpener on win32 resolves %SystemRoot%\\explorer.exe and ignores fake explorer.exe in cwd", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-opener-win32-"));
+    try {
+      const repoDir = path.join(root, "repo");
+      fs.mkdirSync(repoDir, { recursive: true });
+      fs.writeFileSync(path.join(repoDir, "explorer.exe"), "hijack", "utf8");
+
+      assert.equal(
+        resolveDirectoryOpener({
+          platform: "win32",
+          excludeDirs: [repoDir],
+          env: {
+            PATH: `.;${repoDir}`,
+            SystemRoot: "D:\\WinOS",
+          },
+        }),
+        "D:\\WinOS\\explorer.exe",
+      );
+
+      assert.equal(
+        resolveDirectoryOpener({
+          platform: "win32",
+          excludeDirs: [repoDir],
+          env: {
+            PATH: `.;${repoDir}`,
+          },
+        }),
+        "C:\\Windows\\explorer.exe",
+      );
+
+      assert.equal(
+        resolveDirectoryOpener({
+          platform: "win32",
+          excludeDirs: [repoDir],
+          env: {
+            SystemRoot: repoDir,
+          },
+        }),
+        null,
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("resolveDirectoryOpener on POSIX excludes cwd and caller excludeDirs", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-opener-posix-"));
+    try {
+      const repoDir = path.join(root, "repo");
+      const trustedBinDir = path.join(root, "bin");
+      writeExecutable(path.join(repoDir, "xdg-open"));
+      const trustedXdgOpen = path.join(trustedBinDir, "xdg-open");
+      writeExecutable(trustedXdgOpen);
+
+      assert.equal(
+        resolveDirectoryOpener({
+          platform: "linux",
+          excludeDirs: [repoDir],
+          env: { PATH: `.:${repoDir}:${trustedBinDir}` },
+        }),
+        trustedXdgOpen,
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("evaluateGuard ignores fake git in repo cwd and throws GUARD_GIT_NOT_FOUND when no trusted git exists", () => {
+    withTempRepo((repo) => {
+      const realGit = resolveTrustedExecutable("git", { excludeDirs: [repo] });
+      assert.ok(realGit, "expected system git executable to exist");
+      const fakeGit = path.join(repo, "git");
+      writeExecutable(fakeGit, "#!/bin/sh\necho HIJACKED >&2\nexit 99\n");
+
+      const originalPath = process.env.PATH;
+      try {
+        process.env.PATH = `${repo}${path.delimiter}${path.dirname(realGit)}`;
+        const result = evaluateGuard({
+          cwd: repo,
+          brief: { mode: "write", scope: ["git"] },
+        });
+        assert.equal(result.ok, true);
+
+        process.env.PATH = repo;
+        assert.throws(
+          () =>
+            evaluateGuard({
+              cwd: repo,
+              brief: { mode: "read-only", scope: [] },
+            }),
+          /^Error: GUARD_GIT_NOT_FOUND:/,
+        );
+      } finally {
+        if (originalPath === undefined) {
+          delete process.env.PATH;
+        } else {
+          process.env.PATH = originalPath;
+        }
+      }
+    });
+  });
+
+  it("directExecutableOnly skips .cmd/.bat shims on win32 and resolves later .exe", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-win-direct-"));
+    try {
+      const shimDir = path.join(root, "shim");
+      const binDir = path.join(root, "bin");
+      fs.mkdirSync(shimDir, { recursive: true });
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(shimDir, "git.cmd"), "@echo off\n", "utf8");
+      fs.writeFileSync(path.join(shimDir, "git.bat"), "@echo off\n", "utf8");
+      const realGitExe = path.join(binDir, "git.exe");
+      fs.writeFileSync(realGitExe, "MZ", "utf8");
+
+      const resolved = resolveTrustedExecutable("git", {
+        platform: "win32",
+        directExecutableOnly: true,
+        env: {
+          Path: `${shimDir};${binDir}`,
+          PATHEXT: ".CMD;.BAT;.EXE;.COM",
+        },
+      });
+      assert.equal(resolved, realGitExe);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to trusted POSIX default system dirs when PATH is unset, but returns null for empty PATH", () => {
+    if (process.platform === "win32") return;
+    const unsetResolved = resolveTrustedExecutable("sh", { env: {} });
+    assert.ok(unsetResolved && path.isAbsolute(unsetResolved), "expected /bin/sh or /usr/bin/sh when PATH is unset");
+    assert.equal(resolveTrustedExecutable("sh", { env: { PATH: "" } }), null);
   });
 });
