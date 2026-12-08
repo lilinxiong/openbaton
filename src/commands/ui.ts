@@ -402,8 +402,21 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       const home = batonHomeDir(env);
       fs.mkdirSync(home, { recursive: true, mode: 0o700 });
       const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
-      const child = spawn(opener, [home], { detached: true, stdio: "ignore" });
-      child.unref();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn(opener, [home], { detached: true, stdio: "ignore" });
+          child.once("error", reject);
+          child.once("spawn", () => {
+            child.unref();
+            resolve();
+          });
+        });
+      } catch (error) {
+        sendJson(res, 500, {
+          error: `Failed to open config directory with ${opener}: ${error instanceof Error ? error.message : String(error)}`,
+        });
+        return;
+      }
       sendJson(res, 200, { ok: true, path: home });
       return;
     }

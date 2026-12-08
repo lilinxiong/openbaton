@@ -165,6 +165,8 @@ export default function App() {
   const [probeByCli, setProbeByCli] = useState<Record<string, SubagentProbeState>>({});
 
   const t = useMemo(() => createTranslator(lang), [lang]);
+  const tRef = useRef(t);
+  tRef.current = t;
   const bannerTimerRef = useRef<number | null>(null);
   const workspaceScrollRef = useRef<HTMLElement | null>(null);
   const activeTabRef = useRef(activeTab);
@@ -377,34 +379,37 @@ export default function App() {
             status: "completed",
             capacity,
             ceiling_reached: ceilingReached,
-            message: raw.message || t(ceilingReached ? "probeCompletedCeiling" : "probeCompletedLimit", { capacity: capacity ?? "" }),
+            message: raw.message || tRef.current(ceilingReached ? "probeCompletedCeiling" : "probeCompletedLimit", { capacity: capacity ?? "" }),
           },
         }));
       } else if (status === "cancelled" || status === "aborted") {
-        setProbeByCli((prev) => ({ ...prev, [cli]: { status: "cancelled", message: raw.message || t("probeCancelled") } }));
+        setProbeByCli((prev) => ({ ...prev, [cli]: { status: "cancelled", message: raw.message || tRef.current("probeCancelled") } }));
       } else if (status === "failed" || status === "error") {
-        setProbeByCli((prev) => ({ ...prev, [cli]: { status: "failed", message: raw.error || raw.message || t("probeFailed") } }));
+        setProbeByCli((prev) => ({ ...prev, [cli]: { status: "failed", message: raw.error || raw.message || tRef.current("probeFailed") } }));
       } else {
         setProbeByCli((prev) => ({
           ...prev,
           [cli]: {
             status: "running",
-            message: raw.message || (typeof raw.current === "number" ? t("probeRunningCurrent", { current: raw.current }) : t("probeRunning")),
+            message: raw.message || (typeof raw.current === "number" ? tRef.current("probeRunningCurrent", { current: raw.current }) : tRef.current("probeRunning")),
           },
         }));
       }
     },
-    [t],
+    [],
   );
+
+  const loadInitialStateRef = useRef(loadInitialState);
+  loadInitialStateRef.current = loadInitialState;
 
   useEffect(() => {
     const closeSse = connectBatonEvents(token, { onStatusChange: setSseStatus, onSubagentTest: handleSubagentEvent });
-    void loadInitialState();
+    void loadInitialStateRef.current();
     return () => {
       closeSse();
       clearBannerTimer();
     };
-  }, [token, loadInitialState, handleSubagentEvent, clearBannerTimer]);
+  }, [token, handleSubagentEvent, clearBannerTimer]);
 
   const handleSaveConfig = useCallback(async () => {
     const currentDraft = draftRef.current;
