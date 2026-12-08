@@ -54,7 +54,11 @@ explicit user constraints or observed failures that establish model
 unavailability in the current host/context, never guesses.
 
 Brief JSON has `goal`, `decisions`, `scope`, `acceptance`, `context`,
-`constraints`, and `mode` (`read-only`/`write`). Scope is files/modules/dirs,
+`constraints`, and `mode` (`read-only`/`write`). Optional `guardrails`
+(`checkpoint: 'before-write'`, `maxRetries`, `maxFiles`, `maxDiffLines`,
+`stopOnScopeDrift`, `stopConditions`) use tiered policy: skip `before-write`
+checkpoint on small execution or read-only tasks; use it on medium/high-risk
+writes. Scope is files/modules/dirs,
 a prompt contract, never a sandbox. Inspect dependencies; writes are disjoint
 or root coordinates overlap. Optional `handoff`: `existingChanges`, `checks`,
 `unresolvedIssues`. Use precise file/symbol refs and settled conclusions, not
@@ -81,6 +85,11 @@ Map each handoff payload directly to `swarm`:
 - Delta follow-up on the same task: reuse the existing waiting worker on the
   board with only the delta (or switch its model via `swarm(action="model", ...)`
   if requested); start a fresh worker when scope or context changes.
+- Mid-flight steering (`swarm`): when a worker stops early with `checkpoint`,
+  `needs_decision`, or `stalled`, or when `baton guard --brief FILE [--cwd DIR] [--base REF] --json`
+  flags drift, approve or correct the waiting checkpoint worker with a delta
+  follow-up, or call `swarm(action="kill", name=...)` immediately on severe
+  drift or out-of-scope edits.
 - Concurrency budget: do not pre-cap batch decomposition to 3 before checking
   config or running `baton spawn`. Either read `[cli.agy].max_concurrent_subagents`
   from `~/.baton/config.toml` first, or pass all independent disjoint briefs to
@@ -93,10 +102,12 @@ Map each handoff payload directly to `swarm`:
   or `branch` workspaces. Always land or merge the worker's verified changes
   into your working copy before calling `kill`.
 
-On finish review concise status, conclusion, changed locations, check evidence,
-and blockers; optionally record: `baton record --host agy --handle <worker-name>
---model <model_id> --status completed --text <result>`. `baton status` is
-recorded history, never live state.
+Run `baton guard --brief FILE [--cwd DIR] [--base REF] --json` for zero-token
+deterministic scope/diff drift checks. On finish review concise status
+(`completed|checkpoint|needs_decision|stalled|blocked|failed`), conclusion,
+changed locations, check evidence, and blockers; optionally record:
+`baton record --host agy --handle <worker-name> --model <model_id> --status <status> --text <result>`.
+`baton status` is recorded history, never live state.
 
 Root preserves user changes, checks integration, and makes authorized commits.
 Report static review, build, tests, and native execution separately; never
