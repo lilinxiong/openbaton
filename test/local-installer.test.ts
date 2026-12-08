@@ -176,8 +176,11 @@ function fixture(): Fixture {
   fs.writeFileSync(log, "");
   fs.cpSync(REPO, checkout, {
     recursive: true,
-    filter: (source) => !source.endsWith("/.git") && !source.includes("/node_modules/") && !source.includes("/test/") && !source.includes("/openspec/"),
+    filter: (source) => !source.endsWith("/.git") && !source.endsWith("/node_modules") && !source.includes("/node_modules/") && !source.includes("/test/") && !source.includes("/openspec/"),
   });
+  if (fs.existsSync(path.join(REPO, "node_modules"))) {
+    fs.symlinkSync(path.join(REPO, "node_modules"), path.join(checkout, "node_modules"));
+  }
   fs.mkdirSync(path.join(checkout, "dist", "bin"), { recursive: true });
   fs.writeFileSync(path.join(root, "fake-cli.js"), FAKE_CLI, { mode: 0o755 });
   writeExecutable(path.join(bin, "bun"), FAKE_BUN);
