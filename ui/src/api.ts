@@ -1,4 +1,5 @@
 import type {
+  AboutInfo,
   BatonConfig,
   CancelProbeResponse,
   DiscoverModelsRequest,
@@ -55,6 +56,14 @@ export async function apiFetch<T>(
 
 export function fetchState(token: string): Promise<UiStatePayload> {
   return apiFetch<UiStatePayload>(token, "/api/state");
+}
+
+export function fetchAbout(token: string): Promise<AboutInfo> {
+  return apiFetch<AboutInfo>(token, "/api/about");
+}
+
+export function openConfigDir(token: string): Promise<{ ok: boolean; path: string }> {
+  return apiFetch<{ ok: boolean; path: string }>(token, "/api/open-config-dir", { method: "POST" });
 }
 
 export function initBaton(token: string): Promise<UiStatePayload> {

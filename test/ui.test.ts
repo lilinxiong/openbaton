@@ -1549,7 +1549,7 @@ describe("renderUiPage and Vite static assets", () => {
     });
 
     assert.match(html, /<html lang="en" data-theme="dark"/);
-    assert.match(html, /<title>OpenBaton v2\.3\.0<\/title>/);
+    assert.match(html, /<title>OpenBaton<\/title>/);
     assert.match(html, /src="\/assets\/[^"]+\.js"/);
     assert.match(html, /href="\/assets\/[^"]+\.css"/);
     assert.doesNotMatch(html, /https?:\/\//i);
@@ -1589,6 +1589,28 @@ describe("renderUiPage and Vite static assets", () => {
 
       const postRes = await fetch(`${server.origin}${jsMatch[1]}`, { method: "POST" });
       assert.equal(postRes.status, 405);
+
+      const unauthAbout = await fetch(`${server.origin}/api/about`);
+      assert.equal(unauthAbout.status, 401);
+
+      const aboutRes = await fetch(`${server.origin}/api/about`, {
+        headers: { "X-Baton-Token": server.token },
+      });
+      assert.equal(aboutRes.status, 200);
+      const aboutData = (await aboutRes.json()) as {
+        name: string;
+        packageName: string;
+        license: string;
+        configDir: string;
+        serverOrigin: string;
+        adapters: Array<{ id: string }>;
+      };
+      assert.equal(aboutData.name, "OpenBaton");
+      assert.equal(aboutData.packageName, "@zhouliuya/openbaton");
+      assert.equal(aboutData.license, "MIT");
+      assert.ok(aboutData.configDir.length > 0);
+      assert.equal(aboutData.serverOrigin, server.origin);
+      assert.ok(Array.isArray(aboutData.adapters));
     } finally {
       await server.close();
     }

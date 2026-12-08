@@ -198,6 +198,33 @@ export interface BannerState {
 
 export type TranslateFn = (key: string, vars?: Record<string, string | number>) => string;
 
+export interface AboutAdapterInfo {
+  id: string;
+  command: string | null;
+}
+
+export interface AboutInfo {
+  name: string;
+  packageName: string;
+  version: string;
+  license: string;
+  homepage: string;
+  issuesUrl: string;
+  docsUrlEn: string;
+  docsUrlZh: string;
+  licenseUrl: string;
+  configDir: string;
+  configFile: string;
+  dispatchesFile: string;
+  resultsFile: string;
+  serverOrigin: string;
+  platform: string;
+  arch: string;
+  runtime: string;
+  cliPath: string | null;
+  adapters: AboutAdapterInfo[];
+}
+
 export interface InsightsViewProps {
   lang: UiLang;
   t: TranslateFn;

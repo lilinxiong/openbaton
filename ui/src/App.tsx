@@ -7,6 +7,7 @@ import {
   saveConfig,
   saveUiPrefs,
 } from "./api";
+import { AboutView } from "./components/AboutView";
 import InsightsView from "./components/InsightsView";
 import WorkspaceView, {
   isDraftDirty,
@@ -172,7 +173,7 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.lang = lang;
-    document.title = t("pageTitle", { version });
+    document.title = "OpenBaton";
   }, [lang, version, t]);
 
   useEffect(() => {
@@ -295,12 +296,15 @@ export default function App() {
       const rawTab = activeTabRef.current || payload.uiPrefs?.lastActiveTab?.trim() || "";
       const candidate = rawTab === "__global_proxy__" ? "__settings__" : rawTab;
       const resolvedTab =
-        candidate === "__insights__" || candidate === "__settings__" || nextAdapters.some((a) => a.id === candidate)
+        candidate === "__insights__" ||
+        candidate === "__settings__" ||
+        candidate === "__about__" ||
+        nextAdapters.some((a) => a.id === candidate)
           ? candidate
           : nextAdapters[0]?.id || "__settings__";
       setActiveTab(resolvedTab);
 
-      if (payload.initialized && resolvedTab !== "__insights__" && resolvedTab !== "__settings__") {
+      if (payload.initialized && resolvedTab !== "__insights__" && resolvedTab !== "__settings__" && resolvedTab !== "__about__") {
         ensureModelsLoaded(resolvedTab, normalized, normalized, nextAdapters);
       }
     },
@@ -434,7 +438,7 @@ export default function App() {
   const handleSelectTab = (tab: string) => {
     setActiveTab(tab);
     persistTab(tab);
-    if (tab !== "__insights__" && tab !== "__settings__") {
+    if (tab !== "__insights__" && tab !== "__settings__" && tab !== "__about__") {
       ensureModelsLoaded(tab);
     }
   };
@@ -608,6 +612,21 @@ export default function App() {
               {draftConfig.proxy?.enabled && <span class="badge enabled">Proxy</span>}
             </span>
           </button>
+          <button
+            type="button"
+            class={`nav-item ${activeTab === "__about__" ? "active" : ""}`}
+            data-nav="__about__"
+            onClick={() => handleSelectTab("__about__")}
+          >
+            <span class="nav-item-main">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+                <circle cx="8" cy="8" r="6.25" stroke="currentColor" stroke-width="1.35" opacity="0.85" />
+                <path d="M8 7.2V11.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                <circle cx="8" cy="4.9" r="0.9" fill="currentColor" />
+              </svg>
+              <span class="nav-item-label">{t("navAbout")}</span>
+            </span>
+          </button>
         </div>
 
         <div class="sidebar-footer-info mono" title={homeDir}>
@@ -649,6 +668,14 @@ export default function App() {
               }}
               onBanner={showBanner}
             />
+          ) : activeTab === "__about__" ? (
+            <AboutView
+              token={token}
+              lang={lang}
+              version={version}
+              t={t}
+              onBanner={showBanner}
+            />
           ) : (
             <WorkspaceView
               token={token}
@@ -670,6 +697,7 @@ export default function App() {
           )}
         </main>
 
+        {activeTab !== "__about__" && (
         <footer class="sticky-footer">
           <div class="footer-status">
             {dirty ? (
@@ -694,6 +722,7 @@ export default function App() {
             </button>
           </div>
         </footer>
+        )}
       </div>
     </div>
   );
