@@ -173,6 +173,7 @@ export function resolveTrustedExecutable(
     platform?: NodeJS.Platform;
     excludeDirs?: readonly string[];
     fallbackPaths?: readonly string[];
+    directExecutableOnly?: boolean;
   },
 ): string | null {
   const platform = options?.platform ?? process.platform;
@@ -196,7 +197,17 @@ export function resolveTrustedExecutable(
   const excludedDirs = buildExcludedDirSet(options?.excludeDirs, platform);
   const rawPath = getEnvVar(env, "PATH", platform) ?? "";
 
-  const pathExts = platform === "win32" ? parseWin32PathExt(env) : [];
+  const rawPathExts = platform === "win32" ? parseWin32PathExt(env) : [];
+  const directExts = new Set([".exe", ".com"]);
+  const pathExts =
+    platform === "win32"
+      ? options?.directExecutableOnly
+        ? (() => {
+            const filtered = rawPathExts.filter((ext) => directExts.has(ext.toLowerCase()));
+            return filtered.length ? filtered : [".EXE", ".COM"];
+          })()
+        : rawPathExts
+      : [];
   const lowerName = name.toLowerCase();
   const hasKnownExt =
     platform === "win32" && pathExts.some((ext) => lowerName.endsWith(ext.toLowerCase()));

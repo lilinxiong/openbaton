@@ -632,4 +632,30 @@ describe("resolveTrustedExecutable and resolveDirectoryOpener", () => {
       }
     });
   });
+
+  it("directExecutableOnly skips .cmd/.bat shims on win32 and resolves later .exe", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-win-direct-"));
+    try {
+      const shimDir = path.join(root, "shim");
+      const binDir = path.join(root, "bin");
+      fs.mkdirSync(shimDir, { recursive: true });
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.writeFileSync(path.join(shimDir, "git.cmd"), "@echo off\n", "utf8");
+      fs.writeFileSync(path.join(shimDir, "git.bat"), "@echo off\n", "utf8");
+      const realGitExe = path.join(binDir, "git.exe");
+      fs.writeFileSync(realGitExe, "MZ", "utf8");
+
+      const resolved = resolveTrustedExecutable("git", {
+        platform: "win32",
+        directExecutableOnly: true,
+        env: {
+          Path: `${shimDir};${binDir}`,
+          PATHEXT: ".CMD;.BAT;.EXE;.COM",
+        },
+      });
+      assert.equal(resolved, realGitExe);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -137,6 +137,7 @@ export function matchesScope(relativePath: string, scope: readonly string[]): bo
 function runGit(cwd: string, args: string[]): string {
   const gitExecutable = resolveTrustedExecutable("git", {
     excludeDirs: [cwd, process.cwd()],
+    directExecutableOnly: true,
   });
   if (!gitExecutable) {
     throw new Error("GUARD_GIT_NOT_FOUND: unable to resolve trusted git executable outside workspace");
