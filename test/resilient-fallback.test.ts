@@ -561,6 +561,7 @@ describe("resilient fallback policy and watchdog config", () => {
       assert.match(skill, /execution_contract\.watchdog_interval_sec/);
       assert.match(skill, /503 No capacity/);
       assert.match(skill, /--unavailable-model/);
+      assert.match(skill, /accumulate every model that has already failed/i);
       assert.match(skill, /fallback_models/);
       assert.match(skill, /NO_ELIGIBLE_MODEL/);
       assert.match(skill, /NEVER silently/);
