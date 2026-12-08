@@ -2,7 +2,6 @@ import { useRef, useState } from "preact/hooks";
 import { cancelSubagentProbe, discoverModels, startSubagentProbe } from "../api";
 import { formatFetchedAt } from "../i18n";
 import type {
-  BannerType,
   BatonConfig,
   CliModel,
   CliProfileSettings,
@@ -20,6 +19,7 @@ import type {
   UiDraftConfig,
   UiGlobalProxy,
   UiLang,
+  UiTheme,
   WorkModePoolKey,
 } from "../types";
 
@@ -239,6 +239,30 @@ export function prepareCliProxyRequest(
   return { error: null, body };
 }
 
+function ThemeIcon({ mode }: { mode: UiTheme }) {
+  if (mode === "light") {
+    return (
+      <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+        <circle cx="8" cy="8" r="3" />
+        <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" />
+      </svg>
+    );
+  }
+  if (mode === "dark") {
+    return (
+      <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" />
+      <path d="M5.5 13.5h5M8 11v2.5" />
+    </svg>
+  );
+}
+
 /** Shared 4-field proxy form used by Global Proxy and Per-CLI Custom Proxy. */
 function ProxyFieldsForm({
   idPrefix,
@@ -275,7 +299,7 @@ function ProxyFieldsForm({
       <div class="field">
         <div class="field-label-row">
           <label class="field-label" for={`${idPrefix}-https`}>HTTPS Proxy</label>
-          <button type="button" class="btn btn-sm" onClick={() => onChange("https_proxy", values.http_proxy)}>
+          <button type="button" id={`${idPrefix}-sync-https`} class="btn btn-sm" onClick={() => onChange("https_proxy", values.http_proxy)}>
             {t("syncHttpHttps")}
           </button>
         </div>
@@ -328,30 +352,26 @@ function ProxyFieldsForm({
 export interface WorkspaceViewProps {
   token: string;
   lang: UiLang;
+  theme: UiTheme;
   t: TranslateFn;
-  homeDir: string;
-  configPath: string;
   adapters: UiAdapterSummary[];
   savedConfig: UiDraftConfig;
   draftConfig: UiDraftConfig;
   activeTab: string;
   modelsByCli: Record<string, ModelCatalogState>;
   probeByCli: Record<string, SubagentProbeState>;
-  saving: boolean;
-  onSelectTab: (tab: string) => void;
+  onLangChange: (nextLang: UiLang) => void;
+  onThemeChange: (nextTheme: UiTheme) => void;
   onDraftChange: (updater: (prev: UiDraftConfig) => UiDraftConfig) => void;
   onModelsChange: (cliId: string, updater: (prev: ModelCatalogState | undefined) => ModelCatalogState) => void;
   onProbeChange: (cliId: string, next: SubagentProbeState) => void;
-  onSave: () => Promise<void>;
-  onReset: () => void;
-  onBanner: (type: BannerType, text: string) => void;
 }
 
 export default function WorkspaceView(props: WorkspaceViewProps) {
   const {
-    token, lang, t, homeDir, configPath, adapters, savedConfig, draftConfig,
-    activeTab, modelsByCli, probeByCli, saving, onSelectTab, onDraftChange,
-    onModelsChange, onProbeChange, onSave, onReset,
+    token, lang, theme, t, adapters, savedConfig, draftConfig,
+    activeTab, modelsByCli, probeByCli, onLangChange, onThemeChange,
+    onDraftChange, onModelsChange, onProbeChange,
   } = props;
 
   const [catalogSearchByCli, setCatalogSearchByCli] = useState<Record<string, string>>({});
@@ -360,10 +380,8 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const dragSourceRef = useRef<DragSource | null>(null);
 
-  const dirty = isDraftDirty(savedConfig, draftConfig);
-  const validationErrors = validateDraftConfig(draftConfig, t);
   const activeAdapter = adapters.find((a) => a.id === activeTab);
-  const isGlobalProxyTab = activeTab === "__global_proxy__" || !activeAdapter;
+  const isSettingsTab = activeTab === "__settings__" || !activeAdapter;
 
   const updateCliProfile = (cliId: string, updater: (prev: UiCliProfile) => UiCliProfile) => {
     onDraftChange((prev) => ({
@@ -519,11 +537,56 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     return parts.length ? t("globalProxyInheritSummary", { parts: parts.join(" · ") }) : t("globalProxyEmptySummary");
   };
 
-  const renderGlobalProxyView = () => {
+  const renderSettingsView = () => {
     const proxy = draftConfig.proxy;
     const missingGlobalUrl = Boolean(proxy.enabled && !hasGlobalProxyUrl(proxy));
     return (
       <div class="content-container">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">{t("settingsTitle")}</h2>
+              <div class="card-subtitle">{t("settingsSubtitle")}</div>
+            </div>
+          </div>
+          <div class="pref-rows">
+            <div class="pref-row">
+              <span class="pref-row-label">{t("themeLabel")}</span>
+              <div class="theme-segmented" role="group" aria-label={t("themeLabel")}>
+                {([["system", "themeSystem"], ["light", "themeLight"], ["dark", "themeDark"]] as const).map(([mode, labelKey]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    class={`theme-seg-btn ${theme === mode ? "active" : ""}`}
+                    data-ui-theme={mode}
+                    onClick={() => onThemeChange(mode)}
+                  >
+                    <ThemeIcon mode={mode} />
+                    <span>{t(labelKey)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div class="pref-row">
+              <label class="pref-row-label" for="ui-lang-select">{t("languageLabel")}</label>
+              <div class="theme-segmented" role="group" aria-label={t("languageLabel")}>
+                {([["zh-CN", "langZh"], ["en", "langEn"]] as const).map(([code, labelKey]) => (
+                  <button
+                    key={code}
+                    type="button"
+                    class={`theme-seg-btn ${lang === code ? "active" : ""}`}
+                    data-ui-lang={code}
+                    onClick={() => onLangChange(code)}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <div class="field-hint" style={{ marginTop: "8px" }}>{t("languageHint")}</div>
+        </div>
+
         <div class="card">
           <div class="card-header">
             <div>
@@ -533,6 +596,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
             <label class="toggle">
               <input
                 type="checkbox"
+                id="global-proxy-enabled"
                 checked={proxy.enabled}
                 onChange={(e) =>
                   onDraftChange((prev) => ({
@@ -548,7 +612,11 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
           <div class="notice info" style={{ marginBottom: "14px" }}>
             <div><strong>{t("proxyScopeLabel")}</strong>{t("proxyScopeBody")}</div>
           </div>
-          {missingGlobalUrl && <div class="notice error" style={{ marginBottom: "12px" }}>{t("globalProxyRequiredError")}</div>}
+          {missingGlobalUrl && (
+            <div id="gp-required-error" class="notice error" style={{ marginBottom: "12px" }}>
+              {t("globalProxyRequiredError")}
+            </div>
+          )}
           <ProxyFieldsForm
             idPrefix="gp"
             values={proxy}
@@ -605,12 +673,13 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
               </div>
             </div>
             <div class="header-actions">
-              <button type="button" class="btn" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
+              <button type="button" class="btn" id="btn-refresh-models" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
                 {modelState.loading ? t("refreshingModels") : t("refreshModels")}
               </button>
               <label class="toggle">
                 <input
                   type="checkbox"
+                  id="cli-enabled"
                   checked={profile.enabled}
                   onChange={(e) =>
                     updateCliProfile(cliId, (prev) => ({
@@ -641,6 +710,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
           </div>
           <div class="capacity-row">
             <input
+              id="cli-max-subagents"
               type="number" min={1} max={20} step={1} placeholder="3"
               class={`input capacity-input mono ${maxInvalid ? "invalid" : ""}`}
               value={profile.max_concurrent_subagents === "" ? "" : String(profile.max_concurrent_subagents)}
@@ -655,11 +725,11 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
             />
             {adapter.supports_subagent_test ? (
               probe.status === "running" ? (
-                <button type="button" class="btn btn-danger" onClick={() => void handleCancelProbe(cliId)}>
+                <button type="button" id="btn-cancel-probe" class="btn btn-danger" onClick={() => void handleCancelProbe(cliId)}>
                   {t("cancelProbe")}
                 </button>
               ) : (
-                <button type="button" class="btn" onClick={() => void handleStartProbe(cliId)}>
+                <button type="button" id="btn-start-probe" class="btn" onClick={() => void handleStartProbe(cliId)}>
                   {t("startProbe")}
                 </button>
               )
@@ -667,7 +737,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
               <span class="field-hint">{t("probeUnsupported")}</span>
             )}
           </div>
-          {maxInvalid && <div class="field-error" style={{ marginTop: "6px" }}>{t("maxSubagentsError")}</div>}
+          {maxInvalid && <div id="cli-max-subagents-error" class="field-error" style={{ marginTop: "6px" }}>{t("maxSubagentsError")}</div>}
           {probe.status !== "idle" && probe.message && (
             <div class={`notice ${probeNoticeClass}`} style={{ marginTop: "10px" }}>{probe.message}</div>
           )}
@@ -687,18 +757,19 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                   <span>{t("catalogTitle")}</span>
                   <span class="badge">{visibleModels.length}</span>
                 </div>
-                <button type="button" class="btn btn-sm" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
+                <button type="button" id="btn-catalog-refresh" class="btn btn-sm" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
                   {modelState.loading ? t("catalogRefreshing") : t("catalogRefresh")}
                 </button>
               </div>
               <input
+                id="catalog-search"
                 type="text"
                 class="input catalog-search"
                 placeholder={t("catalogSearchPlaceholder")}
                 value={searchQuery}
                 onInput={(e) => setCatalogSearchByCli((prev) => ({ ...prev, [cliId]: (e.currentTarget as HTMLInputElement).value }))}
               />
-              <div class="catalog-list">
+              <div class="catalog-list" id="catalog-list">
                 {modelState.loading ? (
                   <div class="catalog-empty">{t("catalogLoading")}</div>
                 ) : modelState.error && !visibleModels.length ? (
@@ -877,7 +948,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
               <h3 class="card-title">{t("cliProxyTitle")}</h3>
               <div class="card-subtitle">{t("cliProxySubtitle")}</div>
             </div>
-            <button type="button" class="btn btn-sm" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
+            <button type="button" id="btn-test-proxy-refresh" class="btn btn-sm" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
               {modelState.loading ? t("testProxyRefreshing") : t("testProxyRefresh")}
             </button>
           </div>
@@ -914,61 +985,5 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     );
   };
 
-  return (
-    <div class="workspace">
-      <div class="workspace-subnav">
-        <div class="workspace-tabs" role="tablist" aria-label={t("navCliSection")}>
-          {adapters.map((adapter) => {
-            const profile = draftConfig.cli[adapter.id] || normalizeCliProfile({});
-            const isActive = !isGlobalProxyTab && activeAdapter?.id === adapter.id;
-            return (
-              <button
-                key={adapter.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                class={`workspace-tab ${isActive ? "active" : ""}`}
-                onClick={() => onSelectTab(adapter.id)}
-              >
-                <span class={`dot ${profile.enabled ? "on" : ""}`} title={profile.enabled ? t("enabled") : t("disabled")} />
-                <span>{adapter.display_name || adapter.id}</span>
-                {profile.proxy.mode === "custom" && <span class="badge custom">{t("badgeCustomProxy")}</span>}
-                {profile.proxy.mode === "direct" && <span class="badge direct">{t("badgeDirect")}</span>}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={isGlobalProxyTab}
-            class={`workspace-tab ${isGlobalProxyTab ? "active" : ""}`}
-            onClick={() => onSelectTab("__global_proxy__")}
-          >
-            <span>{t("navGlobalProxy")}</span>
-            {draftConfig.proxy.enabled && <span class="badge enabled">Proxy</span>}
-          </button>
-        </div>
-        <span class="workspace-home-hint mono" title={homeDir}>{homeDir || "~/.baton"}</span>
-      </div>
-
-      <main class="workspace-scroll">{isGlobalProxyTab ? renderGlobalProxyView() : renderCliView(activeAdapter)}</main>
-
-      <footer class="sticky-footer">
-        <div class="footer-status">
-          {dirty ? (
-            <><span class="dot warn" /><strong style={{ color: "var(--warning)" }}>{t("dirtyWarning")}</strong></>
-          ) : (
-            <><span class="dot on" /><span style={{ color: "var(--text-secondary)" }}>{t("allSaved")}</span></>
-          )}
-          {configPath && <span class="footer-path mono" title={configPath}>{configPath}</span>}
-        </div>
-        <div class="footer-actions">
-          <button type="button" class="btn" disabled={!dirty || saving} onClick={onReset}>{t("reset")}</button>
-          <button type="button" class="btn btn-primary" disabled={!dirty || saving || validationErrors.length > 0} onClick={() => void onSave()}>
-            {saving ? t("saving") : t("saveConfig")}
-          </button>
-        </div>
-      </footer>
-    </div>
-  );
+  return isSettingsTab ? renderSettingsView() : renderCliView(activeAdapter);
 }

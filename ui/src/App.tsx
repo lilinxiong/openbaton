@@ -10,6 +10,7 @@ import {
 import InsightsView from "./components/InsightsView";
 import WorkspaceView, {
   isDraftDirty,
+  normalizeCliProfile,
   normalizeConfigForUi,
   prepareCliProxyRequest,
   serializeConfigForSave,
@@ -20,7 +21,6 @@ import type {
   BannerState,
   BannerType,
   BootstrapConfig,
-  MainTab,
   ModelCatalogState,
   SseStatus,
   SubagentProbeState,
@@ -92,30 +92,6 @@ function applyThemeToDom(theme: UiTheme, systemDark: boolean): void {
   }
 }
 
-function ThemeIcon({ mode }: { mode: UiTheme }) {
-  if (mode === "light") {
-    return (
-      <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-        <circle cx="8" cy="8" r="3" />
-        <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" />
-      </svg>
-    );
-  }
-  if (mode === "dark") {
-    return (
-      <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8Z" />
-      </svg>
-    );
-  }
-  return (
-    <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" />
-      <path d="M5.5 13.5h5M8 11v2.5" />
-    </svg>
-  );
-}
-
 export default function App() {
   const bootstrap = useMemo(() => readBootstrap(), []);
   const token = bootstrap.token;
@@ -132,9 +108,8 @@ export default function App() {
   const [insightsPageSize, setInsightsPageSize] = useState<number>(() =>
     ALLOWED_PAGE_SIZES.includes(Number(bootstrap.insightsPageSize)) ? Number(bootstrap.insightsPageSize) : 10,
   );
-  const [mainTab, setMainTab] = useState<MainTab>(() => (initialStoredTab === "__insights__" ? "insights" : "workspace"));
-  const [workspaceTab, setWorkspaceTab] = useState<string>(() =>
-    initialStoredTab && initialStoredTab !== "__insights__" ? initialStoredTab : "",
+  const [activeTab, setActiveTab] = useState<string>(() =>
+    initialStoredTab === "__global_proxy__" ? "__settings__" : initialStoredTab,
   );
 
   const [loading, setLoading] = useState(true);
@@ -157,6 +132,9 @@ export default function App() {
 
   const t = useMemo(() => createTranslator(lang), [lang]);
   const bannerTimerRef = useRef<number | null>(null);
+  const workspaceScrollRef = useRef<HTMLElement | null>(null);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   const modelsRef = useRef(modelsByCli);
   modelsRef.current = modelsByCli;
   const draftRef = useRef(draftConfig);
@@ -314,21 +292,19 @@ export default function App() {
       setSavedConfig(structuredClone(normalized));
       setDraftConfig(structuredClone(normalized));
 
-      const prefTab = payload.uiPrefs?.lastActiveTab?.trim() || initialStoredTab;
-      setMainTab(prefTab === "__insights__" ? "insights" : "workspace");
-      const resolvedWsTab =
-        prefTab === "__global_proxy__" || prefTab === "__settings__"
-          ? "__global_proxy__"
-          : nextAdapters.some((a) => a.id === prefTab)
-            ? prefTab
-            : nextAdapters[0]?.id || "__global_proxy__";
-      setWorkspaceTab(resolvedWsTab);
+      const rawTab = activeTabRef.current || payload.uiPrefs?.lastActiveTab?.trim() || "";
+      const candidate = rawTab === "__global_proxy__" ? "__settings__" : rawTab;
+      const resolvedTab =
+        candidate === "__insights__" || candidate === "__settings__" || nextAdapters.some((a) => a.id === candidate)
+          ? candidate
+          : nextAdapters[0]?.id || "__settings__";
+      setActiveTab(resolvedTab);
 
-      if (payload.initialized && prefTab !== "__insights__" && resolvedWsTab !== "__global_proxy__") {
-        ensureModelsLoaded(resolvedWsTab, normalized, normalized, nextAdapters);
+      if (payload.initialized && resolvedTab !== "__insights__" && resolvedTab !== "__settings__") {
+        ensureModelsLoaded(resolvedTab, normalized, normalized, nextAdapters);
       }
     },
-    [bootstrap.version, ensureModelsLoaded, initialStoredTab],
+    [bootstrap.version, ensureModelsLoaded],
   );
 
   const loadInitialState = useCallback(async () => {
@@ -449,22 +425,30 @@ export default function App() {
     };
   }, [initialized, saving, t, showBanner, handleSaveConfig]);
 
-  const handleMainTabSwitch = (next: MainTab) => {
-    setMainTab(next);
-    if (next === "insights") persistTab("__insights__");
-    else {
-      const targetWs = workspaceTab || adapters[0]?.id || "__global_proxy__";
-      setWorkspaceTab(targetWs);
-      persistTab(targetWs);
-      if (targetWs !== "__global_proxy__") ensureModelsLoaded(targetWs);
+  useEffect(() => {
+    if (workspaceScrollRef.current) {
+      workspaceScrollRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
+
+  const handleSelectTab = (tab: string) => {
+    setActiveTab(tab);
+    persistTab(tab);
+    if (tab !== "__insights__" && tab !== "__settings__") {
+      ensureModelsLoaded(tab);
     }
   };
 
-  const handleSelectWorkspaceTab = (tab: string) => {
-    setMainTab("workspace");
-    setWorkspaceTab(tab);
-    persistTab(tab);
-    if (tab !== "__global_proxy__") ensureModelsLoaded(tab);
+  const handleThemeChange = (nextTheme: UiTheme) => {
+    setThemeState(nextTheme);
+    writeStorage(THEME_STORAGE_KEY, nextTheme);
+    saveUiPrefs(token, { theme: nextTheme }).catch(() => {});
+  };
+
+  const handleLangChange = (nextLang: UiLang) => {
+    setLangState(nextLang);
+    writeStorage(LANG_STORAGE_KEY, nextLang);
+    saveUiPrefs(token, { lang: nextLang }).catch(() => {});
   };
 
   if (loading) {
@@ -483,7 +467,7 @@ export default function App() {
         <div class="welcome-card">
           <h2 class="welcome-title" style={{ marginTop: 0 }}>{t("connectFailed")}</h2>
           <div class="notice error" style={{ margin: "12px 0 18px" }}>{loadError}</div>
-          <button type="button" class="btn btn-primary" onClick={() => void loadInitialState()}>{t("retryConnect")}</button>
+          <button type="button" id="btn-retry-load" class="btn btn-primary" onClick={() => void loadInitialState()}>{t("retryConnect")}</button>
         </div>
       </div>
     );
@@ -496,7 +480,7 @@ export default function App() {
           <div class="brand-row">
             <div class="brand-title">
               <img class="brand-logo" src="/favicon.png" alt="OpenBaton" />
-              <span>{t("brandCenter")}</span>
+              {t("brandCenter")}
             </div>
             <span class="version-pill mono">v{version}</span>
           </div>
@@ -509,6 +493,7 @@ export default function App() {
           </ul>
           {initError && <div class="notice error" style={{ marginBottom: "14px" }}>{initError}</div>}
           <button
+            id="btn-init"
             type="button"
             class="btn btn-primary"
             disabled={initializing}
@@ -536,78 +521,112 @@ export default function App() {
   const sseLabel = t(
     sseStatus === "open" ? "sseOpen" : sseStatus === "error" ? "sseError" : sseStatus === "closed" ? "sseClosed" : "sseConnecting",
   );
+  const dirty = isDraftDirty(savedConfig, draftConfig);
+  const validationErrors = validateDraftConfig(draftConfig, t);
 
   return (
-    <div class="app-layout">
-      <header class="topbar">
-        <div class="topbar-left">
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
           <div class="brand-row">
             <div class="brand-title">
               <img class="brand-logo" src="/favicon.png" alt="OpenBaton" />
-              <span>OpenBaton</span>
+              OpenBaton
             </div>
             <span class="version-pill mono">v{version}</span>
-            <span class="sse-status" id="sse-status"><span class={`dot ${sseDot}`} /><span>{sseLabel}</span></span>
           </div>
-          <nav class="theme-segmented" aria-label={t("navOverviewSection")}>
-            {(["workspace", "insights"] as const).map((tab) => (
-              <button key={tab} type="button" class={`theme-seg-btn ${mainTab === tab ? "active" : ""}`} onClick={() => handleMainTabSwitch(tab)}>
-                {t(tab === "workspace" ? "navWorkspace" : "navInsights")}
-              </button>
-            ))}
-          </nav>
-        </div>
-
-        <div class="topbar-controls">
-          <div class="theme-segmented" role="group" aria-label={t("themeLabel")}>
-            {([["system", "themeSystem"], ["light", "themeLight"], ["dark", "themeDark"]] as const).map(([mode, labelKey]) => (
-              <button
-                key={mode}
-                type="button"
-                class={`theme-seg-btn ${theme === mode ? "active" : ""}`}
-                title={t(labelKey)}
-                onClick={() => {
-                  setThemeState(mode);
-                  writeStorage(THEME_STORAGE_KEY, mode);
-                  saveUiPrefs(token, { theme: mode }).catch(() => {});
-                }}
-              >
-                <ThemeIcon mode={mode} />
-                <span>{t(labelKey)}</span>
-              </button>
-            ))}
-          </div>
-          <div class="theme-segmented" role="group" aria-label={t("languageLabel")}>
-            {([["zh-CN", "langZh"], ["en", "langEn"]] as const).map(([code, labelKey]) => (
-              <button
-                key={code}
-                type="button"
-                class={`theme-seg-btn ${lang === code ? "active" : ""}`}
-                onClick={() => {
-                  setLangState(code);
-                  writeStorage(LANG_STORAGE_KEY, code);
-                  saveUiPrefs(token, { lang: code }).catch(() => {});
-                }}
-              >
-                {t(labelKey)}
-              </button>
-            ))}
+          <div class="brand-meta">
+            <span class="sse-status" id="sse-status">
+              <span class={`dot ${sseDot}`} />
+              {sseLabel}
+            </span>
           </div>
         </div>
-      </header>
 
-      {banner && (
-        <div style={{ padding: "12px 24px 0" }}>
-          <div class={`notice ${banner.type}`}>
-            <span>{banner.text}</span>
-            <button type="button" class="btn btn-sm" onClick={dismissBanner}>{t("dismiss")}</button>
-          </div>
+        <div class="sidebar-scroll">
+          <div class="nav-section-label">{t("navOverviewSection")}</div>
+          <button
+            type="button"
+            class={`nav-item ${activeTab === "__insights__" ? "active" : ""}`}
+            data-nav="__insights__"
+            onClick={() => handleSelectTab("__insights__")}
+          >
+            <span class="nav-item-main">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+                <rect x="2" y="9" width="3" height="5" rx="1" fill="currentColor" opacity="0.65" />
+                <rect x="6.5" y="5" width="3" height="9" rx="1" fill="currentColor" opacity="0.85" />
+                <rect x="11" y="2" width="3" height="12" rx="1" fill="currentColor" />
+              </svg>
+              <span class="nav-item-label">{t("navInsights")}</span>
+            </span>
+          </button>
+
+          <div class="nav-section-label" style={{ marginTop: "12px" }}>{t("navCliSection")}</div>
+          {adapters.length > 0 ? (
+            adapters.map((adapter) => {
+              const profile = draftConfig.cli[adapter.id] || normalizeCliProfile({});
+              const isActive = activeTab === adapter.id;
+              const proxyMode = profile.proxy?.mode || "inherit";
+              const label = adapter.display_name || adapter.id;
+              return (
+                <button
+                  key={adapter.id}
+                  type="button"
+                  class={`nav-item ${isActive ? "active" : ""}`}
+                  data-nav={adapter.id}
+                  onClick={() => handleSelectTab(adapter.id)}
+                >
+                  <span class="nav-item-main">
+                    <span
+                      class={`dot ${profile.enabled ? "on" : ""}`}
+                      title={profile.enabled ? t("enabled") : t("disabled")}
+                    />
+                    <span class="nav-item-label">{label}</span>
+                  </span>
+                  <span class="nav-badges">
+                    {proxyMode === "custom" && <span class="badge custom">{t("badgeCustomProxy")}</span>}
+                    {proxyMode === "direct" && <span class="badge direct">{t("badgeDirect")}</span>}
+                  </span>
+                </button>
+              );
+            })
+          ) : (
+            <div class="field-hint" style={{ padding: "6px 8px" }}>{t("navNoCli")}</div>
+          )}
+
+          <div class="nav-section-label" style={{ marginTop: "12px" }}>{t("navSystemSection")}</div>
+          <button
+            type="button"
+            class={`nav-item ${activeTab === "__settings__" ? "active" : ""}`}
+            data-nav="__settings__"
+            onClick={() => handleSelectTab("__settings__")}
+          >
+            <span class="nav-item-main">
+              <span class="nav-item-label">{t("navSettings")}</span>
+            </span>
+            <span class="nav-badges">
+              {draftConfig.proxy?.enabled && <span class="badge enabled">Proxy</span>}
+            </span>
+          </button>
         </div>
-      )}
 
-      <div class="app-body">
-        {mainTab === "insights" ? (
-          <main class="workspace-scroll">
+        <div class="sidebar-footer-info mono" title={homeDir}>
+          {homeDir || "~/.baton"}
+        </div>
+      </aside>
+
+      <div class="workspace">
+        <main class="workspace-scroll" ref={workspaceScrollRef}>
+          {banner && (
+            <div class="content-container" id="workspace-banner" style={{ marginBottom: "14px" }}>
+              <div class={`notice ${banner.type || "info"}`}>
+                <span>{banner.text}</span>
+                <button type="button" class="btn btn-sm" id="btn-dismiss-banner" onClick={dismissBanner}>{t("dismiss")}</button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === "__insights__" ? (
             <InsightsView
               lang={lang}
               t={t}
@@ -626,34 +645,55 @@ export default function App() {
                   adapters.find((a) => a.id.toLowerCase() === lower) ||
                   adapters.find((a) => lower.includes(a.id.toLowerCase())) ||
                   adapters[0];
-                handleSelectWorkspaceTab(match?.id || "__global_proxy__");
+                if (match) handleSelectTab(match.id);
               }}
               onBanner={showBanner}
             />
-          </main>
-        ) : (
-          <WorkspaceView
-            token={token}
-            lang={lang}
-            t={t}
-            homeDir={homeDir}
-            configPath={configPath}
-            adapters={adapters}
-            savedConfig={savedConfig}
-            draftConfig={draftConfig}
-            activeTab={workspaceTab}
-            modelsByCli={modelsByCli}
-            probeByCli={probeByCli}
-            saving={saving}
-            onSelectTab={handleSelectWorkspaceTab}
-            onDraftChange={(updater) => setDraftConfig((prev) => (prev ? updater(prev) : prev))}
-            onModelsChange={(cliId, updater) => setModelsByCli((prev) => ({ ...prev, [cliId]: updater(prev[cliId]) }))}
-            onProbeChange={(cliId, next) => setProbeByCli((prev) => ({ ...prev, [cliId]: next }))}
-            onSave={handleSaveConfig}
-            onReset={handleResetConfig}
-            onBanner={showBanner}
-          />
-        )}
+          ) : (
+            <WorkspaceView
+              token={token}
+              lang={lang}
+              theme={theme}
+              t={t}
+              adapters={adapters}
+              savedConfig={savedConfig}
+              draftConfig={draftConfig}
+              activeTab={activeTab}
+              modelsByCli={modelsByCli}
+              probeByCli={probeByCli}
+              onLangChange={handleLangChange}
+              onThemeChange={handleThemeChange}
+              onDraftChange={(updater) => setDraftConfig((prev) => (prev ? updater(prev) : prev))}
+              onModelsChange={(cliId, updater) => setModelsByCli((prev) => ({ ...prev, [cliId]: updater(prev[cliId]) }))}
+              onProbeChange={(cliId, next) => setProbeByCli((prev) => ({ ...prev, [cliId]: next }))}
+            />
+          )}
+        </main>
+
+        <footer class="sticky-footer">
+          <div class="footer-status">
+            {dirty ? (
+              <><span class="dot warn" /><strong style={{ color: "var(--warning)" }}>{t("dirtyWarning")}</strong></>
+            ) : (
+              <><span class="dot on" /><span style={{ color: "var(--text-secondary)" }}>{t("allSaved")}</span></>
+            )}
+            {configPath && <span class="footer-path mono" title={configPath}>{configPath}</span>}
+          </div>
+          <div class="footer-actions">
+            <button type="button" class="btn" id="btn-reset" disabled={!dirty || saving} onClick={handleResetConfig}>
+              {t("reset")}
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              id="btn-save"
+              disabled={!dirty || saving || validationErrors.length > 0}
+              onClick={() => void handleSaveConfig()}
+            >
+              {saving ? t("saving") : t("saveConfig")}
+            </button>
+          </div>
+        </footer>
       </div>
     </div>
   );

@@ -186,7 +186,7 @@ export function TrendChart({
   series,
   metric,
   chartType = "line",
-  height = 216,
+  height = 210,
   t,
 }: TrendChartProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -409,7 +409,6 @@ export function TrendChart({
       ref={wrapRef}
       role="img"
       aria-label={t("insightsTrendTitle")}
-      style={{ position: "relative", width: "100%" }}
     >
       <div ref={plotRef} style={{ width: "100%", minHeight: `${height}px` }} />
       {hover && hoveredPoint && (

@@ -610,6 +610,7 @@ export function InsightsView({
                 <button
                   key={h}
                   type="button"
+                  data-insights-host={h}
                   class={host === h ? "active" : ""}
                   onClick={() => handleHostChange(h)}
                 >
@@ -618,18 +619,20 @@ export function InsightsView({
               ))}
             </div>
             <div class="segmented" role="group" aria-label="Time range">
-              {(["7d", "30d", "all"] as const).map((r) => (
+              {(["7d", "30d"] as const).map((r) => (
                 <button
                   key={r}
                   type="button"
+                  data-insights-range={r}
                   class={range === r ? "active" : ""}
                   onClick={() => handleRangeChange(r)}
                 >
-                  {t(r === "7d" ? "insightsRange7d" : r === "30d" ? "insightsRange30d" : "insightsRangeAll")}
+                  {t(r === "7d" ? "insightsRange7d" : "insightsRange30d")}
                 </button>
               ))}
             </div>
             <select
+              id="insights-refresh-select"
               class="insights-inline-select"
               aria-label="Auto refresh interval"
               value={String(refreshSec)}
@@ -644,6 +647,7 @@ export function InsightsView({
             <button
               type="button"
               class="btn btn-sm"
+              id="btn-insights-refresh"
               disabled={loading}
               onClick={() => void loadInsights(range, host, { force: true })}
             >
@@ -657,6 +661,7 @@ export function InsightsView({
             <button
               type="button"
               class="btn btn-sm"
+              id="btn-insights-retry"
               onClick={() => void loadInsights(range, host, { force: true })}
             >
               {t("insightsRetry")}
@@ -672,7 +677,7 @@ export function InsightsView({
       ) : (
         <>
           {/* KPI Cards */}
-          <div class="insights-kpi-grid kpi-grid">
+          <div class="insights-kpi-grid">
             <div class="kpi-card">
               <div class="kpi-top">
                 <span class="kpi-label">{t("insightsKpiDispatches")}</span>
@@ -728,7 +733,7 @@ export function InsightsView({
 
           {/* Tuning Hint Banner */}
           {hint && (
-            <div class="notice info insights-tuning-banner">
+            <div class="notice info insights-tuning-banner" id="insights-tuning-banner">
               <span>
                 {t("insightsTuningTip", {
                   host: hint.host,
@@ -741,6 +746,7 @@ export function InsightsView({
                 <button
                   type="button"
                   class="btn btn-sm"
+                  data-insights-goto-host={hint.host}
                   onClick={() => onJumpToWorkspace(hint.host)}
                 >
                   {t("insightsConfigureHost", { host: hint.host })}
@@ -750,7 +756,7 @@ export function InsightsView({
           )}
 
           {/* Model Distribution Card */}
-          <div class="card dist-card">
+          <div class="card">
             <div class="card-header">
               <div>
                 <h3 class="card-title">{t("insightsDistTitle")}</h3>
@@ -760,6 +766,7 @@ export function InsightsView({
                 <div class="segmented" role="group" aria-label="Model view type">
                   <button
                     type="button"
+                    data-insights-model-view="line"
                     class={modelViewType === "line" ? "active" : ""}
                     onClick={() => setModelViewType("line")}
                   >
@@ -767,6 +774,7 @@ export function InsightsView({
                   </button>
                   <button
                     type="button"
+                    data-insights-model-view="list"
                     class={modelViewType === "list" ? "active" : ""}
                     onClick={() => setModelViewType("list")}
                   >
@@ -780,7 +788,7 @@ export function InsightsView({
               <div class="insights-empty">{t("insightsNoData")}</div>
             ) : (
               <>
-                <div class="insights-dist-bar" style={{ marginBottom: "12px" }}>
+                <div class="insights-dist-bar">
                   {distItems
                     .filter((it) => Number(it.pct || 0) > 0 || (distTotalPct === 0 && Number(it.runs || 0) > 0))
                     .map((it, idx) => {
@@ -872,6 +880,7 @@ export function InsightsView({
                         <button
                           type="button"
                           class="btn btn-sm"
+                          data-insights-dist-toggle="1"
                           onClick={() => setDistExpanded((v) => !v)}
                         >
                           {distExpanded
@@ -887,7 +896,7 @@ export function InsightsView({
           </div>
 
           {/* Daily Trend Card */}
-          <div class="card trend-card">
+          <div class="card">
             <div class="card-header">
               <div>
                 <h3 class="card-title">{t("insightsTrendTitle")}</h3>
@@ -897,6 +906,7 @@ export function InsightsView({
                 <div class="segmented" role="group" aria-label="Chart type">
                   <button
                     type="button"
+                    data-insights-chart-type="line"
                     class={trendChartType === "line" ? "active" : ""}
                     onClick={() => setTrendChartType("line")}
                   >
@@ -904,6 +914,7 @@ export function InsightsView({
                   </button>
                   <button
                     type="button"
+                    data-insights-chart-type="bar"
                     class={trendChartType === "bar" ? "active" : ""}
                     onClick={() => setTrendChartType("bar")}
                   >
@@ -913,6 +924,7 @@ export function InsightsView({
                 <div class="segmented" role="group" aria-label={t("insightsTrendTitle")}>
                   <button
                     type="button"
+                    data-insights-metric="dispatches"
                     class={activeTrendMetric === "dispatches" ? "active" : ""}
                     onClick={() => setTrendMetric("dispatches")}
                   >
@@ -920,6 +932,7 @@ export function InsightsView({
                   </button>
                   <button
                     type="button"
+                    data-insights-metric="tokens"
                     class={activeTrendMetric === "tokens" ? "active" : ""}
                     disabled={!usageAvailable}
                     title={usageAvailable ? undefined : t("insightsTokensDisabledTip")}
@@ -953,7 +966,7 @@ export function InsightsView({
           </div>
 
           {/* Recent Runs & Collaboration Tree */}
-          <div class="card runs-card">
+          <div class="card">
             <div class="card-header">
               <div>
                 <h3 class="card-title">
@@ -966,7 +979,7 @@ export function InsightsView({
             {pagedRuns.length === 0 ? (
               <div class="insights-empty">{t("insightsNoRuns")}</div>
             ) : (
-              <div class="insights-runs-list runs-table">
+              <div class="insights-runs-list">
                 {pagedRuns.map((run) => {
                   const expanded = Boolean(expandedRuns[run.id]);
                   const runUsage = run.worker_usage || run.usage;
@@ -1009,6 +1022,7 @@ export function InsightsView({
                       <button
                         type="button"
                         class="insights-run-summary"
+                        data-insights-toggle-run={run.id}
                         aria-expanded={expanded}
                         onClick={() => toggleRun(run.id)}
                       >
@@ -1103,6 +1117,7 @@ export function InsightsView({
                 </span>
                 <div class="insights-pagination-controls">
                   <select
+                    id="insights-page-size-select"
                     class="insights-inline-select"
                     aria-label="Page size"
                     value={String(pageSize)}
@@ -1117,6 +1132,7 @@ export function InsightsView({
                   <button
                     type="button"
                     class="btn btn-sm"
+                    data-insights-page={currentPage - 1}
                     disabled={currentPage <= 1}
                     onClick={() => setPage(currentPage - 1)}
                   >
@@ -1126,6 +1142,7 @@ export function InsightsView({
                   <button
                     type="button"
                     class="btn btn-sm"
+                    data-insights-page={currentPage + 1}
                     disabled={currentPage >= totalPages}
                     onClick={() => setPage(currentPage + 1)}
                   >
