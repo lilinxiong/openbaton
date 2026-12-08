@@ -12,15 +12,6 @@ export interface RenderUiPageOptions {
   initialActiveTab?: string;
 }
 
-function escapeHtml(value: string): string {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 function safeJsonForScript(value: unknown): string {
   return JSON.stringify(value)
     .replaceAll("<", "\\u003c")
@@ -40,7 +31,6 @@ export function renderUiPage(options: RenderUiPageOptions): string {
     throw new Error(`UI bundle not found at ${indexPath}. Run "npm run build:ui" first.`);
   }
 
-  const safeTitleVersion = escapeHtml(options.version || "");
   const initialLang = options.initialLang === "en" ? "en" : "zh-CN";
   const initialTheme =
     options.initialTheme === "light" || options.initialTheme === "dark"
@@ -63,6 +53,6 @@ export function renderUiPage(options: RenderUiPageOptions): string {
 
   return template
     .replace(/<html\b[^>]*>/, `<html lang="${initialLang}" data-theme="${initialTheme}" translate="no" class="notranslate">`)
-    .replace(/<title>[^<]*<\/title>/, `<title>OpenBaton v${safeTitleVersion}</title>`)
+    .replace(/<title>[^<]*<\/title>/, "<title>OpenBaton</title>")
     .replace("</head>", () => bootstrapTag);
 }
