@@ -195,7 +195,8 @@ export function resolveTrustedExecutable(
   const pathMod = platform === "win32" ? path.win32 : path.posix;
   const pathDelimiter = platform === "win32" ? ";" : ":";
   const excludedDirs = buildExcludedDirSet(options?.excludeDirs, platform);
-  const rawPath = getEnvVar(env, "PATH", platform) ?? "";
+  const envPath = getEnvVar(env, "PATH", platform);
+  const rawPath = envPath !== undefined ? envPath : platform === "win32" ? "" : "/usr/local/bin:/usr/bin:/bin";
 
   const rawPathExts = platform === "win32" ? parseWin32PathExt(env) : [];
   const directExts = new Set([".exe", ".com"]);

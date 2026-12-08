@@ -658,4 +658,11 @@ describe("resolveTrustedExecutable and resolveDirectoryOpener", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("falls back to trusted POSIX default system dirs when PATH is unset, but returns null for empty PATH", () => {
+    if (process.platform === "win32") return;
+    const unsetResolved = resolveTrustedExecutable("sh", { env: {} });
+    assert.ok(unsetResolved && path.isAbsolute(unsetResolved), "expected /bin/sh or /usr/bin/sh when PATH is unset");
+    assert.equal(resolveTrustedExecutable("sh", { env: { PATH: "" } }), null);
+  });
 });
