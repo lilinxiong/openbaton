@@ -43,6 +43,15 @@ export interface AdapterManifestQuota {
   backpressure?: string;
 }
 
+export type AutoTriggerRuleMode = "file" | "managed_block";
+
+export interface AdapterManifestAutoTrigger {
+  rule_destination: string;
+  rule_mode: AutoTriggerRuleMode;
+  skill_policy_file?: string;
+  skill_ref?: string;
+}
+
 export interface AdapterManifest {
   schema: typeof ADAPTER_MANIFEST_SCHEMA;
   adapter: {
@@ -66,6 +75,7 @@ export interface AdapterManifest {
   runtime_skill: { source: string; destination: string };
   quota: AdapterManifestQuota;
   subagent_test?: { command: string; args: string[]; timeout_ms?: number };
+  auto_trigger?: AdapterManifestAutoTrigger;
 }
 
 export interface SubagentTestResult {
@@ -135,7 +145,7 @@ export function normalizeAdapterManifestQuota(value: unknown): AdapterManifestQu
 
 export function validateAdapterManifest(value: unknown, directory: string): AdapterManifest {
   const raw = object(value, "root");
-  exactKeys(raw, ["schema", "adapter", "catalog", "invocation", "native", "runtime_skill", "quota", "subagent_test"], "root");
+  exactKeys(raw, ["schema", "adapter", "catalog", "invocation", "native", "runtime_skill", "quota", "subagent_test", "auto_trigger"], "root");
   if (raw.schema !== ADAPTER_MANIFEST_SCHEMA) throw new Error(`ADAPTER_MANIFEST_INVALID: unsupported schema ${String(raw.schema)}`);
   const a = object(raw.adapter, "adapter");
   exactKeys(a, ["id", "display_name", "package_name", "package_version", "sdk_version"], "adapter");
@@ -167,8 +177,38 @@ export function validateAdapterManifest(value: unknown, directory: string): Adap
     if (t.timeout_ms !== undefined && (!Number.isSafeInteger(t.timeout_ms) || Number(t.timeout_ms) <= 0)) throw new Error("ADAPTER_MANIFEST_INVALID: subagent_test.timeout_ms");
     subagent_test = { command, args: t.args as string[], ...(t.timeout_ms === undefined ? {} : { timeout_ms: t.timeout_ms as number }) };
   }
+  let auto_trigger: AdapterManifest["auto_trigger"];
+  if (raw.auto_trigger !== undefined) {
+    const at = object(raw.auto_trigger, "auto_trigger");
+    exactKeys(at, ["rule_destination", "rule_mode", "skill_policy_file", "skill_ref"], "auto_trigger");
+    const rule_destination = stringField(at.rule_destination, "auto_trigger.rule_destination");
+    if (!RELATIVE(rule_destination)) {
+      throw new Error("ADAPTER_MANIFEST_INVALID: auto_trigger.rule_destination must be relative and traversal-free");
+    }
+    const rule_mode = stringField(at.rule_mode, "auto_trigger.rule_mode");
+    if (rule_mode !== "file" && rule_mode !== "managed_block") {
+      throw new Error(`ADAPTER_MANIFEST_INVALID: unsupported auto_trigger.rule_mode ${rule_mode}`);
+    }
+    let skill_policy_file: string | undefined;
+    if (at.skill_policy_file !== undefined) {
+      skill_policy_file = stringField(at.skill_policy_file, "auto_trigger.skill_policy_file");
+      if (!RELATIVE(skill_policy_file)) {
+        throw new Error("ADAPTER_MANIFEST_INVALID: auto_trigger.skill_policy_file must be relative and traversal-free");
+      }
+    }
+    let skill_ref: string | undefined;
+    if (at.skill_ref !== undefined) {
+      skill_ref = stringField(at.skill_ref, "auto_trigger.skill_ref");
+    }
+    auto_trigger = {
+      rule_destination,
+      rule_mode,
+      ...(skill_policy_file === undefined ? {} : { skill_policy_file }),
+      ...(skill_ref === undefined ? {} : { skill_ref }),
+    };
+  }
   if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) throw new Error("ADAPTER_MANIFEST_INVALID: adapter directory missing");
-  return { schema: 1, adapter: { id, display_name: stringField(a.display_name, "adapter.display_name"), package_name: stringField(a.package_name, "adapter.package_name"), package_version: stringField(a.package_version, "adapter.package_version"), sdk_version: sdk }, catalog: { command, args: c.args as string[], protocol, ...(c.timeout_ms === undefined ? {} : { timeout_ms: c.timeout_ms as number }) }, invocation: { signal: stringField(i.signal, "invocation.signal"), ...(i.environment === undefined ? {} : { environment: stringField(i.environment, "invocation.environment") }) }, native: { execution_handle_kind: stringField(n.execution_handle_kind, "native.execution_handle_kind") }, runtime_skill: { source, destination }, quota, ...(subagent_test ? { subagent_test } : {}) };
+  return { schema: 1, adapter: { id, display_name: stringField(a.display_name, "adapter.display_name"), package_name: stringField(a.package_name, "adapter.package_name"), package_version: stringField(a.package_version, "adapter.package_version"), sdk_version: sdk }, catalog: { command, args: c.args as string[], protocol, ...(c.timeout_ms === undefined ? {} : { timeout_ms: c.timeout_ms as number }) }, invocation: { signal: stringField(i.signal, "invocation.signal"), ...(i.environment === undefined ? {} : { environment: stringField(i.environment, "invocation.environment") }) }, native: { execution_handle_kind: stringField(n.execution_handle_kind, "native.execution_handle_kind") }, runtime_skill: { source, destination }, quota, ...(subagent_test ? { subagent_test } : {}), ...(auto_trigger ? { auto_trigger } : {}) };
 }
 
 function manifestDirectories(env: NodeJS.ProcessEnv): string[] {

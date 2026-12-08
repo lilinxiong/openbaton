@@ -7,7 +7,7 @@ import {
   skillPath,
   displayHomePath,
 } from "../lib/paths.js";
-import { installHostSkills, type HostId } from "../lib/hosts.js";
+import { installHostSkills, syncHostAutoTrigger, type HostId } from "../lib/hosts.js";
 import { parseCliId, type CliId } from "../adapters/registry.js";
 import { loadConfig, saveConfig } from "../lib/config.js";
 import {
@@ -77,6 +77,7 @@ export async function initProject(
     const existing = cfg.cli[selectedCli];
     cfg.cli[selectedCli] = {
       enabled: true,
+      ...(existing?.auto_trigger === true ? { auto_trigger: true } : {}),
       ...(existing?.execution_models?.length
         ? { execution_models: [...existing.execution_models] }
         : {}),
@@ -99,8 +100,15 @@ export async function initProject(
   const hosts = installHostSkills(cwd, { force, env });
   created.push(...hosts.created);
   skipped.push(...hosts.skipped);
+  const synced = syncHostAutoTrigger(cwd, loadConfig(cwd, { env }), {
+    env,
+    skipInactiveFiles: hosts.skippedFiles,
+    refreshManifest: false,
+  });
+  const updatedSet = new Set(synced.updatedFiles.map((file) => path.resolve(file)));
+  const remainingSkipped = hosts.skippedFiles.filter((file) => !updatedSet.has(path.resolve(file)));
   writeInstallManifest(
-    buildInstallManifest(cwd, hosts.tools, env, adapters.ownership, hosts.skippedFiles),
+    buildInstallManifest(cwd, hosts.tools, env, adapters.ownership, remainingSkipped),
     env,
   );
 

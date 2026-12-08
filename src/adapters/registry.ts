@@ -36,7 +36,15 @@ function toCliAdapter(adapter: DiscoveredAdapter): CliAdapter {
     ...(adapter.testSubagents ? { testSubagents: adapter.testSubagents } : {}),
     host: { id: manifest.adapter.id, skillPath: manifest.runtime_skill.destination,
       isInvoking: (env = process.env) => Boolean(String(env[manifest.invocation.signal] || "").trim()),
-      executionHandleKind: manifest.native.execution_handle_kind },
+      executionHandleKind: manifest.native.execution_handle_kind,
+      ...(manifest.auto_trigger ? {
+        autoTrigger: {
+          ruleDestination: manifest.auto_trigger.rule_destination,
+          ruleMode: manifest.auto_trigger.rule_mode,
+          ...(manifest.auto_trigger.skill_policy_file ? { skillPolicyFile: manifest.auto_trigger.skill_policy_file } : {}),
+          ...(manifest.auto_trigger.skill_ref ? { skillRef: manifest.auto_trigger.skill_ref } : {}),
+        },
+      } : {}) },
     resolveCommand: () => manifest.catalog.command.startsWith("/") ? manifest.catalog.command : `${directory}/${manifest.catalog.command}`,
     discoverModels: async (options = {}) => {
       const catalog = await adapter.discoverModels(options);

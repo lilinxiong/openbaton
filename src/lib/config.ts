@@ -33,6 +33,7 @@ export function validateSubagents(value: unknown): number {
 }
 export interface CliProfileSettings {
   enabled: boolean;
+  auto_trigger?: boolean;
   max_concurrent_subagents?: number;
   execution_models?: string[];
   implementation_models?: string[];
@@ -83,6 +84,7 @@ function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSetting
   const proxy = rawProxy && shouldSerializeCliProxy(rawProxy) ? rawProxy : undefined;
   return {
     enabled: profile.enabled === true,
+    ...(profile.auto_trigger === true ? { auto_trigger: true } : {}),
     ...(profile.max_concurrent_subagents === undefined ? {} : {
       max_concurrent_subagents: validateSubagents(profile.max_concurrent_subagents),
     }),
@@ -155,6 +157,7 @@ function serializeConfig(config: Config): UnknownRecord {
     if (profile)
       cli[id] = {
         enabled: profile.enabled,
+        ...(profile.auto_trigger === true ? { auto_trigger: true } : {}),
         ...(profile.max_concurrent_subagents === undefined ? {} : {
           max_concurrent_subagents: profile.max_concurrent_subagents,
         }),

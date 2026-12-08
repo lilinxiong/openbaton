@@ -2,7 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { hostHome, displayHomePath } from "./paths.js";
 import { listCliAdapters, runtimeSkillSource } from "../adapters/registry.js";
-import type { ConfigEnvOptions } from "./config.js";
+import type { CliAdapter } from "../adapters/contract.js";
+import type { CliProfileSettings, Config, ConfigEnvOptions } from "./config.js";
+import { writeFileAtomicSync } from "./fs-utils.js";
+import { buildInstallManifest, readInstallManifest, writeInstallManifest } from "./install-manifest.js";
+import type { WorkMode } from "./native.js";
 import type { CodedError } from "../types.js";
 
 export { hostHome } from "./paths.js";
@@ -94,6 +98,63 @@ export interface HostInstallResult extends HostFileResult {
 
 export interface HostRefreshResult {
   actions: string[];
+}
+
+export interface SyncHostAutoTriggerOptions {
+  env?: NodeJS.ProcessEnv;
+  hosts?: readonly HostId[];
+  skipInactiveFiles?: readonly string[];
+  refreshManifest?: boolean;
+}
+
+export interface HostAutoTriggerSyncResult {
+  actions: string[];
+  syncedHosts: HostId[];
+  updatedFiles: string[];
+}
+
+export const BATON_AUTO_START = "<!-- BATON_AUTO_START -->";
+export const BATON_AUTO_END = "<!-- BATON_AUTO_END -->";
+
+const MANAGED_BLOCK_RE = /<!-- BATON_AUTO_START -->[\s\S]*?<!-- BATON_AUTO_END -->/;
+
+const WORK_MODE_RULE_DESCRIPTIONS: Record<WorkMode, string> = {
+  execution: "settled steps, mechanical edits, or well-defined tasks where decisions are already made",
+  implementation: "bounded feature or fix work requiring local design choices within a defined scope",
+  investigation: "uncertain root-cause analysis, multi-module exploration, or design discovery",
+  review: "code review, diff inspection, and verification against acceptance criteria",
+};
+
+export function configuredWorkModesForProfile(profile: CliProfileSettings | undefined): WorkMode[] {
+  if (!profile) return [];
+  const modes: WorkMode[] = [];
+  if (profile.execution_models?.length) modes.push("execution");
+  if (profile.implementation_models?.length) modes.push("implementation");
+  if (profile.investigation_models?.length) modes.push("investigation");
+  if (profile.review_models?.length) modes.push("review");
+  return modes;
+}
+
+export function isHostAutoTriggerActive(
+  profile: CliProfileSettings | undefined,
+  adapter: Pick<CliAdapter, "host">,
+): boolean {
+  return Boolean(
+    profile?.enabled === true
+    && profile?.auto_trigger === true
+    && configuredWorkModesForProfile(profile).length > 0
+    && adapter.host.autoTrigger,
+  );
+}
+
+/**
+ * Return the standalone auto-trigger rule file path for `tool` when its
+ * adapter declares `rule_mode: "file"`, or null otherwise.
+ */
+export function hostAutoTriggerRuleFile(tool: HostId, options: HostEnvOptions = {}): string | null {
+  const adapter = listCliAdapters(options.env).find((candidate) => candidate.id === tool);
+  if (!adapter?.host.autoTrigger || adapter.host.autoTrigger.ruleMode !== "file") return null;
+  return path.join(hostHome(options.env), adapter.host.autoTrigger.ruleDestination);
 }
 
 export function hostSkillDest(tool: HostId, options: HostEnvOptions = {}): string {
@@ -193,4 +254,210 @@ export function refreshInstalledHostSkills(cwd: string, options: RefreshHostSkil
     }
   }
   return { actions };
+}
+
+function writeHostTextFile(file: string, content: string): boolean {
+  if (fs.existsSync(file) && fs.readFileSync(file, "utf8") === content) return false;
+  const fileMode = fs.existsSync(file) ? (fs.statSync(file).mode & 0o777) : 0o644;
+  writeFileAtomicSync(file, content, { dirMode: 0o755, fileMode });
+  return true;
+}
+
+function renderAutoTriggerSkill(
+  template: string,
+  workModes: readonly WorkMode[],
+  skillRef?: string,
+): string {
+  const modeList = workModes.join(", ");
+  const refLabel = skillRef ? `\`${skillRef}\`` : "invoking Baton";
+  const frontmatterMatch = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(template);
+  let rendered = template;
+  if (frontmatterMatch) {
+    const rawFrontmatter = frontmatterMatch[1];
+    const filteredLines = rawFrontmatter
+      .split(/\r?\n/)
+      .filter((line) => !/^disable-model-invocation:\s*true\s*$/.test(line))
+      .map((line) =>
+        /^description:\s*/.test(line)
+          ? `description: "Prepare and delegate bounded work using Baton-selected models for configured work modes (${modeList}), on explicit user request or automatic activation."`
+          : line,
+      );
+    const updatedFrontmatter = `---\n${filteredLines.join("\n")}\n---\n`;
+    rendered = updatedFrontmatter + template.slice(frontmatterMatch[0].length);
+  }
+  const explicitOnlyRe = /^Apply only after an explicit request to use Baton[\s\S]*?implication\.\r?\n?/m;
+  const replacement = `Apply on explicit user request (including ${refLabel}) or automatically when a task matches the configured auto-trigger work modes (${modeList}) per the Baton auto-trigger rule; do not auto-activate for pure Q&A, chat, clarifications, 1-2 file quick lookups, or when the user opts out.\n`;
+  if (explicitOnlyRe.test(rendered)) {
+    rendered = rendered.replace(explicitOnlyRe, replacement);
+  }
+  return rendered;
+}
+
+function renderSkillPolicyFile(template: string): string {
+  return template.replace(/^(\s*allow_implicit_invocation:\s*)false\b/m, "$1true");
+}
+
+function renderAutoTriggerRule(
+  workModes: readonly WorkMode[],
+  skillRef: string | undefined,
+  skillDestDisplayPath: string,
+): string {
+  const modeLines = workModes
+    .map((mode) => `- \`${mode}\`: ${WORK_MODE_RULE_DESCRIPTIONS[mode]}.`)
+    .join("\n");
+  const skillHint = skillRef ? `${skillRef} (\`${skillDestDisplayPath}\`)` : `\`${skillDestDisplayPath}\``;
+  return [
+    "# Baton Auto-Trigger",
+    "",
+    `When a request matches one of the configured Baton work modes below, read and follow the Baton skill (${skillHint}) before delegating via Baton:`,
+    "",
+    modeLines,
+    "",
+    "Do NOT auto-trigger Baton for:",
+    "- Pure Q&A, general chat, or conceptual explanations.",
+    "- Clarifications or simple single-step direct answers.",
+    "- Quick 1-2 file lookups or trivial single-file edits.",
+    "- Any request where the user explicitly opts out of Baton or subagents.",
+    "",
+    "For matching bounded tasks, read the Baton skill and delegate via Baton instead of executing everything inline.",
+    "",
+  ].join("\n");
+}
+
+function upsertManagedBlock(file: string, content: string): boolean {
+  const block = `${BATON_AUTO_START}\n${content.trim()}\n${BATON_AUTO_END}`;
+  if (!fs.existsSync(file)) {
+    writeFileAtomicSync(file, `${block}\n`, { dirMode: 0o755, fileMode: 0o644 });
+    return true;
+  }
+  const existing = fs.readFileSync(file, "utf8");
+  let next: string;
+  if (MANAGED_BLOCK_RE.test(existing)) {
+    next = existing.replace(MANAGED_BLOCK_RE, block);
+    if (!next.endsWith("\n")) next += "\n";
+  } else if (!existing.trim()) {
+    next = `${block}\n`;
+  } else {
+    const prefix = existing.endsWith("\n\n")
+      ? existing
+      : existing.endsWith("\n")
+        ? `${existing}\n`
+        : `${existing}\n\n`;
+    next = `${prefix}${block}\n`;
+  }
+  if (next === existing) return false;
+  const fileMode = fs.statSync(file).mode & 0o777;
+  writeFileAtomicSync(file, next, { dirMode: 0o755, fileMode });
+  return true;
+}
+
+export function stripManagedBlockFromFile(file: string): boolean {
+  if (!fs.existsSync(file)) return false;
+  const existing = fs.readFileSync(file, "utf8");
+  const match = MANAGED_BLOCK_RE.exec(existing);
+  if (!match) return false;
+  const before = existing.slice(0, match.index);
+  const after = existing.slice(match.index + match[0].length);
+  const hasBefore = before.trim().length > 0;
+  const hasAfter = after.trim().length > 0;
+  let next: string;
+  if (hasBefore && hasAfter) {
+    next = `${before.replace(/\n+$/, "")}\n\n${after.replace(/^\n+/, "")}`;
+  } else if (hasBefore) {
+    next = `${before.replace(/\n+$/, "")}\n`;
+  } else if (hasAfter) {
+    next = after.replace(/^\n+/, "");
+  } else {
+    next = "";
+  }
+  if (next === existing) return false;
+  const fileMode = fs.statSync(file).mode & 0o777;
+  writeFileAtomicSync(file, next, { dirMode: 0o755, fileMode });
+  return true;
+}
+
+export function syncHostAutoTrigger(
+  cwd: string,
+  config: Config,
+  options: SyncHostAutoTriggerOptions = {},
+): HostAutoTriggerSyncResult {
+  const env = options.env || process.env;
+  const targetHosts = options.hosts ? new Set(options.hosts) : null;
+  const skipInactive = new Set((options.skipInactiveFiles || []).map((file) => path.resolve(file)));
+  const actions: string[] = [];
+  const syncedHosts: HostId[] = [];
+  const updatedFiles: string[] = [];
+
+  for (const adapter of listCliAdapters(env)) {
+    if (targetHosts && !targetHosts.has(adapter.id)) continue;
+    const autoTrigger = adapter.host.autoTrigger;
+    if (!autoTrigger) continue;
+
+    const skillDest = hostSkillDest(adapter.id, { cwd, env });
+    if (!fs.existsSync(skillDest)) continue;
+
+    const skillTmpl = skillTemplatePath(adapter.id, env);
+    const skillTmplText = fs.readFileSync(skillTmpl, "utf8");
+    const skillRootSrc = path.dirname(skillTmpl);
+    const skillRootDest = path.dirname(skillDest);
+    const policySrc = autoTrigger.skillPolicyFile ? path.join(skillRootSrc, autoTrigger.skillPolicyFile) : null;
+    const policyDest = autoTrigger.skillPolicyFile ? path.join(skillRootDest, autoTrigger.skillPolicyFile) : null;
+    const ruleDest = path.join(hostHome(env), autoTrigger.ruleDestination);
+
+    const profile = config.cli[adapter.id];
+    const workModes = configuredWorkModesForProfile(profile);
+    const active = isHostAutoTriggerActive(profile, adapter);
+
+    if (active) {
+      const renderedSkill = renderAutoTriggerSkill(skillTmplText, workModes, autoTrigger.skillRef);
+      if (writeHostTextFile(skillDest, renderedSkill)) {
+        actions.push(`updated ${shown(skillDest, { cwd, env })} (auto-trigger enabled)`);
+        updatedFiles.push(path.resolve(skillDest));
+      }
+      if (policySrc && policyDest && fs.existsSync(policySrc)) {
+        const renderedPolicy = renderSkillPolicyFile(fs.readFileSync(policySrc, "utf8"));
+        if (writeHostTextFile(policyDest, renderedPolicy)) {
+          actions.push(`updated ${shown(policyDest, { cwd, env })} (allow_implicit_invocation: true)`);
+          updatedFiles.push(path.resolve(policyDest));
+        }
+      }
+      const ruleText = renderAutoTriggerRule(workModes, autoTrigger.skillRef, shown(skillDest, { cwd, env }));
+      if (autoTrigger.ruleMode === "file") {
+        if (writeHostTextFile(ruleDest, ruleText)) {
+          actions.push(`wrote ${shown(ruleDest, { cwd, env })}`);
+          updatedFiles.push(path.resolve(ruleDest));
+        }
+      } else if (upsertManagedBlock(ruleDest, ruleText)) {
+        actions.push(`updated ${shown(ruleDest, { cwd, env })} (managed block)`);
+      }
+    } else {
+      if (!skipInactive.has(path.resolve(skillDest)) && writeHostTextFile(skillDest, skillTmplText)) {
+        actions.push(`restored ${shown(skillDest, { cwd, env })}`);
+        updatedFiles.push(path.resolve(skillDest));
+      }
+      if (policySrc && policyDest && fs.existsSync(policySrc) && !skipInactive.has(path.resolve(policyDest))) {
+        const policyTmplText = fs.readFileSync(policySrc, "utf8");
+        if (writeHostTextFile(policyDest, policyTmplText)) {
+          actions.push(`restored ${shown(policyDest, { cwd, env })}`);
+          updatedFiles.push(path.resolve(policyDest));
+        }
+      }
+      if (autoTrigger.ruleMode === "file") {
+        if (fs.existsSync(ruleDest)) {
+          fs.unlinkSync(ruleDest);
+          actions.push(`removed ${shown(ruleDest, { cwd, env })}`);
+        }
+      } else if (stripManagedBlockFromFile(ruleDest)) {
+        actions.push(`stripped auto-trigger block from ${shown(ruleDest, { cwd, env })}`);
+      }
+    }
+
+    syncedHosts.push(adapter.id);
+  }
+
+  if (options.refreshManifest !== false && syncedHosts.length > 0 && readInstallManifest(env)) {
+    writeInstallManifest(buildInstallManifest(cwd, syncedHosts, env), env);
+  }
+
+  return { actions, syncedHosts, updatedFiles };
 }

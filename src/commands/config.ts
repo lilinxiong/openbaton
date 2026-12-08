@@ -15,7 +15,7 @@ import {
   validateSubagents,
   type CliProfileSettings,
 } from "../lib/config.js";
-import { detectInvokingHost } from "../lib/hosts.js";
+import { detectInvokingHost, syncHostAutoTrigger } from "../lib/hosts.js";
 import { trySaveUiModelCacheEntry } from "../lib/model-cache.js";
 import {
   createTerminalPrompt,
@@ -55,11 +55,14 @@ function parseConfigFlags(args: string[]): Flags {
   const flags = parseFlags(
     args,
     ["cli", "max-subagents", ...modelFlags],
-    ["enable", "disable", "json", "test-subagents"],
+    ["enable", "disable", "auto-trigger", "no-auto-trigger", "json", "test-subagents"],
     { argumentLabel: "unknown config argument" },
   );
   if (flags.enable && flags.disable) {
     throw new Error("--enable and --disable are mutually exclusive");
+  }
+  if (flags["auto-trigger"] && flags["no-auto-trigger"]) {
+    throw new Error("--auto-trigger and --no-auto-trigger are mutually exclusive");
   }
   const counts = many(flags, "max-subagents");
   if (counts.length > 1) throw new Error("--max-subagents may be supplied once");
@@ -191,8 +194,23 @@ async function configure(
             initial: current.enabled,
           })
         : current.enabled;
+  const auto_trigger = flags["auto-trigger"]
+    ? true
+    : flags["no-auto-trigger"]
+      ? false
+      : interactive
+        ? await ask().select({
+            message: `Enable auto-trigger for ${cli}? (allows host to auto-activate Baton for configured work modes)`,
+            choices: [
+              { value: false, label: "no" },
+              { value: true, label: "yes" },
+            ],
+            initial: current.auto_trigger === true,
+          })
+        : current.auto_trigger === true;
   return {
     enabled,
+    ...(auto_trigger ? { auto_trigger: true } : {}),
     max_concurrent_subagents,
     ...(execution.length ? { execution_models: execution } : {}),
     ...(implementation.length ? { implementation_models: implementation } : {}),
@@ -351,6 +369,7 @@ export async function runConfig(
     profiles.push({ cli, profile });
   }
   const file = saveConfig(cwd, config, { env });
+  syncHostAutoTrigger(cwd, config, { env, hosts: selected });
   const payload =
     selected.length === 1
       ? { cli: profiles[0].cli, ...profiles[0].profile, config: file }
@@ -361,7 +380,7 @@ export async function runConfig(
     stdout.write(`wrote ${file}\n`);
     for (const { cli, profile } of profiles)
       stdout.write(
-        `  ${cli}: ${profile.enabled ? "enabled" : "disabled"}; subagents=${profile.max_concurrent_subagents}; execution=${profile.execution_models?.join(" > ") || "(none)"}; implementation=${profile.implementation_models?.join(" > ") || "(none)"}; investigation=${profile.investigation_models?.join(" > ") || "(none)"}; review=${profile.review_models?.join(" > ") || "(none)"}\n`,
+        `  ${cli}: ${profile.enabled ? "enabled" : "disabled"}; auto_trigger=${profile.auto_trigger === true}; subagents=${profile.max_concurrent_subagents}; execution=${profile.execution_models?.join(" > ") || "(none)"}; implementation=${profile.implementation_models?.join(" > ") || "(none)"}; investigation=${profile.investigation_models?.join(" > ") || "(none)"}; review=${profile.review_models?.join(" > ") || "(none)"}\n`,
       );
   }
   return 0;
