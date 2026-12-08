@@ -17,9 +17,15 @@ work through the current host's native subagents.
   lookup, while keeping model choices and constraints specific to each task.
 - **Incremental follow-ups:** reuse the existing native worker for feedback on the
   same task and send only what changed.
-- **Usage visibility:** summarize host-reported observations with `observe` to
-  inspect token usage and completion. Actual savings depend on the workload,
-  selected models, and context supplied by the host.
+- **Early-stop guardrails & drift checks:** attach optional `guardrails` to worker
+  briefs (`checkpoint: "before-write"`, retry/file/diff limits, custom stop
+  conditions) so workers pause early instead of burning tokens on drift, and run
+  zero-token workspace checks with `baton guard --brief FILE --json`.
+- **Local UI & usage visibility:** run `baton ui` for visual model-pool routing,
+  proxy setup, concurrency probing, an Insights usage dashboard, and an About
+  diagnostics view; summarize host-reported observations with `observe`. Actual
+  savings depend on the workload, selected models, and context supplied by the
+  host.
 
 ## Install
 
@@ -89,8 +95,13 @@ The host decides concurrency and coordinates overlapping writes. Task scope is a
 prompt contract, not a filesystem sandbox.
 
 The root agent chooses reasoning effort per task with `--effort`; omitting it
-keeps the host default. `status` shows recorded results rather than live worker
-state, while `observe --file FILE --json` summarizes host-reported usage.
+keeps the host default. Workers can report early-stop outcomes (`checkpoint`,
+`needs_decision`, `stalled`) alongside `completed`, `blocked`, and `failed`,
+while `baton guard --brief FILE [--cwd DIR] [--base REF] --json` verifies git
+changes against the brief's `mode`, `scope`, and `guardrails` with zero token
+cost. `status` shows recorded results rather than live worker state, `observe
+--file FILE --json` summarizes host-reported usage, and `baton ui` opens the
+local configuration and Insights web UI.
 
 ## Documentation
 

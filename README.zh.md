@@ -13,7 +13,8 @@ Baton 帮助你的编程 agent 选择模型、准备聚焦的任务，并通过�
 - **精简上下文**：给 worker 提供包含范围、已定结论和验收条件的简短任务说明，减少整段对话的重复传递。
 - **批量准备**：多个独立任务共享一次模型目录查询，同时保留各自的模型选择和约束。
 - **增量接续**：同一任务的后续反馈复用已有原生 worker，只发送变化内容。
-- **用量可见**：通过 `observe` 汇总宿主报告的观察记录，查看 token 用量和完成情况。实际节省取决于任务、所选模型和宿主提供的上下文。
+- **执行期早停与越界守卫**：在任务说明中可选配置 `guardrails`（写前确认 `checkpoint: "before-write"`、重试/文件数/diff 行数上限、自定义熔断条件），让跑偏或卡住的 worker 提前暂停交棒；并通过 `baton guard --brief FILE --json` 进行零 token 的本地 git 越界校验。
+- **本地面板与用量可见**：运行 `baton ui` 打开本地配置与效能洞察面板（模型池拖拽编排、代理配置、并发能力探测、每日趋势图、系统设置与「关于」环境信息页）；通过 `observe` 汇总宿主报告的观察记录。实际节省取决于任务、所选模型和宿主提供的上下文。
 
 ## 安装
 
@@ -68,7 +69,7 @@ Baton 选择精确的模型路由并输出结构化 handoff，由当前宿主通
 
 安装的 skill 仅在显式调用时启用。小任务交给一个 worker，独立任务可通过 `spawn --briefs FILE` 一起准备。宿主决定并发度并协调重叠写入；任务范围是提示词约定，不是文件系统沙箱。
 
-主 agent 通过 `--effort` 为任务选择推理强度，省略时保留宿主默认值。`status` 展示已记录的结果，不代表 worker 的实时状态；`observe --file FILE --json` 汇总宿主报告的用量。
+主 agent 通过 `--effort` 为任务选择推理强度，省略时保留宿主默认值。Worker 除 `completed`、`blocked`、`failed` 外，还可回报 `checkpoint`、`needs_decision`、`stalled` 等早停状态；`baton guard --brief FILE [--cwd DIR] [--base REF] --json` 可零 token 校验工作区 git 改动是否符合 brief 的 `mode`、`scope` 和 `guardrails`。`status` 展示已记录的结果，不代表 worker 的实时状态；`observe --file FILE --json` 汇总宿主报告的用量；`baton ui` 启动本地配置与效能面板。
 
 ## 文档
 
