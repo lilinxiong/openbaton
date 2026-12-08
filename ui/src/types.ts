@@ -1,0 +1,250 @@
+export type UiLang = "zh-CN" | "en";
+export type UiTheme = "system" | "light" | "dark";
+export type MainTab = "workspace" | "insights";
+export type SseStatus = "connecting" | "open" | "error" | "closed";
+export type BannerType = "info" | "success" | "error";
+
+export type WorkModePoolKey =
+  | "execution_models"
+  | "implementation_models"
+  | "investigation_models"
+  | "review_models";
+
+export type CliProxyMode = "inherit" | "custom" | "direct";
+
+export interface BootstrapConfig {
+  token: string;
+  version: string;
+  lang?: UiLang | "";
+  theme?: UiTheme;
+  insightsRefreshSec?: number;
+  insightsPageSize?: number;
+  activeTab?: string;
+}
+
+export interface UiPrefs {
+  lang?: UiLang;
+  theme?: UiTheme;
+  insightsRefreshSec?: number;
+  insightsPageSize?: number;
+  lastActiveTab?: string;
+}
+
+export interface UiAdapterSummary {
+  id: string;
+  display_name: string;
+  supports_subagent_test: boolean;
+}
+
+export interface CliModel {
+  id: string;
+  model?: string;
+  display_name?: string;
+  description?: string;
+  hidden?: boolean;
+  is_default?: boolean;
+}
+
+export interface CachedCliModelCatalog {
+  version: string | null;
+  models: CliModel[];
+  fetchedAt: string;
+}
+
+export interface ProxyFields {
+  http_proxy?: string;
+  https_proxy?: string;
+  all_proxy?: string;
+  no_proxy?: string;
+}
+
+export interface GlobalProxySettings extends ProxyFields {
+  enabled: boolean;
+}
+
+export interface CliProxySettings extends ProxyFields {
+  mode: CliProxyMode;
+}
+
+export interface CliProfileSettings {
+  enabled: boolean;
+  max_concurrent_subagents?: number;
+  execution_models?: string[];
+  implementation_models?: string[];
+  investigation_models?: string[];
+  review_models?: string[];
+  proxy?: CliProxySettings;
+}
+
+export interface BatonConfig {
+  schema_version: number;
+  proxy?: GlobalProxySettings;
+  cli: Record<string, CliProfileSettings>;
+}
+
+/** Normalized UI form draft types (controlled input fields). */
+export interface UiGlobalProxy {
+  enabled: boolean;
+  http_proxy: string;
+  https_proxy: string;
+  all_proxy: string;
+  no_proxy: string;
+}
+
+export interface UiCliProxy {
+  mode: CliProxyMode;
+  http_proxy: string;
+  https_proxy: string;
+  all_proxy: string;
+  no_proxy: string;
+}
+
+export interface UiCliProfile {
+  enabled: boolean;
+  max_concurrent_subagents: number | "";
+  execution_models: string[];
+  implementation_models: string[];
+  investigation_models: string[];
+  review_models: string[];
+  proxy: UiCliProxy;
+}
+
+export interface UiDraftConfig {
+  schema_version: number;
+  proxy: UiGlobalProxy;
+  cli: Record<string, UiCliProfile>;
+}
+
+export interface UiStatePayload {
+  initialized: boolean;
+  version: string;
+  homeDir: string;
+  configPath: string;
+  config: BatonConfig | null;
+  adapters: UiAdapterSummary[];
+  uiPrefs: UiPrefs;
+  modelCatalogCache: Record<string, CachedCliModelCatalog>;
+}
+
+export interface SaveConfigResponse {
+  ok: boolean;
+  config: BatonConfig;
+  configPath: string;
+}
+
+export interface SaveUiPrefsResponse {
+  ok: boolean;
+  uiPrefs: UiPrefs;
+}
+
+export interface DiscoverModelsRequest {
+  cliProxy?: CliProxySettings;
+  proxy?: GlobalProxySettings;
+}
+
+export interface DiscoverModelsResponse {
+  cli: string;
+  version: string | null;
+  models: CliModel[];
+  fetchedAt: string;
+}
+
+export interface StartProbeResponse {
+  ok?: boolean;
+  cli: string;
+  status: string;
+  capacity?: number;
+  ceiling_reached?: boolean;
+}
+
+export interface CancelProbeResponse {
+  ok: boolean;
+  cli: string;
+  cancelled: boolean;
+  status: string;
+}
+
+export interface SubagentTestEventPayload {
+  cli?: string;
+  adapter_id?: string;
+  status?: string;
+  state?: string;
+  capacity?: number;
+  ceiling_reached?: boolean;
+  current?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface ModelCatalogState {
+  loading: boolean;
+  version: string | null;
+  models: CliModel[];
+  error: string | null;
+  fetchedAt: string | null;
+}
+
+export interface SubagentProbeState {
+  status: "idle" | "running" | "completed" | "cancelled" | "failed";
+  message?: string;
+  capacity?: number;
+  ceiling_reached?: boolean;
+}
+
+export interface BannerState {
+  type: BannerType;
+  text: string;
+}
+
+export type TranslateFn = (key: string, vars?: Record<string, string | number>) => string;
+
+export interface AboutAdapterInfo {
+  id: string;
+  command: string | null;
+}
+
+export interface AboutInfo {
+  name: string;
+  packageName: string;
+  version: string;
+  license: string;
+  homepage: string;
+  issuesUrl: string;
+  docsUrlEn: string;
+  docsUrlZh: string;
+  licenseUrl: string;
+  configDir: string;
+  configFile: string;
+  dispatchesFile: string;
+  resultsFile: string;
+  serverOrigin: string;
+  platform: string;
+  arch: string;
+  runtime: string;
+  cliPath: string | null;
+  adapters: AboutAdapterInfo[];
+}
+
+export interface InsightsViewProps {
+  lang: UiLang;
+  t: TranslateFn;
+  token: string;
+  initialRefreshSec: number;
+  initialPageSize: number;
+  onPrefsChange: (patch: { insightsRefreshSec?: number; insightsPageSize?: number }) => void;
+  onJumpToWorkspace?: (host: string) => void;
+  onBanner?: (type: BannerType, text: string) => void;
+}
+
+declare global {
+  interface Window {
+    __BATON_BOOTSTRAP__?: Partial<BootstrapConfig>;
+    webkit?: {
+      messageHandlers?: {
+        openbatonTheme?: {
+          postMessage: (theme: UiTheme) => void;
+        };
+      };
+    };
+  }
+}

@@ -1,7 +1,6 @@
-import { UI_APP_SCRIPT_HEAD, UI_APP_SCRIPT_TAIL } from "./app-client.js";
-import { UI_I18N_SCRIPT } from "./i18n.js";
-import { UI_INSIGHTS_SCRIPT } from "./insights-client.js";
-import { UI_STYLES } from "./styles.js";
+import fs from "node:fs";
+import path from "node:path";
+import { packageRoot } from "../lib/paths.js";
 
 export interface RenderUiPageOptions {
   token: string;
@@ -13,15 +12,6 @@ export interface RenderUiPageOptions {
   initialActiveTab?: string;
 }
 
-function escapeHtml(value: string): string {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
-
 function safeJsonForScript(value: unknown): string {
   return JSON.stringify(value)
     .replaceAll("<", "\\u003c")
@@ -31,8 +21,17 @@ function safeJsonForScript(value: unknown): string {
     .replaceAll("\u2029", "\\u2029");
 }
 
+export function uiDistDir(): string {
+  return path.join(packageRoot(), "dist", "ui");
+}
+
 export function renderUiPage(options: RenderUiPageOptions): string {
-  const safeTitleVersion = escapeHtml(options.version || "");
+  const indexPath = path.join(uiDistDir(), "index.html");
+  if (!fs.existsSync(indexPath)) {
+    throw new Error(`UI bundle not found at ${indexPath}. Run "npm run build:ui" first.`);
+  }
+
+  const initialLang = options.initialLang === "en" ? "en" : "zh-CN";
   const initialTheme =
     options.initialTheme === "light" || options.initialTheme === "dark"
       ? options.initialTheme
@@ -49,32 +48,11 @@ export function renderUiPage(options: RenderUiPageOptions): string {
     activeTab: typeof options.initialActiveTab === "string" ? options.initialActiveTab : "",
   });
 
-  return `<!doctype html>
-<html lang="${options.initialLang === "en" ? "en" : "zh-CN"}" data-theme="${initialTheme}" translate="no" class="notranslate">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="google" content="notranslate" />
-  <link rel="icon" type="image/png" href="/favicon.png" />
-  <title>OpenBaton v${safeTitleVersion}</title>
-  <style>
-${UI_STYLES}
-  </style>
-</head>
-<body>
-  <div id="app"></div>
-  <script>
-    (function () {
-      const BOOTSTRAP = ${bootstrapJson};
-      const TOKEN = BOOTSTRAP.token;
-      const LANG_STORAGE_KEY = "openbaton_ui_lang";
-${UI_I18N_SCRIPT}
-${UI_APP_SCRIPT_HEAD}
-${UI_INSIGHTS_SCRIPT}
-${UI_APP_SCRIPT_TAIL}
-    })();
-  </script>
-</body>
-</html>
-`;
+  const template = fs.readFileSync(indexPath, "utf8");
+  const bootstrapTag = `    <script>window.__BATON_BOOTSTRAP__ = ${bootstrapJson};</script>\n  </head>`;
+
+  return template
+    .replace(/<html\b[^>]*>/, `<html lang="${initialLang}" data-theme="${initialTheme}" translate="no" class="notranslate">`)
+    .replace(/<title>[^<]*<\/title>/, "<title>OpenBaton</title>")
+    .replace("</head>", () => bootstrapTag);
 }

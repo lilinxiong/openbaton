@@ -1,4 +1,4 @@
-export const UI_STYLES_INSIGHTS = `    /* Insights Dashboard */
+    /* Insights Dashboard */
     .tabular-nums {
       font-variant-numeric: tabular-nums;
     }
@@ -542,4 +542,4 @@ export const UI_STYLES_INSIGHTS = `    /* Insights Dashboard */
       .footer-path {
         display: none;
       }
-    }`;
+    }

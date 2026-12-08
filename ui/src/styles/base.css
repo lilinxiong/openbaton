@@ -1,4 +1,4 @@
-export const UI_STYLES_BASE = `    :root {
+    :root {
       color-scheme: light dark;
       --bg-app: #f3f5f8;
       --bg-sidebar: #eaedf2;
@@ -563,4 +563,90 @@ export const UI_STYLES_BASE = `    :root {
     .field-error {
       font-size: 11.5px;
       color: var(--danger);
-    }`;
+    }
+
+    /* About View */
+    .about-hero {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    .about-hero-logo {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      flex-shrink: 0;
+    }
+    .about-hero-meta {
+      min-width: 0;
+    }
+    .about-hero-title-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .about-hero-pkg {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .about-rows {
+      display: flex;
+      flex-direction: column;
+    }
+    .about-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 11px 0;
+      border-top: 1px solid var(--border);
+    }
+    .about-row:first-child {
+      border-top: none;
+      padding-top: 2px;
+    }
+    .about-row:last-child {
+      padding-bottom: 2px;
+    }
+    .about-row-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      flex-shrink: 0;
+    }
+    .about-row-value {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .about-path {
+      font-size: 12px;
+      color: var(--text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 420px;
+    }
+    .about-cmd {
+      font-size: 12px;
+      padding: 3px 8px;
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-primary);
+      max-width: 440px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .about-adapters {
+      gap: 6px;
+    }
+    .about-view a.btn {
+      text-decoration: none;
+    }

@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type { CliAdapterProvider } from "../adapters/registry.js";
+import { one, parseFlags } from "../lib/args.js";
 import {
   launchAppWindow,
   resolveChromiumBrowser,
@@ -48,49 +49,27 @@ type UiDaemonIpcMessage =
   | { type: "baton_ui_error"; message: string; code?: string };
 
 export function parseUiArgs(args: string[]): ParsedUiArgs {
+  const flags = parseFlags(args, ["browser", "port"], ["foreground"]);
+  const rawBrowser = one(flags, "browser");
   let browser: string | undefined;
-  let port: number | undefined;
-  let foreground = false;
-
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg.startsWith("--")) {
-      throw new Error(`unknown argument: ${arg}`);
-    }
-    const key = arg.slice(2);
-    if (key === "foreground") {
-      foreground = true;
-      continue;
-    }
-    if (key !== "browser" && key !== "port") {
-      throw new Error(`unknown option: ${arg}`);
-    }
-    const next = args[index + 1];
-    if (next === undefined || next.startsWith("--")) {
-      throw new Error(`${arg} requires a value`);
-    }
-    index += 1;
-
-    if (key === "browser") {
-      const trimmed = next.trim();
-      if (!trimmed) {
-        throw new Error("--browser must not be empty");
-      }
-      browser = trimmed;
-    } else {
-      const trimmed = next.trim();
-      const parsed = Number(trimmed);
-      if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65_535) {
-        throw new Error("--port must be an integer from 0 to 65535");
-      }
-      port = parsed;
-    }
+  if (rawBrowser !== undefined) {
+    browser = rawBrowser.trim();
+    if (!browser) throw new Error("--browser must not be empty");
   }
-
+  const rawPort = one(flags, "port");
+  let port: number | undefined;
+  if (rawPort !== undefined) {
+    const trimmed = rawPort.trim();
+    const parsed = Number(trimmed);
+    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65_535) {
+      throw new Error("--port must be an integer from 0 to 65535");
+    }
+    port = parsed;
+  }
   return {
     ...(browser !== undefined ? { browser } : {}),
     ...(port !== undefined ? { port } : {}),
-    ...(foreground ? { foreground: true } : {}),
+    ...(flags.foreground ? { foreground: true } : {}),
   };
 }
 

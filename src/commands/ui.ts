@@ -1,9 +1,11 @@
+import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import {
+  createCliAdapterRegistrySnapshot,
   getCliAdapter,
   type CliAdapterProvider,
   type CliId,
@@ -19,13 +21,13 @@ import {
 import { buildInsightsReport } from "../lib/insights.js";
 import type { BuildInsightsOptions, InsightsReport } from "../lib/insights-types.js";
 import { trySaveUiModelCacheEntry, type CachedCliModelCatalog } from "../lib/model-cache.js";
-import { packageRoot } from "../lib/paths.js";
+import { batonHomeDir, packageRoot } from "../lib/paths.js";
 import {
   applyProxyEnv,
   hasProxyUrlFields,
   redactProxyCredentials,
 } from "../lib/proxy.js";
-import { renderUiPage } from "../ui/page.js";
+import { renderUiPage, uiDistDir } from "../ui/page.js";
 import { initProject } from "./init.js";
 import {
   ALLOWED_INSIGHTS_PAGE_SIZES,
@@ -241,6 +243,39 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       return;
     }
 
+    if (pathname.startsWith("/assets/")) {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const rel = pathname.slice("/assets/".length);
+      if (!rel || rel.includes("..") || rel.includes("\\") || rel.includes("\0")) {
+        sendJson(res, 404, { error: "Asset not found" });
+        return;
+      }
+      const assetsRoot = path.resolve(uiDistDir(), "assets");
+      const targetFile = path.resolve(assetsRoot, rel);
+      if (!targetFile.startsWith(assetsRoot + path.sep) || !fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+        sendJson(res, 404, { error: "Asset not found" });
+        return;
+      }
+      const ext = path.extname(targetFile).toLowerCase();
+      const contentType =
+        ext === ".js" || ext === ".mjs" ? "application/javascript; charset=utf-8"
+          : ext === ".css" ? "text/css; charset=utf-8"
+          : ext === ".svg" ? "image/svg+xml"
+          : ext === ".png" ? "image/png"
+          : ext === ".json" ? "application/json; charset=utf-8"
+          : "application/octet-stream";
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(fs.readFileSync(targetFile));
+      return;
+    }
+
     if (!pathname.startsWith("/api/")) {
       sendJson(res, 404, { error: "Not found" });
       return;
@@ -305,6 +340,84 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         return;
       }
       sendJson(res, 200, buildStatePayload(cwd, env, version, options.adapterProvider));
+      return;
+    }
+
+    if (pathname === "/api/about") {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const home = batonHomeDir(env);
+      const snapshot = createCliAdapterRegistrySnapshot(env);
+      const pathEntries = (env.PATH || "").split(path.delimiter).filter(Boolean);
+      const exeNames = process.platform === "win32" ? ["baton.cmd", "baton.exe", "baton"] : ["baton"];
+      let cliPath: string | null = null;
+      for (const dir of pathEntries) {
+        for (const name of exeNames) {
+          const candidate = path.join(dir, name);
+          try {
+            if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+              cliPath = candidate;
+              break;
+            }
+          } catch {
+            // ignore inaccessible PATH entry
+          }
+        }
+        if (cliPath) break;
+      }
+      sendJson(res, 200, {
+        name: "OpenBaton",
+        packageName: "@zhouliuya/openbaton",
+        version,
+        license: "MIT",
+        homepage: "https://github.com/lilinxiong/openbaton",
+        issuesUrl: "https://github.com/lilinxiong/openbaton/issues",
+        docsUrlEn: "https://github.com/lilinxiong/openbaton#readme",
+        docsUrlZh: "https://github.com/lilinxiong/openbaton/blob/main/README.zh.md",
+        licenseUrl: "https://github.com/lilinxiong/openbaton/blob/main/LICENSE",
+        configDir: home,
+        configFile: path.join(home, "config.toml"),
+        dispatchesFile: path.join(home, "dispatches.jsonl"),
+        resultsFile: path.join(home, "results.jsonl"),
+        serverOrigin: expectedOrigin,
+        platform: process.platform,
+        arch: process.arch,
+        runtime: process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`,
+        cliPath,
+        adapters: snapshot.adapters.map((adapter) => ({
+          id: adapter.id,
+          command: adapter.resolveCommand(env),
+        })),
+      });
+      return;
+    }
+
+    if (pathname === "/api/open-config-dir") {
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const home = batonHomeDir(env);
+      fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+      const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const child = spawn(opener, [home], { detached: true, stdio: "ignore" });
+          child.once("error", reject);
+          child.once("spawn", () => {
+            child.unref();
+            resolve();
+          });
+        });
+      } catch (error) {
+        sendJson(res, 500, {
+          error: `Failed to open config directory with ${opener}: ${error instanceof Error ? error.message : String(error)}`,
+        });
+        return;
+      }
+      sendJson(res, 200, { ok: true, path: home });
       return;
     }
 

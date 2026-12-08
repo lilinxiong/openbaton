@@ -70,6 +70,10 @@ jobs:
           const unpacked = `${process.env.RUNNER_TEMP}/npm-smoke`;
           fs.mkdirSync(unpacked);
           execFileSync('tar', ['-xzf', `${dir}/${archives[0]}`, '-C', unpacked]);
+          execFileSync('npm', ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], {
+            cwd: `${unpacked}/package`,
+            stdio: 'inherit',
+          });
           assert.equal(execFileSync(process.execPath, [`${unpacked}/package/dist/bin/baton.js`, '--version'], { encoding: 'utf8' }).trim(), `baton ${version}`);
           JS
 

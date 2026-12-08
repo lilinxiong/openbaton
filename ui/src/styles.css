@@ -1,0 +1,4 @@
+@import "uplot/dist/uPlot.min.css";
+@import "./styles/base.css";
+@import "./styles/workspace.css";
+@import "./styles/insights.css";

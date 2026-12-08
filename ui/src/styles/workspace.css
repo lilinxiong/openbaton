@@ -1,4 +1,4 @@
-export const UI_STYLES_WORKSPACE = `    /* Capacity row */
+    /* Capacity row */
     .capacity-row {
       display: flex;
       align-items: center;
@@ -343,4 +343,4 @@ export const UI_STYLES_WORKSPACE = `    /* Capacity row */
       display: flex;
       flex-direction: column;
       gap: 6px;
-    }`;
+    }

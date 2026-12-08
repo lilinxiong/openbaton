@@ -1535,693 +1535,84 @@ describe("baton ui background IPC handshake", () => {
   });
 });
 
-interface FakeElement {
-  id: string;
-  innerHTML: string;
-  textContent: string;
-  value: string;
-  checked: boolean;
-  disabled: boolean;
-  scrollTop: number;
-  style: Record<string, string>;
-  attributes: Map<string, string>;
-  listeners: Map<string, Array<(event: unknown) => void>>;
-  classList: {
-    contains: (name: string) => boolean;
-    add: (...names: string[]) => void;
-    remove: (...names: string[]) => void;
-    toggle: (name: string, force?: boolean) => void;
-  };
-  onclick: ((event: unknown) => void) | null;
-  onchange: ((event: unknown) => void) | null;
-  oninput: ((event: unknown) => void) | null;
-  removed: boolean;
-  children: FakeElement[];
-  parentNode: FakeElement | null;
-  getAttribute: (name: string) => string | null;
-  addEventListener: (type: string, fn: (event: unknown) => void) => void;
-  querySelector: (selector: string) => FakeElement | null;
-  querySelectorAll: (selector: string) => FakeElement[];
-  closest: () => FakeElement | null;
-  appendChild: (child: FakeElement) => FakeElement;
-  remove: () => void;
-  click: () => void;
-}
 
-function createFakeDom(initialHtml = "") {
-  const byId = new Map<string, FakeElement>();
-  const bySelector = new Map<string, FakeElement>();
-  const renderedQueryNodes = new Map<string, FakeElement>();
-  const removedIds = new Set<string>();
-  const classSets = new WeakMap<FakeElement, Set<string>>();
-
-  function ensureEl(id: string, selectorKey?: string): FakeElement {
-    const existing = id ? byId.get(id) : selectorKey ? bySelector.get(selectorKey) : undefined;
-    if (existing) return existing;
-    const classes = new Set<string>();
-    const el: FakeElement = {
-      id,
-      innerHTML: "",
-      textContent: "",
-      value: "",
-      checked: false,
-      disabled: false,
-      scrollTop: 0,
-      style: {},
-      attributes: new Map<string, string>(),
-      listeners: new Map<string, Array<(event: unknown) => void>>(),
-      classList: {
-        contains: (name: string) => classes.has(name),
-        add: (...names: string[]) => names.forEach((n) => classes.add(n)),
-        remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
-        toggle: (name: string, force?: boolean) => {
-          if (force === undefined) {
-            if (classes.has(name)) classes.delete(name);
-            else classes.add(name);
-          } else if (force) {
-            classes.add(name);
-          } else {
-            classes.delete(name);
-          }
-        },
-      },
-      onclick: null,
-      onchange: null,
-      oninput: null,
-      removed: false,
-      children: [],
-      parentNode: null,
-      getAttribute: (name: string) => el.attributes.get(name) ?? null,
-      addEventListener: (type: string, fn: (event: unknown) => void) => {
-        const list = el.listeners.get(type) || [];
-        list.push(fn);
-        el.listeners.set(type, list);
-      },
-      querySelector: (sel: string) => {
-        if (sel.startsWith("#")) return getById(sel.slice(1));
-        return bySelector.get(sel) ?? null;
-      },
-      querySelectorAll: (sel: string) => queryAllInHtml(el.innerHTML || appEl.innerHTML, sel),
-      closest: () => null,
-      appendChild: (child: FakeElement) => {
-        child.parentNode = el;
-        el.children.push(child);
-        return child;
-      },
-      remove: () => {
-        el.removed = true;
-        if (el.id) {
-          removedIds.add(el.id);
-          byId.delete(el.id);
-        }
-      },
-      click: () => {
-        const ev = { stopPropagation: () => {}, preventDefault: () => {} };
-        if (el.onclick) el.onclick(ev);
-        for (const fn of [...(el.listeners.get("click") || [])]) fn(ev);
-      },
-    };
-    classSets.set(el, classes);
-    if (id) byId.set(id, el);
-    if (selectorKey) bySelector.set(selectorKey, el);
-    return el;
-  }
-
-  function extractAttr(tag: string, name: string): string | null {
-    const m = new RegExp(`${name}="([^"]*)"`, "i").exec(tag);
-    return m ? m[1] : null;
-  }
-
-  function syncFromHtml(html: string) {
-    removedIds.clear();
-    renderedQueryNodes.clear();
-    for (const [id, el] of byId.entries()) {
-      if (id === "app") continue;
-      if (!new RegExp(`id="${id}"`).test(html)) {
-        byId.delete(id);
-      } else {
-        el.removed = false;
-      }
-    }
-    const tagRe = /<([a-z0-9-]+)\b([^>]*)>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = tagRe.exec(html)) !== null) {
-      const attrs = m[2];
-      const id = extractAttr(attrs, "id");
-      if (!id) continue;
-      const el = ensureEl(id);
-      el.disabled = /\bdisabled\b/i.test(attrs);
-      el.checked = /\bchecked\b/i.test(attrs);
-      const val = extractAttr(attrs, "value");
-      if (val !== null) el.value = val;
-      const styleAttr = extractAttr(attrs, "style") || "";
-      el.style.display = /display\s*:\s*none/i.test(styleAttr) ? "none" : "";
-    }
-    for (const cls of [".sticky-footer", ".workspace-scroll", ".sidebar-scroll"]) {
-      const bare = cls.slice(1);
-      if (html.includes(bare)) {
-        ensureEl("", cls);
-      } else {
-        bySelector.delete(cls);
-      }
-    }
-  }
-
-  function ensureQueryNode(key: string): FakeElement {
-    const existing = renderedQueryNodes.get(key);
-    if (existing) return existing;
-    const el = ensureEl("");
-    renderedQueryNodes.set(key, el);
-    return el;
-  }
-
-  function queryAllInHtml(html: string, selector: string): FakeElement[] {
-    if (selector === "[data-nav]") {
-      const out: FakeElement[] = [];
-      const re = /<button[^>]*data-nav="([^"]+)"[^>]*>/gi;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(html)) !== null) {
-        const el = ensureQueryNode(`nav:${m[1]}`);
-        el.attributes.set("data-nav", m[1]);
-        out.push(el);
-      }
-      return out;
-    }
-    if (selector === "[data-catalog-toggle-pool]") {
-      const out: FakeElement[] = [];
-      const re = /<button[^>]*data-catalog-toggle-pool="([^"]+)"[^>]*data-model-id="([^"]+)"[^>]*>/gi;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(html)) !== null) {
-        const el = ensureQueryNode(`toggle:${m[1]}:${m[2]}`);
-        el.attributes.set("data-catalog-toggle-pool", m[1]);
-        el.attributes.set("data-model-id", m[2]);
-        out.push(el);
-      }
-      return out;
-    }
-    return [];
-  }
-
-  const appEl = ensureEl("app");
-  let _innerHtml = initialHtml;
-  Object.defineProperty(appEl, "innerHTML", {
-    get: () => _innerHtml,
-    set: (val: string) => {
-      _innerHtml = String(val);
-      syncFromHtml(_innerHtml);
-    },
-  });
-
-  const catalogEl = ensureEl("catalog-list");
-  let _catalogHtml = "";
-  Object.defineProperty(catalogEl, "innerHTML", {
-    get: () => _catalogHtml,
-    set: (val: string) => {
-      _catalogHtml = String(val);
-    },
-  });
-
-  function getById(id: string): FakeElement | null {
-    if (id === "app") return appEl;
-    if (removedIds.has(id)) return null;
-    if (_innerHtml && !new RegExp(`id="${id}"`).test(_innerHtml)) return null;
-    const el = ensureEl(id);
-    if (el.removed) return null;
-    return el;
-  }
-
-  return {
-    appEl,
-    byId,
-    bySelector,
-    getById,
-    querySelector: (sel: string) => {
-      if (sel.startsWith("#")) return getById(sel.slice(1));
-      return bySelector.get(sel) ?? null;
-    },
-  };
-}
-
-async function mountUiScript(options: {
-  initialLang: "zh-CN" | "en";
-  putResponses?: Array<{ ok: boolean; status?: number; body: unknown }>;
-  modelsCount?: number;
-  adapters?: Array<{ id: string; display_name: string; supports_subagent_test: boolean }>;
-  modelCatalogCache?: Record<
-    string,
-    { version: string | null; models: Array<{ id: string; display_name?: string }>; fetchedAt: string }
-  >;
-}) {
-  const html = renderUiPage({
-    token: "test-token",
-    version: "2.1.2",
-    initialLang: options.initialLang,
-  });
-  const scriptMatch = /<script>\s*([\s\S]*?)\s*<\/script>/.exec(html);
-  assert.ok(scriptMatch, "Expected inline <script> in renderUiPage HTML");
-
-  const dom = createFakeDom();
-  const windowListeners = new Map<string, Array<(event: unknown) => void>>();
-  let nextTimerId = 1;
-  const activeTimers = new Map<number, { fn: () => void; ms: number; cleared: boolean }>();
-  const putQueue = [...(options.putResponses || [])];
-  const modelsCount = options.modelsCount ?? 25;
-  const catalogModels = Array.from({ length: modelsCount }, (_, i) => ({
-    id: `model-${i + 1}`,
-    display_name: `Model ${i + 1}`,
-    hidden: false,
-  }));
-
-  const adapters = options.adapters || [
-    { id: "alpha", display_name: "Alpha CLI", supports_subagent_test: false },
-  ];
-  const cliConfig: Record<string, unknown> = {};
-  for (const a of adapters) {
-    cliConfig[a.id] = { enabled: true };
-  }
-  const currentStatePayload = {
-    initialized: true,
-    version: "2.1.2",
-    homeDir: "/tmp/baton-home",
-    configPath: "/tmp/baton-home/config.toml",
-    uiPrefs: { lang: options.initialLang },
-    adapters,
-    config: {
-      schema_version: 4,
-      proxy: { enabled: false },
-      cli: cliConfig,
-    },
-    modelCatalogCache: options.modelCatalogCache || {},
-  };
-  const modelFetchCalls: string[] = [];
-  const putRequests: Array<unknown> = [];
-
-  class FakeEventSource {
-    onopen: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    onmessage: ((ev: { data: string }) => void) | null = null;
-    addEventListener() {}
-    close() {}
-  }
-
-  const context: Record<string, unknown> = {
-    console,
-    URL,
-    Headers,
-    navigator: { language: options.initialLang },
-    EventSource: FakeEventSource,
-    setTimeout: (fn: () => void, ms = 0) => {
-      const id = nextTimerId++;
-      activeTimers.set(id, { fn, ms, cleared: false });
-      return id;
-    },
-    clearTimeout: (id: number) => {
-      const entry = activeTimers.get(id);
-      if (entry) entry.cleared = true;
-    },
-    fetch: async (url: string, init?: { method?: string; body?: string }) => {
-      if (url === "/api/state") {
-        return { ok: true, status: 200, text: async () => JSON.stringify(currentStatePayload) };
-      }
-      if (url.startsWith("/api/models/")) {
-        modelFetchCalls.push(url.slice("/api/models/".length));
-        return {
-          ok: true,
-          status: 200,
-          text: async () =>
-            JSON.stringify({
-              version: "1.0.0",
-              models: catalogModels,
-              fetchedAt: new Date().toISOString(),
-            }),
-        };
-      }
-      if (url === "/api/config" && init?.method === "PUT") {
-        putRequests.push(JSON.parse(init.body || "{}"));
-        const nextRes = putQueue.shift() || {
-          ok: true,
-          status: 200,
-          body: { ok: true, config: JSON.parse(init.body || "{}").config },
-        };
-        return {
-          ok: nextRes.ok,
-          status: nextRes.status ?? (nextRes.ok ? 200 : 400),
-          text: async () => JSON.stringify(nextRes.body),
-        };
-      }
-      return { ok: true, status: 200, text: async () => "{}" };
-    },
-    document: {
-      documentElement: { lang: options.initialLang },
-      title: "",
-      getElementById: dom.getById,
-      querySelector: dom.querySelector,
-      createElement: () => {
-        const el = dom.querySelector("#__scratch__") || {
-          className: "",
-          textContent: "",
-          remove: () => {},
-        };
-        return el;
-      },
-    },
-    window: {
-      localStorage: {
-        getItem: () => null,
-        setItem: () => {},
-      },
-      addEventListener: (type: string, fn: (event: unknown) => void) => {
-        const list = windowListeners.get(type) || [];
-        list.push(fn);
-        windowListeners.set(type, list);
-      },
-    },
-  };
-
-  vm.runInNewContext(scriptMatch[1], context, { filename: "baton-ui-page.js" });
-  // Wait for async loadInitialState + ensureModelsLoaded microtasks
-  await new Promise((r) => setTimeout(r, 15));
-
-  return {
-    html,
-    dom,
-    activeTimers,
-    modelFetchCalls,
-    putRequests,
-    flushTimer(id: number) {
-      const entry = activeTimers.get(id);
-      assert.ok(entry && !entry.cleared, `Expected timer ${id} to be active`);
-      entry.cleared = true;
-      entry.fn();
-    },
-    triggerKeydown(key: string, ctrlOrMeta = true) {
-      for (const fn of windowListeners.get("keydown") || []) {
-        fn({ key, ctrlKey: ctrlOrMeta, metaKey: false, preventDefault: () => {} });
-      }
-    },
-  };
-}
-
-describe("renderUiPage layout, banner auto-dismiss, proxy validation, and scroll preservation", () => {
-  it("uses viewport-aware sticky catalog sizing, flex-shrink:0 items, and mobile media rules", () => {
-    const html = renderUiPage({ token: "t", version: "2.1.2", initialLang: "en" });
-    assert.doesNotMatch(html, /\.catalog-list\s*\{[^}]*max-height:\s*520px/);
-    assert.match(html, /\.catalog-pane\s*\{[^}]*position:\s*sticky;[^}]*top:\s*16px;[^}]*max-height:\s*calc\(100vh - 112px\);[^}]*min-height:\s*0;/s);
-    assert.match(html, /\.catalog-list\s*\{[^}]*flex:\s*1 1 auto;[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior:\s*contain;/s);
-    assert.match(html, /\.catalog-item\s*\{[^}]*flex-shrink:\s*0;/s);
-    assert.match(html, /@media \(max-width: 780px\)\s*\{[\s\S]*\.catalog-pane\s*\{[^}]*position:\s*static;/);
-  });
-
-  it("auto-dismisses transient success/info banners, clears stale timers, and keeps error banners", async () => {
-    const ui = await mountUiScript({
+describe("renderUiPage and Vite static assets", () => {
+  it("injects escaped bootstrap config, lang, theme, title, and same-origin Vite assets", () => {
+    const html = renderUiPage({
+      token: "tok</script><img onerror=1>",
+      version: "2.3.0",
       initialLang: "en",
-      putResponses: [
-        {
-          ok: true,
-          body: {
-            ok: true,
-            config: {
-              schema_version: 4,
-              proxy: { enabled: false },
-              cli: { alpha: { enabled: false } },
-            },
-          },
-        },
-        {
-          ok: true,
-          body: {
-            ok: true,
-            config: {
-              schema_version: 4,
-              proxy: { enabled: false },
-              cli: { alpha: { enabled: true } },
-            },
-          },
-        },
-        { ok: false, status: 400, body: { error: "save rejected by server" } },
-      ],
+      initialTheme: "dark",
+      initialInsightsRefreshSec: 30,
+      initialInsightsPageSize: 20,
+      initialActiveTab: "__insights__",
     });
 
-    // 1. Toggle CLI enabled -> Save -> success banner shown & auto-dismissed after timer fires
-    const cliEnabled = ui.dom.getById("cli-enabled")!;
-    cliEnabled.onchange?.({ target: { checked: false } });
-    ui.dom.getById("btn-save")!.click();
-    await new Promise((r) => setTimeout(r, 10));
-
-    assert.match(ui.dom.appEl.innerHTML, /Configuration saved\./);
-    assert.ok(ui.dom.getById("workspace-banner"));
-    const bannerTimers1 = [...ui.activeTimers.entries()].filter(([, t]) => !t.cleared && t.ms >= 3500 && t.ms <= 4000);
-    assert.equal(bannerTimers1.length, 1);
-
-    ui.flushTimer(bannerTimers1[0][0]);
-    assert.equal(ui.dom.getById("workspace-banner"), null);
-
-    // 2. Manual dismiss clears active timer immediately
-    ui.dom.getById("cli-enabled")!.onchange?.({ target: { checked: true } });
-    ui.dom.getById("btn-save")!.click();
-    await new Promise((r) => setTimeout(r, 10));
-    const bannerTimers2 = [...ui.activeTimers.entries()].filter(([, t]) => !t.cleared && t.ms >= 3500 && t.ms <= 4000);
-    assert.equal(bannerTimers2.length, 1);
-    const savedTimerId = bannerTimers2[0][0];
-
-    ui.dom.getById("btn-dismiss-banner")!.click();
-    assert.equal(ui.dom.getById("workspace-banner"), null);
-    assert.equal(ui.activeTimers.get(savedTimerId)?.cleared, true);
-
-    // 3. Error banner cancels prior timer and does NOT schedule auto-dismiss
-    ui.dom.getById("cli-enabled")!.onchange?.({ target: { checked: false } });
-    ui.dom.getById("btn-reset")!.click();
-    assert.match(ui.dom.appEl.innerHTML, /Reverted unsaved changes\./);
-    const resetTimers = [...ui.activeTimers.entries()].filter(([, t]) => !t.cleared && t.ms >= 3500 && t.ms <= 4000);
-    assert.equal(resetTimers.length, 1);
-    const resetTimerId = resetTimers[0][0];
-
-    ui.dom.getById("cli-enabled")!.onchange?.({ target: { checked: false } });
-    ui.dom.getById("btn-save")!.click();
-    await new Promise((r) => setTimeout(r, 10));
-
-    assert.equal(ui.activeTimers.get(resetTimerId)?.cleared, true);
-    assert.match(ui.dom.appEl.innerHTML, /save rejected by server/);
-    const activeAfterError = [...ui.activeTimers.entries()].filter(([, t]) => !t.cleared && t.ms >= 3500 && t.ms <= 4000);
-    assert.equal(activeAfterError.length, 0);
+    assert.match(html, /<html lang="en" data-theme="dark"/);
+    assert.match(html, /<title>OpenBaton<\/title>/);
+    assert.match(html, /src="\/assets\/[^"]+\.js"/);
+    assert.match(html, /href="\/assets\/[^"]+\.css"/);
+    assert.doesNotMatch(html, /https?:\/\//i);
+    assert.ok(!html.includes("tok</script>"), "bootstrap JSON must escape </script>");
+    assert.ok(html.includes("window.__BATON_BOOTSTRAP__ ="));
+    assert.ok(html.includes(`"insightsRefreshSec":30`));
+    assert.ok(html.includes(`"insightsPageSize":20`));
+    assert.ok(html.includes(`"activeTab":"__insights__"`));
   });
 
-  it("validates enabled global proxy requires at least one URL in both en and zh-CN", async () => {
-    for (const lang of ["en", "zh-CN"] as const) {
-      const ui = await mountUiScript({ initialLang: lang });
-      const navButtons = ui.dom.appEl.querySelectorAll("[data-nav]");
-      const settingsNav = navButtons.find((b) => b.getAttribute("data-nav") === "__settings__");
-      assert.ok(settingsNav);
-      settingsNav.click();
+  it("serves built Vite /assets/* with proper Content-Type and blocks path traversal", async () => {
+    const { cwd, env } = isolated();
+    const server = await startUiServer({ cwd, env, port: 0, autoShutdown: false, heartbeatIntervalMs: 0 });
+    try {
+      const html = renderUiPage({ token: server.token, version: "2.3.0", initialLang: "zh-CN" });
+      const jsMatch = /src="(\/assets\/[^"]+\.js)"/.exec(html);
+      const cssMatch = /href="(\/assets\/[^"]+\.css)"/.exec(html);
+      assert.ok(jsMatch?.[1], "expected built JS asset path");
+      assert.ok(cssMatch?.[1], "expected built CSS asset path");
 
-      // Enable global proxy with empty URLs
-      ui.dom.getById("global-proxy-enabled")!.onchange?.({ target: { checked: true } });
-      const reqErrEl = ui.dom.getById("gp-required-error");
-      assert.ok(reqErrEl);
-      assert.notEqual(reqErrEl.style.display, "none");
-      assert.equal(ui.dom.getById("btn-save")?.disabled, true);
+      const jsRes = await fetch(`${server.origin}${jsMatch[1]}`);
+      assert.equal(jsRes.status, 200);
+      assert.match(jsRes.headers.get("content-type") || "", /javascript/);
+      assert.equal(jsRes.headers.get("x-content-type-options"), "nosniff");
+      assert.ok((await jsRes.text()).length > 1000);
 
-      // Setting only NO_PROXY is still invalid
-      ui.dom.getById("gp-no")!.oninput?.({ target: { value: "localhost,127.0.0.1" } });
-      assert.notEqual(ui.dom.getById("gp-required-error")?.style.display, "none");
-      assert.equal(ui.dom.getById("btn-save")?.disabled, true);
+      const cssRes = await fetch(`${server.origin}${cssMatch[1]}`);
+      assert.equal(cssRes.status, 200);
+      assert.match(cssRes.headers.get("content-type") || "", /text\/css/);
+      assert.ok((await cssRes.text()).length > 100);
 
-      // Cmd/Ctrl+S shows i18n error banner
-      ui.triggerKeydown("s", true);
-      const expectedText =
-        lang === "en"
-          ? /Global proxy is enabled\. Provide at least one of HTTP Proxy, HTTPS Proxy, or ALL Proxy\./
-          : /已启用全局代理，请至少填写 HTTP Proxy、HTTPS Proxy 或 ALL Proxy 中的一项。/;
-      assert.match(ui.dom.appEl.innerHTML, expectedText);
+      const traversalRes = await fetch(`${server.origin}/assets/..%2F..%2Fpackage.json`);
+      assert.equal(traversalRes.status, 404);
 
-      // Entering http_proxy clears inline error and enables save
-      ui.dom.getById("gp-http")!.oninput?.({ target: { value: "http://127.0.0.1:7890" } });
-      assert.equal(ui.dom.getById("gp-required-error")?.style.display, "none");
-      assert.equal(ui.dom.getById("btn-save")?.disabled, false);
+      const missingRes = await fetch(`${server.origin}/assets/does-not-exist.js`);
+      assert.equal(missingRes.status, 404);
+
+      const postRes = await fetch(`${server.origin}${jsMatch[1]}`, { method: "POST" });
+      assert.equal(postRes.status, 405);
+
+      const unauthAbout = await fetch(`${server.origin}/api/about`);
+      assert.equal(unauthAbout.status, 401);
+
+      const aboutRes = await fetch(`${server.origin}/api/about`, {
+        headers: { "X-Baton-Token": server.token },
+      });
+      assert.equal(aboutRes.status, 200);
+      const aboutData = (await aboutRes.json()) as {
+        name: string;
+        packageName: string;
+        license: string;
+        configDir: string;
+        serverOrigin: string;
+        adapters: Array<{ id: string }>;
+      };
+      assert.equal(aboutData.name, "OpenBaton");
+      assert.equal(aboutData.packageName, "@zhouliuya/openbaton");
+      assert.equal(aboutData.license, "MIT");
+      assert.ok(aboutData.configDir.length > 0);
+      assert.equal(aboutData.serverOrigin, server.origin);
+      assert.ok(Array.isArray(aboutData.adapters));
+    } finally {
+      await server.close();
     }
-  });
-
-  it("preserves #catalog-list and .workspace-scroll scrollTop across re-renders and search", async () => {
-    const ui = await mountUiScript({ initialLang: "en", modelsCount: 30 });
-    const catalogList = ui.dom.getById("catalog-list")!;
-    const workspaceScroll = ui.dom.querySelector(".workspace-scroll")!;
-    catalogList.scrollTop = 240;
-    workspaceScroll.scrollTop = 180;
-
-    // Clicking a quick-toggle pill triggers render()
-    const toggleBtns = ui.dom.appEl.querySelectorAll("[data-catalog-toggle-pool]");
-    assert.ok(toggleBtns.length > 0);
-    toggleBtns[0].click();
-
-    assert.match(ui.dom.appEl.innerHTML, /pool-quick-pill added/);
-    assert.equal(ui.dom.getById("catalog-list")?.scrollTop, 240);
-    assert.equal(ui.dom.querySelector(".workspace-scroll")?.scrollTop, 180);
-
-    // Typing in catalog search preserves #catalog-list scrollTop
-    ui.dom.getById("catalog-search")!.oninput?.({ target: { value: "model-" } });
-    assert.equal(ui.dom.getById("catalog-list")?.scrollTop, 240);
-  });
-
-  it("reuses cached model catalogs across initial load and tab switches, only fetching on manual refresh", async () => {
-    const ui = await mountUiScript({
-      initialLang: "zh-CN",
-      adapters: [
-        { id: "alpha", display_name: "Alpha", supports_subagent_test: false },
-        { id: "beta", display_name: "Beta", supports_subagent_test: false },
-      ],
-      modelCatalogCache: {
-        alpha: {
-          version: "1.0.0",
-          models: [{ id: "alpha-cached-1", display_name: "Alpha Cached 1" }],
-          fetchedAt: new Date().toISOString(),
-        },
-        beta: {
-          version: "2.0.0",
-          models: [{ id: "beta-cached-1", display_name: "Beta Cached 1" }],
-          fetchedAt: new Date().toISOString(),
-        },
-      },
-    });
-
-    // Initial load hits cache: zero /api/models/* calls
-    assert.deepEqual(ui.modelFetchCalls, []);
-    assert.match(ui.dom.appEl.innerHTML, /alpha-cached-1/);
-
-    // Switch to beta -> hits cache, still zero /api/models/* calls
-    const betaNav = ui.dom.appEl
-      .querySelectorAll("[data-nav]")
-      .find((b) => b.getAttribute("data-nav") === "beta");
-    assert.ok(betaNav);
-    betaNav.click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(ui.modelFetchCalls, []);
-    assert.match(ui.dom.appEl.innerHTML, /beta-cached-1/);
-
-    // Switch to settings and back to alpha -> still zero calls
-    const settingsNav = ui.dom.appEl
-      .querySelectorAll("[data-nav]")
-      .find((b) => b.getAttribute("data-nav") === "__settings__");
-    assert.ok(settingsNav);
-    settingsNav.click();
-    const alphaNav = ui.dom.appEl
-      .querySelectorAll("[data-nav]")
-      .find((b) => b.getAttribute("data-nav") === "alpha");
-    assert.ok(alphaNav);
-    alphaNav.click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(ui.modelFetchCalls, []);
-
-    // Manual refresh explicitly fetches /api/models/alpha
-    ui.dom.getById("btn-catalog-refresh")!.click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.deepEqual(ui.modelFetchCalls, ["alpha"]);
-  });
-
-  it("localizes work mode quick-pill short labels and poolEmpty while keeping pool titles unchanged", async () => {
-    const cases = [
-      {
-        lang: "zh-CN" as const,
-        expectedShorts: {
-          execution_models: "执行",
-          implementation_models: "实现",
-          investigation_models: "调研",
-          review_models: "审查",
-        },
-        emptyTemplate: (short: string) => `将左侧模型拖拽到此处，或点击模型上的 + ${short} 添加`,
-      },
-      {
-        lang: "en" as const,
-        expectedShorts: {
-          execution_models: "exec",
-          implementation_models: "impl",
-          investigation_models: "inv",
-          review_models: "rev",
-        },
-        emptyTemplate: (short: string) => `Drag models from the left pool here, or click + ${short} on a model`,
-      },
-    ];
-
-    for (const c of cases) {
-      const ui = await mountUiScript({ initialLang: c.lang, modelsCount: 1 });
-
-      // Right-side pool titles remain unchanged in both languages
-      for (const title of ["execution", "implementation", "investigation", "review"]) {
-        assert.ok(ui.dom.appEl.innerHTML.includes(`<span class="mono">${title}</span>`));
-      }
-
-      // Empty pool placeholders and initial '+' quick-pill buttons use localized short labels
-      for (const [poolKey, short] of Object.entries(c.expectedShorts)) {
-        assert.ok(ui.dom.appEl.innerHTML.includes(c.emptyTemplate(short)));
-        const pill = ui.dom.appEl
-          .querySelectorAll("[data-catalog-toggle-pool]")
-          .find((el) => el.getAttribute("data-catalog-toggle-pool") === poolKey);
-        assert.ok(pill);
-        assert.ok(ui.dom.appEl.innerHTML.includes(`+ ${short}`));
-
-        // Toggling adds the model to the pool and switches pill to '✓ <short>'
-        pill.click();
-        assert.ok(ui.dom.appEl.innerHTML.includes(`✓ ${short}`));
-      }
-    }
-  });
-
-  it("renders review_models pool, bilingual labels, wrapping pill styles, and serializes review_models", async () => {
-    const html = renderUiPage({ token: "t", version: "2.1.2", initialLang: "en" });
-    assert.ok(html.includes("review_models"));
-    assert.ok(html.includes("poolReviewDesc"));
-    assert.ok(html.includes("poolReviewShort"));
-    assert.ok(html.includes("代码审查 — 适合代码评审、变更验收与风险检查"));
-    assert.ok(html.includes("审查"));
-    assert.ok(html.includes("Review — code review, diff inspection, and verification"));
-    assert.ok(html.includes("rev"));
-    assert.match(html, /\.catalog-item-pills\s*\{[^}]*flex-wrap:\s*wrap;[^}]*min-width:\s*0;/s);
-    assert.match(html, /\.pool-quick-pill\s*\{[^}]*white-space:\s*nowrap;[^}]*flex-shrink:\s*0;/s);
-
-    const ui = await mountUiScript({
-      initialLang: "en",
-      modelsCount: 1,
-      putResponses: [
-        {
-          ok: true,
-          body: {
-            ok: true,
-            config: {
-              schema_version: 4,
-              proxy: { enabled: false },
-              cli: { alpha: { enabled: false, review_models: ["model-1"] } },
-            },
-          },
-        },
-      ],
-    });
-    assert.ok(ui.dom.appEl.innerHTML.includes("Review — code review, diff inspection, and verification"));
-    assert.ok(ui.dom.appEl.innerHTML.includes('data-drop-pool="review_models"'));
-
-    // Disable CLI so only review_models keeps hasMeaningfulContent true, then toggle review_models
-    ui.dom.getById("cli-enabled")!.onchange?.({ target: { checked: false } });
-    const reviewPill = ui.dom.appEl
-      .querySelectorAll("[data-catalog-toggle-pool]")
-      .find((el) => el.getAttribute("data-catalog-toggle-pool") === "review_models");
-    assert.ok(reviewPill);
-    reviewPill.click();
-    assert.ok(ui.dom.appEl.innerHTML.includes("✓ rev"));
-
-    // Verify dirty state enabled save and saving serializes review_models
-    assert.equal(ui.dom.getById("btn-save")?.disabled, false);
-    ui.dom.getById("btn-save")!.click();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.match(ui.dom.appEl.innerHTML, /Configuration saved\./);
-    assert.equal(ui.putRequests.length, 1);
-    assert.deepEqual(ui.putRequests[0], {
-      config: {
-        schema_version: 4,
-        cli: {
-          alpha: {
-            enabled: false,
-            review_models: ["model-1"],
-          },
-        },
-      },
-    });
   });
 });

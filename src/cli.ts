@@ -8,11 +8,14 @@ import { initProject } from "./commands/init.js";
 import { runUi, type UiCommandOptions } from "./commands/ui.js";
 import { runUninstall } from "./commands/uninstall.js";
 import { updateProject } from "./commands/update.js";
+import { many, one, parseFlags, required, type Flags } from "./lib/args.js";
 import { prepareBrief, type WorkerBrief } from "./lib/brief.js";
 import { loadConfig } from "./lib/config.js";
 import { tryAppendDispatches } from "./lib/dispatch-log.js";
+import { evaluateGuard } from "./lib/guard.js";
 import { trySaveUiModelCacheEntry } from "./lib/model-cache.js";
 import {
+  NATIVE_RESULT_STATUSES,
   appendNativeResult,
   recentNativeResults,
   summarizeNativeResult,
@@ -41,8 +44,6 @@ interface RunOptions {
   startupGraceMs?: number;
 }
 
-type Flags = Record<string, string | boolean | Array<string | boolean>>;
-
 export const VERSION = "2.3.0";
 
 const HELP = `baton — host-native subagent selection
@@ -61,53 +62,14 @@ Usage:
               [--unavailable-model ID ...] [--service-tier T] [--live-catalog] [--json]
   baton spawn (--brief FILE | --briefs FILE) [same selection flags]
               [--brief-budget-chars N] [--live-catalog] [--json]
+  baton guard --brief FILE [--cwd DIR] [--base REF] [--json]
   baton record --host HOST --handle H --model ID
-               --status completed|blocked|failed --text TEXT [--json]
+               --status completed|checkpoint|needs_decision|stalled|blocked|failed --text TEXT [--json]
   baton status [--host HOST] [--limit N | --handle H] [--full] [--json]
   baton observe --file FILE [--file FILE ...] [--json]
   baton help | --help | -h
   baton version | --version | -v
 `;
-
-function parseArgs(args: string[], values: readonly string[], booleans: readonly string[] = []): Flags {
-  const valueSet = new Set(values);
-  const booleanSet = new Set(booleans);
-  const flags: Flags = {};
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg.startsWith("--")) throw new Error(`unknown argument: ${arg}`);
-    const key = arg.slice(2);
-    if (!valueSet.has(key) && !booleanSet.has(key)) throw new Error(`unknown option: ${arg}`);
-    let value: string | boolean = true;
-    if (!booleanSet.has(key)) {
-      const next = args[index + 1];
-      if (next === undefined || next.startsWith("--")) throw new Error(`${arg} requires a value`);
-      value = next;
-      index += 1;
-    }
-    const prior = flags[key];
-    flags[key] = prior === undefined ? value : Array.isArray(prior) ? [...prior, value] : [prior, value];
-  }
-  return flags;
-}
-
-function one(flags: Flags, name: string): string | undefined {
-  const value = flags[name];
-  const last = Array.isArray(value) ? value.at(-1) : value;
-  return typeof last === "string" ? last : undefined;
-}
-
-function many(flags: Flags, name: string): string[] {
-  const value = flags[name];
-  if (value === undefined) return [];
-  return (Array.isArray(value) ? value : [value]).filter((item): item is string => typeof item === "string");
-}
-
-function required(flags: Flags, name: string): string {
-  const value = one(flags, name);
-  if (!value) throw new Error(`--${name} is required`);
-  return value;
-}
 
 function parseWorkMode(value: string | undefined): WorkMode | undefined {
   if (value === undefined) return undefined;
@@ -226,7 +188,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "init") {
-      const flags = parseArgs(args, ["cli"], ["force"]);
+      const flags = parseFlags(args, ["cli"], ["force"]);
       const result = await initProject(cwd, { force: Boolean(flags.force), cli: one(flags, "cli"), env });
       stdout.write(`initialized ${result.dir}\n`);
       for (const file of result.created) stdout.write(`  wrote ${file}\n`);
@@ -234,7 +196,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "update") {
-      parseArgs(args, []);
+      parseFlags(args, []);
       const result = updateProject(cwd, { env });
       stdout.write("updated Baton global files\n");
       for (const action of result.actions) stdout.write(`  ${action}\n`);
@@ -272,7 +234,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return await runUninstall(args, { cwd, stdout, env });
     }
     if (command === "models") {
-      const flags = parseArgs(args, ["host"], ["json"]);
+      const flags = parseFlags(args, ["host"], ["json"]);
       const snapshot = createCliAdapterRegistrySnapshot(env);
       const host = resolveNativeHost(one(flags, "host"), env, snapshot);
       const provider = options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot));
@@ -299,7 +261,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "match") {
-      const flags = parseArgs(args, SELECTION_VALUES, ["json", "live-catalog"]);
+      const flags = parseFlags(args, SELECTION_VALUES, ["json", "live-catalog"]);
       const selected = await selectNativeModel(selectionInput(flags, cwd, env, options.adapterProvider));
       output(stdout, selected, Boolean(flags.json), [
         `host: ${selected.host}`,
@@ -312,7 +274,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "spawn") {
-      const flags = parseArgs(args, ["brief", "briefs", "brief-budget-chars", ...SELECTION_VALUES], ["json", "live-catalog"]);
+      const flags = parseFlags(args, ["brief", "briefs", "brief-budget-chars", ...SELECTION_VALUES], ["json", "live-catalog"]);
       const briefs = readSpawnBriefs(flags);
       const briefBudgetChars = parseBriefBudgetChars(one(flags, "brief-budget-chars"));
       const prepared = briefs.map(({ brief }) => prepareBrief(brief, briefBudgetChars));
@@ -339,8 +301,21 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       stdout.write(`${JSON.stringify(payload, null, flags.json ? undefined : 2)}\n`);
       return 0;
     }
+    if (command === "guard") {
+      const flags = parseFlags(args, ["brief", "cwd", "base"], ["json"]);
+      const briefFile = path.resolve(cwd, required(flags, "brief"));
+      const { brief } = parseSpawnRequest(JSON.parse(fs.readFileSync(briefFile, "utf8")));
+      const targetCwd = one(flags, "cwd") ? path.resolve(cwd, one(flags, "cwd")!) : cwd;
+      const evaluation = evaluateGuard({ brief, cwd: targetCwd, baseRef: one(flags, "base") });
+      output(stdout, evaluation, Boolean(flags.json), [
+        evaluation.ok ? "guard: ok" : `guard: ${evaluation.violations.length} violation(s)`,
+        `changed files: ${evaluation.changed_files.length} (+${evaluation.added_lines} / -${evaluation.deleted_lines})`,
+        ...evaluation.violations.map((item) => `  [${item.type}] ${item.message}`),
+      ]);
+      return evaluation.ok ? 0 : 2;
+    }
     if (command === "observe") {
-      const flags = parseArgs(args, ["file"], ["json"]);
+      const flags = parseFlags(args, ["file"], ["json"]);
       required(flags, "file");
       const report = summarizeObservations(many(flags, "file").map((file) => JSON.parse(fs.readFileSync(path.resolve(cwd, file), "utf8"))));
       output(stdout, report, Boolean(flags.json), report.groups.map((group) =>
@@ -348,11 +323,11 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "record") {
-      const flags = parseArgs(args, ["host", "handle", "model", "status", "text"], ["json"]);
+      const flags = parseFlags(args, ["host", "handle", "model", "status", "text"], ["json"]);
       const host = resolveNativeHost(required(flags, "host"), env);
       const status = required(flags, "status");
-      if (!(["completed", "blocked", "failed"] as string[]).includes(status)) {
-        throw new Error("--status must be completed, blocked, or failed");
+      if (!(NATIVE_RESULT_STATUSES as readonly string[]).includes(status)) {
+        throw new Error(`--status must be ${NATIVE_RESULT_STATUSES.join(", ")}`);
       }
       const result = appendNativeResult({
         cwd,
@@ -366,7 +341,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "status") {
-      const flags = parseArgs(args, ["host", "limit", "handle"], ["full", "json"]);
+      const flags = parseFlags(args, ["host", "limit", "handle"], ["full", "json"]);
       const host = resolveNativeHost(one(flags, "host"), env);
       const handle = one(flags, "handle");
       if (handle !== undefined && !handle.trim()) throw new Error("--handle must not be empty");

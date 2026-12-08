@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { batonHomeDir, packageRoot } from "./paths.js";
 
-export const MACOS_APP_SHELL_VERSION = "2";
+export const MACOS_APP_SHELL_VERSION = "5";
 export const MACOS_APP_NAME = "OpenBaton";
 export const MACOS_APP_BUILD_TIMEOUT_MS = 60_000;
 
@@ -23,6 +23,26 @@ export interface EnsureMacOsAppOptions {
 
 const SWIFT_APP_SOURCE = String.raw`import Cocoa
 import WebKit
+
+final class BatonWindow: NSWindow {
+  override func sendEvent(_ event: NSEvent) {
+    if event.type == .leftMouseUp, event.clickCount == 2 {
+      let loc = event.locationInWindow
+      let inTitlebar = loc.y > contentLayoutRect.maxY && loc.y <= frame.height
+      let pastTrafficLights = loc.x > 78
+      if inTitlebar && pastTrafficLights {
+        let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") ?? "Maximize"
+        if action == "Minimize" {
+          performMiniaturize(nil)
+        } else if action != "None" {
+          performZoom(nil)
+        }
+        return
+      }
+    }
+    super.sendEvent(event)
+  }
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
   private let targetURL: URL
@@ -48,11 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     let contentRect = NSRect(origin: .zero, size: initialSize)
     let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-    window = NSWindow(contentRect: contentRect, styleMask: style, backing: .buffered, defer: false)
+    window = BatonWindow(contentRect: contentRect, styleMask: style, backing: .buffered, defer: false)
     window.title = "OpenBaton"
+    window.titlebarAppearsTransparent = true
+    window.collectionBehavior.insert(.fullScreenPrimary)
     window.minSize = NSSize(width: 820, height: 560)
     window.center()
     window.setFrameAutosaveName("OpenBatonMainWindow")
+    applyWindowAppearance("system")
 
     webView = WKWebView(frame: window.contentView?.bounds ?? contentRect, configuration: config)
     webView.autoresizingMask = [.width, .height]
@@ -86,17 +109,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
   private func applyWindowAppearance(_ mode: String) {
     guard let win = window else { return }
+    let darkBg = NSColor(srgbRed: 0.071, green: 0.078, blue: 0.094, alpha: 1.0) // #121418 (--bg-app dark)
+    let lightBg = NSColor(srgbRed: 0.953, green: 0.961, blue: 0.973, alpha: 1.0) // #f3f5f8 (--bg-app light)
+    win.titlebarAppearsTransparent = true
     switch mode {
     case "dark":
       win.appearance = NSAppearance(named: .darkAqua)
-      win.backgroundColor = NSColor(srgbRed: 0.071, green: 0.078, blue: 0.094, alpha: 1.0)
+      win.backgroundColor = darkBg
     case "light":
       win.appearance = NSAppearance(named: .aqua)
-      win.backgroundColor = NSColor(srgbRed: 0.953, green: 0.961, blue: 0.973, alpha: 1.0)
+      win.backgroundColor = lightBg
     default:
       win.appearance = nil
-      win.backgroundColor = .windowBackgroundColor
+      let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+      win.backgroundColor = isDark ? darkBg : lightBg
     }
+  }
+
+  func webView(
+    _ webView: WKWebView,
+    createWebViewWith configuration: WKWebViewConfiguration,
+    for navigationAction: WKNavigationAction,
+    windowFeatures: WKWindowFeatures
+  ) -> WKWebView? {
+    if let targetURL = navigationAction.request.url,
+       let scheme = targetURL.scheme?.lowercased(),
+       scheme == "https" || scheme == "http" {
+      NSWorkspace.shared.open(targetURL)
+    }
+    return nil
   }
 
   func webView(
@@ -170,8 +211,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     mainMenu.addItem(windowMenuItem)
     let windowMenu = NSMenu(title: "Window")
     windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    windowMenu.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+    windowMenu.addItem(NSMenuItem.separator())
+    let fullScreenItem = windowMenu.addItem(withTitle: "Toggle Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+    fullScreenItem.keyEquivalentModifierMask = [.command, .control]
+    windowMenu.addItem(NSMenuItem.separator())
     windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
     windowMenuItem.submenu = windowMenu
+    NSApp.windowsMenu = windowMenu
 
     NSApp.mainMenu = mainMenu
   }

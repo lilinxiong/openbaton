@@ -36,7 +36,11 @@ pass unavailable models only for explicit user constraints or observed failures
 that establish model unavailability in the current host/context, never guesses.
 
 Brief JSON has goal, decisions, scope, acceptance, context, constraints and mode
-(read-only/write). Scope is files/modules/dirs, a prompt contract, never a sandbox.
+(read-only/write). Optional guardrails (`checkpoint: 'before-write'`,
+`maxRetries`, `maxFiles`, `maxDiffLines`, `stopOnScopeDrift`, `stopConditions`)
+use tiered policy: skip `before-write` checkpoint on small execution or
+read-only tasks; use it on medium/high-risk writes. Scope is
+files/modules/dirs, a prompt contract, never a sandbox.
 Inspect dependencies; writes are disjoint or root coordinates overlap. Handoff:
 existingChanges, checks, unresolvedIssues. Use precise file/symbol refs and
 settled conclusions, not full source/history; logs are file refs, and repeat
@@ -59,10 +63,14 @@ workers in parallel through the native host API with returned parameters in fres
 context. Native handles/activity/completion are authority; no tickets, receipts,
 queues, scheduler, automatic routing, or another state machine.
 
-On finish review concise status, conclusion, changed locations, check evidence
-and blockers; optionally record: `baton record --host <host> --handle <handle>
---model <model> --status completed --text <result>`. `baton status` is recorded,
-never live state.
+On finish review concise status
+(`completed|checkpoint|needs_decision|stalled|blocked|failed`), conclusion,
+changed locations, check evidence and blockers; for `checkpoint`,
+`needs_decision`, or `stalled`, review before approving a delta follow-up or
+stopping the worker. Run `baton guard --brief FILE [--cwd DIR] [--base REF] --json`
+for zero-token deterministic scope/diff drift checks. Optionally record:
+`baton record --host <host> --handle <handle> --model <model> --status <status> --text <result>`.
+`baton status` is recorded, never live state.
 
 Root preserves user changes, checks integration and makes authorized commits.
 Report static review, build, tests and native execution separately; never claim

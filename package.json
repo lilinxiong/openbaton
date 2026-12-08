@@ -29,9 +29,10 @@
   },
   "scripts": {
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsc -p tsconfig.json && node -e \"require('node:fs').chmodSync('dist/bin/baton.js',0o755)\"",
-    "check": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run check && bun test --timeout 30000 test/*.test.ts",
+    "build:ui": "vite build",
+    "build": "npm run clean && tsc -p tsconfig.json && vite build && node -e \"require('node:fs').chmodSync('dist/bin/baton.js',0o755)\"",
+    "check": "tsc -p tsconfig.json --noEmit && tsc -p ui/tsconfig.json --noEmit",
+    "test": "npm run check && npm run build:ui && bun test --timeout 30000 test/*.test.ts",
     "baton": "bun bin/baton.ts",
     "prepack": "npm run build",
     "measure:efficiency": "bun scripts/measure_efficiency.mjs"
@@ -60,6 +61,13 @@
   "license": "MIT",
   "devDependencies": {
     "@types/node": "^26.2.0",
-    "typescript": "^7.0.2"
+    "preact": "^11.3.0",
+    "typescript": "^7.0.2",
+    "uplot": "^1.6.32",
+    "vite": "^8.4.1"
+  },
+  "dependencies": {
+    "smol-toml": "^1.9.1",
+    "valibot": "^1.6.0"
   }
 }
