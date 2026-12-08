@@ -20,6 +20,7 @@ import {
 } from "../lib/config.js";
 import { buildInsightsReport } from "../lib/insights.js";
 import type { BuildInsightsOptions, InsightsReport } from "../lib/insights-types.js";
+import { resolveDirectoryOpener } from "../lib/fs-utils.js";
 import { trySaveUiModelCacheEntry, type CachedCliModelCatalog } from "../lib/model-cache.js";
 import { batonHomeDir, packageRoot } from "../lib/paths.js";
 import {
@@ -401,7 +402,16 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       }
       const home = batonHomeDir(env);
       fs.mkdirSync(home, { recursive: true, mode: 0o700 });
-      const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+      const opener = resolveDirectoryOpener({
+        env,
+        excludeDirs: [cwd, home, process.cwd()],
+      });
+      if (!opener) {
+        sendJson(res, 500, {
+          error: "Failed to open config directory: unable to resolve trusted directory opener executable",
+        });
+        return;
+      }
       try {
         await new Promise<void>((resolve, reject) => {
           const child = spawn(opener, [home], { detached: true, stdio: "ignore" });

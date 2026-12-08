@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveTrustedExecutable } from "./fs-utils.js";
 
 export type GuardViolationType =
   | "read_only_violation"
@@ -134,7 +135,13 @@ export function matchesScope(relativePath: string, scope: readonly string[]): bo
 }
 
 function runGit(cwd: string, args: string[]): string {
-  return execFileSync("git", args, {
+  const gitExecutable = resolveTrustedExecutable("git", {
+    excludeDirs: [cwd, process.cwd()],
+  });
+  if (!gitExecutable) {
+    throw new Error("GUARD_GIT_NOT_FOUND: unable to resolve trusted git executable outside workspace");
+  }
+  return execFileSync(gitExecutable, args, {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -152,7 +159,11 @@ function resolveGitRepoRoot(cwd: string): string {
     }
     return runGit(cwd, ["rev-parse", "--show-toplevel"]).trim();
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("GUARD_NOT_GIT_REPO:")) {
+    if (
+      error instanceof Error &&
+      (error.message.startsWith("GUARD_NOT_GIT_REPO:") ||
+        error.message.startsWith("GUARD_GIT_NOT_FOUND:"))
+    ) {
       throw error;
     }
     const detail = error instanceof Error ? error.message : String(error);
