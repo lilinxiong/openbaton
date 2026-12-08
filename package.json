@@ -32,7 +32,7 @@
     "build:ui": "vite build",
     "build": "npm run clean && tsc -p tsconfig.json && vite build && node -e \"require('node:fs').chmodSync('dist/bin/baton.js',0o755)\"",
     "check": "tsc -p tsconfig.json --noEmit && tsc -p ui/tsconfig.json --noEmit",
-    "test": "npm run check && bun test --timeout 30000 test/*.test.ts",
+    "test": "npm run check && npm run build:ui && bun test --timeout 30000 test/*.test.ts",
     "baton": "bun bin/baton.ts",
     "prepack": "npm run build",
     "measure:efficiency": "bun scripts/measure_efficiency.mjs"
