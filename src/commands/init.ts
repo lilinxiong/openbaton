@@ -90,6 +90,13 @@ export async function initProject(
       ...(existing?.review_models?.length
         ? { review_models: [...existing.review_models] }
         : {}),
+      ...(existing?.fallback_models?.length
+        ? { fallback_models: [...existing.fallback_models] }
+        : {}),
+      ...(existing?.fallback_to_root === true ? { fallback_to_root: true } : {}),
+      ...(existing?.watchdog_interval_sec !== undefined
+        ? { watchdog_interval_sec: existing.watchdog_interval_sec }
+        : {}),
     };
   }
   // An ordinary init must not silently rewrite the model pools.

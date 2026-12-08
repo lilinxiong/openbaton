@@ -11,6 +11,7 @@ import type {
   DiscoverModelsRequest,
   GlobalProxySettings,
   ModelCatalogState,
+  ModelPoolKey,
   ProxyFields,
   SubagentProbeState,
   TranslateFn,
@@ -21,8 +22,12 @@ import type {
   UiGlobalProxy,
   UiLang,
   UiTheme,
+  WatchdogIntervalSec,
   WorkModePoolKey,
 } from "../types";
+
+export const WATCHDOG_INTERVAL_OPTIONS = [0, 60, 90, 120, 180, 300] as const;
+export const DEFAULT_WATCHDOG_INTERVAL_SEC = 90 as const;
 
 export const WORK_MODE_POOLS: ReadonlyArray<{
   key: WorkModePoolKey;
@@ -36,6 +41,34 @@ export const WORK_MODE_POOLS: ReadonlyArray<{
   { key: "review_models", title: "review", descKey: "poolReviewDesc", shortKey: "poolReviewShort" },
 ];
 
+export const FALLBACK_POOL: {
+  key: ModelPoolKey;
+  title: string;
+  descKey: string;
+  shortKey: string;
+} = {
+  key: "fallback_models",
+  title: "fallback_models",
+  descKey: "poolFallbackDesc",
+  shortKey: "poolFallbackShort",
+};
+
+const ALL_MODEL_POOLS: ReadonlyArray<{
+  key: ModelPoolKey;
+  title: string;
+  descKey: string;
+  shortKey: string;
+}> = [...WORK_MODE_POOLS, FALLBACK_POOL];
+
+const WATCHDOG_OPTION_I18N_KEY: Record<WatchdogIntervalSec, string> = {
+  0: "watchdogOption0",
+  60: "watchdogOption60",
+  90: "watchdogOption90",
+  120: "watchdogOption120",
+  180: "watchdogOption180",
+  300: "watchdogOption300",
+};
+
 const ALLOWED_PROXY_SCHEMES = ["http:", "https:", "socks4:", "socks5:", "socks5h:"];
 const PROXY_URL_FIELDS = [
   ["http_proxy", "HTTP Proxy"],
@@ -46,7 +79,7 @@ const PROXY_URL_FIELDS = [
 type ProxyFieldKey = "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy";
 type DragSource =
   | { type: "catalog"; cli: string; modelId: string }
-  | { type: "pool"; cli: string; poolKey: WorkModePoolKey; index: number; modelId: string };
+  | { type: "pool"; cli: string; poolKey: ModelPoolKey; index: number; modelId: string };
 
 const trimStr = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
@@ -78,6 +111,12 @@ export function normalizeCliProxy(raw: unknown): UiCliProxy {
   return { mode, ...readProxyFields(src) };
 }
 
+export function normalizeWatchdogIntervalSec(value: unknown): WatchdogIntervalSec {
+  return typeof value === "number" && (WATCHDOG_INTERVAL_OPTIONS as readonly number[]).includes(value)
+    ? (value as WatchdogIntervalSec)
+    : DEFAULT_WATCHDOG_INTERVAL_SEC;
+}
+
 export function normalizeCliProfile(raw: unknown): UiCliProfile {
   const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const rawMax = src.max_concurrent_subagents;
@@ -93,6 +132,9 @@ export function normalizeCliProfile(raw: unknown): UiCliProfile {
     implementation_models: uniqueStrings(src.implementation_models),
     investigation_models: uniqueStrings(src.investigation_models),
     review_models: uniqueStrings(src.review_models),
+    fallback_models: uniqueStrings(src.fallback_models),
+    fallback_to_root: src.fallback_to_root === true,
+    watchdog_interval_sec: normalizeWatchdogIntervalSec(src.watchdog_interval_sec),
     proxy: normalizeCliProxy(src.proxy),
   };
 }
@@ -132,9 +174,12 @@ export function serializeCliProfileDraft(profile: UiCliProfile): CliProfileSetti
   if (profile.max_concurrent_subagents !== "" && Number.isInteger(maxVal)) {
     entry.max_concurrent_subagents = maxVal;
   }
-  for (const pool of WORK_MODE_POOLS) {
+  for (const pool of ALL_MODEL_POOLS) {
     if (profile[pool.key].length) entry[pool.key] = [...profile[pool.key]];
   }
+  if (profile.fallback_to_root === true) entry.fallback_to_root = true;
+  const watchdog = normalizeWatchdogIntervalSec(profile.watchdog_interval_sec);
+  if (watchdog !== DEFAULT_WATCHDOG_INTERVAL_SEC) entry.watchdog_interval_sec = watchdog;
   const cp = serializeCliProxyDraft(profile.proxy);
   if (cp.mode !== "inherit") entry.proxy = cp;
   return entry;
@@ -155,6 +200,9 @@ export function serializeConfigForSave(uiConfig: UiDraftConfig): BatonConfig {
       entry.implementation_models ||
       entry.investigation_models ||
       entry.review_models ||
+      entry.fallback_models ||
+      entry.fallback_to_root === true ||
+      entry.watchdog_interval_sec !== undefined ||
       entry.proxy
     ) {
       out.cli[id] = entry;
@@ -384,7 +432,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
   } = props;
 
   const [catalogSearchByCli, setCatalogSearchByCli] = useState<Record<string, string>>({});
-  const [dragOverPool, setDragOverPool] = useState<WorkModePoolKey | null>(null);
+  const [dragOverPool, setDragOverPool] = useState<ModelPoolKey | null>(null);
   const [dragOverItemKey, setDragOverItemKey] = useState<string | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
   const dragSourceRef = useRef<DragSource | null>(null);
@@ -476,7 +524,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     }
   };
 
-  const movePoolItem = (cliId: string, poolKey: WorkModePoolKey, fromIndex: number, toIndex: number) => {
+  const movePoolItem = (cliId: string, poolKey: ModelPoolKey, fromIndex: number, toIndex: number) => {
     updateCliProfile(cliId, (prev) => {
       const list = [...prev[poolKey]];
       if (fromIndex < 0 || toIndex < 0 || fromIndex >= list.length || toIndex >= list.length || fromIndex === toIndex) {
@@ -488,7 +536,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     });
   };
 
-  const insertPoolItem = (cliId: string, poolKey: WorkModePoolKey, modelId: string, targetIndex?: number) => {
+  const insertPoolItem = (cliId: string, poolKey: ModelPoolKey, modelId: string, targetIndex?: number) => {
     const id = trimStr(modelId);
     if (!id) return;
     updateCliProfile(cliId, (prev) => {
@@ -508,7 +556,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     });
   };
 
-  const togglePoolItem = (cliId: string, poolKey: WorkModePoolKey, modelId: string) => {
+  const togglePoolItem = (cliId: string, poolKey: ModelPoolKey, modelId: string) => {
     const id = trimStr(modelId);
     if (!id) return;
     updateCliProfile(cliId, (prev) => {
@@ -520,7 +568,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     });
   };
 
-  const removePoolItem = (cliId: string, poolKey: WorkModePoolKey, index: number) => {
+  const removePoolItem = (cliId: string, poolKey: ModelPoolKey, index: number) => {
     updateCliProfile(cliId, (prev) => {
       const list = [...prev[poolKey]];
       list.splice(index, 1);
@@ -665,6 +713,112 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     const hasConfiguredWorkMode = WORK_MODE_POOLS.some((pool) => profile[pool.key].length > 0);
     const probeNoticeClass =
       probe.status === "completed" ? "success" : probe.status === "failed" ? "error" : probe.status === "cancelled" ? "warning" : "info";
+    const catalogLoaded = Boolean(modelState.fetchedAt);
+
+    const renderPoolBox = (pool: { key: ModelPoolKey; title: string; descKey: string; shortKey: string }) => {
+      const selectedIds = profile[pool.key];
+      const isFallbackPool = pool.key === "fallback_models";
+      return (
+        <div
+          key={pool.key}
+          id={isFallbackPool ? "pool-fallback-models" : undefined}
+          class={`pool-box ${dragOverPool === pool.key ? "pool-drop-active" : ""}`}
+          style={isFallbackPool ? { borderStyle: "dashed" } : undefined}
+          onDragOver={(e) => {
+            const src = dragSourceRef.current;
+            if (!src || src.cli !== cliId) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = src.type === "pool" && src.poolKey === pool.key ? "move" : "copy";
+            if (dragOverPool !== pool.key) setDragOverPool(pool.key);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverPool((prev) => (prev === pool.key ? null : prev));
+          }}
+          onDrop={(e) => {
+            const src = dragSourceRef.current;
+            if (!src || src.cli !== cliId) return;
+            e.preventDefault();
+            clearDragMarkers();
+            if (src.type === "catalog" || src.poolKey !== pool.key) insertPoolItem(cliId, pool.key, src.modelId);
+            else if (selectedIds.length > 1) movePoolItem(cliId, pool.key, src.index, selectedIds.length - 1);
+          }}
+        >
+          <div class="pool-header">
+            <div>
+              <div class="pool-title">
+                <span class="mono">{pool.title}</span>
+                {isFallbackPool && <span class="badge">{t("poolFallbackTitle")}</span>}
+                <span class="badge">{t("poolCount", { count: selectedIds.length })}</span>
+              </div>
+              <div class="pool-desc">{t(pool.descKey)}</div>
+            </div>
+          </div>
+          {selectedIds.length ? (
+            <div class="pool-list">
+              {selectedIds.map((modelId, index) => {
+                const info = modelMap.get(modelId);
+                const displayName = info?.display_name && info.display_name !== modelId ? info.display_name : "";
+                const itemKey = `${pool.key}:${index}:${modelId}`;
+                return (
+                  <div
+                    key={`${pool.key}:${modelId}`}
+                    class={`pool-item ${draggingKey === itemKey ? "dragging" : ""} ${dragOverItemKey === itemKey ? "drag-over" : ""}`}
+                    draggable
+                    onDragStart={(e) => {
+                      dragSourceRef.current = { type: "pool", cli: cliId, poolKey: pool.key, index, modelId };
+                      setDraggingKey(itemKey);
+                      if (e.dataTransfer) {
+                        e.dataTransfer.effectAllowed = "copyMove";
+                        e.dataTransfer.setData("text/plain", modelId);
+                      }
+                    }}
+                    onDragEnd={clearDragMarkers}
+                    onDragOver={(e) => {
+                      const src = dragSourceRef.current;
+                      if (!src || src.cli !== cliId) return;
+                      e.preventDefault();
+                      if (e.dataTransfer) e.dataTransfer.dropEffect = src.type === "pool" && src.poolKey === pool.key ? "move" : "copy";
+                      if (dragOverItemKey !== itemKey) setDragOverItemKey(itemKey);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverItemKey((prev) => (prev === itemKey ? null : prev));
+                    }}
+                    onDrop={(e) => {
+                      const src = dragSourceRef.current;
+                      if (!src || src.cli !== cliId) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      clearDragMarkers();
+                      if (src.type === "pool" && src.poolKey === pool.key) movePoolItem(cliId, pool.key, src.index, index);
+                      else insertPoolItem(cliId, pool.key, src.modelId, index);
+                    }}
+                  >
+                    <div class="pool-item-left">
+                      <span class="drag-handle" title={t("poolDragHint")}>⋮⋮</span>
+                      <span class="priority-rank mono">#{index + 1}</span>
+                      <div class="model-name-wrap">
+                        <span class="model-id">{modelId}</span>
+                        {displayName && <span class="model-display">{displayName}</span>}
+                        {catalogLoaded && !info && (
+                          <span class="badge warn" title={t("poolMissingTitle")}>{t("poolMissingBadge")}</span>
+                        )}
+                      </div>
+                    </div>
+                    <div class="pool-item-actions">
+                      <button type="button" class="btn btn-icon" disabled={index === 0} title={t("moveUp")} onClick={() => movePoolItem(cliId, pool.key, index, index - 1)}>↑</button>
+                      <button type="button" class="btn btn-icon" disabled={index === selectedIds.length - 1} title={t("moveDown")} onClick={() => movePoolItem(cliId, pool.key, index, index + 1)}>↓</button>
+                      <button type="button" class="btn btn-icon btn-danger" title={t("remove")} onClick={() => removePoolItem(cliId, pool.key, index)}>×</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div class="pool-empty">{t("poolEmpty", { short: t(pool.shortKey) })}</div>
+          )}
+        </div>
+      );
+    };
 
     return (
       <div class="content-container">
@@ -870,7 +1024,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                           </div>
                         </div>
                         <div class="catalog-item-pills">
-                          {WORK_MODE_POOLS.map((pool) => {
+                          {ALL_MODEL_POOLS.map((pool) => {
                             const added = profile[pool.key].includes(model.id);
                             return (
                               <button
@@ -896,108 +1050,97 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
             </div>
 
             <div class="pools-stack">
-              {WORK_MODE_POOLS.map((pool) => {
-                const selectedIds = profile[pool.key];
-                const catalogLoaded = Boolean(modelState.fetchedAt);
-                return (
-                  <div
-                    key={pool.key}
-                    class={`pool-box ${dragOverPool === pool.key ? "pool-drop-active" : ""}`}
-                    onDragOver={(e) => {
-                      const src = dragSourceRef.current;
-                      if (!src || src.cli !== cliId) return;
-                      e.preventDefault();
-                      if (e.dataTransfer) e.dataTransfer.dropEffect = src.type === "pool" && src.poolKey === pool.key ? "move" : "copy";
-                      if (dragOverPool !== pool.key) setDragOverPool(pool.key);
-                    }}
-                    onDragLeave={(e) => {
-                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverPool((prev) => (prev === pool.key ? null : prev));
-                    }}
-                    onDrop={(e) => {
-                      const src = dragSourceRef.current;
-                      if (!src || src.cli !== cliId) return;
-                      e.preventDefault();
-                      clearDragMarkers();
-                      if (src.type === "catalog" || src.poolKey !== pool.key) insertPoolItem(cliId, pool.key, src.modelId);
-                      else if (selectedIds.length > 1) movePoolItem(cliId, pool.key, src.index, selectedIds.length - 1);
-                    }}
-                  >
-                    <div class="pool-header">
-                      <div>
-                        <div class="pool-title">
-                          <span class="mono">{pool.title}</span>
-                          <span class="badge">{t("poolCount", { count: selectedIds.length })}</span>
-                        </div>
-                        <div class="pool-desc">{t(pool.descKey)}</div>
-                      </div>
-                    </div>
-                    {selectedIds.length ? (
-                      <div class="pool-list">
-                        {selectedIds.map((modelId, index) => {
-                          const info = modelMap.get(modelId);
-                          const displayName = info?.display_name && info.display_name !== modelId ? info.display_name : "";
-                          const itemKey = `${pool.key}:${index}:${modelId}`;
-                          return (
-                            <div
-                              key={`${pool.key}:${modelId}`}
-                              class={`pool-item ${draggingKey === itemKey ? "dragging" : ""} ${dragOverItemKey === itemKey ? "drag-over" : ""}`}
-                              draggable
-                              onDragStart={(e) => {
-                                dragSourceRef.current = { type: "pool", cli: cliId, poolKey: pool.key, index, modelId };
-                                setDraggingKey(itemKey);
-                                if (e.dataTransfer) {
-                                  e.dataTransfer.effectAllowed = "copyMove";
-                                  e.dataTransfer.setData("text/plain", modelId);
-                                }
-                              }}
-                              onDragEnd={clearDragMarkers}
-                              onDragOver={(e) => {
-                                const src = dragSourceRef.current;
-                                if (!src || src.cli !== cliId) return;
-                                e.preventDefault();
-                                if (e.dataTransfer) e.dataTransfer.dropEffect = src.type === "pool" && src.poolKey === pool.key ? "move" : "copy";
-                                if (dragOverItemKey !== itemKey) setDragOverItemKey(itemKey);
-                              }}
-                              onDragLeave={(e) => {
-                                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverItemKey((prev) => (prev === itemKey ? null : prev));
-                              }}
-                              onDrop={(e) => {
-                                const src = dragSourceRef.current;
-                                if (!src || src.cli !== cliId) return;
-                                e.preventDefault();
-                                e.stopPropagation();
-                                clearDragMarkers();
-                                if (src.type === "pool" && src.poolKey === pool.key) movePoolItem(cliId, pool.key, src.index, index);
-                                else insertPoolItem(cliId, pool.key, src.modelId, index);
-                              }}
-                            >
-                              <div class="pool-item-left">
-                                <span class="drag-handle" title={t("poolDragHint")}>⋮⋮</span>
-                                <span class="priority-rank mono">#{index + 1}</span>
-                                <div class="model-name-wrap">
-                                  <span class="model-id">{modelId}</span>
-                                  {displayName && <span class="model-display">{displayName}</span>}
-                                  {catalogLoaded && !info && (
-                                    <span class="badge warn" title={t("poolMissingTitle")}>{t("poolMissingBadge")}</span>
-                                  )}
-                                </div>
-                              </div>
-                              <div class="pool-item-actions">
-                                <button type="button" class="btn btn-icon" disabled={index === 0} title={t("moveUp")} onClick={() => movePoolItem(cliId, pool.key, index, index - 1)}>↑</button>
-                                <button type="button" class="btn btn-icon" disabled={index === selectedIds.length - 1} title={t("moveDown")} onClick={() => movePoolItem(cliId, pool.key, index, index + 1)}>↓</button>
-                                <button type="button" class="btn btn-icon btn-danger" title={t("remove")} onClick={() => removePoolItem(cliId, pool.key, index)}>×</button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div class="pool-empty">{t("poolEmpty", { short: t(pool.shortKey) })}</div>
-                    )}
-                  </div>
-                );
-              })}
+              {WORK_MODE_POOLS.map((pool) => renderPoolBox(pool))}
+              <div style={{ borderTop: "1px dashed var(--border-strong)", margin: "2px 0" }} />
+              {renderPoolBox(FALLBACK_POOL)}
             </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("resilientTitle")}</h3>
+              <div class="card-subtitle">{t("resilientSubtitle")}</div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ minWidth: 0, flex: "1 1 260px" }}>
+              <label class="card-title" for="cli-watchdog-interval" style={{ fontSize: "13.5px" }}>
+                <span>{t("watchdogTitle")}</span>
+                <span class="badge mono">watchdog_interval_sec</span>
+              </label>
+              <div class="card-subtitle">{t("watchdogDesc")}</div>
+            </div>
+            <select
+              id="cli-watchdog-interval"
+              class="select mono"
+              aria-label={t("watchdogTitle")}
+              style={{ width: "auto", minWidth: "164px" }}
+              value={String(profile.watchdog_interval_sec)}
+              onChange={(e) => {
+                const next = normalizeWatchdogIntervalSec(Number((e.currentTarget as HTMLSelectElement).value));
+                updateCliProfile(cliId, (prev) => ({
+                  ...prev,
+                  watchdog_interval_sec: next,
+                }));
+              }}
+            >
+              {WATCHDOG_INTERVAL_OPTIONS.map((sec) => (
+                <option key={sec} value={String(sec)}>
+                  {t(WATCHDOG_OPTION_I18N_KEY[sec])}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div
+            style={{
+              borderTop: "1px solid var(--border)",
+              marginTop: "12px",
+              paddingTop: "12px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ minWidth: 0, flex: "1 1 260px" }}>
+              <div class="card-title" style={{ fontSize: "13.5px" }}>
+                <span>{t("fallbackToRootTitle")}</span>
+                <span class="badge mono">fallback_to_root</span>
+              </div>
+              <div class="card-subtitle">{t("fallbackToRootDesc")}</div>
+              <div class="field-hint" id="cli-fallback-to-root-note" style={{ marginTop: "4px" }}>
+                {t("fallbackToRootDisclosureNote")}
+              </div>
+            </div>
+            <label class="toggle">
+              <input
+                type="checkbox"
+                id="cli-fallback-to-root"
+                aria-label={t("fallbackToRootTitle")}
+                checked={profile.fallback_to_root}
+                onChange={(e) =>
+                  updateCliProfile(cliId, (prev) => ({
+                    ...prev,
+                    fallback_to_root: (e.currentTarget as HTMLInputElement).checked,
+                  }))
+                }
+              />
+              <span class="toggle-track"><span class="toggle-thumb" /></span>
+              <span>{profile.fallback_to_root ? t("fallbackToRootEnabled") : t("fallbackToRootDisabled")}</span>
+            </label>
           </div>
         </div>
 

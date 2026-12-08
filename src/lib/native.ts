@@ -6,7 +6,13 @@ import {
   getCliAdapter,
   type CliAdapterRegistrySnapshot,
 } from "../adapters/registry.js";
-import { cliProfileForHost, loadConfig, DEFAULT_SUBAGENTS } from "./config.js";
+import {
+  cliProfileForHost,
+  effectiveWatchdogIntervalSec,
+  loadConfig,
+  DEFAULT_SUBAGENTS,
+  type WatchdogIntervalSec,
+} from "./config.js";
 import { loadUiModelCache, trySaveUiModelCacheEntry } from "./model-cache.js";
 import { batonHomeDir } from "./paths.js";
 import { applyProxyEnv, resolveEffectiveProxy } from "./proxy.js";
@@ -49,6 +55,9 @@ export interface NativeSelection {
   service_tier?: string;
   context_tokens?: number;
   context_capacity: number | "unknown";
+  fallback_used?: boolean;
+  fallback_to_root: boolean;
+  watchdog_interval_sec: WatchdogIntervalSec;
   disclosures: string[];
 }
 
@@ -149,6 +158,19 @@ export async function selectNativeModel(options: NativeSelectionOptions): Promis
  * locally cached catalog metadata without live CLI discovery). Pass `liveCatalog: true`
  * to perform one command-scoped live catalog discovery and validate against it.
  */
+interface FallbackPolicy {
+  fallbackModels: string[];
+  fallbackToRoot: boolean;
+  watchdogIntervalSec: WatchdogIntervalSec;
+}
+
+function noEligibleModelError(reason: string, fallbackToRoot: boolean): Error {
+  const status = fallbackToRoot
+    ? "[fallback_to_root=enabled: root may take over only with explicit user disclosure]"
+    : "[fallback_to_root=disabled: do not silently fall back to root; ask user]";
+  return new Error(`NO_ELIGIBLE_MODEL: ${reason} ${status}`);
+}
+
 export async function selectNativeModels(
   options: NativeSelectionOptions,
   requests: readonly NativeModelRequirements[],
@@ -160,6 +182,11 @@ export async function selectNativeModels(
   const config = loadConfig(options.cwd, { env });
   const profile = cliProfileForHost(config, host);
   if (!profile.enabled) throw new Error(`HOST_PROFILE_DISABLED: ${host}`);
+  const policy: FallbackPolicy = {
+    fallbackModels: [...new Set(profile.fallback_models || [])],
+    fallbackToRoot: profile.fallback_to_root === true,
+    watchdogIntervalSec: effectiveWatchdogIntervalSec(profile),
+  };
   const priorities = requests.map((request) => {
     const mode = request.workMode || "execution";
     if (!(WORK_MODES as readonly string[]).includes(mode)) {
@@ -183,7 +210,7 @@ export async function selectNativeModels(
     }
     const visible = new Map(catalog.models.filter((item) => !item.hidden).map((item) => [item.id, item]));
     const selections = requests.map((request, index) => ({
-      ...selectFromCatalog(host, visible, priorities[index], request),
+      ...selectFromCatalog(host, visible, priorities[index], request, policy),
       max_concurrent_subagents: profile.max_concurrent_subagents ?? DEFAULT_SUBAGENTS,
     }));
     trySaveUiModelCacheEntry(env, host, {
@@ -199,9 +226,27 @@ export async function selectNativeModels(
     (cachedEntry?.models || []).map((item) => [item.id, item]),
   );
   return requests.map((request, index) => ({
-    ...selectFromConfig(host, cachedModels, priorities[index], request),
+    ...selectFromConfig(host, cachedModels, priorities[index], request, policy),
     max_concurrent_subagents: profile.max_concurrent_subagents ?? DEFAULT_SUBAGENTS,
   }));
+}
+
+function isConfigCandidateEligible(
+  id: string,
+  cachedModels: ReadonlyMap<string, CliModel>,
+  unavailable: ReadonlySet<string>,
+  options: NativeModelRequirements,
+): boolean {
+  if (unavailable.has(id)) return false;
+  const cached = cachedModels.get(id);
+  if (!cached) return true;
+  if (options.effort && !supportedEfforts(cached).includes(options.effort)) return false;
+  if (options.serviceTier && !supportedTiers(cached).includes(options.serviceTier)) return false;
+  const capacity = positiveContext(cached);
+  if (options.contextTokens !== undefined && capacity !== null && capacity < options.contextTokens) {
+    return false;
+  }
+  return true;
 }
 
 function selectFromConfig(
@@ -209,6 +254,7 @@ function selectFromConfig(
   cachedModels: ReadonlyMap<string, CliModel>,
   priority: string[],
   options: NativeModelRequirements,
+  policy: FallbackPolicy,
 ): NativeSelection {
   const mode = options.workMode || "execution";
   const allowed = new Set(priority);
@@ -219,22 +265,22 @@ function selectFromConfig(
     if (unavailable.has(options.model)) throw new Error(`MODEL_UNAVAILABLE: ${options.model}`);
   }
 
-  const ids = options.model ? [options.model] : priority;
-  const eligibleIds = ids
-    .filter((id) => allowed.has(id) && !unavailable.has(id))
-    .filter((id) => {
-      const cached = cachedModels.get(id);
-      if (!cached) return true;
-      if (options.effort && !supportedEfforts(cached).includes(options.effort)) return false;
-      if (options.serviceTier && !supportedTiers(cached).includes(options.serviceTier)) return false;
-      const capacity = positiveContext(cached);
-      if (options.contextTokens !== undefined && capacity !== null && capacity < options.contextTokens) {
-        return false;
-      }
-      return true;
-    });
+  const modeCandidates = (options.model ? [options.model] : priority)
+    .filter((id) => allowed.has(id))
+    .filter((id) => isConfigCandidateEligible(id, cachedModels, unavailable, options));
 
-  const selectedId = eligibleIds[0];
+  let selectedId = modeCandidates[0];
+  let fallbackUsed = false;
+  if (!selectedId && !options.model && policy.fallbackModels.length > 0) {
+    const fallbackCandidates = policy.fallbackModels.filter((id) =>
+      isConfigCandidateEligible(id, cachedModels, unavailable, options),
+    );
+    if (fallbackCandidates[0]) {
+      selectedId = fallbackCandidates[0];
+      fallbackUsed = true;
+    }
+  }
+
   if (!selectedId) {
     if (options.model) {
       const cached = cachedModels.get(options.model);
@@ -245,11 +291,14 @@ function selectFromConfig(
         throw new Error(`SERVICE_TIER_UNSUPPORTED: ${options.model} does not support ${options.serviceTier}`);
       }
     }
-    throw new Error("NO_ELIGIBLE_MODEL: configured models were excluded");
+    throw noEligibleModelError("configured models were excluded", policy.fallbackToRoot);
   }
 
   const cached = cachedModels.get(selectedId);
   const disclosures: string[] = [];
+  if (fallbackUsed) {
+    disclosures.push(`all ${mode} models were excluded; fell back to fallback_models pool`);
+  }
   let effort: string | undefined;
   if (options.effort) {
     effort = options.effort;
@@ -274,8 +323,28 @@ function selectFromConfig(
     ...(tier ? { service_tier: tier } : {}),
     ...(options.contextTokens === undefined ? {} : { context_tokens: options.contextTokens }),
     context_capacity: capacity ?? "unknown",
+    ...(fallbackUsed ? { fallback_used: true } : {}),
+    fallback_to_root: policy.fallbackToRoot,
+    watchdog_interval_sec: policy.watchdogIntervalSec,
     disclosures,
   };
+}
+
+function findEligibleCatalogModel(
+  ids: readonly string[],
+  visible: ReadonlyMap<string, CliModel>,
+  unavailable: ReadonlySet<string>,
+  options: NativeModelRequirements,
+): CliModel | undefined {
+  const candidates = ids
+    .filter((id) => visible.has(id) && !unavailable.has(id))
+    .map((id) => visible.get(id)!)
+    .filter((item) => !options.effort || supportedEfforts(item).includes(options.effort))
+    .filter((item) => !options.serviceTier || supportedTiers(item).includes(options.serviceTier));
+  return candidates.find((item) => {
+    const capacity = positiveContext(item);
+    return options.contextTokens === undefined || capacity === null || capacity >= options.contextTokens;
+  });
 }
 
 function selectFromCatalog(
@@ -283,6 +352,7 @@ function selectFromCatalog(
   visible: ReadonlyMap<string, CliModel>,
   priority: string[],
   options: NativeModelRequirements,
+  policy: FallbackPolicy,
 ): NativeSelection {
   const mode = options.workMode || "execution";
   const allowed = new Set(priority);
@@ -293,16 +363,18 @@ function selectFromCatalog(
     if (!visible.has(options.model)) throw new Error(`MODEL_NOT_IN_CATALOG: ${options.model}`);
     if (unavailable.has(options.model)) throw new Error(`MODEL_UNAVAILABLE: ${options.model}`);
   }
-  const ids = options.model ? [options.model] : priority;
-  const candidates = ids
-    .filter((id) => allowed.has(id) && visible.has(id) && !unavailable.has(id))
-    .map((id) => visible.get(id)!)
-    .filter((item) => !options.effort || supportedEfforts(item).includes(options.effort))
-    .filter((item) => !options.serviceTier || supportedTiers(item).includes(options.serviceTier));
-  const model = candidates.find((item) => {
-    const capacity = positiveContext(item);
-    return options.contextTokens === undefined || capacity === null || capacity >= options.contextTokens;
-  });
+  const modeIds = options.model ? [options.model] : priority;
+  let model = findEligibleCatalogModel(
+    modeIds.filter((id) => allowed.has(id)),
+    visible,
+    unavailable,
+    options,
+  );
+  let fallbackUsed = false;
+  if (!model && !options.model && policy.fallbackModels.length > 0) {
+    model = findEligibleCatalogModel(policy.fallbackModels, visible, unavailable, options);
+    if (model) fallbackUsed = true;
+  }
   if (!model) {
     if (options.model && options.effort && !supportedEfforts(visible.get(options.model)!).includes(options.effort)) {
       throw new Error(`EFFORT_UNSUPPORTED: ${options.model} does not support ${options.effort}`);
@@ -310,10 +382,13 @@ function selectFromCatalog(
     if (options.model && options.serviceTier && !supportedTiers(visible.get(options.model)!).includes(options.serviceTier)) {
       throw new Error(`SERVICE_TIER_UNSUPPORTED: ${options.model} does not support ${options.serviceTier}`);
     }
-    throw new Error("NO_ELIGIBLE_MODEL: configured catalog models were excluded");
+    throw noEligibleModelError("configured catalog models were excluded", policy.fallbackToRoot);
   }
 
   const disclosures: string[] = [];
+  if (fallbackUsed) {
+    disclosures.push(`all ${mode} models were excluded; fell back to fallback_models pool`);
+  }
   const efforts = supportedEfforts(model);
   let effort: string | undefined;
   if (options.effort) {
@@ -342,6 +417,9 @@ function selectFromCatalog(
     ...(tier ? { service_tier: tier } : {}),
     ...(options.contextTokens === undefined ? {} : { context_tokens: options.contextTokens }),
     context_capacity: capacity ?? "unknown",
+    ...(fallbackUsed ? { fallback_used: true } : {}),
+    fallback_to_root: policy.fallbackToRoot,
+    watchdog_interval_sec: policy.watchdogIntervalSec,
     disclosures,
   };
 }

@@ -17,6 +17,9 @@ schema_version = 4
 # implementation_models = ["<model-id>"]
 # investigation_models = ["<model-id>"]
 # review_models = ["<model-id>"]
+# fallback_models = ["<model-id>"] # optional: ordered fallback pool used only when target mode models are all excluded
+# fallback_to_root = false # optional: allow root takeover with explicit user disclosure when all candidates fail (never silent)
+# watchdog_interval_sec = 90 # optional: worker watchdog check interval in seconds (0 | 60 | 90 | 120 | 180 | 300; 0 disables)
 
 # Optional per-CLI proxy override:
 # [cli.<id>.proxy]

@@ -10,6 +10,10 @@ export type WorkModePoolKey =
   | "investigation_models"
   | "review_models";
 
+export type ModelPoolKey = WorkModePoolKey | "fallback_models";
+
+export type WatchdogIntervalSec = 0 | 60 | 90 | 120 | 180 | 300;
+
 export type CliProxyMode = "inherit" | "custom" | "direct";
 
 export interface BootstrapConfig {
@@ -74,6 +78,9 @@ export interface CliProfileSettings {
   implementation_models?: string[];
   investigation_models?: string[];
   review_models?: string[];
+  fallback_models?: string[];
+  fallback_to_root?: boolean;
+  watchdog_interval_sec?: WatchdogIntervalSec;
   proxy?: CliProxySettings;
 }
 
@@ -108,6 +115,9 @@ export interface UiCliProfile {
   implementation_models: string[];
   investigation_models: string[];
   review_models: string[];
+  fallback_models: string[];
+  fallback_to_root: boolean;
+  watchdog_interval_sec: WatchdogIntervalSec;
   proxy: UiCliProxy;
 }
 
