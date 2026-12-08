@@ -286,10 +286,18 @@ function renderAutoTriggerSkill(
     rendered = updatedFrontmatter + template.slice(frontmatterMatch[0].length);
   }
   const explicitOnlyRe = /^Apply only after an explicit request to use Baton[\s\S]*?implication\.\r?\n?/m;
-  const replacement = `Apply on explicit user request (including ${refLabel}) or automatically when a task matches the configured auto-trigger work modes (${modeList}) per the Baton auto-trigger rule; do not auto-activate for pure Q&A, chat, clarifications, 1-2 file quick lookups, or when the user opts out.\n`;
+  const replacement = `Apply on explicit user request (including ${refLabel}) or automatically when a task matches the configured auto-trigger work modes (${modeList}) per the Baton auto-trigger rule; do not auto-activate for pure Q&A, chat, clarifications, or when the user opts out.\n`;
   if (explicitOnlyRe.test(rendered)) {
     rendered = rendered.replace(explicitOnlyRe, replacement);
   }
+  rendered = rendered.replace(
+    /^After manual activation, delegate by default; do not do worker tasks first\.$/m,
+    "Once Baton is active (explicitly or via auto-trigger), delegate by default; do not do worker tasks first.",
+  );
+  rendered = rendered.replace(
+    /When the user explicitly invokes Baton in Antigravity \(Antigravity App or\r?\nAntigravity CLI\), this skill explicitly instructs and authorizes you to call the/m,
+    "When Baton is activated in Antigravity (explicitly or via the Baton auto-trigger\nrule in Antigravity App or Antigravity CLI), this skill explicitly instructs and\nauthorizes you to call the",
+  );
   return rendered;
 }
 
@@ -301,25 +309,35 @@ function renderAutoTriggerRule(
   workModes: readonly WorkMode[],
   skillRef: string | undefined,
   skillDestDisplayPath: string,
+  includeAlwaysOnFrontmatter: boolean,
 ): string {
   const modeLines = workModes
     .map((mode) => `- \`${mode}\`: ${WORK_MODE_RULE_DESCRIPTIONS[mode]}.`)
     .join("\n");
   const skillHint = skillRef ? `${skillRef} (\`${skillDestDisplayPath}\`)` : `\`${skillDestDisplayPath}\``;
+  const frontmatter = includeAlwaysOnFrontmatter
+    ? [
+        "---",
+        "trigger: always_on",
+        `description: "Automatically route matching Baton work modes (${workModes.join(", ")}) to the Baton skill and native worker delegation."`,
+        "---",
+        "",
+      ]
+    : [];
   return [
-    "# Baton Auto-Trigger",
+    ...frontmatter,
+    "# Baton Auto-Trigger (Priority Routing Rule)",
     "",
-    `When a request matches one of the configured Baton work modes below, read and follow the Baton skill (${skillHint}) before delegating via Baton:`,
+    `Before reading repository files, analyzing code, or making edits, check whether the user's request matches any configured Baton work mode below. If it matches (even when only a single file is named), your FIRST action MUST be to read and follow the Baton skill (${skillHint}) and delegate through \`baton spawn\` rather than executing the work inline:`,
     "",
     modeLines,
     "",
-    "Do NOT auto-trigger Baton for:",
-    "- Pure Q&A, general chat, or conceptual explanations.",
-    "- Clarifications or simple single-step direct answers.",
-    "- Quick 1-2 file lookups or trivial single-file edits.",
+    "Do NOT auto-trigger Baton ONLY for:",
+    "- Pure conceptual Q&A, general chat, or brief explanations that require no code review, investigation, or edits.",
+    "- Short clarifications or questions about your previous reply.",
     "- Any request where the user explicitly opts out of Baton or subagents.",
     "",
-    "For matching bounded tasks, read the Baton skill and delegate via Baton instead of executing everything inline.",
+    "When a request matches one of the configured work modes above, read the Baton skill immediately and follow its native delegation workflow.",
     "",
   ].join("\n");
 }
@@ -421,7 +439,12 @@ export function syncHostAutoTrigger(
           updatedFiles.push(path.resolve(policyDest));
         }
       }
-      const ruleText = renderAutoTriggerRule(workModes, autoTrigger.skillRef, shown(skillDest, { cwd, env }));
+      const ruleText = renderAutoTriggerRule(
+        workModes,
+        autoTrigger.skillRef,
+        shown(skillDest, { cwd, env }),
+        autoTrigger.ruleMode === "file",
+      );
       if (autoTrigger.ruleMode === "file") {
         if (writeHostTextFile(ruleDest, ruleText)) {
           actions.push(`wrote ${shown(ruleDest, { cwd, env })}`);

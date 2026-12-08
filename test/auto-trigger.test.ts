@@ -175,19 +175,21 @@ describe("auto_trigger feature", () => {
     assert.doesNotMatch(activeSkill, /disable-model-invocation:\s*true/);
     assert.match(activeSkill, /implementation, review/);
     assert.doesNotMatch(activeSkill, /Apply only after an explicit request to use Baton/);
+    assert.doesNotMatch(activeSkill, /When the user explicitly invokes Baton in Antigravity/);
+    assert.match(activeSkill, /When Baton is activated in Antigravity \(explicitly or via the Baton auto-trigger/);
     assert.match(activeSkill, /automatically when a task matches/);
 
     assert.equal(fs.existsSync(agyRule), true);
+    assert.match(fs.readFileSync(agyRule, "utf8"), /^---\ntrigger: always_on\n/);
     const ruleText = fs.readFileSync(agyRule, "utf8");
     const lineCount = ruleText.trimEnd().split("\n").length;
-    assert.ok(lineCount >= 12 && lineCount <= 22, `expected concise rule, got ${lineCount} lines`);
+    assert.ok(lineCount >= 12 && lineCount <= 26, `expected concise rule, got ${lineCount} lines`);
     assert.match(ruleText, /`implementation`:/);
     assert.match(ruleText, /`review`:/);
     assert.doesNotMatch(ruleText, /`execution`:/);
     assert.doesNotMatch(ruleText, /`investigation`:/);
     assert.match(ruleText, /\/baton/);
-    assert.match(ruleText, /Pure Q&A/);
-    assert.match(ruleText, /1-2 file lookups/);
+    assert.match(ruleText, /Pure conceptual Q&A/);
     assert.match(ruleText, /opts out/);
 
     // Toggle off -> restores SKILL.md and deletes baton-auto.md
