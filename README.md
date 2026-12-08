@@ -96,12 +96,94 @@ prompt contract, not a filesystem sandbox.
 
 The root agent chooses reasoning effort per task with `--effort`; omitting it
 keeps the host default. Workers can report early-stop outcomes (`checkpoint`,
-`needs_decision`, `stalled`) alongside `completed`, `blocked`, and `failed`,
-while `baton guard --brief FILE [--cwd DIR] [--base REF] --json` verifies git
-changes against the brief's `mode`, `scope`, and `guardrails` with zero token
-cost. `status` shows recorded results rather than live worker state, `observe
---file FILE --json` summarizes host-reported usage, and `baton ui` opens the
-local configuration and Insights web UI.
+`needs_decision`, `stalled`) alongside `completed`, `blocked`, and `failed`.
+`status` shows recorded results rather than live worker state, while `observe
+--file FILE --json` summarizes host-reported usage.
+
+## Execution guardrails & drift checks
+
+To prevent workers from burning tokens on wrong assumptions, out-of-scope edits,
+or repeated error loops, Baton supports two complementary safeguards:
+
+### 1. Brief `guardrails` & early-stop statuses
+
+Add an optional `guardrails` block to a worker brief JSON:
+
+```json
+{
+  "guardrails": {
+    "checkpoint": "before-write",
+    "maxRetries": 2,
+    "maxFiles": 8,
+    "maxDiffLines": 400,
+    "stopOnScopeDrift": true,
+    "stopConditions": [
+      "Stop immediately if existing public signatures contradict settled decisions"
+    ]
+  }
+}
+```
+
+- **Tiered usage:** keep small `execution` or `read-only` tasks single-pass (no
+  `before-write` checkpoint); enable `checkpoint: "before-write"` on medium or
+  multi-file `implementation` writes so the worker reports a 3–5 line plan first
+  and waits for root approval; split high-risk exploratory work into a read-only
+  `investigation` pass followed by an `execution` write pass.
+- **Early-stop return statuses:** `completed`, `checkpoint` (paused before
+  editing for plan approval), `needs_decision` (scope drift or broken
+  assumption), `stalled` (repeated fix failures), `blocked`, and `failed`.
+  All 6 statuses are accepted by `baton record --status ...` and tracked in
+  Insights. On Antigravity (`agy`), root can steer a waiting worker with a delta
+  follow-up or terminate it immediately via `swarm kill` on severe drift.
+
+### 2. Zero-token workspace guard (`baton guard`)
+
+Run deterministic local git checks against a brief with zero LLM token cost:
+
+```bash
+baton guard --brief brief.json --cwd . --base HEAD --json
+```
+
+`baton guard` inspects working-tree changes, staged diffs, and untracked files
+and flags 4 violation types:
+- `read_only_violation` — any file modified when `mode` is `"read-only"`
+- `out_of_scope` — modified files outside `brief.scope` (supports exact paths,
+  directory prefixes, and globs)
+- `max_files_exceeded` — changed file count exceeds `guardrails.maxFiles`
+- `max_diff_lines_exceeded` — total added + deleted lines exceed
+  `guardrails.maxDiffLines`
+
+Exit code is `0` when clean and `2` when violations are found (with full JSON
+details on stdout), making it easy to invoke from hooks, worker self-checks, or
+coordinator spot-checks.
+
+## Local Web UI
+
+Launch the local configuration and Insights dashboard:
+
+```bash
+baton ui
+# or
+baton config --ui
+```
+
+- **Insights overview:** tracks offloaded dispatches, main-context isolation,
+  worker token usage and cache hit rate, estimated flagship savings, interactive
+  daily trend charts (`uPlot`), model usage ranking, and expandable
+  Root → Worker run trees.
+- **Agent workspace:** manage bundled hosts (**Antigravity**, **Codex**) with
+  live model catalog search, drag-and-drop / quick-pill ordering across all 4
+  work-mode pools (`execution`, `implementation`, `investigation`, `review`),
+  `max_concurrent_subagents` with live concurrency probing, and per-host or
+  inherited proxy settings.
+- **Settings & About:** switch appearance (Follow System / Light / Dark),
+  language (`English` / `简体中文`), and global proxy; open **About** to inspect
+  version, local config/log paths (with copy & open-in-Finder actions), `baton`
+  CLI `PATH` status, runtime info, discovered host adapters, and copyable
+  update/uninstall commands.
+- **Standalone window:** on macOS, `baton ui` launches a native WKWebView app
+  shell with theme-matched transparent titlebar and full-titlebar double-click
+  zoom; on other platforms it opens an isolated browser `--app` window.
 
 ## Documentation
 
@@ -115,13 +197,16 @@ From a source checkout, install Bun, then run:
 
 ```bash
 bun install --frozen-lockfile
-bun run test
+bun run check        # TypeScript check for both src/ and ui/
+bun run build        # Compile CLI/lib (tsc) + Web UI bundle (vite build -> dist/ui/)
+bun run test         # Typecheck + full test suite
 bun run baton -- --help
 bun samples/getting-started/walkthrough.mjs
 ```
 
-The walkthrough runs `init`, `config`, `models`, `match`, `spawn`, `record`, and
-`status` in a temporary HOME. It performs no paid model execution.
+Use `bun run build:ui` to rebuild only the Preact + uPlot frontend bundle. The
+walkthrough runs `init`, `config`, `models`, `match`, `spawn`, `record`, and
+`status` in a temporary HOME and performs no paid model execution.
 
 ## License
 
