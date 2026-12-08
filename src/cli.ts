@@ -52,6 +52,8 @@ Usage:
   baton init [--force] [--cli HOST]
   baton update
   baton config [configuration flags] [--auto-trigger | --no-auto-trigger] [--test-subagents] [--max-subagents N]
+               [--fallback-model ID ...] [--fallback-to-root | --no-fallback-to-root]
+               [--watchdog-interval <0|60|90|120|180|300>]
   baton config --ui [--browser PATH] [--port PORT]
   baton ui [--browser PATH] [--port PORT] [--foreground]
   baton host detect [--json]
@@ -154,7 +156,11 @@ function handoffPayload(
     host: selected.host,
     max_concurrent_subagents: selected.max_concurrent_subagents,
     model_id: selected.model_id,
-    execution_contract: EXECUTION_CONTRACT,
+    execution_contract: {
+      ...EXECUTION_CONTRACT,
+      watchdog_interval_sec: selected.watchdog_interval_sec,
+      fallback_to_root: selected.fallback_to_root,
+    },
     ...(selected.reasoning_effort ? { reasoning_effort: selected.reasoning_effort } : {}),
     ...(selected.service_tier ? { service_tier: selected.service_tier } : {}),
     prompt: prepared.prompt,
@@ -163,6 +169,7 @@ function handoffPayload(
     mode: brief.mode,
     spawned: false,
     work_mode: selected.work_mode,
+    ...(selected.fallback_used ? { fallback_used: true } : {}),
     ...(selected.context_tokens === undefined ? {} : { context_tokens: selected.context_tokens, context_capacity: selected.context_capacity }),
     ...(selected.disclosures.length ? { disclosures: selected.disclosures } : {}),
     ...(prepared.diagnostics ? { brief_diagnostics: prepared.diagnostics } : {}),

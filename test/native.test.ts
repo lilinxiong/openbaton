@@ -694,7 +694,7 @@ describe("native Baton CLI", () => {
         },
       });
       assert.equal(interactiveCode, 0, interactiveErr.join(""));
-      assert.deepEqual(prompts.slice(-4), [
+      assert.deepEqual(prompts.slice(1, 5), [
         "Select execution models in priority order",
         "Select implementation models in priority order",
         "Select investigation models in priority order",

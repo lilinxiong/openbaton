@@ -26,6 +26,28 @@ export type {
 export const CONFIG_SCHEMA_VERSION = 4;
 export const DEFAULT_SUBAGENTS = 3;
 export const MAX_SUBAGENTS = 20;
+export const WATCHDOG_INTERVAL_OPTIONS = [0, 60, 90, 120, 180, 300] as const;
+export type WatchdogIntervalSec = (typeof WATCHDOG_INTERVAL_OPTIONS)[number];
+export const DEFAULT_WATCHDOG_INTERVAL_SEC: WatchdogIntervalSec = 90;
+
+export function validateWatchdogInterval(value: unknown): WatchdogIntervalSec {
+  if (
+    typeof value !== "number" ||
+    !(WATCHDOG_INTERVAL_OPTIONS as readonly number[]).includes(value)
+  ) {
+    throw new Error(
+      `watchdog_interval_sec must be one of ${WATCHDOG_INTERVAL_OPTIONS.join(", ")}`,
+    );
+  }
+  return value as WatchdogIntervalSec;
+}
+
+export function effectiveWatchdogIntervalSec(
+  profile?: CliProfileSettings,
+): WatchdogIntervalSec {
+  return profile?.watchdog_interval_sec ?? DEFAULT_WATCHDOG_INTERVAL_SEC;
+}
+
 export function validateSubagents(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > MAX_SUBAGENTS)
     throw new Error(`max_concurrent_subagents must be an integer from 1 to ${MAX_SUBAGENTS}`);
@@ -39,6 +61,9 @@ export interface CliProfileSettings {
   implementation_models?: string[];
   investigation_models?: string[];
   review_models?: string[];
+  fallback_models?: string[];
+  fallback_to_root?: boolean;
+  watchdog_interval_sec?: WatchdogIntervalSec;
   proxy?: CliProxySettings;
 }
 export type CliProfiles = Partial<Record<CliId, CliProfileSettings>>;
@@ -73,7 +98,12 @@ function stringList(value: unknown): string[] {
 function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSettings {
   const profile = isUnknownRecord(value) ? value : {};
   const optional = (
-    name: "execution_models" | "implementation_models" | "investigation_models" | "review_models",
+    name:
+      | "execution_models"
+      | "implementation_models"
+      | "investigation_models"
+      | "review_models"
+      | "fallback_models",
   ) => {
     const models = stringList(profile[name]);
     return models.length ? { [name]: models } : {};
@@ -92,6 +122,11 @@ function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSetting
     ...optional("implementation_models"),
     ...optional("investigation_models"),
     ...optional("review_models"),
+    ...optional("fallback_models"),
+    ...(profile.fallback_to_root === true ? { fallback_to_root: true } : {}),
+    ...(profile.watchdog_interval_sec === undefined ? {} : {
+      watchdog_interval_sec: validateWatchdogInterval(profile.watchdog_interval_sec),
+    }),
     ...(proxy ? { proxy } : {}),
   };
 }
@@ -172,6 +207,14 @@ function serializeConfig(config: Config): UnknownRecord {
           : {}),
         ...(profile.review_models?.length
           ? { review_models: profile.review_models }
+          : {}),
+        ...(profile.fallback_models?.length
+          ? { fallback_models: profile.fallback_models }
+          : {}),
+        ...(profile.fallback_to_root === true ? { fallback_to_root: true } : {}),
+        ...(profile.watchdog_interval_sec !== undefined &&
+        profile.watchdog_interval_sec !== DEFAULT_WATCHDOG_INTERVAL_SEC
+          ? { watchdog_interval_sec: profile.watchdog_interval_sec }
           : {}),
         ...(profile.proxy && shouldSerializeCliProxy(profile.proxy)
           ? {
