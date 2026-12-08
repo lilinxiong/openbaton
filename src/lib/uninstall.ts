@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
+import { listCliAdapters } from "../adapters/registry.js";
+import { validateAdapterManifest } from "../adapters/sdk.js";
 import {
   installManifestPath,
   manifestOwnsDirectory,
   manifestOwnsFile,
   readInstallManifest,
 } from "./install-manifest.js";
-import { batonHomeDir, configPath, displayHomePath } from "./paths.js";
-import type { HostId } from "./hosts.js";
+import { batonHomeDir, configPath, displayHomePath, hostHome } from "./paths.js";
+import { stripManagedBlockFromFile, type HostId } from "./hosts.js";
 
 export type UninstallAction = "remove" | "already-absent" | "conflict";
 export interface UninstallTarget {
@@ -148,11 +150,55 @@ export function buildUninstallPlan(
   };
 }
 
+function collectManagedBlockRuleFiles(
+  plan: UninstallPlan,
+  env: NodeJS.ProcessEnv,
+): string[] {
+  const home = hostHome(env);
+  const targets = new Set<string>();
+  const hostSet = new Set(plan.hosts);
+  const wantHost = (id: string) => plan.clean || hostSet.has(id);
+  try {
+    for (const adapter of listCliAdapters(env)) {
+      if (wantHost(adapter.id) && adapter.host.autoTrigger?.ruleMode === "managed_block") {
+        targets.add(path.join(home, adapter.host.autoTrigger.ruleDestination));
+      }
+    }
+    return [...targets];
+  } catch {
+    // Fall back to per-directory inspection so one corrupted adapter does not
+    // prevent stripping managed blocks for other installed hosts.
+    const adaptersDir = path.join(batonHomeDir(env), "adapters");
+    try {
+      for (const entry of fs.readdirSync(adaptersDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const dir = path.join(adaptersDir, entry.name);
+        try {
+          const manifest = validateAdapterManifest(
+            JSON.parse(fs.readFileSync(path.join(dir, "adapter.json"), "utf8")),
+            dir,
+          );
+          if (wantHost(manifest.adapter.id) && manifest.auto_trigger?.rule_mode === "managed_block") {
+            targets.add(path.join(home, manifest.auto_trigger.rule_destination));
+          }
+        } catch {
+          // ignore malformed individual adapter directory during cleanup
+        }
+      }
+    } catch {
+      // adapters directory absent
+    }
+    return [...targets];
+  }
+}
+
 export function applyUninstallPlan(
   plan: UninstallPlan,
   options: ApplyUninstallPlanOptions = {},
 ): UninstallPlan {
   if (plan.dry_run || options.dry_run) return plan;
+  const env = options.env || process.env;
+  const managedBlockFiles = collectManagedBlockRuleFiles(plan, env);
   for (const target of plan.targets) {
     if (target.action !== "remove" || target.reason.startsWith("Baton "))
       continue;
@@ -178,5 +224,8 @@ export function applyUninstallPlan(
         fs.rmSync(file, { recursive: true, force: true });
       else fs.unlinkSync(file);
     }
+  for (const file of managedBlockFiles) {
+    stripManagedBlockFromFile(file);
+  }
   return plan;
 }

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { SubagentTestOptions, SubagentTestResult } from "./sdk.js";
+import type { AutoTriggerRuleMode, SubagentTestOptions, SubagentTestResult } from "./sdk.js";
 
 /**
  * The adapters that are part of this release. The registry owns the runtime
@@ -74,6 +74,14 @@ export interface DiscoverCliModelsOptions {
   spawnImpl?: typeof spawn;
 }
 
+/** Host-declared auto-trigger routing rule and policy file metadata. */
+export interface CliHostAutoTriggerMetadata {
+  ruleDestination: string;
+  ruleMode: AutoTriggerRuleMode;
+  skillPolicyFile?: string;
+  skillRef?: string;
+}
+
 /** Host-specific facts needed by the director and host skill installer. */
 export interface CliHostMetadata {
   /** Host id persisted on dispatch tickets. */
@@ -84,6 +92,8 @@ export interface CliHostMetadata {
   isInvoking?: (env?: NodeJS.ProcessEnv) => boolean;
   /** Kind of handle returned by this host's native child execution API. */
   executionHandleKind: NativeExecutionHandleKind;
+  /** Optional auto-trigger rule and policy configuration declared by the adapter. */
+  autoTrigger?: CliHostAutoTriggerMetadata;
 }
 
 /**

@@ -51,7 +51,7 @@ const HELP = `baton — host-native subagent selection
 Usage:
   baton init [--force] [--cli HOST]
   baton update
-  baton config [configuration flags] [--test-subagents] [--max-subagents N]
+  baton config [configuration flags] [--auto-trigger | --no-auto-trigger] [--test-subagents] [--max-subagents N]
   baton config --ui [--browser PATH] [--port PORT]
   baton ui [--browser PATH] [--port PORT] [--foreground]
   baton host detect [--json]

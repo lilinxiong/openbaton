@@ -21,6 +21,7 @@ import {
 import { buildInsightsReport } from "../lib/insights.js";
 import type { BuildInsightsOptions, InsightsReport } from "../lib/insights-types.js";
 import { resolveDirectoryOpener } from "../lib/fs-utils.js";
+import { syncHostAutoTrigger } from "../lib/hosts.js";
 import { trySaveUiModelCacheEntry, type CachedCliModelCatalog } from "../lib/model-cache.js";
 import { batonHomeDir, packageRoot } from "../lib/paths.js";
 import {
@@ -507,6 +508,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         throw new HttpError(400, error instanceof Error ? error.message : String(error));
       }
       const config = loadConfig(cwd, { env });
+      syncHostAutoTrigger(cwd, config, { env });
       sendJson(res, 200, { ok: true, config, configPath: file });
       return;
     }

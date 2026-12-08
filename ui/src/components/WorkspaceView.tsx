@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 import { useRef, useState } from "preact/hooks";
 import { cancelSubagentProbe, discoverModels, startSubagentProbe } from "../api";
 import { formatFetchedAt } from "../i18n";
@@ -86,6 +87,7 @@ export function normalizeCliProfile(raw: unknown): UiCliProfile {
       : "";
   return {
     enabled: src.enabled === true,
+    auto_trigger: src.auto_trigger === true,
     max_concurrent_subagents: maxSubagents,
     execution_models: uniqueStrings(src.execution_models),
     implementation_models: uniqueStrings(src.implementation_models),
@@ -123,24 +125,31 @@ function serializeCliProxyDraft(cliProxy: UiCliProxy): CliProxySettings {
   return mode === "custom" ? { mode: "custom", ...pickNonEmptyProxyFields(cliProxy) } : { mode };
 }
 
+export function serializeCliProfileDraft(profile: UiCliProfile): CliProfileSettings {
+  const entry: CliProfileSettings = { enabled: profile.enabled === true };
+  if (profile.auto_trigger === true) entry.auto_trigger = true;
+  const maxVal = Number(profile.max_concurrent_subagents);
+  if (profile.max_concurrent_subagents !== "" && Number.isInteger(maxVal)) {
+    entry.max_concurrent_subagents = maxVal;
+  }
+  for (const pool of WORK_MODE_POOLS) {
+    if (profile[pool.key].length) entry[pool.key] = [...profile[pool.key]];
+  }
+  const cp = serializeCliProxyDraft(profile.proxy);
+  if (cp.mode !== "inherit") entry.proxy = cp;
+  return entry;
+}
+
 export function serializeConfigForSave(uiConfig: UiDraftConfig): BatonConfig {
   const out: BatonConfig = { schema_version: uiConfig.schema_version || 4, cli: {} };
   const gp = serializeProxyDraft(uiConfig.proxy);
   if (gp.enabled || gp.http_proxy || gp.https_proxy || gp.all_proxy || gp.no_proxy) out.proxy = gp;
 
   for (const [id, profile] of Object.entries(uiConfig.cli)) {
-    const entry: CliProfileSettings = { enabled: profile.enabled === true };
-    const maxVal = Number(profile.max_concurrent_subagents);
-    if (profile.max_concurrent_subagents !== "" && Number.isInteger(maxVal)) {
-      entry.max_concurrent_subagents = maxVal;
-    }
-    for (const pool of WORK_MODE_POOLS) {
-      if (profile[pool.key].length) entry[pool.key] = [...profile[pool.key]];
-    }
-    const cp = serializeCliProxyDraft(profile.proxy);
-    if (cp.mode !== "inherit") entry.proxy = cp;
+    const entry = serializeCliProfileDraft(profile);
     if (
       entry.enabled ||
+      entry.auto_trigger === true ||
       entry.max_concurrent_subagents !== undefined ||
       entry.execution_models ||
       entry.implementation_models ||
@@ -653,6 +662,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     const probe = probeByCli[cliId] || { status: "idle" };
     const maxInvalid = isMaxSubagentsInvalid(profile.max_concurrent_subagents);
     const cliProxy = profile.proxy;
+    const hasConfiguredWorkMode = WORK_MODE_POOLS.some((pool) => profile[pool.key].length > 0);
     const probeNoticeClass =
       probe.status === "completed" ? "success" : probe.status === "failed" ? "error" : probe.status === "cancelled" ? "warning" : "info";
 
@@ -692,6 +702,55 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                 <span>{profile.enabled ? t("enabled") : t("disabled")}</span>
               </label>
             </div>
+          </div>
+          <div
+            style={{
+              borderTop: "1px solid var(--border)",
+              marginTop: "12px",
+              paddingTop: "12px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "12px",
+              flexWrap: "wrap",
+            }}
+          >
+            <div style={{ minWidth: 0, flex: "1 1 260px" }}>
+              <div class="card-title" style={{ fontSize: "13.5px" }}>
+                <span>{t("autoTriggerTitle")}</span>
+                <span class="badge mono">auto_trigger</span>
+              </div>
+              <div class="card-subtitle">{t("autoTriggerDesc")}</div>
+              {!profile.enabled ? (
+                <div class="field-hint" id="cli-auto-trigger-hint" style={{ marginTop: "4px" }}>
+                  {t("autoTriggerRequiresEnabledHint")}
+                </div>
+              ) : !hasConfiguredWorkMode ? (
+                <div class="field-hint" id="cli-auto-trigger-hint" style={{ marginTop: "4px" }}>
+                  {t("autoTriggerRequiresPoolHint")}
+                </div>
+              ) : null}
+            </div>
+            <label
+              class="toggle"
+              style={!profile.enabled ? { opacity: 0.52, cursor: "not-allowed" } : undefined}
+            >
+              <input
+                type="checkbox"
+                id="cli-auto-trigger"
+                aria-label={t("autoTriggerTitle")}
+                checked={profile.auto_trigger}
+                disabled={!profile.enabled}
+                onChange={(e) =>
+                  updateCliProfile(cliId, (prev) => ({
+                    ...prev,
+                    auto_trigger: (e.currentTarget as HTMLInputElement).checked,
+                  }))
+                }
+              />
+              <span class="toggle-track"><span class="toggle-thumb" /></span>
+              <span>{profile.auto_trigger ? t("autoTriggerEnabled") : t("autoTriggerDisabled")}</span>
+            </label>
           </div>
           {modelState.error && (
             <div class="notice error" style={{ marginTop: "12px" }}>{t("modelDiscoverFailed", { err: modelState.error })}</div>

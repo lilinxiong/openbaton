@@ -3,12 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { writeFileAtomicSync } from "./fs-utils.js";
 import { batonHomeDir, skillPath } from "./paths.js";
-import { hostSkillFiles, hostIds, type HostId } from "./hosts.js";
+import { hostAutoTriggerRuleFile, hostSkillFiles, hostIds, type HostId } from "./hosts.js";
 
 export const INSTALL_MANIFEST_SCHEMA = 1 as const;
 export const INSTALL_MANIFEST_NAME = "install-manifest.json";
 
-export type ManifestFileKind = "shared-runtime-skill" | "host-skill" | "adapter-package";
+export type ManifestFileKind = "shared-runtime-skill" | "host-skill" | "host-rule" | "adapter-package";
 
 export interface InstallManifestFile {
   path: string;
@@ -133,6 +133,18 @@ export function buildInstallManifest(
         files.push({ path: normalizedPath(file), kind: "host-skill", host, fingerprint });
       }
     }
+    const ruleFile = hostAutoTriggerRuleFile(host, { cwd, env });
+    if (ruleFile) {
+      if (skipped.has(normalizedPath(ruleFile))) {
+        const owned = prior?.files.find((entry) => entry.path === normalizedPath(ruleFile));
+        if (owned) files.push(owned);
+      } else {
+        const fingerprint = digestFile(ruleFile);
+        if (fingerprint) {
+          files.push({ path: normalizedPath(ruleFile), kind: "host-rule", host, fingerprint });
+        }
+      }
+    }
   }
   for (const adapter of adapterPackages || []) {
     const id = String(adapter.id || "").trim().toLowerCase();
@@ -168,9 +180,9 @@ function normalizeManifest(value: unknown): InstallManifest {
     const host = row.host == null ? null : String(row.host).trim().toLowerCase();
     const kind = String(row.kind);
     const adapter = row.adapter == null ? null : String(row.adapter).trim().toLowerCase();
-    if (typeof row.path !== "string" || !path.isAbsolute(row.path) || !["shared-runtime-skill", "host-skill", "adapter-package"].includes(kind)
+    if (typeof row.path !== "string" || !path.isAbsolute(row.path) || !["shared-runtime-skill", "host-skill", "host-rule", "adapter-package"].includes(kind)
       || (host !== null && !validHost(host)) || (row.kind === "shared-runtime-skill" && host !== null)
-      || (row.kind === "host-skill" && host === null)
+      || ((row.kind === "host-skill" || row.kind === "host-rule") && host === null)
       || (kind === "adapter-package" && (host !== null || !adapter || !/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(adapter)))
       || (kind !== "adapter-package" && adapter !== null)
       || typeof row.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(row.fingerprint)) {
@@ -210,6 +222,58 @@ export function manifestOwnsFile(manifest: InstallManifest | null, file: string)
   const fingerprint = digestFile(normalizedPath(file));
   if (!manifest || !fingerprint) return false;
   return manifest.files.some((entry) => entry.path === normalizedPath(file) && entry.fingerprint === fingerprint);
+}
+
+export interface InstallManifestEntryUpdate {
+  path: string;
+  kind: "host-skill" | "host-rule";
+  host: HostId;
+}
+
+/**
+ * Incrementally update install-manifest ownership only for files explicitly
+ * written or removed by a targeted synchronization operation. Untouched files
+ * (such as the shared ~/.baton/SKILL.md or customized files) retain their
+ * existing manifest fingerprints.
+ */
+export function updateInstallManifestEntries(
+  env: NodeJS.ProcessEnv | undefined,
+  updates: {
+    upsert?: readonly InstallManifestEntryUpdate[];
+    remove?: readonly string[];
+  },
+): boolean {
+  const prior = readInstallManifest(env);
+  if (!prior) return false;
+  const byPath = new Map<string, InstallManifestFile>();
+  for (const entry of prior.files) byPath.set(entry.path, entry);
+
+  for (const file of updates.remove || []) {
+    byPath.delete(normalizedPath(file));
+  }
+  for (const item of updates.upsert || []) {
+    const file = normalizedPath(item.path);
+    const fingerprint = digestFile(file);
+    if (!fingerprint) continue;
+    byPath.set(file, {
+      path: file,
+      kind: item.kind,
+      host: item.host,
+      fingerprint,
+    });
+  }
+
+  const entries = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path));
+  if (sameFiles(prior.files, entries)) return false;
+  writeInstallManifest(
+    {
+      schema: INSTALL_MANIFEST_SCHEMA,
+      generated_at: new Date().toISOString(),
+      files: entries,
+    },
+    env,
+  );
+  return true;
 }
 
 export function manifestOwnsDirectory(manifest: InstallManifest | null, directory: string): boolean {

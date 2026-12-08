@@ -68,6 +68,7 @@ export interface CliProxySettings extends ProxyFields {
 
 export interface CliProfileSettings {
   enabled: boolean;
+  auto_trigger?: boolean;
   max_concurrent_subagents?: number;
   execution_models?: string[];
   implementation_models?: string[];
@@ -101,6 +102,7 @@ export interface UiCliProxy {
 
 export interface UiCliProfile {
   enabled: boolean;
+  auto_trigger: boolean;
   max_concurrent_subagents: number | "";
   execution_models: string[];
   implementation_models: string[];

@@ -8,12 +8,11 @@ import {
   displayHomePath,
 } from "../lib/paths.js";
 import { loadConfig, saveConfig } from "../lib/config.js";
-import { refreshInstalledHostSkills } from "../lib/hosts.js";
+import { hostIds, refreshInstalledHostSkills, syncHostAutoTrigger } from "../lib/hosts.js";
 import {
   buildInstallManifest,
   writeInstallManifest,
 } from "../lib/install-manifest.js";
-import { hostIds } from "../lib/hosts.js";
 import { installBundledAdapters } from "../lib/adapter-install.js";
 
 export interface UpdateProjectOptions {
@@ -73,6 +72,11 @@ export function updateProject(
   }
   const hosts = refreshInstalledHostSkills(cwd, { env });
   actions.push(...hosts.actions);
+  const synced = syncHostAutoTrigger(cwd, loadConfig(cwd, { env }), {
+    env,
+    refreshManifest: false,
+  });
+  actions.push(...synced.actions);
   writeInstallManifest(
     buildInstallManifest(cwd, hostIds(env), env, adapters.ownership),
     env,

@@ -29,6 +29,12 @@
     "source": "runtime/SKILL.md",
     "destination": ".codex/skills/baton/SKILL.md"
   },
+  "auto_trigger": {
+    "rule_destination": ".codex/AGENTS.md",
+    "rule_mode": "managed_block",
+    "skill_policy_file": "agents/openai.yaml",
+    "skill_ref": "$baton"
+  },
   "quota": {
     "max_depth": 1,
     "backpressure": "defer"
