@@ -116,6 +116,15 @@ export const I18N: Record<UiLang, Record<string, string>> = {
     insightsCostBreakdown: "实际 {actual} vs 基线 {baseline}",
     enabled: "已启用",
     disabled: "未启用",
+    autoTriggerTitle: "自动触发",
+    autoTriggerDesc:
+      "允许宿主主代理在匹配下方已配置的工作模式时自动调用 baton 路由子代理，无需每次手动指定。",
+    autoTriggerEnabled: "已开启",
+    autoTriggerDisabled: "未开启",
+    autoTriggerRequiresEnabledHint:
+      "需先启用该 CLI 并配置至少一个工作模式模型池后，自动触发才会生效（当前开关值仍会保留）。",
+    autoTriggerRequiresPoolHint:
+      "需至少在一个工作模式模型池中添加模型后，自动触发才会生效（当前开关值仍会保留）。",
     badgeCustomProxy: "自定义代理",
     badgeDirect: "直连",
     proxyScopeLabel: "代理作用域说明：",
@@ -363,6 +372,15 @@ export const I18N: Record<UiLang, Record<string, string>> = {
     insightsCostBreakdown: "Actual {actual} vs Baseline {baseline}",
     enabled: "Enabled",
     disabled: "Disabled",
+    autoTriggerTitle: "Auto-trigger",
+    autoTriggerDesc:
+      "Allow the host main agent to automatically invoke baton for subagent routing when matching configured work modes below.",
+    autoTriggerEnabled: "On",
+    autoTriggerDisabled: "Off",
+    autoTriggerRequiresEnabledHint:
+      "Requires this CLI to be enabled and at least one work mode pool configured to take effect (boolean setting is preserved).",
+    autoTriggerRequiresPoolHint:
+      "Requires at least one work mode pool with models configured to take effect (boolean setting is preserved).",
     badgeCustomProxy: "Custom Proxy",
     badgeDirect: "Direct",
     proxyScopeLabel: "Proxy scope: ",
