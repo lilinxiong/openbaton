@@ -111,6 +111,10 @@ def baton_home(env: Mapping[str, str] | None = None) -> Path:
     return host_home(env) / ".baton"
 
 
+def installed_macos_app_bundle(env: Mapping[str, str] | None = None) -> Path:
+    return host_home(env) / "Applications" / "OpenBaton.app"
+
+
 def find_visible_command(name: str, env: Mapping[str, str] | None = None) -> Path | None:
     """Find an executable on PATH, including a symlink whose target is absent."""
     values = env if env is not None else os.environ
@@ -489,6 +493,8 @@ def build_plan(
     else:
         actions.append(PlannedAction("link this checkout globally", link_command))
         actions.append(PlannedAction("initialize Baton and host skills without a CLI profile", (str(cli), "init"), noninteractive=True))
+    if sys.platform == "darwin" and installed_macos_app_bundle(values).exists():
+        actions.append(PlannedAction("refresh installed OpenBaton.app bundle", (str(cli), "app", "install"), noninteractive=True))
     actions.append(PlannedAction("verify the linked CLI and installed files", (str(cli), "version"), capture=True))
     return InstallPlan(mode, footprint, tuple(actions))
 
@@ -771,6 +777,8 @@ def install(
         run([str(built_cli), "init"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
         if plan.mode == "updated":
             run([str(built_cli), "update"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
+        if sys.platform == "darwin" and installed_macos_app_bundle(values).exists():
+            run([str(built_cli), "app", "install"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
         command, version = verify_installation(
             env=values, repo_root=repo_root, expected_mode=plan.mode, runner=runner,
             prior_cli_sections=prior_cli_sections,
