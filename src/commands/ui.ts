@@ -25,7 +25,7 @@ import {
   hasProxyUrlFields,
   redactProxyCredentials,
 } from "../lib/proxy.js";
-import { renderUiPage } from "../ui/page.js";
+import { renderUiPage, uiDistDir } from "../ui/page.js";
 import { initProject } from "./init.js";
 import {
   ALLOWED_INSIGHTS_PAGE_SIZES,
@@ -238,6 +238,39 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           initialActiveTab: initialPrefs.lastActiveTab,
         }),
       );
+      return;
+    }
+
+    if (pathname.startsWith("/assets/")) {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const rel = pathname.slice("/assets/".length);
+      if (!rel || rel.includes("..") || rel.includes("\\") || rel.includes("\0")) {
+        sendJson(res, 404, { error: "Asset not found" });
+        return;
+      }
+      const assetsRoot = path.resolve(uiDistDir(), "assets");
+      const targetFile = path.resolve(assetsRoot, rel);
+      if (!targetFile.startsWith(assetsRoot + path.sep) || !fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
+        sendJson(res, 404, { error: "Asset not found" });
+        return;
+      }
+      const ext = path.extname(targetFile).toLowerCase();
+      const contentType =
+        ext === ".js" || ext === ".mjs" ? "application/javascript; charset=utf-8"
+          : ext === ".css" ? "text/css; charset=utf-8"
+          : ext === ".svg" ? "image/svg+xml"
+          : ext === ".png" ? "image/png"
+          : ext === ".json" ? "application/json; charset=utf-8"
+          : "application/octet-stream";
+      res.writeHead(200, {
+        "Content-Type": contentType,
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+      });
+      res.end(fs.readFileSync(targetFile));
       return;
     }
 
