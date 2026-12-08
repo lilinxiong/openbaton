@@ -652,4 +652,21 @@ describe("isolated local Baton installer", () => {
       fs.realpathSync(path.join(f.checkout, "dist", "bin", "baton.js")),
     );
   });
+
+  it("refreshes ~/Applications/OpenBaton.app on macOS when already installed", () => {
+    if (process.platform !== "darwin") {
+      return;
+    }
+    const f = fixture();
+    setupPriorNpmInstall(f);
+    fs.mkdirSync(path.join(f.home, "Applications", "OpenBaton.app"), { recursive: true });
+
+    const preview = runInstaller(f, ["--skip-install", "--skip-tests", "--dry-run"]);
+    assert.equal(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /app install/);
+
+    const applied = runInstaller(f, ["--skip-install", "--skip-tests"]);
+    assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+    assert.equal(logLines(f).some((line) => line === "cli app install"), true);
+  });
 });

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createCliAdapterRegistrySnapshot, getCliAdapter, type CliAdapterProvider, type CliId } from "./adapters/registry.js";
+import { runApp, type AppCommandOptions } from "./commands/app.js";
 import { runConfig } from "./commands/config.js";
 import { runHost } from "./commands/host.js";
 import { initProject } from "./commands/init.js";
@@ -40,6 +41,7 @@ interface RunOptions {
   adapterProvider?: CliAdapterProvider;
   prompt?: SelectPrompt;
   launchAppWindow?: UiCommandOptions["launchAppWindow"];
+  openAppImpl?: AppCommandOptions["openImpl"];
   idleGraceMs?: number;
   startupGraceMs?: number;
 }
@@ -55,7 +57,10 @@ Usage:
                [--fallback-model ID ...] [--fallback-to-root | --no-fallback-to-root]
                [--watchdog-interval <0|60|90|120|180|300>]
   baton config --ui [--browser PATH] [--port PORT]
-  baton ui [--browser PATH] [--port PORT] [--foreground]
+  baton ui [--browser PATH] [--port PORT] [--foreground] [--server-only]
+  baton app install [--dir PATH] [--open] [--json]
+  baton app uninstall [--dir PATH] [--json]
+  baton app open [--dir PATH] [--json]
   baton host detect [--json]
   baton uninstall [--host HOST] [--dry-run] [--clean]
   baton models [--host HOST] [--json]
@@ -228,12 +233,22 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
         cwd,
         stdout,
         stderr,
+        stdin,
         env,
         version: VERSION,
         adapterProvider: options.adapterProvider,
         launchAppWindow: options.launchAppWindow,
         idleGraceMs: options.idleGraceMs,
         startupGraceMs: options.startupGraceMs,
+      });
+    }
+    if (command === "app") {
+      return await runApp(args, {
+        cwd,
+        stdout,
+        env,
+        version: VERSION,
+        openImpl: options.openAppImpl,
       });
     }
     if (command === "host") return runHost(args, { cwd, stdout, env });

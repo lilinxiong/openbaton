@@ -11,12 +11,21 @@ import {
   UI_BROWSER_NOT_FOUND,
 } from "../src/lib/app-window.js";
 import {
+  buildMacOsLauncherMetadata,
+  defaultMacOsApplicationsDir,
   ensureMacOsAppBundle,
+  installMacOsAppBundle,
   isMacOsNativeShellAvailable,
   MACOS_APP_BUILD_TIMEOUT_MS,
+  openMacOsAppBundle,
+  resolveInstalledMacOsAppBinary,
+  resolveInstalledMacOsAppBundleDir,
   resolveMacOsAppBinary,
   resolveMacOsAppBundleDir,
+  uninstallMacOsAppBundle,
 } from "../src/lib/macos-app.js";
+import { runApp } from "../src/commands/app.js";
+import { run } from "../src/cli.js";
 import type { CodedError } from "../src/types.js";
 
 function makeExists(paths: readonly string[]) {
@@ -331,5 +340,186 @@ describe("app-window launch args and process spawning", () => {
     assert.equal(isMacOsNativeShellAvailable(env, "linux"), false);
     assert.equal(isMacOsNativeShellAvailable(env, "win32"), false);
     assert.equal(ensureMacOsAppBundle({ env, platform: "linux" }), null);
+  });
+});
+
+describe("standalone macOS OpenBaton.app management", () => {
+  it("resolves ~/Applications/OpenBaton.app by default and supports custom --dir", () => {
+    const env = { HOME: "/tmp/baton-apps-home" };
+    assert.equal(defaultMacOsApplicationsDir(env), "/tmp/baton-apps-home/Applications");
+    assert.equal(
+      resolveInstalledMacOsAppBundleDir(env),
+      "/tmp/baton-apps-home/Applications/OpenBaton.app",
+    );
+    assert.equal(
+      resolveInstalledMacOsAppBinary(env),
+      "/tmp/baton-apps-home/Applications/OpenBaton.app/Contents/MacOS/OpenBaton",
+    );
+    assert.equal(
+      resolveInstalledMacOsAppBundleDir(env, "/tmp/custom-apps"),
+      "/tmp/custom-apps/OpenBaton.app",
+    );
+    assert.equal(
+      resolveInstalledMacOsAppBinary(env, "/tmp/custom-apps"),
+      "/tmp/custom-apps/OpenBaton.app/Contents/MacOS/OpenBaton",
+    );
+  });
+
+  it("builds launcher metadata capturing package root, cli entry, and PATH", () => {
+    const meta = buildMacOsLauncherMetadata({ HOME: "/tmp/h", PATH: "/opt/homebrew/bin:/usr/bin" });
+    assert.equal(meta.version, 1);
+    assert.ok(meta.packageRoot.length > 0);
+    assert.ok(
+      meta.cliEntry.endsWith(path.join("dist", "bin", "baton.js")) ||
+        meta.cliEntry.endsWith(path.join("bin", "baton.ts")),
+    );
+    assert.equal(meta.installPathEnv, "/opt/homebrew/bin:/usr/bin");
+  });
+
+  it("rejects install, uninstall, and open cleanly on non-darwin platforms", () => {
+    const env = { HOME: "/tmp/baton-non-darwin" };
+    assert.throws(
+      () => installMacOsAppBundle({ env, platform: "linux" }),
+      (err: CodedError) => err.code === "MACOS_APP_UNSUPPORTED_PLATFORM",
+    );
+    assert.throws(
+      () => uninstallMacOsAppBundle({ env, platform: "win32" }),
+      (err: CodedError) => err.code === "MACOS_APP_UNSUPPORTED_PLATFORM",
+    );
+    assert.throws(
+      () => openMacOsAppBundle({ env, platform: "linux" }),
+      (err: CodedError) => err.code === "MACOS_APP_UNSUPPORTED_PLATFORM",
+    );
+  });
+
+  it("fails closed when opening an uninstalled app and validates CLI usage", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-app-cmd-"));
+    try {
+      const env = { ...process.env, HOME: tempDir };
+      assert.throws(
+        () => openMacOsAppBundle({ dir: tempDir, env, platform: "darwin" }),
+        (err: CodedError) => err.code === "MACOS_APP_NOT_INSTALLED",
+      );
+      await assert.rejects(() => runApp([], { cwd: tempDir, env }), /usage: baton app/);
+      await assert.rejects(() => runApp(["unknown"], { cwd: tempDir, env }), /usage: baton app/);
+      await assert.rejects(
+        () => runApp(["install", "--dir", "   "], { cwd: tempDir, env }),
+        /--dir must not be empty/,
+      );
+
+      // Simulate an installed app bundle and verify uninstall + open dispatch without running swiftc
+      const fakeAppDir = resolveInstalledMacOsAppBundleDir(env, tempDir);
+      const fakeBin = resolveInstalledMacOsAppBinary(env, tempDir);
+      fs.mkdirSync(path.dirname(fakeBin), { recursive: true });
+      fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      const openedPaths: string[] = [];
+      const openOut: string[] = [];
+      const openCode = await run(["app", "open", "--dir", tempDir, "--json"], {
+        cwd: tempDir,
+        env,
+        stdout: { write: (s) => openOut.push(s) },
+        openAppImpl: (appDir) => openedPaths.push(appDir),
+      });
+      assert.equal(openCode, 0);
+      assert.deepEqual(openedPaths, [fakeAppDir]);
+      assert.equal(JSON.parse(openOut.join("")).appDir, fakeAppDir);
+
+      const uninstallOut: string[] = [];
+      const uninstallCode = await runApp(["uninstall", "--dir", tempDir, "--json"], {
+        cwd: tempDir,
+        env,
+        platform: "darwin",
+        stdout: { write: (s) => uninstallOut.push(s) },
+      });
+      assert.equal(uninstallCode, 0);
+      assert.equal(JSON.parse(uninstallOut.join("")).removed, true);
+      assert.equal(fs.existsSync(fakeAppDir), false);
+
+      // Idempotent second uninstall
+      const secondOut: string[] = [];
+      const secondCode = await runApp(["uninstall", "--dir", tempDir, "--json"], {
+        cwd: tempDir,
+        env,
+        platform: "darwin",
+        stdout: { write: (s) => secondOut.push(s) },
+      });
+      assert.equal(secondCode, 0);
+      assert.equal(JSON.parse(secondOut.join("")).removed, false);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("compiles and installs OpenBaton.app with swiftc on macOS, writes launcher.json, and uninstalls cleanly", async () => {
+    if (process.platform !== "darwin" || !isMacOsNativeShellAvailable()) {
+      return;
+    }
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-app-swiftc-"));
+    try {
+      const installOut: string[] = [];
+      const opened: string[] = [];
+      const installCode = await runApp(["install", "--dir", tempDir, "--open", "--json"], {
+        cwd: tempDir,
+        env: process.env,
+        platform: "darwin",
+        stdout: { write: (s) => installOut.push(s) },
+        openImpl: (appDir) => opened.push(appDir),
+      });
+      assert.equal(installCode, 0);
+      const installed = JSON.parse(installOut.join("")) as {
+        appDir: string;
+        executable: string;
+        launcherPath: string;
+        rebuilt: boolean;
+        opened: boolean;
+      };
+      assert.equal(installed.appDir, path.join(tempDir, "OpenBaton.app"));
+      assert.equal(installed.rebuilt, true);
+      assert.equal(installed.opened, true);
+      assert.deepEqual(opened, [installed.appDir]);
+      assert.equal(fs.existsSync(installed.executable), true);
+      assert.equal(fs.existsSync(path.join(installed.appDir, "Contents", "Info.plist")), true);
+      assert.equal(fs.existsSync(installed.launcherPath), true);
+
+      const launcher = JSON.parse(fs.readFileSync(installed.launcherPath, "utf8")) as {
+        cliEntry: string;
+        installPathEnv: string;
+      };
+      assert.ok(launcher.cliEntry.length > 0);
+      assert.equal(launcher.installPathEnv, process.env.PATH || "");
+
+      // Second install skips recompiling when source stamp matches
+      const reinstallOut: string[] = [];
+      await runApp(["install", "--dir", tempDir, "--json"], {
+        cwd: tempDir,
+        env: process.env,
+        platform: "darwin",
+        stdout: { write: (s) => reinstallOut.push(s) },
+      });
+      assert.equal(JSON.parse(reinstallOut.join("")).rebuilt, false);
+
+      // Verify HELP documents baton app and --server-only
+      const helpOut: string[] = [];
+      const helpCode = await run(["help"], { stdout: { write: (s) => helpOut.push(s) } });
+      assert.equal(helpCode, 0);
+      assert.match(helpOut.join(""), /baton ui .*--server-only/);
+      assert.match(helpOut.join(""), /baton app install/);
+      assert.match(helpOut.join(""), /baton app uninstall/);
+      assert.match(helpOut.join(""), /baton app open/);
+
+      // Uninstall cleans up installed bundle
+      const rmOut: string[] = [];
+      await runApp(["uninstall", "--dir", tempDir, "--json"], {
+        cwd: tempDir,
+        env: process.env,
+        platform: "darwin",
+        stdout: { write: (s) => rmOut.push(s) },
+      });
+      assert.equal(JSON.parse(rmOut.join("")).removed, true);
+      assert.equal(fs.existsSync(installed.appDir), false);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

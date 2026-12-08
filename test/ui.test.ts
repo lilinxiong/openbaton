@@ -4,6 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import vm from "node:vm";
 import { spawn, type ChildProcess } from "node:child_process";
 import { afterEach, describe, it } from "bun:test";
@@ -250,7 +251,15 @@ describe("baton ui CLI args", () => {
     });
     assert.deepEqual(parseUiArgs(["--port", "0"]), { port: 0 });
     assert.deepEqual(parseUiArgs(["--port", "65535"]), { port: 65535 });
+    assert.deepEqual(parseUiArgs(["--server-only", "--port", "0"]), {
+      serverOnly: true,
+      port: 0,
+    });
 
+    assert.throws(
+      () => parseUiArgs(["--server-only", "--browser", "/usr/bin/chrome"]),
+      /--server-only cannot be combined with --browser/,
+    );
     assert.throws(() => parseUiArgs(["extra"]), /unknown argument: extra/);
     assert.throws(() => parseUiArgs(["--unknown"]), /unknown option: --unknown/);
     assert.throws(() => parseUiArgs(["--browser"]), /--browser requires a value/);
@@ -1614,5 +1623,154 @@ describe("renderUiPage and Vite static assets", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("baton ui --server-only hosted mode", () => {
+  it("emits single-line baton_ui_ready JSON, keeps running after SSE disconnect, and exits cleanly on stdin EOF", async () => {
+    const { cwd, env } = isolated();
+    const stdoutLines: string[] = [];
+    const stdin = new PassThrough();
+
+    let resolveReady!: (payload: {
+      type: string;
+      origin: string;
+      url: string;
+      port: number;
+      token: string;
+      pid: number;
+    }) => void;
+    const readyPromise = new Promise<{
+      type: string;
+      origin: string;
+      url: string;
+      port: number;
+      token: string;
+      pid: number;
+    }>((resolve) => {
+      resolveReady = resolve;
+    });
+
+    const runPromise = runUi(["--server-only", "--port", "0"], {
+      cwd,
+      env,
+      stdin,
+      idleGraceMs: 40,
+      heartbeatIntervalMs: 0,
+      stdout: {
+        write: (chunk) => {
+          stdoutLines.push(chunk);
+          const trimmed = chunk.trim();
+          if (trimmed.startsWith("{")) {
+            resolveReady(JSON.parse(trimmed));
+          }
+        },
+      },
+    });
+
+    const ready = await readyPromise;
+    assert.equal(ready.type, "baton_ui_ready");
+    assert.equal(ready.origin, `http://127.0.0.1:${ready.port}`);
+    assert.equal(ready.url, `${ready.origin}/?token=${encodeURIComponent(ready.token)}`);
+    assert.equal(ready.token.length, 64);
+    assert.equal(ready.pid, process.pid);
+    assert.equal(stdoutLines.length, 1);
+
+    // Connect and disconnect an SSE client; server must NOT auto-shutdown
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${ready.origin}/api/events`, {
+      headers: { "X-Baton-Token": ready.token },
+      signal: sseController.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body!.getReader();
+    await reader.read();
+    sseController.abort();
+    await reader.cancel().catch(() => {});
+
+    // Wait longer than idleGraceMs (40ms) and verify server still answers requests
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const stateRes = await fetch(`${ready.origin}/api/state`, {
+      headers: { "X-Baton-Token": ready.token },
+    });
+    assert.equal(stateRes.status, 200);
+
+    // Closing stdin triggers graceful shutdown
+    stdin.end();
+    const exitCode = await runPromise;
+    assert.equal(exitCode, 0);
+  });
+
+  it("handles real subprocess startup, SIGTERM, and stdin EOF cleanly", async () => {
+    const { cwd, env } = isolated();
+    const cliEntry = path.resolve(import.meta.dir, "..", "bin", "baton.ts");
+
+    const spawnServerOnly = () => {
+      const child = spawn(process.execPath, [cliEntry, "ui", "--server-only", "--port", "0"], {
+        cwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      const readyPromise = new Promise<{
+        type: string;
+        origin: string;
+        url: string;
+        port: number;
+        token: string;
+        pid: number;
+      }>((resolve, reject) => {
+        let buf = "";
+        const timer = setTimeout(() => reject(new Error("Timed out waiting for baton_ui_ready")), 8000);
+        child.stdout!.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          const nl = buf.indexOf("\n");
+          if (nl >= 0) {
+            const line = buf.slice(0, nl).trim();
+            clearTimeout(timer);
+            resolve(JSON.parse(line));
+          }
+        });
+        child.once("error", (err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+        child.once("exit", (code, signal) => {
+          clearTimeout(timer);
+          reject(new Error(`Server exited early (code=${code}, signal=${signal})`));
+        });
+      });
+      return { child, readyPromise };
+    };
+
+    const waitExit = (child: ChildProcess) =>
+      new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+          reject(new Error("Timed out waiting for server-only child exit"));
+        }, 5000);
+        child.once("exit", (code, signal) => {
+          clearTimeout(timer);
+          resolve({ code, signal });
+        });
+      });
+
+    // 1. Subprocess exits cleanly on stdin EOF
+    const first = spawnServerOnly();
+    const ready1 = await first.readyPromise;
+    assert.equal(ready1.type, "baton_ui_ready");
+    assert.equal(ready1.pid, first.child.pid);
+    const page1 = await fetch(ready1.url);
+    assert.equal(page1.status, 200);
+    first.child.stdin!.end();
+    const exit1 = await waitExit(first.child);
+    assert.equal(exit1.code, 0);
+
+    // 2. Subprocess exits cleanly on SIGTERM
+    const second = spawnServerOnly();
+    const ready2 = await second.readyPromise;
+    assert.equal(ready2.type, "baton_ui_ready");
+    second.child.kill("SIGTERM");
+    const exit2 = await waitExit(second.child);
+    assert.equal(exit2.code, 0);
   });
 });

@@ -28,12 +28,14 @@ export interface ParsedUiArgs {
   browser?: string;
   port?: number;
   foreground?: boolean;
+  serverOnly?: boolean;
 }
 
 export interface UiCommandOptions {
   cwd?: string;
   stdout?: WritableLike;
   stderr?: WritableLike;
+  stdin?: NodeJS.ReadableStream | string;
   env?: NodeJS.ProcessEnv;
   version?: string;
   adapterProvider?: CliAdapterProvider;
@@ -49,12 +51,16 @@ type UiDaemonIpcMessage =
   | { type: "baton_ui_error"; message: string; code?: string };
 
 export function parseUiArgs(args: string[]): ParsedUiArgs {
-  const flags = parseFlags(args, ["browser", "port"], ["foreground"]);
+  const flags = parseFlags(args, ["browser", "port"], ["foreground", "server-only"]);
   const rawBrowser = one(flags, "browser");
   let browser: string | undefined;
   if (rawBrowser !== undefined) {
     browser = rawBrowser.trim();
     if (!browser) throw new Error("--browser must not be empty");
+  }
+  const serverOnly = Boolean(flags["server-only"]);
+  if (serverOnly && browser !== undefined) {
+    throw new Error("--server-only cannot be combined with --browser");
   }
   const rawPort = one(flags, "port");
   let port: number | undefined;
@@ -70,6 +76,7 @@ export function parseUiArgs(args: string[]): ParsedUiArgs {
     ...(browser !== undefined ? { browser } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(flags.foreground ? { foreground: true } : {}),
+    ...(serverOnly ? { serverOnly: true } : {}),
   };
 }
 
@@ -205,8 +212,98 @@ export function runUiBackground(
   });
 }
 
+function shouldWatchStdinStream(
+  stdinOption: UiCommandOptions["stdin"],
+): NodeJS.ReadableStream | null {
+  if (stdinOption !== undefined && typeof stdinOption !== "string" && stdinOption !== process.stdin) {
+    return stdinOption;
+  }
+  if (process.stdin.isTTY) {
+    return process.stdin;
+  }
+  try {
+    const stat = fs.fstatSync(0);
+    if (stat.isFIFO() || stat.isSocket()) {
+      return process.stdin;
+    }
+  } catch {
+    // stdin fd unavailable
+  }
+  return null;
+}
+
+async function runUiServerOnly(
+  parsed: ParsedUiArgs,
+  options: UiCommandOptions,
+): Promise<number> {
+  const cwd = options.cwd || process.cwd();
+  const stdout = options.stdout || process.stdout;
+  const env = options.env || process.env;
+
+  const uiServer = await startUiServer({
+    cwd,
+    env,
+    port: parsed.port,
+    version: options.version,
+    adapterProvider: options.adapterProvider,
+    idleGraceMs: options.idleGraceMs,
+    heartbeatIntervalMs: options.heartbeatIntervalMs,
+    autoShutdown: false,
+  });
+
+  const readyPayload = {
+    type: "baton_ui_ready",
+    origin: uiServer.origin,
+    url: uiServer.url,
+    port: uiServer.port,
+    token: uiServer.token,
+    pid: process.pid,
+  };
+  stdout.write(`${JSON.stringify(readyPayload)}\n`);
+
+  const shutdown = () => {
+    void uiServer.close();
+  };
+
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  const watchedStdin = shouldWatchStdinStream(options.stdin);
+  if (watchedStdin) {
+    const readable = watchedStdin as NodeJS.ReadableStream & {
+      readableEnded?: boolean;
+      destroyed?: boolean;
+      resume?: () => void;
+    };
+    watchedStdin.once("end", shutdown);
+    watchedStdin.once("close", shutdown);
+    watchedStdin.once("error", shutdown);
+    readable.resume?.();
+    if (readable.readableEnded || readable.destroyed) {
+      shutdown();
+    }
+  }
+
+  try {
+    await uiServer.waitForClose();
+    return 0;
+  } finally {
+    process.removeListener("SIGINT", shutdown);
+    process.removeListener("SIGTERM", shutdown);
+    if (watchedStdin) {
+      watchedStdin.removeListener("end", shutdown);
+      watchedStdin.removeListener("close", shutdown);
+      watchedStdin.removeListener("error", shutdown);
+      (watchedStdin as NodeJS.ReadableStream & { pause?: () => void }).pause?.();
+    }
+  }
+}
+
 export async function runUi(args: string[], options: UiCommandOptions = {}): Promise<number> {
   const parsed = parseUiArgs(args);
+  if (parsed.serverOnly) {
+    return runUiServerOnly(parsed, options);
+  }
   const cwd = options.cwd || process.cwd();
   const stdout = options.stdout || process.stdout;
   const env = options.env || process.env;
