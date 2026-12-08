@@ -64,24 +64,34 @@ Include in the PR body:
 - concise bullet list of user-facing and technical changes;
 - exact local verification commands run and their results (`bun run check`, `bun run test`, `bun run build`).
 
-## 4. Watch CI and Merge (Only When Requested)
+## 4. Watch CI, Wait for Reviews, and Merge (Only When Requested)
 
 Never merge a PR unless the user explicitly asked to merge it.
+Never ignore automated or human review results (for example CodeRabbit or maintainer reviews).
 
 When merging is requested:
 
-1. Watch PR checks until green:
+1. Watch PR checks until all required checks and automated review checks finish:
    ```bash
    gh pr checks <number> --watch --interval 10
    ```
 2. If any required check fails, stop and report the failure URL/logs instead of merging.
-3. Merge using a merge commit (matching repository history):
+3. Wait for review completion and inspect all review states and inline comments before merging:
+   ```bash
+   gh pr view <number> --json reviewDecision,reviews,comments
+   gh api repos/{owner}/{repo}/pulls/<number>/comments
+   ```
+   - If an automated reviewer (such as CodeRabbit) or human reviewer is still in progress, wait until it finishes.
+   - Read every review comment carefully. If any blocking issue, bug, security concern, or requested change is reported, **do not merge**: fix the issues, push the updates, re-run CI, and wait for the follow-up review to confirm no remaining issues.
+   - Only proceed when CI is green, review has finished, and all actionable review findings are resolved (or explicitly waived by the user).
+4. Merge using a merge commit (matching repository history):
    ```bash
    gh pr merge <number> --merge
    ```
-4. Confirm the PR state is `MERGED` and has the expected label applied.
+5. Confirm the PR state is `MERGED` and has the expected label applied.
 
 ## Guardrails
 
 - Never push directly to `main` or force-push shared branches unless explicitly instructed.
+- Never merge while CI is failing/pending or while automated/human review is still running or has unresolved actionable findings.
 - Do not bump versions, push tags, or create releases inside this skill; hand off to `openbaton-release` when releasing.
