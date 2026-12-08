@@ -5,6 +5,7 @@ import type {
   CliModel,
   CliModelCatalog,
 } from "../adapters/contract.js";
+import { many, one, parseFlags, type Flags } from "../lib/args.js";
 import {
   cliProfileForHost,
   loadConfig,
@@ -50,42 +51,26 @@ const modelFlags = [
   "review-model",
 ] as const;
 
-function repeated(args: string[], name: string): string[] {
-  const values: string[] = [];
-  for (let index = 0; index < args.length; index += 1)
-    if (args[index] === `--${name}`) {
-      const value = args[++index];
-      if (!value || value.startsWith("--"))
-        throw new Error(`--${name} requires a value`);
-      values.push(value);
-    }
-  return values;
-}
-function validateArgs(args: string[]): void {
-  const values = new Set(["cli", "max-subagents", ...modelFlags]);
-  const flags = new Set(["enable", "disable", "json", "test-subagents"]);
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg.startsWith("--"))
-      throw new Error(`unknown config argument: ${arg}`);
-    const key = arg.slice(2);
-    if (!values.has(key) && !flags.has(key))
-      throw new Error(`unknown option: ${arg}`);
-    if (values.has(key)) {
-      const value = args[++index];
-      if (!value || value.startsWith("--"))
-        throw new Error(`${arg} requires a value`);
-    }
-  }
-  if (args.includes("--enable") && args.includes("--disable"))
+function parseConfigFlags(args: string[]): Flags {
+  const flags = parseFlags(
+    args,
+    ["cli", "max-subagents", ...modelFlags],
+    ["enable", "disable", "json", "test-subagents"],
+    { argumentLabel: "unknown config argument" },
+  );
+  if (flags.enable && flags.disable) {
     throw new Error("--enable and --disable are mutually exclusive");
-  const counts = repeated(args, "max-subagents");
+  }
+  const counts = many(flags, "max-subagents");
   if (counts.length > 1) throw new Error("--max-subagents may be supplied once");
   if (counts.length) {
     const count = validateSubagents(Number(counts[0]));
-    if (count > DEFAULT_SUBAGENTS && !args.includes("--test-subagents"))
+    if (count > DEFAULT_SUBAGENTS && !flags["test-subagents"]) {
       throw new Error("--max-subagents above 3 requires --test-subagents");
+    }
   }
+  if (many(flags, "cli").length > 1) throw new Error("--cli may be supplied once");
+  return flags;
 }
 function parseCli(value: string, env: NodeJS.ProcessEnv): CliId {
   const id = value.trim().toLowerCase();
@@ -148,7 +133,7 @@ export function cliPromptChoices(
 async function configure(
   cli: CliId,
   catalog: CliModelCatalog,
-  args: string[],
+  flags: Flags,
   current: CliProfileSettings,
   ask: () => SelectPrompt,
   interactive: boolean,
@@ -163,7 +148,7 @@ async function configure(
     flag: (typeof modelFlags)[number],
     existing: string[],
   ): Promise<string[]> => {
-    const supplied = repeated(args, flag);
+    const supplied = many(flags, flag);
     if (supplied.length)
       return parseModels(visible, supplied, flag.replace("-", " "));
     if (!interactive) return [...existing];
@@ -192,9 +177,9 @@ async function configure(
     current.review_models || [],
   );
   const max_concurrent_subagents = await capacity();
-  const enabled = args.includes("--enable")
+  const enabled = flags.enable
     ? true
-    : args.includes("--disable")
+    : flags.disable
       ? false
       : interactive
         ? await ask().select({
@@ -219,7 +204,7 @@ async function configure(
 
 async function configureCapacity(
   cli: CliId,
-  args: string[],
+  flags: Flags,
   current: CliProfileSettings,
   interactive: boolean,
   ask: () => SelectPrompt,
@@ -230,9 +215,9 @@ async function configureCapacity(
   const report = (message: string) => (options.stderr || process.stderr).write(`${message}\n`);
   const retained = current.max_concurrent_subagents ?? DEFAULT_SUBAGENTS;
   const fallback = `keeping configured value ${retained}`;
-  const supplied = repeated(args, "max-subagents");
-  const requested = supplied.length ? validateSubagents(Number(supplied[0])) : undefined;
-  let test = args.includes("--test-subagents");
+  const supplied = one(flags, "max-subagents");
+  const requested = supplied !== undefined ? validateSubagents(Number(supplied)) : undefined;
+  let test = Boolean(flags["test-subagents"]);
   if (!test && requested !== undefined) return requested;
   if (!test && !interactive) return retained;
   try {
@@ -308,7 +293,7 @@ export async function runConfig(
       startupGraceMs: options.startupGraceMs,
     });
   }
-  validateArgs(args);
+  const flags = parseConfigFlags(args);
   const {
     cwd,
     stdout,
@@ -318,13 +303,12 @@ export async function runConfig(
     prompt,
     clis: preset,
   } = options;
-  const flagged = repeated(args, "cli");
-  if (flagged.length > 1) throw new Error("--cli may be supplied once");
-  const interactive = !preset?.length && !flagged.length;
+  const flagged = one(flags, "cli");
+  const interactive = !preset?.length && flagged === undefined;
   const ask = () => askFor(prompt, stdin, stdout, env);
   let selected: CliId[];
   if (preset?.length) selected = preset;
-  else if (flagged.length) selected = [parseCli(flagged[0], env)];
+  else if (flagged !== undefined) selected = [parseCli(flagged, env)];
   else {
     let initial: CliId[] = [];
     try {
@@ -357,11 +341,11 @@ export async function runConfig(
     const profile = await configure(
       cli,
       catalog,
-      args,
+      flags,
       cliProfileForHost(config, cli),
       ask,
       interactive,
-      () => configureCapacity(cli, args, cliProfileForHost(config, cli), interactive, ask, adapter, options, effectiveProxy),
+      () => configureCapacity(cli, flags, cliProfileForHost(config, cli), interactive, ask, adapter, options, effectiveProxy),
     );
     config.cli[cli] = profile;
     profiles.push({ cli, profile });
@@ -371,7 +355,7 @@ export async function runConfig(
     selected.length === 1
       ? { cli: profiles[0].cli, ...profiles[0].profile, config: file }
       : { profiles, config: file };
-  if (args.includes("--json"))
+  if (flags.json)
     stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
   else {
     stdout.write(`wrote ${file}\n`);

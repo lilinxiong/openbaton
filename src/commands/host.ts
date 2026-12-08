@@ -1,4 +1,5 @@
 import type { WritableLike } from "../types.js";
+import { parseFlags } from "../lib/args.js";
 import { detectInvokingHosts, parseHostId, resolveRuntimeHost, type HostId } from "../lib/hosts.js";
 
 interface HostCommandOptions {
@@ -7,29 +8,9 @@ interface HostCommandOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-function parseFlags(args: string[]): Record<string, string | boolean> {
-  const flags: Record<string, string | boolean> = {};
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg.startsWith("--")) continue;
-    const key = arg.slice(2);
-    const next = args[index + 1];
-    if (next && !next.startsWith("--")) {
-      flags[key] = next;
-      index += 1;
-    } else {
-      flags[key] = true;
-    }
-  }
-  return flags;
-}
-
 export function runHost(args: string[], { cwd, stdout, env = process.env }: HostCommandOptions): number {
   const sub = args[0] || "detect";
-  for (let index = 1; index < args.length; index += 1) {
-    if (args[index] !== "--json") throw new Error(`unknown option: ${args[index]}`);
-  }
-  const flags = parseFlags(args.slice(1));
+  const flags = parseFlags(args.slice(1), [], ["json"]);
   const json = Boolean(flags.json);
 
   if (sub !== "detect") throw new Error("usage: baton host detect [--json]");

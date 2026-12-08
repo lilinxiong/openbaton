@@ -1,3 +1,4 @@
+import { one, parseFlags } from "../lib/args.js";
 import { hostIds, resolveRuntimeHost, type HostId } from "../lib/hosts.js";
 import {
   applyUninstallPlan,
@@ -14,28 +15,6 @@ export interface UninstallCommandOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-function value(args: string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index < 0) return undefined;
-  const result = args[index + 1];
-  if (!result || result.startsWith("--"))
-    throw new Error(`${flag} requires a value`);
-  return result;
-}
-function validate(args: string[]): void {
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (!arg.startsWith("--"))
-      throw new Error(`unknown uninstall argument: ${arg}`);
-    if (arg === "--host") {
-      if (!args[++index] || args[index].startsWith("--"))
-        throw new Error("--host requires a value");
-      continue;
-    }
-    if (!["--clean", "--dry-run", "--json"].includes(arg))
-      throw new Error(`unknown option: ${arg}`);
-  }
-}
 function print(
   stdout: WritableLike,
   plan: UninstallPlan,
@@ -58,11 +37,14 @@ export async function runUninstall(
   args: string[],
   options: UninstallCommandOptions,
 ): Promise<number> {
-  validate(args);
+  const flags = parseFlags(args, ["host"], ["clean", "dry-run", "json"], {
+    argumentLabel: "unknown uninstall argument",
+  });
   const env = options.env || process.env;
-  const clean = args.includes("--clean");
-  const dryRun = args.includes("--dry-run");
-  const explicit = value(args, "--host");
+  const clean = Boolean(flags.clean);
+  const dryRun = Boolean(flags["dry-run"]);
+  const json = Boolean(flags.json);
+  const explicit = one(flags, "host");
   if (clean && explicit)
     throw new Error("--clean cannot be combined with --host");
   const hosts: HostId[] = clean
@@ -76,14 +58,14 @@ export async function runUninstall(
     dry_run: dryRun,
   });
   if (dryRun) {
-    print(options.stdout, plan, args.includes("--json"), false);
+    print(options.stdout, plan, json, false);
     return 0;
   }
   if (plan.targets.some((target) => target.action === "conflict")) {
-    print(options.stdout, plan, args.includes("--json"), false);
+    print(options.stdout, plan, json, false);
     return 1;
   }
   applyUninstallPlan(plan, { env });
-  print(options.stdout, plan, args.includes("--json"), true);
+  print(options.stdout, plan, json, true);
   return 0;
 }
