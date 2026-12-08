@@ -418,6 +418,7 @@ describe("standalone macOS OpenBaton.app management", () => {
       const openCode = await run(["app", "open", "--dir", tempDir, "--json"], {
         cwd: tempDir,
         env,
+        platform: "darwin",
         stdout: { write: (s) => openOut.push(s) },
         openAppImpl: (appDir) => openedPaths.push(appDir),
       });

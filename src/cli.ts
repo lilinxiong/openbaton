@@ -38,6 +38,7 @@ interface RunOptions {
   stderr?: WritableLike;
   stdin?: NodeJS.ReadableStream | string;
   env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
   adapterProvider?: CliAdapterProvider;
   prompt?: SelectPrompt;
   launchAppWindow?: UiCommandOptions["launchAppWindow"];
@@ -247,6 +248,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
         cwd,
         stdout,
         env,
+        platform: options.platform,
         version: VERSION,
         openImpl: options.openAppImpl,
       });
