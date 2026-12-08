@@ -14,11 +14,70 @@ export function resolveTabSwitchAction(params: {
   return params.dirty ? "prompt" : "switch";
 }
 
+const FOCUSABLE_SELECTOR = [
+  "button:not([disabled])",
+  "a[href]",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1']):not([disabled])",
+].join(", ");
+
+export function getFocusableElements(container: HTMLElement): HTMLElement[] {
+  const candidates = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+  return candidates.filter(
+    (el) =>
+      !el.hasAttribute("disabled") &&
+      el.getAttribute("aria-disabled") !== "true" &&
+      !el.hasAttribute("hidden") &&
+      el.getAttribute("tabindex") !== "-1" &&
+      (typeof el.tabIndex !== "number" || el.tabIndex >= 0),
+  );
+}
+
+export function trapModalTabKey(
+  e: Pick<KeyboardEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey" | "preventDefault" | "stopPropagation">,
+  dialog: HTMLElement,
+  activeElement: Element | null,
+): boolean {
+  if (e.key !== "Tab" || e.altKey || e.ctrlKey || e.metaKey) return false;
+  e.preventDefault();
+  e.stopPropagation();
+
+  const focusable = getFocusableElements(dialog);
+  if (focusable.length === 0) {
+    dialog.focus?.();
+    return true;
+  }
+
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const isInsideDialog = Boolean(activeElement && dialog.contains(activeElement));
+  const activeIndex = isInsideDialog ? focusable.indexOf(activeElement as HTMLElement) : -1;
+
+  if (!isInsideDialog || activeIndex === -1) {
+    (e.shiftKey ? last : first).focus();
+    return true;
+  }
+
+  const nextIndex = e.shiftKey
+    ? activeIndex <= 0
+      ? focusable.length - 1
+      : activeIndex - 1
+    : activeIndex >= focusable.length - 1
+      ? 0
+      : activeIndex + 1;
+
+  focusable[nextIndex].focus();
+  return true;
+}
+
 export interface UnsavedChangesModalProps {
   open: boolean;
   saving: boolean;
   validationErrors: string[];
   t: TranslateFn;
+  returnFocusRef?: { current: HTMLElement | null };
   onSaveAndSwitch: () => void | Promise<void>;
   onDiscard: () => void;
   onCancel: () => void;
@@ -29,18 +88,30 @@ export function UnsavedChangesModal({
   saving,
   validationErrors,
   t,
+  returnFocusRef,
   onSaveAndSwitch,
   onDiscard,
   onCancel,
 }: UnsavedChangesModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const savingRef = useRef(saving);
   savingRef.current = saving;
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
+  const returnFocusRefRef = useRef(returnFocusRef);
+  returnFocusRefRef.current = returnFocusRef;
 
   useEffect(() => {
     if (!open) return;
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const fallbackEl = returnFocusRefRef.current?.current;
+    const previousActiveElement =
+      activeEl && activeEl !== document.body
+        ? activeEl
+        : fallbackEl instanceof HTMLElement
+          ? fallbackEl
+          : activeEl;
     cancelBtnRef.current?.focus?.();
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -49,11 +120,22 @@ export function UnsavedChangesModal({
         if (!savingRef.current) {
           onCancelRef.current();
         }
+        return;
+      }
+      const dialog = dialogRef.current;
+      if (dialog) {
+        trapModalTabKey(e, dialog, document.activeElement);
       }
     };
     window.addEventListener("keydown", handleKeyDown, true);
     return () => {
       window.removeEventListener("keydown", handleKeyDown, true);
+      if (returnFocusRefRef.current) {
+        returnFocusRefRef.current.current = null;
+      }
+      if (previousActiveElement && previousActiveElement.isConnected) {
+        previousActiveElement.focus();
+      }
     };
   }, [open]);
 
@@ -72,12 +154,14 @@ export function UnsavedChangesModal({
       }}
     >
       <div
+        ref={dialogRef}
         id="unsaved-changes-modal"
         class="modal-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="unsaved-modal-title"
         aria-describedby="unsaved-modal-desc"
+        tabIndex={-1}
       >
         <div class="modal-header">
           <span class="dot warn" aria-hidden="true" />

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "bun:test";
-import { resolveTabSwitchAction } from "../ui/src/components/UnsavedChangesModal.tsx";
+import { getFocusableElements, resolveTabSwitchAction, trapModalTabKey } from "../ui/src/components/UnsavedChangesModal.tsx";
 import { createTranslator, I18N } from "../ui/src/i18n.ts";
 
 const UI_ROOT = path.resolve(import.meta.dir, "../ui/src");
@@ -100,6 +100,166 @@ describe("UI unsaved changes prompt and catalog scroll chaining", () => {
     assert.ok(appSrc.includes("if (ok) {"));
     assert.ok(appSrc.includes("const reverted = structuredClone(savedRef.current);"));
     assert.ok(appSrc.includes("<UnsavedChangesModal"));
+  });
+
+  it("traps Tab and Shift+Tab inside UnsavedChangesModal, skips disabled buttons, and pulls outside focus back in", () => {
+    const createMockButton = (id: string, disabled = false) => {
+      let focused = 0;
+      return {
+        id,
+        disabled,
+        tabIndex: 0,
+        get focusCount() {
+          return focused;
+        },
+        hasAttribute(name: string) {
+          return name === "disabled" ? this.disabled : false;
+        },
+        getAttribute(_name: string) {
+          return null;
+        },
+        focus() {
+          focused += 1;
+          activeElement = this as unknown as Element;
+        },
+      };
+    };
+
+    const discardBtn = createMockButton("btn-modal-discard");
+    const cancelBtn = createMockButton("btn-modal-cancel");
+    const saveBtn = createMockButton("btn-modal-save-switch");
+    const buttons = [discardBtn, cancelBtn, saveBtn];
+    let activeElement: Element | null = cancelBtn as unknown as Element;
+    let dialogFocused = 0;
+
+    const dialog = {
+      contains(el: Element | null) {
+        return el === (this as unknown as Element) || buttons.includes(el as unknown as (typeof buttons)[number]);
+      },
+      querySelectorAll() {
+        return buttons.filter((b) => !b.disabled);
+      },
+      focus() {
+        dialogFocused += 1;
+        activeElement = this as unknown as Element;
+      },
+    } as unknown as HTMLElement;
+
+    const makeKeyEvent = (overrides: Partial<KeyboardEvent> = {}) => {
+      let defaultPrevented = false;
+      let stopped = false;
+      return {
+        key: "Tab",
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        preventDefault() {
+          defaultPrevented = true;
+        },
+        stopPropagation() {
+          stopped = true;
+        },
+        get defaultPrevented() {
+          return defaultPrevented;
+        },
+        get propagationStopped() {
+          return stopped;
+        },
+        ...overrides,
+      };
+    };
+
+    // Forward Tab cycles cancel -> save -> discard -> cancel
+    assert.equal(getFocusableElements(dialog).length, 3);
+    let ev = makeKeyEvent();
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(ev.defaultPrevented, true);
+    assert.equal(ev.propagationStopped, true);
+    assert.equal(activeElement, saveBtn as unknown as Element);
+
+    ev = makeKeyEvent();
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(activeElement, discardBtn as unknown as Element);
+
+    // Shift+Tab wraps discard -> save -> cancel
+    ev = makeKeyEvent({ shiftKey: true });
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(activeElement, saveBtn as unknown as Element);
+
+    ev = makeKeyEvent({ shiftKey: true });
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(activeElement, cancelBtn as unknown as Element);
+
+    // Disabled Save & Switch (e.g. validationErrors exist) is skipped
+    saveBtn.disabled = true;
+    assert.deepEqual(
+      getFocusableElements(dialog).map((el) => (el as unknown as { id: string }).id),
+      ["btn-modal-discard", "btn-modal-cancel"],
+    );
+
+    ev = makeKeyEvent();
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(activeElement, discardBtn as unknown as Element);
+
+    ev = makeKeyEvent({ shiftKey: true });
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(activeElement, cancelBtn as unknown as Element);
+
+    // Outside activeElement is pulled into the modal on Tab / Shift+Tab
+    const outsideEl = createMockButton("outside-nav") as unknown as Element;
+    activeElement = outsideEl;
+    ev = makeKeyEvent();
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(activeElement, discardBtn as unknown as Element);
+
+    activeElement = outsideEl;
+    ev = makeKeyEvent({ shiftKey: true });
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(activeElement, cancelBtn as unknown as Element);
+
+    // All buttons disabled while saving -> prevents default and keeps focus on dialog
+    discardBtn.disabled = true;
+    cancelBtn.disabled = true;
+    activeElement = outsideEl;
+    ev = makeKeyEvent();
+    assert.equal(trapModalTabKey(ev, dialog, activeElement), true);
+    assert.equal(ev.defaultPrevented, true);
+    assert.equal(dialogFocused, 1);
+
+    // Non-Tab or modified Tab keys are ignored
+    for (const ignored of [
+      makeKeyEvent({ key: "Enter" }),
+      makeKeyEvent({ ctrlKey: true }),
+      makeKeyEvent({ altKey: true }),
+      makeKeyEvent({ metaKey: true }),
+    ]) {
+      assert.equal(trapModalTabKey(ignored, dialog, activeElement), false);
+      assert.equal(ignored.defaultPrevented, false);
+    }
+  });
+
+  it("wires modal dialogRef, focus restoration, background inert/aria-hidden, and pendingTab switch guard", () => {
+    const modalSrc = fs.readFileSync(path.join(UI_ROOT, "components/UnsavedChangesModal.tsx"), "utf8");
+    assert.ok(modalSrc.includes("ref={dialogRef}"), "dialogRef must be attached to .modal-dialog");
+    assert.ok(modalSrc.includes("previousActiveElement"), "must save previousActiveElement on open");
+    assert.ok(modalSrc.includes("previousActiveElement.isConnected"), "must guard focus restore with isConnected");
+    assert.ok(modalSrc.includes("previousActiveElement.focus()"), "must restore focus on close");
+    assert.ok(modalSrc.includes("trapModalTabKey(e, dialog, document.activeElement)"), "keydown capture listener must trap Tab");
+    assert.ok(modalSrc.includes('window.addEventListener("keydown", handleKeyDown, true)'));
+    assert.ok(modalSrc.includes('window.removeEventListener("keydown", handleKeyDown, true)'));
+
+    const appSrc = fs.readFileSync(path.join(UI_ROOT, "App.tsx"), "utf8");
+    assert.ok(
+      appSrc.includes('<aside class="sidebar" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>'),
+      ".sidebar must become inert and aria-hidden while modal is open",
+    );
+    assert.ok(
+      appSrc.includes('<div class="workspace" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>'),
+      ".workspace must become inert and aria-hidden while modal is open",
+    );
+    assert.ok(appSrc.includes("if (pendingTab !== null) return;"), "handleSelectTab must ignore tab switches while pendingTab !== null");
+    assert.ok(appSrc.includes("returnFocusRef={modalReturnFocusRef}"), "App must preserve trigger focus across inert transition");
   });
 
   it("isolates catalog item drag to .catalog-item-top and prevents pill mousedown blur", () => {

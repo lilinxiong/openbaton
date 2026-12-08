@@ -171,6 +171,7 @@ export default function App() {
   tRef.current = t;
   const bannerTimerRef = useRef<number | null>(null);
   const workspaceScrollRef = useRef<HTMLElement | null>(null);
+  const modalReturnFocusRef = useRef<HTMLElement | null>(null);
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
   const modelsRef = useRef(modelsByCli);
@@ -496,6 +497,7 @@ export default function App() {
 
   const handleSelectTab = useCallback(
     (tab: string) => {
+      if (pendingTab !== null) return;
       const action = resolveTabSwitchAction({
         activeTab: activeTabRef.current,
         nextTab: tab,
@@ -504,12 +506,13 @@ export default function App() {
       });
       if (action === "noop") return;
       if (action === "prompt") {
+        modalReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         setPendingTab(tab);
         return;
       }
       commitSelectTab(tab);
     },
-    [saving, commitSelectTab],
+    [pendingTab, saving, commitSelectTab],
   );
 
   const handleModalSaveAndSwitch = useCallback(async () => {
@@ -628,7 +631,7 @@ export default function App() {
 
   return (
     <div class="app-shell">
-      <aside class="sidebar">
+      <aside class="sidebar" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>
         <div class="sidebar-brand">
           <div class="brand-row">
             <div class="brand-title">
@@ -744,7 +747,7 @@ export default function App() {
         </div>
       </aside>
 
-      <div class="workspace">
+      <div class="workspace" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>
         <main class="workspace-scroll" ref={workspaceScrollRef}>
           {banner && (
             <div class="content-container" id="workspace-banner" style={{ marginBottom: "14px" }}>
@@ -840,6 +843,7 @@ export default function App() {
         saving={saving}
         validationErrors={validationErrors}
         t={t}
+        returnFocusRef={modalReturnFocusRef}
         onSaveAndSwitch={handleModalSaveAndSwitch}
         onDiscard={handleModalDiscard}
         onCancel={handleModalCancel}
