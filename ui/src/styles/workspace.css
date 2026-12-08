@@ -69,7 +69,6 @@
       border-radius: var(--radius-sm);
       background: var(--bg-surface);
       padding: 8px 10px;
-      cursor: grab;
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -90,14 +89,15 @@
     .catalog-item:hover {
       border-color: var(--accent);
     }
-    .catalog-item:active { cursor: grabbing; }
     .catalog-item.dragging { opacity: 0.45; }
     .catalog-item-top {
       display: flex;
       align-items: center;
       gap: 7px;
       min-width: 0;
+      cursor: grab;
     }
+    .catalog-item-top:active { cursor: grabbing; }
     .catalog-item-pills {
       display: flex;
       align-items: center;
@@ -119,6 +119,7 @@
       white-space: nowrap;
       flex-shrink: 0;
       cursor: pointer;
+      user-select: none;
       transition: all 0.12s ease;
     }
     .pool-quick-pill:hover {

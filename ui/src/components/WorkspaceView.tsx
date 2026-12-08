@@ -980,7 +980,10 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                 class="input catalog-search"
                 placeholder={t("catalogSearchPlaceholder")}
                 value={searchQuery}
-                onInput={(e) => setCatalogSearchByCli((prev) => ({ ...prev, [cliId]: (e.currentTarget as HTMLInputElement).value }))}
+                onInput={(e) => {
+                  const nextVal = (e.currentTarget as HTMLInputElement).value;
+                  setCatalogSearchByCli((prev) => ((prev[cliId] || "") === nextVal ? prev : { ...prev, [cliId]: nextVal }));
+                }}
               />
               <div class="catalog-list" id="catalog-list">
                 {modelState.loading ? (
@@ -1005,18 +1008,24 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                       <div
                         key={model.id}
                         class={`catalog-item ${draggingKey === itemDragKey ? "dragging" : ""}`}
-                        draggable
-                        onDragStart={(e) => {
-                          dragSourceRef.current = { type: "catalog", cli: cliId, modelId: model.id };
-                          setDraggingKey(itemDragKey);
-                          if (e.dataTransfer) {
-                            e.dataTransfer.effectAllowed = "copy";
-                            e.dataTransfer.setData("text/plain", model.id);
-                          }
-                        }}
-                        onDragEnd={clearDragMarkers}
                       >
-                        <div class="catalog-item-top">
+                        <div
+                          class="catalog-item-top"
+                          draggable
+                          onDragStart={(e) => {
+                            dragSourceRef.current = { type: "catalog", cli: cliId, modelId: model.id };
+                            setDraggingKey(itemDragKey);
+                            if (e.dataTransfer) {
+                              e.dataTransfer.effectAllowed = "copy";
+                              e.dataTransfer.setData("text/plain", model.id);
+                              const card = (e.currentTarget as HTMLElement).closest(".catalog-item");
+                              if (card) {
+                                e.dataTransfer?.setDragImage?.(card, 16, 16);
+                              }
+                            }
+                          }}
+                          onDragEnd={clearDragMarkers}
+                        >
                           <span class="drag-handle" title={t("catalogDragHint")}>⋮⋮</span>
                           <div class="model-name-wrap">
                             <span class="model-id">{model.id}</span>
@@ -1032,6 +1041,10 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                                 type="button"
                                 class={`pool-quick-pill ${added ? "added" : ""}`}
                                 title={t(added ? "catalogRemoveTitle" : "catalogAddTitle", { pool: pool.title })}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                }}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   togglePoolItem(cliId, pool.key, model.id);

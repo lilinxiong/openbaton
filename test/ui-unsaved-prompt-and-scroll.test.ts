@@ -101,4 +101,67 @@ describe("UI unsaved changes prompt and catalog scroll chaining", () => {
     assert.ok(appSrc.includes("const reverted = structuredClone(savedRef.current);"));
     assert.ok(appSrc.includes("<UnsavedChangesModal"));
   });
+
+  it("isolates catalog item drag to .catalog-item-top and prevents pill mousedown blur", () => {
+    const workspaceSrc = fs.readFileSync(path.join(UI_ROOT, "components/WorkspaceView.tsx"), "utf8");
+
+    const cardStart = workspaceSrc.indexOf("key={model.id}");
+    const topStart = workspaceSrc.indexOf('class="catalog-item-top"');
+    assert.ok(cardStart > -1 && topStart > cardStart, "catalog-item and catalog-item-top markup must exist in WorkspaceView.tsx");
+
+    const outerCardOpenTag = workspaceSrc.slice(cardStart, topStart);
+    assert.equal(outerCardOpenTag.includes("draggable"), false, ".catalog-item must not be draggable");
+    assert.equal(outerCardOpenTag.includes("onDragStart"), false, ".catalog-item must not own onDragStart");
+    assert.equal(outerCardOpenTag.includes("onDragEnd"), false, ".catalog-item must not own onDragEnd");
+
+    const topEnd = workspaceSrc.indexOf('<span class="drag-handle"', topStart);
+    assert.ok(topEnd > topStart, "drag-handle must follow catalog-item-top");
+    const topSection = workspaceSrc.slice(topStart, topEnd);
+    assert.ok(topSection.includes("draggable"), ".catalog-item-top must own draggable");
+    assert.ok(topSection.includes("onDragStart"), ".catalog-item-top must own onDragStart");
+    assert.ok(topSection.includes("onDragEnd={clearDragMarkers}"), ".catalog-item-top must own onDragEnd");
+    assert.ok(topSection.includes('.closest(".catalog-item")'), "onDragStart must resolve card via closest('.catalog-item')");
+    assert.ok(topSection.includes("setDragImage"), "onDragStart must preserve card drag preview via setDragImage");
+
+    const pillsStart = workspaceSrc.indexOf('class="catalog-item-pills"');
+    const pillBtnStart = workspaceSrc.indexOf("<button", pillsStart);
+    const pillBtnEnd = workspaceSrc.indexOf("</button>", pillBtnStart);
+    assert.ok(pillBtnStart > -1 && pillBtnEnd > pillBtnStart, ".pool-quick-pill button must exist in WorkspaceView.tsx");
+    const pillButton = workspaceSrc.slice(pillBtnStart, pillBtnEnd);
+    assert.ok(pillButton.includes('class={`pool-quick-pill'), "button inside .catalog-item-pills must have pool-quick-pill class");
+    assert.ok(pillButton.includes("onMouseDown"), ".pool-quick-pill must handle onMouseDown");
+    assert.ok(pillButton.includes("e.preventDefault()"), ".pool-quick-pill onMouseDown must preventDefault to avoid input blur");
+    assert.ok(pillButton.includes("e.stopPropagation()"), ".pool-quick-pill onMouseDown must stopPropagation");
+    assert.ok(pillButton.includes("togglePoolItem(cliId, pool.key, model.id)"), ".pool-quick-pill onClick must toggle pool item");
+
+    const searchStart = workspaceSrc.indexOf('id="catalog-search"');
+    const searchEnd = workspaceSrc.indexOf('<div class="catalog-list"', searchStart);
+    assert.ok(searchStart > -1 && searchEnd > searchStart, "#catalog-search input must exist in WorkspaceView.tsx");
+    const searchInput = workspaceSrc.slice(searchStart, searchEnd);
+    assert.ok(
+      searchInput.includes('(prev[cliId] || "") === nextVal ? prev'),
+      "#catalog-search onInput must skip no-op state updates",
+    );
+  });
+
+  it("scopes grab cursor to .catalog-item-top and disables text selection on .pool-quick-pill", () => {
+    const workspaceCss = fs.readFileSync(path.join(UI_ROOT, "styles/workspace.css"), "utf8");
+
+    const itemMatch = workspaceCss.match(/\.catalog-item\s*\{([^}]*)\}/);
+    assert.ok(itemMatch, ".catalog-item rule must exist in workspace.css");
+    assert.equal(/cursor\s*:\s*grab/i.test(itemMatch[1]), false, ".catalog-item must not declare cursor: grab");
+    assert.equal(/\.catalog-item:active\s*\{/.test(workspaceCss), false, ".catalog-item:active must not remain");
+
+    const itemTopMatch = workspaceCss.match(/\.catalog-item-top\s*\{([^}]*)\}/);
+    assert.ok(itemTopMatch, ".catalog-item-top rule must exist in workspace.css");
+    assert.ok(/cursor\s*:\s*grab\s*;/i.test(itemTopMatch[1]), ".catalog-item-top must declare cursor: grab");
+
+    const itemTopActiveMatch = workspaceCss.match(/\.catalog-item-top:active\s*\{([^}]*)\}/);
+    assert.ok(itemTopActiveMatch, ".catalog-item-top:active rule must exist in workspace.css");
+    assert.ok(/cursor\s*:\s*grabbing\s*;/i.test(itemTopActiveMatch[1]), ".catalog-item-top:active must declare cursor: grabbing");
+
+    const pillMatch = workspaceCss.match(/\.pool-quick-pill\s*\{([^}]*)\}/);
+    assert.ok(pillMatch, ".pool-quick-pill rule must exist in workspace.css");
+    assert.ok(/user-select\s*:\s*none\s*;/i.test(pillMatch[1]), ".pool-quick-pill must declare user-select: none");
+  });
 });
