@@ -93,6 +93,39 @@ function applyThemeToDom(theme: UiTheme, systemDark: boolean): void {
   }
 }
 
+function renderAdapterIcon(adapterId: string) {
+  const id = adapterId.toLowerCase();
+  if (id === "agy" || id.includes("antigravity") || id.includes("gemini")) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+        <path
+          d="M8 1.5C8.55 5.1 10.9 7.45 14.5 8C10.9 8.55 8.55 10.9 8 14.5C7.45 10.9 5.1 8.55 1.5 8C5.1 7.45 7.45 5.1 8 1.5Z"
+          stroke="currentColor"
+          stroke-width="1.35"
+          stroke-linejoin="round"
+          opacity="0.9"
+        />
+      </svg>
+    );
+  }
+  if (id === "codex" || id.includes("openai")) {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+        <rect x="3" y="4" width="18" height="16" rx="3" stroke="currentColor" stroke-width="1.9" opacity="0.88" />
+        <path d="M8 9.5L11 12L8 14.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" />
+        <path d="M13 14.5H16.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" opacity="0.9" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <rect x="2" y="2.75" width="12" height="10.5" rx="2" stroke="currentColor" stroke-width="1.3" opacity="0.85" />
+      <path d="M5 6.4L7.1 8L5 9.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M8.5 9.8H11" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+    </svg>
+  );
+}
+
 export default function App() {
   const bootstrap = useMemo(() => readBootstrap(), []);
   const token = bootstrap.token;
@@ -581,15 +614,16 @@ export default function App() {
                   onClick={() => handleSelectTab(adapter.id)}
                 >
                   <span class="nav-item-main">
-                    <span
-                      class={`dot ${profile.enabled ? "on" : ""}`}
-                      title={profile.enabled ? t("enabled") : t("disabled")}
-                    />
+                    {renderAdapterIcon(adapter.id)}
                     <span class="nav-item-label">{label}</span>
                   </span>
                   <span class="nav-badges">
                     {proxyMode === "custom" && <span class="badge custom">{t("badgeCustomProxy")}</span>}
                     {proxyMode === "direct" && <span class="badge direct">{t("badgeDirect")}</span>}
+                    <span
+                      class={`dot ${profile.enabled ? "on" : ""}`}
+                      title={profile.enabled ? t("enabled") : t("disabled")}
+                    />
                   </span>
                 </button>
               );
@@ -606,6 +640,17 @@ export default function App() {
             onClick={() => handleSelectTab("__settings__")}
           >
             <span class="nav-item-main">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+                <path
+                  d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
+                  stroke="currentColor"
+                  stroke-width="1.9"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  opacity="0.88"
+                />
+                <circle cx="12" cy="12" r="3" stroke="currentColor" stroke-width="1.9" opacity="0.9" />
+              </svg>
               <span class="nav-item-label">{t("navSettings")}</span>
             </span>
             <span class="nav-badges">
