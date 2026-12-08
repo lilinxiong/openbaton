@@ -166,6 +166,9 @@ export const I18N: Record<UiLang, Record<string, string>> = {
     poolImplShort: "实现",
     poolInvShort: "调研",
     poolReviewShort: "审查",
+    poolFallbackShort: "兜底",
+    poolFallbackTitle: "兜底模型池",
+    poolFallbackDesc: "兜底模型池 — 仅在目标工作模式池中没有可用模型时按顺序回退，不跨工作模式混用",
     poolCount: "{count} 个模型",
     poolEmpty: "将左侧模型拖拽到此处，或点击模型上的 + {short} 添加",
     poolDragHint: "拖拽调整优先级或拖到其他模式",
@@ -199,6 +202,24 @@ export const I18N: Record<UiLang, Record<string, string>> = {
     workModePoolsTitle: "工作模式模型池",
     workModePoolsSubtitle:
       "从左侧可用模型池拖拽（或点击快捷按钮）加入右侧各模式，#1 为首选，支持池内拖拽或 ↑ / ↓ 排序。",
+    resilientTitle: "异常恢复与兜底策略",
+    resilientSubtitle: "配置 Worker 卡死/限流巡检周期，以及全模型不可用时的 Root 接管策略。",
+    fallbackToRootTitle: "允许回退至 Root 接管",
+    fallbackToRootDesc:
+      "默认关闭。仅当目标工作模式池与兜底模型池均无可用模型时，才允许主控 Root 接管执行。",
+    fallbackToRootDisclosureNote:
+      "注意：Root 接管绝不会静默发生——无论开启与否，都必须向用户明确披露失败的模型及原因。",
+    fallbackToRootEnabled: "已允许",
+    fallbackToRootDisabled: "已禁止（默认）",
+    watchdogTitle: "Worker 巡检间隔",
+    watchdogDesc:
+      "派发原生子代理后的固定巡检周期；超时无进展或遇到 503/429 错误时自动切换候选模型。",
+    watchdogOption0: "关闭 (0s)",
+    watchdogOption60: "60s",
+    watchdogOption90: "90s（默认）",
+    watchdogOption120: "120s",
+    watchdogOption180: "180s",
+    watchdogOption300: "300s",
     cliProxyTitle: "独立代理设置",
     cliProxySubtitle: "仅作用于 OpenBaton 调用该 CLI 进行模型发现与并发探测时注入的代理环境变量。",
     testProxyRefreshing: "测试刷新中...",
@@ -423,6 +444,10 @@ export const I18N: Record<UiLang, Record<string, string>> = {
     poolImplShort: "impl",
     poolInvShort: "inv",
     poolReviewShort: "rev",
+    poolFallbackShort: "fallback",
+    poolFallbackTitle: "Fallback Pool",
+    poolFallbackDesc:
+      "Fallback pool — used in order only when the target work mode pool has no eligible models",
     poolCount: "{count} models",
     poolEmpty: "Drag models from the left pool here, or click + {short} on a model",
     poolDragHint: "Drag to reorder priority or copy to another mode",
@@ -458,6 +483,25 @@ export const I18N: Record<UiLang, Record<string, string>> = {
     workModePoolsTitle: "Work Mode Model Pools",
     workModePoolsSubtitle:
       "Drag models from the left catalog (or click quick pills) into each mode. #1 has highest priority; drag or use ↑ / ↓ to reorder.",
+    resilientTitle: "Resilient Recovery & Fallback",
+    resilientSubtitle:
+      "Configure worker watchdog interval and root takeover policy when all candidate models fail.",
+    fallbackToRootTitle: "Allow fallback to Root",
+    fallbackToRootDesc:
+      "Off by default. Only applies when both the target work mode pool and fallback pool have no eligible models.",
+    fallbackToRootDisclosureNote:
+      "Note: Root takeover is never silent — failed models and reasons are always explicitly disclosed to the user.",
+    fallbackToRootEnabled: "Allowed",
+    fallbackToRootDisabled: "Off (Default)",
+    watchdogTitle: "Watchdog Check Interval",
+    watchdogDesc:
+      "Fixed interval to check native workers for stalls or 503/429 errors and switch models automatically.",
+    watchdogOption0: "Off (0s)",
+    watchdogOption60: "60s",
+    watchdogOption90: "90s (Default)",
+    watchdogOption120: "120s",
+    watchdogOption180: "180s",
+    watchdogOption300: "300s",
     cliProxyTitle: "Per-CLI Proxy Settings",
     cliProxySubtitle:
       "Injected only when OpenBaton invokes this CLI for model discovery and capacity probing.",
