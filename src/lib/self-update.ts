@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { loadConfig } from "./config.js";
@@ -469,30 +470,131 @@ function normalizeHttpRegistryUrl(raw: string | undefined): string | null {
   }
 }
 
-function readRegistryFromNpmrc(env: NodeJS.ProcessEnv): string | null {
-  const candidates = [
+function extractPackageScope(packageName: string): string | null {
+  if (!packageName.startsWith("@")) return null;
+  const slashIdx = packageName.indexOf("/");
+  return slashIdx > 1 ? packageName.slice(0, slashIdx) : null;
+}
+
+function cloneEnvWithoutScopedRegistry(
+  env: NodeJS.ProcessEnv,
+  scopePrefix: string,
+): NodeJS.ProcessEnv {
+  const nextEnv: NodeJS.ProcessEnv = { ...env };
+  const lowerTargetKey = `npm_config_${scopePrefix}:registry`.toLowerCase();
+  for (const existingKey of Object.keys(nextEnv)) {
+    if (existingKey.toLowerCase() === lowerTargetKey) {
+      delete nextEnv[existingKey];
+    }
+  }
+  return nextEnv;
+}
+
+function npmrcCandidates(env: NodeJS.ProcessEnv): string[] {
+  return [
     env.NPM_CONFIG_USERCONFIG?.trim(),
     path.join(hostHome(env), ".npmrc"),
   ].filter((item): item is string => Boolean(item));
+}
 
-  const scopePrefix = PACKAGE_NAME.split("/")[0]; // "@zhouliuya"
-  for (const file of candidates) {
+function parseNpmrcAssignment(rawLine: string): { key: string; value: string } | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+    return null;
+  }
+  const eqIdx = trimmed.indexOf("=");
+  if (eqIdx === -1) return null;
+  return {
+    key: trimmed.slice(0, eqIdx).trim(),
+    value: trimmed.slice(eqIdx + 1).trim(),
+  };
+}
+
+function preparePackageManagerInstallEnv(
+  env: NodeJS.ProcessEnv,
+  installMethod: InstallMethod,
+  registryUrl: string,
+  packageName = PACKAGE_NAME,
+): { env: NodeJS.ProcessEnv; cleanup: () => void } {
+  const scopePrefix = extractPackageScope(packageName);
+  if (!scopePrefix) {
+    return { env, cleanup: () => {} };
+  }
+
+  const nextEnv = cloneEnvWithoutScopedRegistry(env, scopePrefix);
+  const scopedKey = `${scopePrefix}:registry`;
+  nextEnv[`npm_config_${scopedKey}`] = registryUrl;
+
+  // `bun add` rejects `--@scope:registry=...` and ignores `npm_config_@scope:registry`,
+  // so sanitize `.npmrc` via a temporary `NPM_CONFIG_USERCONFIG` when a scoped entry exists.
+  if (installMethod !== "bun-global") {
+    return { env: nextEnv, cleanup: () => {} };
+  }
+
+  const userNpmrc = npmrcCandidates(nextEnv).find((file) => {
+    try {
+      return fs.existsSync(file);
+    } catch {
+      return false;
+    }
+  });
+  if (!userNpmrc) {
+    return { env: nextEnv, cleanup: () => {} };
+  }
+
+  try {
+    const content = fs.readFileSync(userNpmrc, "utf8");
+    const lines = content.split(/\r?\n/);
+    let hasScopedRegistry = false;
+    const filtered = lines.filter((rawLine) => {
+      const assignment = parseNpmrcAssignment(rawLine);
+      if (assignment?.key === scopedKey) {
+        hasScopedRegistry = true;
+        return false;
+      }
+      return true;
+    });
+
+    if (!hasScopedRegistry) {
+      return { env: nextEnv, cleanup: () => {} };
+    }
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-bun-npmrc-"));
+    const tempNpmrc = path.join(tempDir, ".npmrc");
+    const sanitizedLines = filtered.filter((line, idx) => idx < filtered.length - 1 || line !== "");
+    sanitizedLines.push(`${scopedKey}=${registryUrl}`);
+    fs.writeFileSync(tempNpmrc, `${sanitizedLines.join("\n")}\n`, { mode: 0o600 });
+    nextEnv.NPM_CONFIG_USERCONFIG = tempNpmrc;
+    return {
+      env: nextEnv,
+      cleanup: () => {
+        try {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      },
+    };
+  } catch {
+    return { env: nextEnv, cleanup: () => {} };
+  }
+}
+
+function readRegistryFromNpmrc(env: NodeJS.ProcessEnv): string | null {
+  const scopePrefix = extractPackageScope(PACKAGE_NAME); // "@zhouliuya"
+  for (const file of npmrcCandidates(env)) {
     try {
       if (!fs.existsSync(file)) continue;
       const content = fs.readFileSync(file, "utf8");
       let genericRegistry: string | null = null;
       for (const rawLine of content.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith("#") || line.startsWith(";")) continue;
-        const eqIdx = line.indexOf("=");
-        if (eqIdx === -1) continue;
-        const key = line.slice(0, eqIdx).trim();
-        const value = line.slice(eqIdx + 1).trim();
-        if (key === `${scopePrefix}:registry`) {
-          const parsed = normalizeHttpRegistryUrl(value);
+        const assignment = parseNpmrcAssignment(rawLine);
+        if (!assignment) continue;
+        if (scopePrefix && assignment.key === `${scopePrefix}:registry`) {
+          const parsed = normalizeHttpRegistryUrl(assignment.value);
           if (parsed) return parsed;
-        } else if (key === "registry") {
-          const parsed = normalizeHttpRegistryUrl(value);
+        } else if (assignment.key === "registry") {
+          const parsed = normalizeHttpRegistryUrl(assignment.value);
           if (parsed) genericRegistry = parsed;
         }
       }
@@ -500,6 +602,28 @@ function readRegistryFromNpmrc(env: NodeJS.ProcessEnv): string | null {
     } catch {
       // ignore unreadable .npmrc
     }
+  }
+  return null;
+}
+
+function resolveExplicitRegistryOverride(
+  explicitOption: string | undefined,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  if (explicitOption !== undefined) {
+    const normalized = normalizeHttpRegistryUrl(explicitOption);
+    if (!normalized) {
+      throw new Error(`Invalid registry URL: "${explicitOption}"`);
+    }
+    return normalized;
+  }
+  const envOverride = env.BATON_UPDATE_REGISTRY?.trim();
+  if (envOverride) {
+    const normalized = normalizeHttpRegistryUrl(envOverride);
+    if (!normalized) {
+      throw new Error(`Invalid registry URL in BATON_UPDATE_REGISTRY: "${envOverride}"`);
+    }
+    return normalized;
   }
   return null;
 }
@@ -513,11 +637,8 @@ export function resolveRegistryUrl(options: {
   env?: NodeJS.ProcessEnv;
 } = {}): string {
   const env = options.env || process.env;
-  const explicit = normalizeHttpRegistryUrl(options.registryUrl);
+  const explicit = resolveExplicitRegistryOverride(options.registryUrl, env);
   if (explicit) return explicit;
-  if (options.registryUrl !== undefined) {
-    throw new Error(`Invalid registry URL: "${options.registryUrl}"`);
-  }
 
   const envRegistry =
     normalizeHttpRegistryUrl(
@@ -531,6 +652,34 @@ export function resolveRegistryUrl(options: {
   if (npmrcRegistry) return npmrcRegistry;
 
   return DEFAULT_REGISTRY_URL;
+}
+
+/**
+ * Resolve the preferred registry URL and ordered lookup candidates for update checks.
+ * When no explicit override (`options.registryUrl` or `BATON_UPDATE_REGISTRY`) is set,
+ * try `DEFAULT_REGISTRY_URL` first so stale mirrors do not mask new releases, and fall
+ * back to the configured package-manager registry if `DEFAULT_REGISTRY_URL` is unreachable.
+ */
+function resolveUpdateRegistryPlan(options: {
+  registryUrl?: string;
+  installMethod?: InstallMethod;
+  env: NodeJS.ProcessEnv;
+}): { preferredRegistry: string; candidates: string[] } {
+  const explicit = resolveExplicitRegistryOverride(options.registryUrl, options.env);
+  if (explicit) {
+    return { preferredRegistry: explicit, candidates: [explicit] };
+  }
+  const configuredRegistry = resolveRegistryUrl({
+    installMethod: options.installMethod,
+    env: options.env,
+  });
+  return {
+    preferredRegistry: DEFAULT_REGISTRY_URL,
+    candidates:
+      configuredRegistry !== DEFAULT_REGISTRY_URL
+        ? [DEFAULT_REGISTRY_URL, configuredRegistry]
+        : [DEFAULT_REGISTRY_URL],
+  };
 }
 
 /**
@@ -701,7 +850,7 @@ export async function checkForUpdate(
     : rawSpecifier;
 
   const { env: effectiveEnv } = resolveUpdateProxyEnv(cwd, baseEnv);
-  const registryUrl = resolveRegistryUrl({
+  const { preferredRegistry, candidates } = resolveUpdateRegistryPlan({
     registryUrl: options.registryUrl,
     installMethod,
     env: effectiveEnv,
@@ -713,7 +862,7 @@ export async function checkForUpdate(
   if (!options.force) {
     const cached = readUpdateCheckCache(
       effectiveEnv,
-      { currentVersion, targetSpecifier, registryUrl },
+      { currentVersion, targetSpecifier, registryUrl: preferredRegistry },
       ttlMs,
       nowMs,
     );
@@ -738,13 +887,44 @@ export async function checkForUpdate(
     }
   }
 
-  const metadataUrl = `${registryUrl}/${PACKAGE_NAME}`;
-  const rawMetadata = await fetchJsonWithProxy(
-    metadataUrl,
-    effectiveEnv,
-    platform,
-    options.fetchImpl,
-  );
+  let registryUrl = candidates[0]!;
+  let rawMetadata: unknown;
+  let lastFetchError: Error | null = null;
+  const failures: Array<{ registryUrl: string; error: Error }> = [];
+
+  for (const candidateUrl of candidates) {
+    const metadataUrl = `${candidateUrl}/${PACKAGE_NAME}`;
+    try {
+      const candidatePayload = await fetchJsonWithProxy(
+        metadataUrl,
+        effectiveEnv,
+        platform,
+        options.fetchImpl,
+      );
+      if (!isRecord(candidatePayload)) {
+        throw new Error("Invalid registry response: expected JSON object");
+      }
+      rawMetadata = candidatePayload;
+      registryUrl = candidateUrl;
+      lastFetchError = null;
+      break;
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      lastFetchError = err;
+      failures.push({ registryUrl: candidateUrl, error: err });
+    }
+  }
+
+  if (lastFetchError) {
+    if (failures.length === 1) {
+      throw lastFetchError;
+    }
+    const detail = failures
+      .map((item) => `${item.registryUrl}: ${item.error.message}`)
+      .join("; ");
+    throw new Error(`Registry check failed across all registries (${detail})`);
+  }
+
   const parsed = parseRegistryPackageMetadata(rawMetadata, targetSpecifier);
   const checkedAt = new Date(nowMs).toISOString();
 
@@ -787,13 +967,17 @@ export function resolvePackageManagerCommand(
   const pkgName = options.packageName || PACKAGE_NAME;
   const normalizedTarget = normalizeVersionString(targetVersionOrTag.trim() || "latest");
   const specifier = `${pkgName}@${normalizedTarget}`;
-  const registryArgs = options.registryUrl ? ["--registry", options.registryUrl] : [];
+  const registryUrl = options.registryUrl?.trim();
+  const scopePrefix = extractPackageScope(pkgName);
+  const registryArgs = registryUrl ? ["--registry", registryUrl] : [];
+  const scopedRegistryArgs =
+    registryUrl && scopePrefix ? [`--${scopePrefix}:registry=${registryUrl}`] : [];
 
   if (installMethod === "npm-global") {
     return {
       manager: "npm",
       command: "npm",
-      args: ["install", "-g", specifier, ...registryArgs],
+      args: ["install", "-g", specifier, ...registryArgs, ...scopedRegistryArgs],
       specifier,
     };
   }
@@ -809,7 +993,7 @@ export function resolvePackageManagerCommand(
     return {
       manager: "pnpm",
       command: "pnpm",
-      args: ["add", "-g", specifier, ...registryArgs],
+      args: ["add", "-g", specifier, ...registryArgs, ...scopedRegistryArgs],
       specifier,
     };
   }
@@ -1030,7 +1214,7 @@ export async function applySelfUpdate(
   };
 
   const { env: effectiveEnv } = resolveUpdateProxyEnv(cwd, baseEnv);
-  const registryUrl = resolveRegistryUrl({
+  const { preferredRegistry: registryUrl } = resolveUpdateRegistryPlan({
     registryUrl: options.registryUrl,
     installMethod,
     env: effectiveEnv,
@@ -1197,7 +1381,7 @@ export async function applySelfUpdate(
 
   const pmCommand = resolvePackageManagerCommand(installMethod, targetVersion, {
     packageName: PACKAGE_NAME,
-    registryUrl: options.registryUrl ? check.registryUrl : undefined,
+    registryUrl: check.registryUrl,
   });
   if (!pmCommand) {
     const message = `Unsupported install method for self-update: ${installMethod}`;
@@ -1235,12 +1419,19 @@ export async function applySelfUpdate(
     targetVersion,
   });
 
+  const { env: installEnv, cleanup: cleanupInstallEnv } = preparePackageManagerInstallEnv(
+    effectiveEnv,
+    installMethod,
+    check.registryUrl,
+    PACKAGE_NAME,
+  );
+
   try {
     const installRes = await runner({
       command: resolvedPmExe,
       args: pmCommand.args,
       cwd,
-      env: effectiveEnv,
+      env: installEnv,
       onStdoutLine: (line) =>
         emit({
           stage: "installing",
@@ -1311,6 +1502,8 @@ export async function applySelfUpdate(
       error: message,
       check,
     };
+  } finally {
+    cleanupInstallEnv();
   }
 
   const newBatonPath = resolveUpdatedBatonBinary({

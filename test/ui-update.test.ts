@@ -706,6 +706,8 @@ describe("UI self-update i18n, manual commands, and built bundle", () => {
     assert.ok(aboutSrc.includes("bun add -g @zhouliuya/openbaton@latest && baton update --sync-only"));
     assert.ok(aboutSrc.includes("pnpm add -g @zhouliuya/openbaton@latest && baton update --sync-only"));
     assert.ok(aboutSrc.includes("npm i -g @zhouliuya/openbaton@latest && baton update --sync-only"));
+    assert.ok(aboutSrc.includes("updateInfo.registryUrl"));
+    assert.ok(aboutSrc.includes('t("updateRegistry")'));
     assert.equal(/&& baton update["'`]/.test(aboutSrc), false);
 
     const assetsDir = path.resolve(import.meta.dir, "..", "dist", "ui", "assets");
@@ -714,6 +716,7 @@ describe("UI self-update i18n, manual commands, and built bundle", () => {
       assert.ok(jsFiles.length > 0);
       const bundle = jsFiles.map((file) => fs.readFileSync(path.join(assetsDir, file), "utf8")).join("\n");
       assert.ok(bundle.includes("&& baton update --sync-only"));
+      assert.ok(bundle.includes("updateRegistry"));
       assert.equal(/&& baton update["'`]/.test(bundle), false);
     }
   });
@@ -723,6 +726,8 @@ describe("UI self-update i18n, manual commands, and built bundle", () => {
     const enKeys = Object.keys(I18N.en).filter((k) => k.startsWith("update"));
     assert.ok(zhKeys.length >= 25);
     assert.deepEqual(zhKeys.sort(), enKeys.sort());
+    assert.equal(I18N["zh-CN"].updateRegistry, "软件源");
+    assert.equal(I18N.en.updateRegistry, "Registry");
 
     const extractPlaceholders = (text: string) =>
       [...text.matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((m) => m[1]).sort();
