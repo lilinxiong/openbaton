@@ -8,7 +8,7 @@ import { runHost } from "./commands/host.js";
 import { initProject } from "./commands/init.js";
 import { runUi, type UiCommandOptions } from "./commands/ui.js";
 import { runUninstall } from "./commands/uninstall.js";
-import { updateProject } from "./commands/update.js";
+import { runUpdate, type UpdateCommandOptions } from "./commands/update.js";
 import { many, one, parseFlags, required, type Flags } from "./lib/args.js";
 import { prepareBrief, type WorkerBrief } from "./lib/brief.js";
 import { loadConfig } from "./lib/config.js";
@@ -43,6 +43,13 @@ interface RunOptions {
   prompt?: SelectPrompt;
   launchAppWindow?: UiCommandOptions["launchAppWindow"];
   openAppImpl?: AppCommandOptions["openImpl"];
+  updateFetchImpl?: UpdateCommandOptions["fetchImpl"];
+  updateSpawnImpl?: UpdateCommandOptions["spawnImpl"];
+  updatePackageRoot?: string;
+  updateBinPath?: string;
+  updateNewBatonPath?: string;
+  updateRegistryUrl?: string;
+  updateNow?: UpdateCommandOptions["now"];
   idleGraceMs?: number;
   startupGraceMs?: number;
 }
@@ -53,7 +60,7 @@ const HELP = `baton — host-native subagent selection
 
 Usage:
   baton init [--force] [--cli HOST]
-  baton update
+  baton update [--check] [--sync-only] [--version TAG|SEMVER] [--force] [--json]
   baton config [configuration flags] [--auto-trigger | --no-auto-trigger] [--test-subagents] [--max-subagents N]
                [--fallback-model ID ...] [--fallback-to-root | --no-fallback-to-root]
                [--watchdog-interval <0|60|90|120|180|300>]
@@ -209,11 +216,21 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       return 0;
     }
     if (command === "update") {
-      parseFlags(args, []);
-      const result = updateProject(cwd, { env });
-      stdout.write("updated Baton global files\n");
-      for (const action of result.actions) stdout.write(`  ${action}\n`);
-      return 0;
+      return await runUpdate(args, {
+        cwd,
+        stdout,
+        stderr,
+        env,
+        platform: options.platform,
+        currentVersion: VERSION,
+        packageRoot: options.updatePackageRoot,
+        binPath: options.updateBinPath,
+        registryUrl: options.updateRegistryUrl,
+        fetchImpl: options.updateFetchImpl,
+        spawnImpl: options.updateSpawnImpl,
+        newBatonPath: options.updateNewBatonPath,
+        now: options.updateNow,
+      });
     }
     if (command === "config") {
       return await runConfig(args, {

@@ -489,7 +489,7 @@ def build_plan(
             actions.append(PlannedAction("remove the recognized old package registration", footprint.registration.remove_command))
         actions.append(PlannedAction("link this checkout globally", link_command))
         actions.append(PlannedAction("install any new bundled adapters and host skills while keeping existing config", (str(cli), "init"), noninteractive=True))
-        actions.append(PlannedAction("refresh Baton skills and manifest while preserving CLI profiles", (str(cli), "update"), noninteractive=True))
+        actions.append(PlannedAction("refresh Baton skills and manifest while preserving CLI profiles", (str(cli), "update", "--sync-only"), noninteractive=True))
     else:
         actions.append(PlannedAction("link this checkout globally", link_command))
         actions.append(PlannedAction("initialize Baton and host skills without a CLI profile", (str(cli), "init"), noninteractive=True))
@@ -776,7 +776,7 @@ def install(
         run(link_command, env=values, runner=runner, cwd=repo_root)
         run([str(built_cli), "init"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
         if plan.mode == "updated":
-            run([str(built_cli), "update"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
+            run([str(built_cli), "update", "--sync-only"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
         if sys.platform == "darwin" and installed_macos_app_bundle(values).exists():
             run([str(built_cli), "app", "install"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
         command, version = verify_installation(
