@@ -149,58 +149,13 @@ function toLocalDay(iso: string): string {
   return formatLocalDay(new Date(ms));
 }
 
-const MAX_TREND_AGENTS = 6;
-
 interface TrendEntry {
   day: string;
   tier: ModelTier;
   mode: string;
   host: string;
-  agent: string;
   model: string;
   tokens: number;
-}
-
-type DayDimModelMap = Map<string, Map<string, Map<string, { runs: number; tokens: number }>>>;
-
-function recordDimStat(
-  runsMap: Record<string, number> | undefined,
-  tokensMap: Record<string, number> | undefined,
-  dayDimModels: DayDimModelMap,
-  day: string,
-  dimKey: string,
-  modelName: string,
-  tokens: number,
-): void {
-  if (runsMap) runsMap[dimKey] = (runsMap[dimKey] || 0) + 1;
-  if (tokensMap) tokensMap[dimKey] = (tokensMap[dimKey] || 0) + tokens;
-  let dimMap = dayDimModels.get(day);
-  if (!dimMap) {
-    dimMap = new Map();
-    dayDimModels.set(day, dimMap);
-  }
-  let modelMap = dimMap.get(dimKey);
-  if (!modelMap) {
-    modelMap = new Map();
-    dimMap.set(dimKey, modelMap);
-  }
-  const cur = modelMap.get(modelName) || { runs: 0, tokens: 0 };
-  cur.runs += 1;
-  cur.tokens += tokens;
-  modelMap.set(modelName, cur);
-}
-
-function toSortedDimModels(
-  dimMap: Map<string, Map<string, { runs: number; tokens: number }>> | undefined,
-): Record<string, Array<{ model: string; runs: number; tokens: number }>> {
-  const out: Record<string, Array<{ model: string; runs: number; tokens: number }>> = {};
-  if (!dimMap) return out;
-  for (const [dimKey, modelMap] of dimMap.entries()) {
-    out[dimKey] = [...modelMap.entries()]
-      .map(([model, stats]) => ({ model, runs: stats.runs, tokens: stats.tokens }))
-      .sort((a, b) => b.tokens - a.tokens || b.runs - a.runs);
-  }
-  return out;
 }
 
 function rankBuckets(
@@ -229,8 +184,8 @@ function buildTrend(
   range: InsightsRange,
   now: Date,
   trendModes: readonly string[],
-): { trend: InsightTrendPoint[]; trendHosts: string[]; trendAgents: string[] } {
-  // Pre-compute calendar days for 7d / 30d windows so ranking matches visible days.
+): { trend: InsightTrendPoint[]; trendHosts: string[] } {
+  // Pre-compute calendar days for 7d / 30d windows so host ranking matches visible days.
   const spanDays = range === "7d" ? 7 : range === "30d" ? 30 : 0;
   const windowDays: string[] = [];
   const windowDaySet = new Set<string>();
@@ -248,32 +203,19 @@ function buildTrend(
     spanDays > 0 ? entries.filter((entry) => windowDaySet.has(entry.day)) : entries;
 
   const hostTotals = new Map<string, { runs: number; tokens: number }>();
-  const agentTotals = new Map<string, { runs: number; tokens: number }>();
   for (const entry of activeEntries) {
     const h = hostTotals.get(entry.host) || { runs: 0, tokens: 0 };
     h.runs += 1;
     h.tokens += entry.tokens;
     hostTotals.set(entry.host, h);
-
-    const a = agentTotals.get(entry.agent) || { runs: 0, tokens: 0 };
-    a.runs += 1;
-    a.tokens += entry.tokens;
-    agentTotals.set(entry.agent, a);
   }
-
   const trendHosts = rankBuckets(hostTotals);
-  const rankedAgents = rankBuckets(agentTotals);
-  const nonOtherAgents = rankedAgents.filter((key) => key !== "other");
-  const hasLiteralOther = rankedAgents.includes("other");
-  const topAgents = nonOtherAgents.slice(0, MAX_TREND_AGENTS);
-  const hasAgentOverflow = nonOtherAgents.length > MAX_TREND_AGENTS || hasLiteralOther;
-  const topAgentSet = new Set(topAgents);
-  const trendAgents = hasAgentOverflow ? [...topAgents, "other"] : topAgents;
 
   const byDay = new Map<string, InsightTrendPoint>();
-  const dayModeModels: DayDimModelMap = new Map();
-  const dayHostModels: DayDimModelMap = new Map();
-  const dayAgentModels: DayDimModelMap = new Map();
+  const dayModeModels = new Map<
+    string,
+    Map<string, Map<string, { runs: number; tokens: number }>>
+  >();
 
   const makeEmptyPoint = (day: string): InsightTrendPoint => ({
     day,
@@ -286,10 +228,6 @@ function buildTrend(
     by_mode_models: {},
     by_host_runs: initZeroRecord(trendHosts),
     by_host_tokens: initZeroRecord(trendHosts),
-    by_host_models: {},
-    by_agent_runs: initZeroRecord(trendAgents),
-    by_agent_tokens: initZeroRecord(trendAgents),
-    by_agent_models: {},
     by_model_runs: {},
     by_model_tokens: {},
   });
@@ -312,52 +250,52 @@ function buildTrend(
       point.heavy_tokens += entry.tokens;
     }
 
+    if (point.by_mode_runs && point.by_mode_tokens) {
+      point.by_mode_runs[entry.mode] = (point.by_mode_runs[entry.mode] || 0) + 1;
+      point.by_mode_tokens[entry.mode] = (point.by_mode_tokens[entry.mode] || 0) + entry.tokens;
+    }
+    if (point.by_host_runs && point.by_host_tokens) {
+      point.by_host_runs[entry.host] = (point.by_host_runs[entry.host] || 0) + 1;
+      point.by_host_tokens[entry.host] = (point.by_host_tokens[entry.host] || 0) + entry.tokens;
+    }
+
     const modelName = (entry.model || "unknown").trim() || "unknown";
     if (point.by_model_runs && point.by_model_tokens) {
       point.by_model_runs[modelName] = (point.by_model_runs[modelName] || 0) + 1;
       point.by_model_tokens[modelName] = (point.by_model_tokens[modelName] || 0) + entry.tokens;
     }
 
-    recordDimStat(
-      point.by_mode_runs,
-      point.by_mode_tokens,
-      dayModeModels,
-      entry.day,
-      entry.mode,
-      modelName,
-      entry.tokens,
-    );
-    recordDimStat(
-      point.by_host_runs,
-      point.by_host_tokens,
-      dayHostModels,
-      entry.day,
-      entry.host,
-      modelName,
-      entry.tokens,
-    );
-    const agentKey = topAgentSet.has(entry.agent) ? entry.agent : "other";
-    recordDimStat(
-      point.by_agent_runs,
-      point.by_agent_tokens,
-      dayAgentModels,
-      entry.day,
-      agentKey,
-      modelName,
-      entry.tokens,
-    );
+    let modeMap = dayModeModels.get(entry.day);
+    if (!modeMap) {
+      modeMap = new Map();
+      dayModeModels.set(entry.day, modeMap);
+    }
+    let modelMap = modeMap.get(entry.mode);
+    if (!modelMap) {
+      modelMap = new Map();
+      modeMap.set(entry.mode, modelMap);
+    }
+    const cur = modelMap.get(modelName) || { runs: 0, tokens: 0 };
+    cur.runs += 1;
+    cur.tokens += entry.tokens;
+    modelMap.set(modelName, cur);
   }
 
   for (const [day, point] of byDay.entries()) {
-    point.by_mode_models = toSortedDimModels(dayModeModels.get(day));
-    point.by_host_models = toSortedDimModels(dayHostModels.get(day));
-    point.by_agent_models = toSortedDimModels(dayAgentModels.get(day));
+    const modeMap = dayModeModels.get(day);
+    if (!modeMap) continue;
+    const byModeModels: Record<string, Array<{ model: string; runs: number; tokens: number }>> = {};
+    for (const [mode, modelMap] of modeMap.entries()) {
+      byModeModels[mode] = [...modelMap.entries()]
+        .map(([model, stats]) => ({ model, runs: stats.runs, tokens: stats.tokens }))
+        .sort((a, b) => b.tokens - a.tokens || b.runs - a.runs);
+    }
+    point.by_mode_models = byModeModels;
   }
 
   return {
     trend: [...byDay.values()].sort((left, right) => left.day.localeCompare(right.day)),
     trendHosts,
-    trendAgents,
   };
 }
 
@@ -460,13 +398,11 @@ export function aggregateInsightsReport(params: {
         hasOtherMode = true;
       }
       const entryHost = (run.host || "unknown").trim().toLowerCase() || "unknown";
-      const entryAgent = task.agent_name?.trim() || "unnamed";
       trendEntries.push({
         day: taskDay,
         tier: task.tier,
         mode: entryMode,
         host: entryHost,
-        agent: entryAgent,
         model: modelKey,
         tokens,
       });
@@ -569,7 +505,7 @@ export function aggregateInsightsReport(params: {
     trendModes.push("other");
   }
 
-  const { trend, trendHosts, trendAgents } = buildTrend(trendEntries, range, now, trendModes);
+  const { trend, trendHosts } = buildTrend(trendEntries, range, now, trendModes);
 
   return {
     generated_at: now.toISOString(),
@@ -597,7 +533,6 @@ export function aggregateInsightsReport(params: {
     },
     trend_modes: trendModes,
     trend_hosts: trendHosts,
-    trend_agents: trendAgents,
     trend,
     runs: runs.slice(0, maxRuns),
   };

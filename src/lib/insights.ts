@@ -238,8 +238,6 @@ function appendMultiAgentGroupRuns(params: {
         worker.detectedWorkModes?.[0] ||
         rootModes[index] ||
         (rootModes.length > 0 ? rootModes[rootModes.length - 1] : null);
-      const workerAgentName =
-        worker.agentName?.trim() || matchedRes[0]?.native_handle?.trim() || null;
       return {
         id: worker.id,
         role: "worker",
@@ -249,7 +247,6 @@ function appendMultiAgentGroupRuns(params: {
         status: resSummary.status,
         note: worker.title || matchedDispatch?.goal || worker.agentName || worker.id,
         usage: worker.usage,
-        agent_name: workerAgentName,
         work_mode: taskWorkMode,
         timestamp: worker.endTimestamp || worker.timestamp,
       };
@@ -267,7 +264,6 @@ function appendMultiAgentGroupRuns(params: {
         status: rootSession.status,
         note: rootSession.title,
         usage: rootSession.usage,
-        agent_name: rootSession.agentName?.trim() || null,
       });
     }
     tasks.push(...workerTasks);
@@ -371,7 +367,6 @@ function appendStandaloneAndDispatchRuns(params: {
       status: hasObservedResults ? resState.status : session.status,
       note: dispatch.goal || session.title,
       usage: session.usage,
-      agent_name: session.agentName?.trim() || matchedRes[0]?.native_handle?.trim() || null,
     };
 
     runs.push({
@@ -416,7 +411,6 @@ function appendStandaloneAndDispatchRuns(params: {
       status: hasObservedResults ? resState.status : "unknown",
       note: dispatch.goal,
       usage: null,
-      agent_name: matchedRes[0]?.native_handle?.trim() || null,
     };
 
     runs.push({

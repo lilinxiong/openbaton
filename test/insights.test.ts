@@ -17,9 +17,9 @@ import {
   scanAntigravitySessions,
   scanCodexSessions,
 } from "../src/lib/insights.js";
-import { aggregateInsightsReport, resolveStatusFromResults } from "../src/lib/insights-aggregation.js";
+import { aggregateInsightsReport, normalizeHostFilter, resolveStatusFromResults } from "../src/lib/insights-aggregation.js";
 import type { DispatchRecord, InsightRun, TokenUsage } from "../src/lib/insights-types.js";
-import { appendNativeResult, resultsPath, type NativeResultRecord } from "../src/lib/native.js";
+import { appendNativeResult, type NativeResultRecord } from "../src/lib/native.js";
 import {
   calculateEquivalentSaving,
   calculateTokenCostUsd,
@@ -636,23 +636,20 @@ describe("Antigravity and Codex local session scanning", () => {
     assert.equal(report.distribution.by_mode[0].key, "execution");
   });
 
-  it("extracts Codex agentName (agent_role > agent_path leaf > agent_nickname > null) and propagates agent_name to InsightTask", async () => {
+  it("aggregates per-host-agent daily runs and tokens into trend_hosts and by_host_*", async () => {
     const root = makeTempDir();
     const env = makeEnv(root);
     const codexSessions = path.join(env.BATON_CODEX_HOME!, "sessions", "2026", "12", "07");
     const now = new Date("2026-12-07T12:00:00.000Z");
 
-    writeJsonl(path.join(codexSessions, "rollout-role.jsonl"), [
+    writeJsonl(path.join(codexSessions, "rollout-1.jsonl"), [
       {
         timestamp: "2026-12-07T09:00:00Z",
         type: "session_meta",
         payload: {
-          id: "thread-role",
+          id: "thread-w1",
           parent_thread_id: "thread-parent",
           cwd: "/workspace/repo",
-          agent_role: "research",
-          agent_path: "/root/browser",
-          agent_nickname: "scout",
         },
       },
       {
@@ -670,22 +667,20 @@ describe("Antigravity and Codex local session scanning", () => {
       },
     ]);
 
-    writeJsonl(path.join(codexSessions, "rollout-path.jsonl"), [
+    writeJsonl(path.join(codexSessions, "rollout-2.jsonl"), [
       {
         timestamp: "2026-12-07T09:05:00Z",
         type: "session_meta",
         payload: {
-          id: "thread-path",
+          id: "thread-w2",
           parent_thread_id: "thread-parent",
           cwd: "/workspace/repo",
-          agent_path: "/root/subagents/verifier/",
-          agent_nickname: "nick-ignored",
         },
       },
       {
         timestamp: "2026-12-07T09:05:01Z",
         type: "turn_context",
-        payload: { model: "gpt-5.4-mini" },
+        payload: { model: "gpt-5.4" },
       },
       {
         timestamp: "2026-12-07T09:06:00Z",
@@ -697,68 +692,10 @@ describe("Antigravity and Codex local session scanning", () => {
       },
     ]);
 
-    writeJsonl(path.join(codexSessions, "rollout-nick.jsonl"), [
-      {
-        timestamp: "2026-12-07T09:10:00Z",
-        type: "session_meta",
-        payload: {
-          id: "thread-nick",
-          parent_thread_id: "thread-parent",
-          cwd: "/workspace/repo",
-          agent_nickname: "explorer",
-        },
-      },
-      {
-        timestamp: "2026-12-07T09:10:01Z",
-        type: "turn_context",
-        payload: { model: "gpt-5.4-mini" },
-      },
-      {
-        timestamp: "2026-12-07T09:11:00Z",
-        type: "event_msg",
-        payload: {
-          type: "token_count",
-          info: { total_token_usage: { input_tokens: 500, cached_input_tokens: 0, output_tokens: 50, total_tokens: 550 } },
-        },
-      },
-    ]);
-
-    writeJsonl(path.join(codexSessions, "rollout-unnamed.jsonl"), [
-      {
-        timestamp: "2026-12-07T09:15:00Z",
-        type: "session_meta",
-        payload: {
-          id: "thread-unnamed",
-          parent_thread_id: "thread-parent",
-          cwd: "/workspace/repo",
-        },
-      },
-      {
-        timestamp: "2026-12-07T09:15:01Z",
-        type: "turn_context",
-        payload: { model: "gpt-5.4" },
-      },
-      {
-        timestamp: "2026-12-07T09:16:00Z",
-        type: "event_msg",
-        payload: {
-          type: "token_count",
-          info: { total_token_usage: { input_tokens: 200, cached_input_tokens: 0, output_tokens: 50, total_tokens: 250 } },
-        },
-      },
-    ]);
-
-    const parsed = await scanCodexSessions(env);
-    const byId = new Map(parsed.map((item) => [item.id, item]));
-    assert.equal(byId.get("thread-role")?.agentName, "research");
-    assert.equal(byId.get("thread-path")?.agentName, "verifier");
-    assert.equal(byId.get("thread-nick")?.agentName, "explorer");
-    assert.equal(byId.get("thread-unnamed")?.agentName, null);
-
     appendDispatches(
       [
         {
-          id: "disp-codex-agent-1",
+          id: "disp-codex-host-1",
           timestamp: "2026-12-07T08:59:55Z",
           cwd: "/workspace/repo",
           host: "codex",
@@ -766,11 +703,11 @@ describe("Antigravity and Codex local session scanning", () => {
           model_id: "gpt-5.4-mini",
           reasoning_effort: "low",
           brief_chars: 600,
-          goal: "Investigate agent dimensions",
-          batch_size: 4,
+          goal: "Investigate host aggregation",
+          batch_size: 2,
         },
         {
-          id: "disp-unmatched-handle",
+          id: "disp-claude-host-1",
           timestamp: "2026-12-07T09:20:00Z",
           cwd: "/workspace/other",
           host: "claude",
@@ -784,67 +721,35 @@ describe("Antigravity and Codex local session scanning", () => {
       ],
       env,
     );
-    writeJsonl(resultsPath(env), [
-      {
-        cwd: "/workspace/other",
-        host: "claude",
-        model: "claude-sonnet-4",
-        native_handle: "reviewer-handle",
-        status: "completed",
-        result: "Looks good",
-        timestamp: "2026-12-07T09:21:00Z",
-      },
-    ]);
 
     const report = await buildInsightsReport({ env, range: "7d", host: "all", now });
     assert.deepEqual(report.trend_hosts, ["codex", "claude"]);
-    assert.deepEqual(report.trend_agents, [
-      "research",
-      "verifier",
-      "explorer",
-      "unnamed",
-      "reviewer-handle",
-    ]);
-
-    const codexGroup = report.runs.find((r) => r.id === "thread-parent");
-    assert.ok(codexGroup);
-    assert.deepEqual(
-      codexGroup.tasks.map((t) => t.agent_name),
-      ["research", "verifier", "explorer", null],
-    );
-    const claudeRun = report.runs.find((r) => r.host === "claude");
-    assert.equal(claudeRun?.tasks[0]?.agent_name, "reviewer-handle");
 
     const dayPoint = report.trend.find((pt) => pt.day === "2026-12-07");
     assert.ok(dayPoint);
-    assert.deepEqual(dayPoint.by_host_runs, { codex: 4, claude: 1 });
-    assert.deepEqual(dayPoint.by_host_tokens, { codex: 2900, claude: 0 });
-    assert.deepEqual(dayPoint.by_host_models?.codex, [
-      { model: "gpt-5.4-mini", runs: 3, tokens: 2650 },
-      { model: "gpt-5.4", runs: 1, tokens: 250 },
-    ]);
-    assert.deepEqual(dayPoint.by_agent_runs, {
-      research: 1,
-      verifier: 1,
-      explorer: 1,
-      unnamed: 1,
-      "reviewer-handle": 1,
-    });
-    assert.deepEqual(dayPoint.by_agent_tokens, {
-      research: 1200,
-      verifier: 900,
-      explorer: 550,
-      unnamed: 250,
-      "reviewer-handle": 0,
-    });
+    assert.deepEqual(dayPoint.by_host_runs, { codex: 2, claude: 1 });
+    assert.deepEqual(dayPoint.by_host_tokens, { codex: 2100, claude: 0 });
+
+    const emptyDayPoint = report.trend.find((pt) => pt.day === "2026-12-06");
+    assert.ok(emptyDayPoint);
+    assert.deepEqual(emptyDayPoint.by_host_runs, { codex: 0, claude: 0 });
+    assert.deepEqual(emptyDayPoint.by_host_tokens, { codex: 0, claude: 0 });
+
+    const claudeFiltered = await buildInsightsReport({ env, range: "7d", host: "claude", now });
+    assert.equal(claudeFiltered.host, "claude");
+    assert.deepEqual(claudeFiltered.trend_hosts, ["claude"]);
+    assert.equal(claudeFiltered.runs.length, 1);
   });
 
-  it("aggregates agent trend with Top-6 + other bucketing and preserves unnamed fallback", () => {
+  it("ranks trend_hosts by tokens/runs and normalizes dynamic host filters", () => {
+    assert.equal(normalizeHostFilter("Claude"), "claude");
+    assert.equal(normalizeHostFilter("  "), "all");
+    assert.equal(normalizeHostFilter(null), "all");
+
     const now = new Date("2026-12-07T12:00:00.000Z");
-    const makeWorkerRun = (
+    const makeHostRun = (
       idx: number,
       host: string,
-      agentName: string | null,
       model: string,
       tokens: number,
     ): InsightRun => ({
@@ -876,7 +781,6 @@ describe("Antigravity and Codex local session scanning", () => {
           status: "completed",
           note: `Task ${idx}`,
           usage: { input_tokens: tokens, cached_input_tokens: 0, output_tokens: 0, total_tokens: tokens },
-          agent_name: agentName,
           work_mode: "execution",
           timestamp: "2026-12-07T10:00:00.000Z",
         },
@@ -884,15 +788,14 @@ describe("Antigravity and Codex local session scanning", () => {
     });
 
     const runs: InsightRun[] = [
-      makeWorkerRun(1, "agy", "agent-a", "gemini-3-flash", 9000),
-      makeWorkerRun(2, "codex", "agent-b", "gpt-5.4-mini", 8000),
-      makeWorkerRun(3, "agy", null, "gemini-3-flash", 7000), // becomes 'unnamed' in top 6
-      makeWorkerRun(4, "codex", "agent-c", "gpt-5.4-mini", 6000),
-      makeWorkerRun(5, "agy", "agent-d", "gemini-3-flash", 5000),
-      makeWorkerRun(6, "claude", "agent-e", "claude-haiku-4", 4000),
-      // Overflow agents -> 'other'
-      makeWorkerRun(7, "codex", "agent-f", "gpt-5.4-mini", 300),
-      makeWorkerRun(8, "agy", "agent-g", "gemini-2.5-flash", 200),
+      makeHostRun(1, "agy", "gemini-3-flash", 9000),
+      makeHostRun(2, "codex", "gpt-5.4-mini", 8000),
+      makeHostRun(3, "agy", "gemini-3-flash", 7000),
+      makeHostRun(4, "codex", "gpt-5.4-mini", 6000),
+      makeHostRun(5, "agy", "gemini-3-flash", 5000),
+      makeHostRun(6, "claude", "claude-haiku-4", 4000),
+      makeHostRun(7, "codex", "gpt-5.4-mini", 300),
+      makeHostRun(8, "  ", "gemini-2.5-flash", 200),
     ];
 
     const report = aggregateInsightsReport({
@@ -906,29 +809,11 @@ describe("Antigravity and Codex local session scanning", () => {
       observedRunIds: new Set(),
     });
 
-    assert.deepEqual(report.trend_hosts, ["agy", "codex", "claude"]);
-    assert.deepEqual(report.trend_agents, [
-      "agent-a",
-      "agent-b",
-      "unnamed",
-      "agent-c",
-      "agent-d",
-      "agent-e",
-      "other",
-    ]);
-
+    assert.deepEqual(report.trend_hosts, ["agy", "codex", "claude", "unknown"]);
     const pt = report.trend.find((item) => item.day === "2026-12-07");
     assert.ok(pt);
-    assert.equal(pt.by_agent_runs?.unnamed, 1);
-    assert.equal(pt.by_agent_tokens?.unnamed, 7000);
-    assert.equal(pt.by_agent_runs?.other, 2);
-    assert.equal(pt.by_agent_tokens?.other, 500);
-    assert.deepEqual(pt.by_agent_models?.other, [
-      { model: "gpt-5.4-mini", runs: 1, tokens: 300 },
-      { model: "gemini-2.5-flash", runs: 1, tokens: 200 },
-    ]);
-    assert.deepEqual(pt.by_host_runs, { agy: 4, codex: 3, claude: 1 });
-    assert.deepEqual(pt.by_host_tokens, { agy: 21200, codex: 14300, claude: 4000 });
+    assert.deepEqual(pt.by_host_runs, { agy: 3, codex: 3, claude: 1, unknown: 1 });
+    assert.deepEqual(pt.by_host_tokens, { agy: 21000, codex: 14300, claude: 4000, unknown: 200 });
   });
 });
 

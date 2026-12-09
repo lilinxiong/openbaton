@@ -13,10 +13,6 @@ export interface InsightTrendPoint {
   by_mode_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
   by_host_runs?: Record<string, number>;
   by_host_tokens?: Record<string, number>;
-  by_host_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
-  by_agent_runs?: Record<string, number>;
-  by_agent_tokens?: Record<string, number>;
-  by_agent_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
   by_model_runs?: Record<string, number>;
   by_model_tokens?: Record<string, number>;
 }
@@ -25,16 +21,105 @@ export interface TrendSeriesDef {
   key: string;
   label: string;
   color: string;
-  source: "mode" | "host" | "agent" | "tier" | "model";
+  source: "mode" | "tier" | "model";
 }
 
 export interface TrendChartProps {
   trend: InsightTrendPoint[];
+  trendHosts?: string[];
   series: TrendSeriesDef[];
   metric: "dispatches" | "tokens";
   chartType?: "line" | "bar";
   height?: number;
   t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+export interface TooltipHostRow {
+  host: string;
+  runs: number;
+  tokens: number;
+  value: number;
+  pct: number | null;
+}
+
+const EXTRA_HOST_PALETTE = ["#0ea5e9", "#ec4899", "#14b8a6", "#eab308", "#f97316", "#6366f1"];
+
+export function getTrendHostColor(hostKey: string, index: number): string {
+  if (hostKey === "agy" || hostKey === "antigravity") return "var(--accent)";
+  if (hostKey === "codex") return "var(--success)";
+  if (hostKey === "claude") return "var(--warning)";
+  if (hostKey === "unknown" || hostKey === "other") return "var(--text-muted)";
+  return EXTRA_HOST_PALETTE[index % EXTRA_HOST_PALETTE.length];
+}
+
+export function getTrendHostLabel(
+  hostKey: string,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+): string {
+  if (hostKey === "agy" || hostKey === "antigravity") return t("insightsHostAgy");
+  if (hostKey === "codex") return t("insightsHostCodex");
+  if (hostKey === "claude") return "Claude";
+  if (!hostKey || hostKey === "unknown") return t("insightsHostUnknown");
+  return hostKey;
+}
+
+export function getTooltipHostRows(
+  pt: InsightTrendPoint | undefined,
+  trendHosts: readonly string[] | undefined,
+  metric: "dispatches" | "tokens",
+): { total: number; rows: TooltipHostRow[] } {
+  if (!pt) return { total: 0, rows: [] };
+  const runsMap = pt.by_host_runs || {};
+  const tokensMap = pt.by_host_tokens || {};
+  const hostOrder = Array.isArray(trendHosts) ? trendHosts.filter(Boolean) : [];
+  const keySet = new Set<string>(hostOrder);
+  for (const k of Object.keys(runsMap)) {
+    if (k) keySet.add(k);
+  }
+  for (const k of Object.keys(tokensMap)) {
+    if (k) keySet.add(k);
+  }
+  if (keySet.size === 0) return { total: 0, rows: [] };
+
+  const allEntries = [...keySet].map((host) => {
+    const runs = Math.max(0, Number(runsMap[host] || 0));
+    const tokens = Math.max(0, Number(tokensMap[host] || 0));
+    const value = metric === "tokens" ? tokens : runs;
+    return { host, runs, tokens, value };
+  });
+
+  const total = allEntries.reduce((sum, item) => sum + item.value, 0);
+  const totalRuns = allEntries.reduce((sum, item) => sum + item.runs, 0);
+
+  let selected: typeof allEntries;
+  if (total > 0) {
+    selected = allEntries
+      .filter((item) => (metric === "tokens" ? item.value > 0 || item.runs > 0 : item.value > 0))
+      .sort((a, b) => b.value - a.value || b.runs - a.runs || a.host.localeCompare(b.host));
+  } else if (metric === "tokens" && totalRuns > 0) {
+    selected = allEntries
+      .filter((item) => item.runs > 0)
+      .sort((a, b) => b.runs - a.runs || a.host.localeCompare(b.host));
+  } else if (hostOrder.length > 0) {
+    const orderSet = new Set(hostOrder);
+    selected = hostOrder.map((host) => {
+      const found = allEntries.find((item) => item.host === host);
+      return found || { host, runs: 0, tokens: 0, value: 0 };
+    });
+    for (const item of allEntries) {
+      if (!orderSet.has(item.host)) selected.push(item);
+    }
+  } else {
+    selected = allEntries.sort((a, b) => a.host.localeCompare(b.host));
+  }
+
+  return {
+    total,
+    rows: selected.map((item) => ({
+      ...item,
+      pct: total > 0 ? Math.round((item.value / total) * 100) : null,
+    })),
+  };
 }
 
 interface HoverState {
@@ -69,14 +154,6 @@ export function getTrendPointValue(
   }
   if (def.source === "mode") {
     const map = metric === "tokens" ? pt.by_mode_tokens : pt.by_mode_runs;
-    return Math.max(0, Number(map?.[def.key] || 0));
-  }
-  if (def.source === "host") {
-    const map = metric === "tokens" ? pt.by_host_tokens : pt.by_host_runs;
-    return Math.max(0, Number(map?.[def.key] || 0));
-  }
-  if (def.source === "agent") {
-    const map = metric === "tokens" ? pt.by_agent_tokens : pt.by_agent_runs;
     return Math.max(0, Number(map?.[def.key] || 0));
   }
   if (def.key === "light") {
@@ -198,6 +275,7 @@ function buildChartSeriesAndData(
 
 export function TrendChart({
   trend,
+  trendHosts,
   series,
   metric,
   chartType = "line",
@@ -390,17 +468,11 @@ export function TrendChart({
   }
 
   const hoveredPoint = hover ? trend[hover.idx] : undefined;
+  const hostBreakdown = getTooltipHostRows(hoveredPoint, trendHosts, metric);
   const tooltipRows = hoveredPoint
     ? activeSeries.map((def) => {
         const val = getTrendPointValue(hoveredPoint, def, metric);
-        const rawModels =
-          def.source === "mode"
-            ? hoveredPoint.by_mode_models?.[def.key]
-            : def.source === "host"
-              ? hoveredPoint.by_host_models?.[def.key]
-              : def.source === "agent"
-                ? hoveredPoint.by_agent_models?.[def.key]
-                : undefined;
+        const rawModels = def.source === "mode" ? hoveredPoint.by_mode_models?.[def.key] : undefined;
         const models = Array.isArray(rawModels)
           ? rawModels.slice(0, 4).map((m) => ({
               model: m.model,
@@ -418,8 +490,8 @@ export function TrendChart({
     if (!hover || typeof window === "undefined") return undefined;
     const vw = window.innerWidth || 1024;
     const vh = window.innerHeight || 740;
-    const estW = 260;
-    const estH = 220;
+    const estW = 280;
+    const estH = 260;
     const left = hover.clientX + 16 + estW > vw - 12 ? Math.max(12, hover.clientX - estW - 14) : hover.clientX + 16;
     const top = hover.clientY + 12 + estH > vh - 12 ? Math.max(12, vh - estH - 12) : Math.max(12, hover.clientY - 16);
     return { left: `${left}px`, top: `${top}px` };
@@ -442,6 +514,39 @@ export function TrendChart({
             <span>{hoveredPoint.day}</span>
             <span>{`${t("insightsTrendTotal")}: ${formatVal(tooltipTotal)}`}</span>
           </div>
+          {hostBreakdown.rows.length > 0 && (
+            <div
+              style={{
+                marginBottom: "5px",
+                paddingBottom: "5px",
+                borderBottom: "1px solid var(--border)",
+              }}
+            >
+              {hostBreakdown.rows.map((row, idx) => {
+                const hostColor = getTrendHostColor(row.host, idx);
+                const hostLabel = getTrendHostLabel(row.host, t);
+                const pctStr = row.pct !== null ? ` (${row.pct}%)` : "";
+                const valText =
+                  metric === "tokens"
+                    ? row.runs > 0
+                      ? `${formatCompactTokens(row.tokens)} · ${t("insightsRunsCount", { count: row.runs })}${pctStr}`
+                      : `${formatCompactTokens(row.tokens)}${pctStr}`
+                    : `${Math.round(row.runs)}${pctStr}`;
+                return (
+                  <div class="insights-chart-tooltip-row" key={row.host}>
+                    <span>
+                      <span
+                        class="insights-legend-dot"
+                        style={{ background: hostColor, marginRight: "5px" }}
+                      />
+                      {hostLabel}
+                    </span>
+                    <strong>{valText}</strong>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {tooltipRows.map(({ def, val, models }) => {
             const pct = tooltipTotal > 0 ? ` (${Math.round((val / tooltipTotal) * 100)}%)` : "";
             return (

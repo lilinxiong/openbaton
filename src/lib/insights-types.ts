@@ -51,7 +51,6 @@ export interface InsightTask {
   status: "completed" | "retry" | "failed" | "unknown";
   note: string;
   usage: TokenUsage | null;
-  agent_name?: string | null;
   work_mode?: string | null;
   timestamp?: string | null;
 }
@@ -96,10 +95,6 @@ export interface InsightTrendPoint {
   by_mode_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
   by_host_runs?: Record<string, number>;
   by_host_tokens?: Record<string, number>;
-  by_host_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
-  by_agent_runs?: Record<string, number>;
-  by_agent_tokens?: Record<string, number>;
-  by_agent_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
   by_model_runs?: Record<string, number>;
   by_model_tokens?: Record<string, number>;
 }
@@ -137,7 +132,6 @@ export interface InsightsReport {
   };
   trend_modes?: string[];
   trend_hosts?: string[];
-  trend_agents?: string[];
   trend: InsightTrendPoint[];
   runs: InsightRun[];
 }
