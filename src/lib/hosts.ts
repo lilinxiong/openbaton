@@ -1,7 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { hostHome, displayHomePath } from "./paths.js";
-import { listCliAdapters, runtimeSkillSource } from "../adapters/registry.js";
+import {
+  createCliAdapterRegistrySnapshot,
+  listCliAdapters,
+  runtimeSkillSource,
+  type CliAdapterRegistrySnapshot,
+} from "../adapters/registry.js";
 import type { CliAdapter } from "../adapters/contract.js";
 import type { CliProfileSettings, Config, ConfigEnvOptions } from "./config.js";
 import { writeFileAtomicSync } from "./fs-utils.js";
@@ -14,27 +19,28 @@ import {
 import type { WorkMode } from "./native.js";
 import type { CodedError } from "../types.js";
 
-export { hostHome } from "./paths.js";
-
 export type HostId = ReturnType<typeof listCliAdapters>[number]["host"]["id"];
 
 /** Host ids are the ids declared by the registered CLI adapters. */
-export function hostIds(env: NodeJS.ProcessEnv = process.env): readonly HostId[] {
-  return listCliAdapters(env).map((adapter) => adapter.host.id) as HostId[];
+export function hostIds(
+  env: NodeJS.ProcessEnv = process.env,
+  snapshot?: CliAdapterRegistrySnapshot,
+): readonly HostId[] {
+  return listCliAdapters(env, snapshot).map((adapter) => adapter.host.id) as HostId[];
 }
 
-export function isHostId(value: string, env: NodeJS.ProcessEnv = process.env): value is HostId {
-  return listCliAdapters(env).some((adapter) => adapter.host.id === value);
-}
-
-export function parseHostId(value: string, env: NodeJS.ProcessEnv = process.env): HostId {
+export function parseHostId(
+  value: string,
+  env: NodeJS.ProcessEnv = process.env,
+  snapshot?: CliAdapterRegistrySnapshot,
+): HostId {
   const host = String(value || "").trim().toLowerCase();
-  if (isHostId(host, env)) return host;
-  throw new Error(`invalid host: ${value || "<empty>"} (expected ${listCliAdapters(env).map((a) => a.id).join("|") || "none"})`);
+  const adapters = listCliAdapters(env, snapshot);
+  if (adapters.some((adapter) => adapter.host.id === host)) return host;
+  throw new Error(`invalid host: ${value || "<empty>"} (expected ${adapters.map((a) => a.id).join("|") || "none"})`);
 }
 
 export interface ResolveRuntimeHostOptions extends ConfigEnvOptions {
-  cwd: string;
   explicitHost?: string | null;
 }
 
@@ -47,8 +53,11 @@ function hostRequiredError(): CodedError {
 }
 
 /** Host ids that appear to be the current invoking runtime from environment signals. */
-export function detectInvokingHosts(env: NodeJS.ProcessEnv = process.env): HostId[] {
-  return listCliAdapters(env)
+export function detectInvokingHosts(
+  env: NodeJS.ProcessEnv = process.env,
+  snapshot?: CliAdapterRegistrySnapshot,
+): HostId[] {
+  return listCliAdapters(env, snapshot)
     .filter((adapter) => adapter.host.isInvoking?.(env))
     .map((adapter) => adapter.host.id);
 }
@@ -66,7 +75,7 @@ export function detectInvokingHost(env: NodeJS.ProcessEnv = process.env): HostId
 }
 
 /** Resolve host from --host, BATON_HOST, or a unique runtime signal. Fail closed otherwise. */
-export function resolveRuntimeHost(options: ResolveRuntimeHostOptions): HostId {
+export function resolveRuntimeHost(options: ResolveRuntimeHostOptions = {}): HostId {
   const env = options.env || process.env;
   const fromFlag = String(options.explicitHost || "").trim();
   if (fromFlag) return parseHostId(fromFlag, env);
@@ -80,6 +89,7 @@ export function resolveRuntimeHost(options: ResolveRuntimeHostOptions): HostId {
 export interface HostEnvOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  snapshot?: CliAdapterRegistrySnapshot;
 }
 
 export interface InstallHostSkillsOptions extends HostEnvOptions {
@@ -88,6 +98,7 @@ export interface InstallHostSkillsOptions extends HostEnvOptions {
 
 export interface RefreshHostSkillsOptions {
   env?: NodeJS.ProcessEnv;
+  snapshot?: CliAdapterRegistrySnapshot;
 }
 
 export interface HostFileResult {
@@ -107,6 +118,7 @@ export interface HostRefreshResult {
 
 export interface SyncHostAutoTriggerOptions {
   env?: NodeJS.ProcessEnv;
+  snapshot?: CliAdapterRegistrySnapshot;
   hosts?: readonly HostId[];
   skipInactiveFiles?: readonly string[];
   refreshManifest?: boolean;
@@ -130,7 +142,7 @@ const WORK_MODE_RULE_DESCRIPTIONS: Record<WorkMode, string> = {
   review: "code review, diff inspection, and verification against acceptance criteria",
 };
 
-export function configuredWorkModesForProfile(profile: CliProfileSettings | undefined): WorkMode[] {
+function configuredWorkModesForProfile(profile: CliProfileSettings | undefined): WorkMode[] {
   if (!profile) return [];
   const modes: WorkMode[] = [];
   if (profile.execution_models?.length) modes.push("execution");
@@ -140,7 +152,7 @@ export function configuredWorkModesForProfile(profile: CliProfileSettings | unde
   return modes;
 }
 
-export function isHostAutoTriggerActive(
+function isHostAutoTriggerActive(
   profile: CliProfileSettings | undefined,
   adapter: Pick<CliAdapter, "host">,
 ): boolean {
@@ -157,19 +169,23 @@ export function isHostAutoTriggerActive(
  * adapter declares `rule_mode: "file"`, or null otherwise.
  */
 export function hostAutoTriggerRuleFile(tool: HostId, options: HostEnvOptions = {}): string | null {
-  const adapter = listCliAdapters(options.env).find((candidate) => candidate.id === tool);
+  const adapter = listCliAdapters(options.env, options.snapshot).find((candidate) => candidate.id === tool);
   if (!adapter?.host.autoTrigger || adapter.host.autoTrigger.ruleMode !== "file") return null;
   return path.join(hostHome(options.env), adapter.host.autoTrigger.ruleDestination);
 }
 
 export function hostSkillDest(tool: HostId, options: HostEnvOptions = {}): string {
-  const adapter = listCliAdapters(options.env).find((candidate) => candidate.id === tool);
+  const adapter = listCliAdapters(options.env, options.snapshot).find((candidate) => candidate.id === tool);
   if (!adapter) throw new Error(`invalid host: ${tool}`);
   return path.join(hostHome(options.env), adapter.host.skillPath);
 }
 
-export function skillTemplatePath(tool: HostId, env: NodeJS.ProcessEnv = process.env): string {
-  const manifestSource = runtimeSkillSource(tool, env);
+function skillTemplatePath(
+  tool: HostId,
+  env: NodeJS.ProcessEnv = process.env,
+  snapshot?: CliAdapterRegistrySnapshot,
+): string {
+  const manifestSource = runtimeSkillSource(tool, env, snapshot);
   if (!fs.existsSync(manifestSource)) {
     throw new Error(`ADAPTER_RUNTIME_SKILL_MISSING: ${manifestSource}`);
   }
@@ -186,7 +202,7 @@ interface HostSkillFile {
  * SKILL.md (for example agents/openai.yaml) stay relative to the skill root.
  */
 function hostSkillPackageFiles(tool: HostId, options: HostEnvOptions = {}): HostSkillFile[] {
-  const source = skillTemplatePath(tool, options.env);
+  const source = skillTemplatePath(tool, options.env, options.snapshot);
   const destination = hostSkillDest(tool, options);
   const sourceRoot = path.dirname(source);
   const destinationRoot = path.dirname(destination);
@@ -234,12 +250,13 @@ function copySkill(
 
 export function installHostSkills(cwd: string, options: InstallHostSkillsOptions = {}): HostInstallResult {
   const { force = false, env } = options;
-  const hostTools: HostId[] = [...hostIds(env)];
+  const snapshot = options.snapshot || createCliAdapterRegistrySnapshot(env);
+  const hostTools: HostId[] = [...hostIds(env, snapshot)];
   const created: string[] = [];
   const skipped: string[] = [];
   const skippedFiles: string[] = [];
   for (const tool of hostTools) {
-    for (const file of hostSkillPackageFiles(tool, { cwd, env })) {
+    for (const file of hostSkillPackageFiles(tool, { cwd, env, snapshot })) {
       const wrote = copySkill(file.source, file.destination, { force, cwd, env, created, skipped });
       if (!wrote) skippedFiles.push(path.resolve(file.destination));
     }
@@ -248,14 +265,16 @@ export function installHostSkills(cwd: string, options: InstallHostSkillsOptions
 }
 
 export function refreshInstalledHostSkills(cwd: string, options: RefreshHostSkillsOptions = {}): HostRefreshResult {
+  const env = options.env;
+  const snapshot = options.snapshot || createCliAdapterRegistrySnapshot(env);
   const actions: string[] = [];
-  for (const tool of hostIds(options.env)) {
-    const dest = hostSkillDest(tool, { cwd, env: options.env });
+  for (const tool of hostIds(env, snapshot)) {
+    const dest = hostSkillDest(tool, { cwd, env, snapshot });
     if (!fs.existsSync(dest)) continue;
-    for (const file of hostSkillPackageFiles(tool, { cwd, env: options.env })) {
+    for (const file of hostSkillPackageFiles(tool, { cwd, env, snapshot })) {
       fs.mkdirSync(path.dirname(file.destination), { recursive: true });
       fs.copyFileSync(file.source, file.destination);
-      actions.push(`updated ${shown(file.destination, { cwd, env: options.env })}`);
+      actions.push(`updated ${shown(file.destination, { cwd, env })}`);
     }
   }
   return { actions };
@@ -416,6 +435,7 @@ export function syncHostAutoTrigger(
   options: SyncHostAutoTriggerOptions = {},
 ): HostAutoTriggerSyncResult {
   const env = options.env || process.env;
+  const snapshot = options.snapshot || createCliAdapterRegistrySnapshot(env);
   const targetHosts = options.hosts ? new Set(options.hosts) : null;
   const skipInactive = new Set((options.skipInactiveFiles || []).map((file) => path.resolve(file)));
   const actions: string[] = [];
@@ -425,15 +445,15 @@ export function syncHostAutoTrigger(
   const manifestRemovals: string[] = [];
   const priorManifest = readInstallManifest(env);
 
-  for (const adapter of listCliAdapters(env)) {
+  for (const adapter of listCliAdapters(env, snapshot)) {
     if (targetHosts && !targetHosts.has(adapter.id)) continue;
     const autoTrigger = adapter.host.autoTrigger;
     if (!autoTrigger) continue;
 
-    const skillDest = hostSkillDest(adapter.id, { cwd, env });
+    const skillDest = hostSkillDest(adapter.id, { cwd, env, snapshot });
     if (!fs.existsSync(skillDest)) continue;
 
-    const skillTmpl = skillTemplatePath(adapter.id, env);
+    const skillTmpl = skillTemplatePath(adapter.id, env, snapshot);
     const skillTmplText = fs.readFileSync(skillTmpl, "utf8");
     const skillRootSrc = path.dirname(skillTmpl);
     const skillRootDest = path.dirname(skillDest);

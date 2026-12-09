@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  fetchInsights,
   INSIGHTS_FETCH_TIMEOUT_MS,
   RETURN_REFRESH_MIN_GAP_MS,
   shouldRefreshOnReturn,
 } from "../api";
+import { formatFetchedAt } from "../i18n";
+import { ALLOWED_PAGE_SIZES } from "../types";
 import TrendChart, {
   formatCompactTokens,
   type InsightTrendPoint,
@@ -119,7 +122,6 @@ export interface InsightsViewProps {
   onBanner?: (type: "info" | "success" | "error", text: string) => void;
 }
 
-const ALLOWED_PAGE_SIZES = [5, 10, 20, 50] as const;
 const DIST_DEFAULT_LIMIT = 6;
 const MODEL_PALETTE = [
   "var(--accent)",
@@ -158,25 +160,6 @@ function formatDurationMs(ms: number | null | undefined): string {
   if (num < 1000) return `${Math.round(num)}ms`;
   if (num < 60_000) return `${Number((num / 1000).toFixed(1))}s`;
   return `${Math.floor(num / 60_000)}m ${Math.round((num % 60_000) / 1000)}s`;
-}
-
-function formatFetchedAt(raw: string | null | undefined, lang: "zh-CN" | "en"): string {
-  if (!raw) return "";
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return String(raw);
-  const now = new Date();
-  const sameDay =
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate();
-  if (sameDay) {
-    return d.toLocaleTimeString(lang === "en" ? "en-US" : "zh-CN", { hour12: false });
-  }
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mi = String(d.getMinutes()).padStart(2, "0");
-  return `${mm}-${dd} ${hh}:${mi}`;
 }
 
 function computeCacheHitPct(usage: TokenUsage | null | undefined): number | null {
@@ -414,23 +397,10 @@ export function InsightsView({
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), INSIGHTS_FETCH_TIMEOUT_MS);
       try {
-        const res = await fetch(
-          `/api/insights?range=${encodeURIComponent(nextRange)}&host=${encodeURIComponent(nextHost)}`,
-          {
-            headers: token ? { "X-Baton-Token": token } : undefined,
-            cache: "no-store",
-            signal: controller.signal,
-          },
-        );
-        const body = (await res.json().catch(() => null)) as InsightsReport | { error?: string; message?: string } | null;
-        if (!res.ok) {
-          const msg =
-            (body && "error" in body && body.error) ||
-            (body && "message" in body && body.message) ||
-            `HTTP ${res.status}`;
-          throw new Error(String(msg));
-        }
-        const data = body as InsightsReport;
+        const data = await fetchInsights<InsightsReport>(token, nextRange, nextHost, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
         cacheRef.current[key] = data;
         if (activeKeyRef.current === key && requestSeqRef.current === seq) {
           lastLoadedAtRef.current = Date.now();
@@ -493,21 +463,17 @@ export function InsightsView({
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", onFocus);
     window.addEventListener("openbaton:window-shown", onWindowShown);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("openbaton:window-shown", onWindowShown);
-    };
-  }, [refreshSec, range, host, loadInsights]);
-
-  useEffect(() => {
-    if (refreshSec <= 0) return;
     const timer = window.setInterval(() => {
       if (!loadingRef.current && document.visibilityState !== "hidden") {
         void loadInsights(range, host, { force: true, silent: true });
       }
     }, refreshSec * 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("openbaton:window-shown", onWindowShown);
+      window.clearInterval(timer);
+    };
   }, [refreshSec, range, host, loadInsights]);
 
   const usageAvailable = Boolean(report?.usage_available);

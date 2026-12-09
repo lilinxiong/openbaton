@@ -26,7 +26,7 @@ export function runHost(args: string[], { cwd, stdout, env = process.env }: Host
   let resolved: HostId | null = null;
   let source: "baton_host_env" | "runtime_signal" | null = null;
   try {
-    resolved = resolveRuntimeHost({ cwd, env });
+    resolved = resolveRuntimeHost({ env });
     source = fromEnv ? "baton_host_env" : "runtime_signal";
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

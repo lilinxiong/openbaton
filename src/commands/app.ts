@@ -27,6 +27,8 @@ function resolveOptionalDir(cwd: string, rawDir: string | undefined): string | u
   return path.resolve(cwd, trimmed);
 }
 
+const APP_USAGE = "usage: baton app <install|uninstall|open> [--dir <path>] [--open] [--json]";
+
 /** Handles `baton app <install|uninstall|open>` commands for the standalone macOS app. */
 export async function runApp(args: string[], options: AppCommandOptions = {}): Promise<number> {
   const cwd = options.cwd || process.cwd();
@@ -35,18 +37,22 @@ export async function runApp(args: string[], options: AppCommandOptions = {}): P
   const platform = options.platform || process.platform;
   const sub = args[0];
 
-  if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
-    throw new Error("usage: baton app <install|uninstall|open> [--dir <path>] [--open] [--json]");
+  if (sub !== "install" && sub !== "uninstall" && sub !== "open") {
+    throw new Error(APP_USAGE);
   }
 
-  if (sub === "install") {
-    const flags = parseFlags(args.slice(1), ["dir"], ["open", "json"], {
-      argumentLabel: "unknown app install argument",
-    });
-    const dir = resolveOptionalDir(cwd, one(flags, "dir"));
-    const shouldOpen = Boolean(flags.open);
-    const json = Boolean(flags.json);
+  const boolFlags = sub === "install" ? ["open", "json"] : ["json"];
+  const flags = parseFlags(args.slice(1), ["dir"], boolFlags, {
+    argumentLabel: `unknown app ${sub} argument`,
+  });
+  const dir = resolveOptionalDir(cwd, one(flags, "dir"));
+  const json = Boolean(flags.json);
 
+  let payload: unknown;
+  let text: string;
+
+  if (sub === "install") {
+    const shouldOpen = Boolean(flags.open);
     const installed = installMacOsAppBundle({
       dir,
       env,
@@ -54,7 +60,6 @@ export async function runApp(args: string[], options: AppCommandOptions = {}): P
       logoPath: options.logoPath,
       version: options.version,
     });
-
     if (shouldOpen) {
       openMacOsAppBundle({
         dir,
@@ -63,62 +68,29 @@ export async function runApp(args: string[], options: AppCommandOptions = {}): P
         openImpl: options.openImpl,
       });
     }
-
-    const payload = {
-      ...installed,
-      opened: shouldOpen,
-    };
-    if (json) {
-      stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-    } else {
-      stdout.write(
-        `${installed.rebuilt ? "Installed" : "Updated"} ${installed.appDir}\n` +
-          `  executable: ${installed.executable}\n` +
-          `  launcher:   ${installed.launcherPath}\n` +
-          (shouldOpen ? "  opened:     yes\n" : ""),
-      );
-    }
-    return 0;
-  }
-
-  if (sub === "uninstall") {
-    const flags = parseFlags(args.slice(1), ["dir"], ["json"], {
-      argumentLabel: "unknown app uninstall argument",
-    });
-    const dir = resolveOptionalDir(cwd, one(flags, "dir"));
-    const json = Boolean(flags.json);
-
+    payload = { ...installed, opened: shouldOpen };
+    text =
+      `${installed.rebuilt ? "Installed" : "Updated"} ${installed.appDir}\n` +
+      `  executable: ${installed.executable}\n` +
+      `  launcher:   ${installed.launcherPath}\n` +
+      (shouldOpen ? "  opened:     yes\n" : "");
+  } else if (sub === "uninstall") {
     const result = uninstallMacOsAppBundle({ dir, env, platform });
-    if (json) {
-      stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    } else if (result.removed) {
-      stdout.write(`Removed ${result.appDir}\n`);
-    } else {
-      stdout.write(`OpenBaton.app is not installed at ${result.appDir}\n`);
-    }
-    return 0;
-  }
-
-  if (sub === "open") {
-    const flags = parseFlags(args.slice(1), ["dir"], ["json"], {
-      argumentLabel: "unknown app open argument",
-    });
-    const dir = resolveOptionalDir(cwd, one(flags, "dir"));
-    const json = Boolean(flags.json);
-
+    payload = result;
+    text = result.removed
+      ? `Removed ${result.appDir}\n`
+      : `OpenBaton.app is not installed at ${result.appDir}\n`;
+  } else {
     const result = openMacOsAppBundle({
       dir,
       env,
       platform,
       openImpl: options.openImpl,
     });
-    if (json) {
-      stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    } else {
-      stdout.write(`Opened ${result.appDir}\n`);
-    }
-    return 0;
+    payload = result;
+    text = `Opened ${result.appDir}\n`;
   }
 
-  throw new Error(`usage: baton app <install|uninstall|open> [--dir <path>] [--open] [--json]`);
+  stdout.write(json ? `${JSON.stringify(payload, null, 2)}\n` : text);
+  return 0;
 }

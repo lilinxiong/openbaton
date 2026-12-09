@@ -1,6 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { createCliAdapterRegistrySnapshot } from "../adapters/registry.js";
+import { ADAPTER_ID_PATTERN } from "../adapters/sdk.js";
+import { isRecord } from "../types.js";
 import { writeFileAtomicSync } from "./fs-utils.js";
 import { batonHomeDir, skillPath } from "./paths.js";
 import { hostAutoTriggerRuleFile, hostSkillFiles, hostIds, type HostId } from "./hosts.js";
@@ -87,17 +90,12 @@ export function installManifestPath(env?: NodeJS.ProcessEnv): string {
   return path.join(batonHomeDir(env), INSTALL_MANIFEST_NAME);
 }
 
-export function fileFingerprint(file: string): string | null {
-  return digestFile(normalizedPath(file));
-}
-
-
 function validHost(value: string): value is HostId {
   // Ownership records must remain readable even when an adapter package is
   // currently modified, missing, or being removed. Consulting the dynamic
   // registry here would parse that package recursively and turn a safe
   // ownership conflict into an unrelated manifest error.
-  return /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(value);
+  return ADAPTER_ID_PATTERN.test(value);
 }
 
 /** Build a non-secret ownership snapshot for an installation. */
@@ -108,7 +106,8 @@ export function buildInstallManifest(
   adapterPackages?: readonly AdapterOwnership[],
   skippedHostFiles: readonly string[] = [],
 ): InstallManifest {
-  const hosts = [...new Set(selectedHosts || hostIds(env))].filter((host): host is HostId => validHost(host));
+  const snapshot = selectedHosts && selectedHosts.length === 0 ? undefined : createCliAdapterRegistrySnapshot(env);
+  const hosts = [...new Set(selectedHosts || hostIds(env, snapshot))].filter((host): host is HostId => validHost(host));
   const prior = readInstallManifest(env);
   const selected = new Set(hosts);
   const skipped = new Set(skippedHostFiles.map(normalizedPath));
@@ -122,7 +121,7 @@ export function buildInstallManifest(
     files.push({ path: normalizedPath(shared), kind: "shared-runtime-skill", host: null, fingerprint: sharedFingerprint });
   }
   for (const host of hosts) {
-    for (const file of hostSkillFiles(host, { cwd, env })) {
+    for (const file of hostSkillFiles(host, { cwd, env, snapshot })) {
       if (skipped.has(normalizedPath(file))) {
         const owned = prior?.files.find((entry) => entry.path === normalizedPath(file));
         if (owned) files.push(owned);
@@ -133,7 +132,7 @@ export function buildInstallManifest(
         files.push({ path: normalizedPath(file), kind: "host-skill", host, fingerprint });
       }
     }
-    const ruleFile = hostAutoTriggerRuleFile(host, { cwd, env });
+    const ruleFile = hostAutoTriggerRuleFile(host, { cwd, env, snapshot });
     if (ruleFile) {
       if (skipped.has(normalizedPath(ruleFile))) {
         const owned = prior?.files.find((entry) => entry.path === normalizedPath(ruleFile));
@@ -169,30 +168,28 @@ export function buildInstallManifest(
 }
 
 function normalizeManifest(value: unknown): InstallManifest {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("install manifest must be an object");
-  const raw = value as Record<string, unknown>;
-  if (raw.schema !== INSTALL_MANIFEST_SCHEMA || typeof raw.generated_at !== "string" || Number.isNaN(Date.parse(raw.generated_at)) || !Array.isArray(raw.files)) {
+  if (!isRecord(value)) throw new Error("install manifest must be an object");
+  if (value.schema !== INSTALL_MANIFEST_SCHEMA || typeof value.generated_at !== "string" || Number.isNaN(Date.parse(value.generated_at)) || !Array.isArray(value.files)) {
     throw new Error("install manifest schema is invalid");
   }
-  const files = raw.files.map((item) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("install manifest file entry is invalid");
-    const row = item as Record<string, unknown>;
-    const host = row.host == null ? null : String(row.host).trim().toLowerCase();
-    const kind = String(row.kind);
-    const adapter = row.adapter == null ? null : String(row.adapter).trim().toLowerCase();
-    if (typeof row.path !== "string" || !path.isAbsolute(row.path) || !["shared-runtime-skill", "host-skill", "host-rule", "adapter-package"].includes(kind)
-      || (host !== null && !validHost(host)) || (row.kind === "shared-runtime-skill" && host !== null)
-      || ((row.kind === "host-skill" || row.kind === "host-rule") && host === null)
-      || (kind === "adapter-package" && (host !== null || !adapter || !/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(adapter)))
+  const files = value.files.map((item) => {
+    if (!isRecord(item)) throw new Error("install manifest file entry is invalid");
+    const host = item.host == null ? null : String(item.host).trim().toLowerCase();
+    const kind = String(item.kind);
+    const adapter = item.adapter == null ? null : String(item.adapter).trim().toLowerCase();
+    if (typeof item.path !== "string" || !path.isAbsolute(item.path) || !["shared-runtime-skill", "host-skill", "host-rule", "adapter-package"].includes(kind)
+      || (host !== null && !validHost(host)) || (item.kind === "shared-runtime-skill" && host !== null)
+      || ((item.kind === "host-skill" || item.kind === "host-rule") && host === null)
+      || (kind === "adapter-package" && (host !== null || !adapter || !ADAPTER_ID_PATTERN.test(adapter)))
       || (kind !== "adapter-package" && adapter !== null)
-      || typeof row.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(row.fingerprint)) {
+      || typeof item.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(item.fingerprint)) {
       throw new Error("install manifest file entry is malformed");
     }
-    return { path: normalizedPath(row.path), kind: kind as ManifestFileKind, host: host as HostId | null, ...(adapter ? { adapter } : {}), fingerprint: row.fingerprint };
+    return { path: normalizedPath(item.path), kind: kind as ManifestFileKind, host: host as HostId | null, ...(adapter ? { adapter } : {}), fingerprint: item.fingerprint };
   });
   const paths = new Set<string>();
   for (const file of files) if (paths.has(file.path)) throw new Error("install manifest contains duplicate file paths"); else paths.add(file.path);
-  return { schema: INSTALL_MANIFEST_SCHEMA, generated_at: raw.generated_at, files };
+  return { schema: INSTALL_MANIFEST_SCHEMA, generated_at: value.generated_at, files };
 }
 
 export function readInstallManifest(env?: NodeJS.ProcessEnv): InstallManifest | null {

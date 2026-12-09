@@ -95,7 +95,8 @@ export interface DiscoveredAdapter {
   readonly discoverModels: (options?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<AdapterCatalog>;
 }
 
-const ID = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
+export const ADAPTER_ID_PATTERN = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
+const ID = ADAPTER_ID_PATTERN;
 const RELATIVE = (value: unknown): value is string => typeof value === "string" && value.length > 0 && !path.isAbsolute(value) && !value.split(/[\\/]+/).includes("..") && !value.startsWith("./") && !value.startsWith("../") && !value.includes("\0");
 function object(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`ADAPTER_MANIFEST_INVALID: ${label} must be an object`);

@@ -1,15 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { DispatchRecord } from "./insights-types.js";
-import type { WorkMode } from "./native.js";
+import { WORK_MODES } from "./native.js";
 import { batonHomeDir } from "./paths.js";
 
-const VALID_WORK_MODES: ReadonlySet<string> = new Set<WorkMode>([
-  "execution",
-  "implementation",
-  "investigation",
-  "review",
-]);
+const VALID_WORK_MODES: ReadonlySet<string> = new Set(WORK_MODES);
 
 /** Return the path to Baton's append-only dispatch log file (`~/.baton/dispatches.jsonl`). */
 export function dispatchesPath(env: NodeJS.ProcessEnv = process.env): string {

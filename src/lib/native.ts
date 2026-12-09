@@ -1,6 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { CliAdapterProvider, CliId, CliModel } from "../adapters/contract.js";
+import type {
+  CliAdapter,
+  CliAdapterProvider,
+  CliId,
+  CliModel,
+  CliModelCatalog,
+} from "../adapters/contract.js";
 import {
   createCliAdapterRegistrySnapshot,
   getCliAdapter,
@@ -13,12 +19,18 @@ import {
   DEFAULT_SUBAGENTS,
   type WatchdogIntervalSec,
 } from "./config.js";
+import { parseHostId } from "./hosts.js";
 import { loadUiModelCache, trySaveUiModelCacheEntry } from "./model-cache.js";
 import { batonHomeDir } from "./paths.js";
-import { applyProxyEnv, resolveEffectiveProxy } from "./proxy.js";
+import {
+  applyProxyEnv,
+  resolveEffectiveProxy,
+  type EffectiveProxy,
+  type ProxySettings,
+} from "./proxy.js";
 
-export type WorkMode = "execution" | "implementation" | "investigation" | "review";
-export const WORK_MODES: readonly WorkMode[] = ["execution", "implementation", "investigation", "review"];
+export const WORK_MODES = ["execution", "implementation", "investigation", "review"] as const;
+export type WorkMode = (typeof WORK_MODES)[number];
 export const NATIVE_RESULT_STATUSES = [
   "completed",
   "checkpoint",
@@ -78,24 +90,15 @@ function nativeSnapshot(
   return snapshot || createCliAdapterRegistrySnapshot(env);
 }
 
-function parseNativeHost(
-  value: string,
-  snapshot: CliAdapterRegistrySnapshot,
-): CliId {
-  const host = String(value || "").trim().toLowerCase();
-  if (snapshot.adapters.some((adapter) => adapter.host.id === host)) return host;
-  throw new Error(`invalid host: ${value || "<empty>"} (expected ${snapshot.adapters.map((adapter) => adapter.id).join("|") || "none"})`);
-}
-
 export function resolveNativeHost(
   explicitHost: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
   snapshot?: CliAdapterRegistrySnapshot,
 ): CliId {
   const registry = nativeSnapshot(env, snapshot);
-  const explicit = explicitHost ? parseNativeHost(explicitHost, registry) : null;
+  const explicit = explicitHost ? parseHostId(explicitHost, env, registry) : null;
   const declared = String(env.BATON_HOST || "").trim();
-  const batonHost = declared ? parseNativeHost(declared, registry) : null;
+  const batonHost = declared ? parseHostId(declared, env, registry) : null;
   const signals = registry.adapters
     .filter((adapter) => adapter.host.isInvoking?.(env))
     .map((adapter) => adapter.host.id);
@@ -171,6 +174,53 @@ function noEligibleModelError(reason: string, fallbackToRoot: boolean): Error {
   return new Error(`NO_ELIGIBLE_MODEL: ${reason} ${status}`);
 }
 
+export interface DiscoverLiveCatalogOptions {
+  host: CliId;
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  snapshot?: CliAdapterRegistrySnapshot;
+  adapterProvider?: CliAdapterProvider;
+  adapter?: Pick<CliAdapter, "discoverModels">;
+  effectiveProxy?: EffectiveProxy | ProxySettings | null;
+  persistCache?: boolean;
+}
+
+export interface LiveCatalogResult {
+  catalog: CliModelCatalog;
+  fetchedAt: string;
+}
+
+/** Discover a host's live model catalog with proxy env applied and optionally persist to the UI model cache. */
+export async function discoverLiveCatalog(
+  options: DiscoverLiveCatalogOptions,
+): Promise<LiveCatalogResult> {
+  const env = options.env || process.env;
+  const adapter =
+    options.adapter ||
+    (options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, options.snapshot)))(
+      options.host,
+    );
+  const discoveryEnv = applyProxyEnv(env, options.effectiveProxy);
+  const catalog = await adapter.discoverModels({ cwd: options.cwd, env: discoveryEnv });
+  if (
+    (catalog.cli && catalog.cli !== options.host) ||
+    (catalog.adapter_id && catalog.adapter_id !== options.host)
+  ) {
+    throw new Error(
+      `CATALOG_HOST_MISMATCH: requested ${options.host}, received ${catalog.cli || catalog.adapter_id}`,
+    );
+  }
+  const fetchedAt = new Date().toISOString();
+  if (options.persistCache !== false) {
+    trySaveUiModelCacheEntry(env, options.host, {
+      version: catalog.version ?? null,
+      models: catalog.models,
+      fetchedAt,
+    });
+  }
+  return { catalog, fetchedAt };
+}
+
 export async function selectNativeModels(
   options: NativeSelectionOptions,
   requests: readonly NativeModelRequirements[],
@@ -202,21 +252,24 @@ export async function selectNativeModels(
   });
 
   if (options.liveCatalog) {
-    const provider = options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot));
-    const discoveryEnv = applyProxyEnv(env, resolveEffectiveProxy(config, host));
-    const catalog = await provider(host).discoverModels({ cwd: options.cwd, env: discoveryEnv });
-    if ((catalog.cli && catalog.cli !== host) || (catalog.adapter_id && catalog.adapter_id !== host)) {
-      throw new Error(`CATALOG_HOST_MISMATCH: requested ${host}, received ${catalog.cli || catalog.adapter_id}`);
-    }
+    const { catalog, fetchedAt } = await discoverLiveCatalog({
+      host,
+      cwd: options.cwd,
+      env,
+      snapshot,
+      adapterProvider: options.adapterProvider,
+      effectiveProxy: resolveEffectiveProxy(config, host),
+      persistCache: false,
+    });
     const visible = new Map(catalog.models.filter((item) => !item.hidden).map((item) => [item.id, item]));
     const selections = requests.map((request, index) => ({
-      ...selectFromCatalog(host, visible, priorities[index], request, policy),
+      ...selectModelFromPool(host, visible, priorities[index], request, policy, true),
       max_concurrent_subagents: profile.max_concurrent_subagents ?? DEFAULT_SUBAGENTS,
     }));
     trySaveUiModelCacheEntry(env, host, {
       version: catalog.version ?? null,
       models: catalog.models,
-      fetchedAt: new Date().toISOString(),
+      fetchedAt,
     });
     return selections;
   }
@@ -226,35 +279,34 @@ export async function selectNativeModels(
     (cachedEntry?.models || []).map((item) => [item.id, item]),
   );
   return requests.map((request, index) => ({
-    ...selectFromConfig(host, cachedModels, priorities[index], request, policy),
+    ...selectModelFromPool(host, cachedModels, priorities[index], request, policy, false),
     max_concurrent_subagents: profile.max_concurrent_subagents ?? DEFAULT_SUBAGENTS,
   }));
 }
 
-function isConfigCandidateEligible(
+function isCandidateEligible(
   id: string,
-  cachedModels: ReadonlyMap<string, CliModel>,
+  models: ReadonlyMap<string, CliModel>,
   unavailable: ReadonlySet<string>,
   options: NativeModelRequirements,
+  requireInCatalog: boolean,
 ): boolean {
   if (unavailable.has(id)) return false;
-  const cached = cachedModels.get(id);
-  if (!cached) return true;
-  if (options.effort && !supportedEfforts(cached).includes(options.effort)) return false;
-  if (options.serviceTier && !supportedTiers(cached).includes(options.serviceTier)) return false;
-  const capacity = positiveContext(cached);
-  if (options.contextTokens !== undefined && capacity !== null && capacity < options.contextTokens) {
-    return false;
-  }
-  return true;
+  const model = models.get(id);
+  if (!model) return !requireInCatalog;
+  if (options.effort && !supportedEfforts(model).includes(options.effort)) return false;
+  if (options.serviceTier && !supportedTiers(model).includes(options.serviceTier)) return false;
+  const capacity = positiveContext(model);
+  return options.contextTokens === undefined || capacity === null || capacity >= options.contextTokens;
 }
 
-function selectFromConfig(
+function selectModelFromPool(
   host: CliId,
-  cachedModels: ReadonlyMap<string, CliModel>,
+  models: ReadonlyMap<string, CliModel>,
   priority: string[],
   options: NativeModelRequirements,
   policy: FallbackPolicy,
+  requireInCatalog: boolean,
 ): NativeSelection {
   const mode = options.workMode || "execution";
   const allowed = new Set(priority);
@@ -262,39 +314,45 @@ function selectFromConfig(
 
   if (options.model) {
     if (!allowed.has(options.model)) throw new Error(`MODEL_NOT_ALLOWED: ${options.model}`);
+    if (requireInCatalog && !models.has(options.model)) {
+      throw new Error(`MODEL_NOT_IN_CATALOG: ${options.model}`);
+    }
     if (unavailable.has(options.model)) throw new Error(`MODEL_UNAVAILABLE: ${options.model}`);
   }
 
   const modeCandidates = (options.model ? [options.model] : priority)
     .filter((id) => allowed.has(id))
-    .filter((id) => isConfigCandidateEligible(id, cachedModels, unavailable, options));
+    .filter((id) => isCandidateEligible(id, models, unavailable, options, requireInCatalog));
 
   let selectedId = modeCandidates[0];
   let fallbackUsed = false;
   if (!selectedId && !options.model && policy.fallbackModels.length > 0) {
-    const fallbackCandidates = policy.fallbackModels.filter((id) =>
-      isConfigCandidateEligible(id, cachedModels, unavailable, options),
+    const fallbackId = policy.fallbackModels.find((id) =>
+      isCandidateEligible(id, models, unavailable, options, requireInCatalog),
     );
-    if (fallbackCandidates[0]) {
-      selectedId = fallbackCandidates[0];
+    if (fallbackId) {
+      selectedId = fallbackId;
       fallbackUsed = true;
     }
   }
 
   if (!selectedId) {
     if (options.model) {
-      const cached = cachedModels.get(options.model);
-      if (cached && options.effort && !supportedEfforts(cached).includes(options.effort)) {
+      const candidate = models.get(options.model);
+      if (candidate && options.effort && !supportedEfforts(candidate).includes(options.effort)) {
         throw new Error(`EFFORT_UNSUPPORTED: ${options.model} does not support ${options.effort}`);
       }
-      if (cached && options.serviceTier && !supportedTiers(cached).includes(options.serviceTier)) {
+      if (candidate && options.serviceTier && !supportedTiers(candidate).includes(options.serviceTier)) {
         throw new Error(`SERVICE_TIER_UNSUPPORTED: ${options.model} does not support ${options.serviceTier}`);
       }
     }
-    throw noEligibleModelError("configured models were excluded", policy.fallbackToRoot);
+    throw noEligibleModelError(
+      requireInCatalog ? "configured catalog models were excluded" : "configured models were excluded",
+      policy.fallbackToRoot,
+    );
   }
 
-  const cached = cachedModels.get(selectedId);
+  const model = models.get(selectedId);
   const disclosures: string[] = [];
   if (fallbackUsed) {
     disclosures.push(`all ${mode} models were excluded; fell back to fallback_models pool`);
@@ -307,111 +365,17 @@ function selectFromConfig(
   }
 
   const tier = options.serviceTier || undefined;
-  const capacity = cached ? positiveContext(cached) : null;
+  const capacity = model ? positiveContext(model) : null;
   if (options.contextTokens !== undefined && capacity === null) {
     disclosures.push("context capacity unknown; request was not excluded");
   }
-  if (!cached && (options.effort || options.serviceTier)) {
+  if (!requireInCatalog && !model && (options.effort || options.serviceTier)) {
     disclosures.push("selected from configured models without live catalog discovery");
   }
 
   return {
     host,
     model_id: selectedId,
-    work_mode: mode,
-    ...(effort ? { reasoning_effort: effort } : {}),
-    ...(tier ? { service_tier: tier } : {}),
-    ...(options.contextTokens === undefined ? {} : { context_tokens: options.contextTokens }),
-    context_capacity: capacity ?? "unknown",
-    ...(fallbackUsed ? { fallback_used: true } : {}),
-    fallback_to_root: policy.fallbackToRoot,
-    watchdog_interval_sec: policy.watchdogIntervalSec,
-    disclosures,
-  };
-}
-
-function findEligibleCatalogModel(
-  ids: readonly string[],
-  visible: ReadonlyMap<string, CliModel>,
-  unavailable: ReadonlySet<string>,
-  options: NativeModelRequirements,
-): CliModel | undefined {
-  const candidates = ids
-    .filter((id) => visible.has(id) && !unavailable.has(id))
-    .map((id) => visible.get(id)!)
-    .filter((item) => !options.effort || supportedEfforts(item).includes(options.effort))
-    .filter((item) => !options.serviceTier || supportedTiers(item).includes(options.serviceTier));
-  return candidates.find((item) => {
-    const capacity = positiveContext(item);
-    return options.contextTokens === undefined || capacity === null || capacity >= options.contextTokens;
-  });
-}
-
-function selectFromCatalog(
-  host: CliId,
-  visible: ReadonlyMap<string, CliModel>,
-  priority: string[],
-  options: NativeModelRequirements,
-  policy: FallbackPolicy,
-): NativeSelection {
-  const mode = options.workMode || "execution";
-  const allowed = new Set(priority);
-  const unavailable = new Set(options.unavailableModels || []);
-
-  if (options.model) {
-    if (!allowed.has(options.model)) throw new Error(`MODEL_NOT_ALLOWED: ${options.model}`);
-    if (!visible.has(options.model)) throw new Error(`MODEL_NOT_IN_CATALOG: ${options.model}`);
-    if (unavailable.has(options.model)) throw new Error(`MODEL_UNAVAILABLE: ${options.model}`);
-  }
-  const modeIds = options.model ? [options.model] : priority;
-  let model = findEligibleCatalogModel(
-    modeIds.filter((id) => allowed.has(id)),
-    visible,
-    unavailable,
-    options,
-  );
-  let fallbackUsed = false;
-  if (!model && !options.model && policy.fallbackModels.length > 0) {
-    model = findEligibleCatalogModel(policy.fallbackModels, visible, unavailable, options);
-    if (model) fallbackUsed = true;
-  }
-  if (!model) {
-    if (options.model && options.effort && !supportedEfforts(visible.get(options.model)!).includes(options.effort)) {
-      throw new Error(`EFFORT_UNSUPPORTED: ${options.model} does not support ${options.effort}`);
-    }
-    if (options.model && options.serviceTier && !supportedTiers(visible.get(options.model)!).includes(options.serviceTier)) {
-      throw new Error(`SERVICE_TIER_UNSUPPORTED: ${options.model} does not support ${options.serviceTier}`);
-    }
-    throw noEligibleModelError("configured catalog models were excluded", policy.fallbackToRoot);
-  }
-
-  const disclosures: string[] = [];
-  if (fallbackUsed) {
-    disclosures.push(`all ${mode} models were excluded; fell back to fallback_models pool`);
-  }
-  const efforts = supportedEfforts(model);
-  let effort: string | undefined;
-  if (options.effort) {
-    if (!efforts.includes(options.effort)) throw new Error(`EFFORT_UNSUPPORTED: ${model.id} does not support ${options.effort}`);
-    effort = options.effort;
-  } else {
-    disclosures.push("effort not specified by caller; host default applies");
-  }
-
-  const tiers = supportedTiers(model);
-  let tier: string | undefined;
-  if (options.serviceTier) {
-    if (!tiers.includes(options.serviceTier)) throw new Error(`SERVICE_TIER_UNSUPPORTED: ${model.id} does not support ${options.serviceTier}`);
-    tier = options.serviceTier;
-  }
-
-  const capacity = positiveContext(model);
-  if (options.contextTokens !== undefined && capacity === null) {
-    disclosures.push("context capacity unknown; request was not excluded");
-  }
-  return {
-    host,
-    model_id: model.id,
     work_mode: mode,
     ...(effort ? { reasoning_effort: effort } : {}),
     ...(tier ? { service_tier: tier } : {}),

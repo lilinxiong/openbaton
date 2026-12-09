@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { CliId, CliModel } from "../adapters/contract.js";
-import type { UnknownRecord } from "../types.js";
+import { isRecord } from "../types.js";
 import { writeFileAtomicSync } from "./fs-utils.js";
 import { batonHomeDir } from "./paths.js";
 
@@ -11,11 +11,7 @@ export interface CachedCliModelCatalog {
   fetchedAt: string;
 }
 
-function isRecord(value: unknown): value is UnknownRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function uiModelCachePath(env: NodeJS.ProcessEnv = process.env): string {
+function uiModelCachePath(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(batonHomeDir(env), "ui-model-cache.json");
 }
 
@@ -48,7 +44,7 @@ export function loadUiModelCache(
   }
 }
 
-export function saveUiModelCacheEntry(
+function saveUiModelCacheEntry(
   env: NodeJS.ProcessEnv,
   cli: CliId,
   entry: CachedCliModelCatalog,

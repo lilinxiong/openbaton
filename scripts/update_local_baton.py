@@ -23,7 +23,6 @@ from typing import Any, Callable, Mapping, Sequence
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-BUILT_CLI = REPO_ROOT / "dist" / "bin" / "baton.js"
 PACKAGE_NAME = "@zhouliuya/openbaton"
 
 
@@ -50,10 +49,6 @@ class InstallationFootprint:
     def has_prior_installation(self) -> bool:
         return bool(self.command or self.baton_home.exists() or self.host_skills)
 
-    @property
-    def mode(self) -> str:
-        return "clean-reinstalled" if self.has_prior_installation else "installed"
-
     def mode_for(self, clean: bool) -> str:
         if not self.has_prior_installation:
             return "installed"
@@ -66,6 +61,8 @@ class PlannedAction:
     command: tuple[str, ...]
     capture: bool = False
     noninteractive: bool = False
+    kind: str = "command"
+    starts_cleanup: bool = False
 
 
 @dataclass(frozen=True)
@@ -131,34 +128,11 @@ def find_visible_command(name: str, env: Mapping[str, str] | None = None) -> Pat
     return None
 
 
-def require_command(name: str, env: Mapping[str, str] | None = None) -> str:
-    """Compatibility helper retained for callers of the original entrypoint."""
-    command = find_visible_command(name, env)
-    if command is None:
-        raise RuntimeError(f"required command is not on PATH: {name}")
-    return str(command)
-
-
 def resolve_path_without_following_links(path: Path) -> Path:
     try:
         return path.resolve(strict=False)
     except OSError:
         return path.absolute()
-
-
-def resolve_linked_baton(*, env: Mapping[str, str] | None = None, repo_root: Path = REPO_ROOT) -> str:
-    """Verify that PATH's baton resolves to this checkout's built CLI."""
-    command = find_visible_command("baton", env)
-    if command is None:
-        raise RuntimeError("required command is not on PATH: baton")
-    actual = resolve_path_without_following_links(command)
-    expected = (repo_root / "dist" / "bin" / "baton.js").resolve()
-    if actual != expected:
-        raise RuntimeError(
-            "link command completed, but the baton command on PATH does not point "
-            f"to this checkout:\n  command: {command}\n  target:  {actual}\n  expected: {expected}"
-        )
-    return str(command)
 
 
 def _symlink_chain(path: Path) -> list[Path]:
@@ -309,7 +283,6 @@ def _package_registration(
     *,
     repo_root: Path,
     runner: Runner | None = None,
-    dry_run: bool = False,
 ) -> PackageRegistration | None:
     """Resolve only supported Bun/npm package layouts; return None otherwise."""
     roots: list[Path] = []
@@ -388,12 +361,11 @@ def detect_installation(
     env: Mapping[str, str] | None = None,
     repo_root: Path = REPO_ROOT,
     runner: Runner | None = None,
-    dry_run: bool = False,
 ) -> InstallationFootprint:
     values = env if env is not None else os.environ
     command = find_visible_command("baton", values)
     resolved = resolve_path_without_following_links(command) if command else None
-    registration = _package_registration(command, values, repo_root=repo_root, runner=runner, dry_run=dry_run) if command else None
+    registration = _package_registration(command, values, repo_root=repo_root, runner=runner) if command else None
     home = baton_home(values)
     return InstallationFootprint(command, resolved, home, registered_host_skill_paths(repo_root, home.parent), registration)
 
@@ -476,26 +448,53 @@ def build_plan(
         actions.append(PlannedAction("install locked dependencies", (bun, "install", "--frozen-lockfile")))
     if not args.skip_tests:
         actions.append(PlannedAction("run tests and type checking", (bun, "run", "test")))
-    actions.append(PlannedAction("build the distribution", (bun, "run", "build")))
+    actions.append(PlannedAction("build the distribution", (bun, "run", "build"), kind="build"))
     if mode == "clean-reinstalled":
-        actions.append(PlannedAction("plan clean uninstall with the newly built CLI", (str(cli), "uninstall", "--clean", "--dry-run", "--json"), capture=True))
-        actions.append(PlannedAction("apply clean uninstall with the newly built CLI", (str(cli), "uninstall", "--clean", "--json"), capture=True))
+        actions.append(
+            PlannedAction(
+                "plan clean uninstall with the newly built CLI",
+                (str(cli), "uninstall", "--clean", "--dry-run", "--json"),
+                capture=True,
+                kind="uninstall-preflight",
+            )
+        )
+        actions.append(
+            PlannedAction(
+                "apply clean uninstall with the newly built CLI",
+                (str(cli), "uninstall", "--clean", "--json"),
+                capture=True,
+                kind="uninstall-apply",
+                starts_cleanup=True,
+            )
+        )
         if footprint.registration:
-            actions.append(PlannedAction("remove the recognized old package registration", footprint.registration.remove_command))
-        actions.append(PlannedAction("link this checkout globally", link_command))
+            actions.append(
+                PlannedAction(
+                    "remove the recognized old package registration",
+                    footprint.registration.remove_command,
+                    starts_cleanup=True,
+                )
+            )
+        actions.append(PlannedAction("link this checkout globally", link_command, starts_cleanup=True))
         actions.append(PlannedAction("initialize Baton and host skills without a CLI profile", (str(cli), "init"), noninteractive=True))
     elif mode == "updated":
         if footprint.registration:
-            actions.append(PlannedAction("remove the recognized old package registration", footprint.registration.remove_command))
-        actions.append(PlannedAction("link this checkout globally", link_command))
+            actions.append(
+                PlannedAction(
+                    "remove the recognized old package registration",
+                    footprint.registration.remove_command,
+                    starts_cleanup=True,
+                )
+            )
+        actions.append(PlannedAction("link this checkout globally", link_command, starts_cleanup=True))
         actions.append(PlannedAction("install any new bundled adapters and host skills while keeping existing config", (str(cli), "init"), noninteractive=True))
         actions.append(PlannedAction("refresh Baton skills and manifest while preserving CLI profiles", (str(cli), "update", "--sync-only"), noninteractive=True))
     else:
-        actions.append(PlannedAction("link this checkout globally", link_command))
+        actions.append(PlannedAction("link this checkout globally", link_command, starts_cleanup=True))
         actions.append(PlannedAction("initialize Baton and host skills without a CLI profile", (str(cli), "init"), noninteractive=True))
     if sys.platform == "darwin" and installed_macos_app_bundle(values).exists():
         actions.append(PlannedAction("refresh installed OpenBaton.app bundle", (str(cli), "app", "install"), noninteractive=True))
-    actions.append(PlannedAction("verify the linked CLI and installed files", (str(cli), "version"), capture=True))
+    actions.append(PlannedAction("verify the linked CLI and installed files", (str(cli), "version"), capture=True, kind="verify"))
     return InstallPlan(mode, footprint, tuple(actions))
 
 
@@ -714,7 +713,7 @@ def install(
     values = env if env is not None else os.environ
     if not (repo_root / "package.json").is_file():
         raise RuntimeError(f"package.json not found under repository root: {repo_root}")
-    footprint = detect_installation(env=values, repo_root=repo_root, runner=runner, dry_run=args.dry_run)
+    footprint = detect_installation(env=values, repo_root=repo_root, runner=runner)
     if footprint.command and footprint.registration is None:
         command = footprint.command or Path("<unknown>")
         raise RuntimeError(
@@ -743,50 +742,47 @@ def install(
         if plan.mode == "updated"
         else set()
     )
+    command: Path | None = None
+    version = ""
     try:
-        bun = _bun_path(values)
-        link_command = _select_link_command(values, runner)
-        if not args.skip_install:
-            run([bun, "install", "--frozen-lockfile"], env=values, runner=runner, cwd=repo_root)
-        if not args.skip_tests:
-            run([bun, "run", "test"], env=values, runner=runner, cwd=repo_root)
-        run([bun, "run", "build"], env=values, runner=runner, cwd=repo_root)
-        built_cli = repo_root / "dist" / "bin" / "baton.js"
-        if not built_cli.is_file():
-            raise RuntimeError(f"build did not create the expected CLI: {built_cli}")
-        if plan.mode == "clean-reinstalled":
-            preflight_output = run([str(built_cli), "uninstall", "--clean", "--dry-run", "--json"], env=values, runner=runner, capture=True, cwd=repo_root)
-            validate_uninstall_plan(
-                _parse_json_output(preflight_output), expected_dry_run=True, expected_applied=False,
+        for action in plan.actions:
+            if action.starts_cleanup:
+                cleanup_started = True
+            if action.kind == "verify":
+                command, version = verify_installation(
+                    env=values,
+                    repo_root=repo_root,
+                    expected_mode=plan.mode,
+                    runner=runner,
+                    prior_cli_sections=prior_cli_sections,
+                )
+                continue
+            output = run(
+                action.command,
+                env=values,
+                runner=runner,
+                capture=action.capture,
+                noninteractive=action.noninteractive,
+                cwd=repo_root,
             )
-            cleanup_started = True
-            apply_output = run(
-                [str(built_cli), "uninstall", "--clean", "--json"],
-                env=values, runner=runner, capture=True, cwd=repo_root,
-            )
-            validate_uninstall_plan(
-                _parse_json_output(apply_output), expected_dry_run=False, expected_applied=True,
-            )
-            if footprint.registration is not None:
-                run(footprint.registration.remove_command, env=values, runner=runner, cwd=repo_root)
-        elif plan.mode == "updated" and footprint.registration is not None:
-            cleanup_started = True
-            run(footprint.registration.remove_command, env=values, runner=runner, cwd=repo_root)
-        cleanup_started = True
-        run(link_command, env=values, runner=runner, cwd=repo_root)
-        run([str(built_cli), "init"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
-        if plan.mode == "updated":
-            run([str(built_cli), "update", "--sync-only"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
-        if sys.platform == "darwin" and installed_macos_app_bundle(values).exists():
-            run([str(built_cli), "app", "install"], env=values, runner=runner, noninteractive=True, cwd=repo_root)
-        command, version = verify_installation(
-            env=values, repo_root=repo_root, expected_mode=plan.mode, runner=runner,
-            prior_cli_sections=prior_cli_sections,
-        )
+            if action.kind == "build":
+                built_cli = repo_root / "dist" / "bin" / "baton.js"
+                if not built_cli.is_file():
+                    raise RuntimeError(f"build did not create the expected CLI: {built_cli}")
+            elif action.kind == "uninstall-preflight":
+                validate_uninstall_plan(
+                    _parse_json_output(output), expected_dry_run=True, expected_applied=False,
+                )
+            elif action.kind == "uninstall-apply":
+                validate_uninstall_plan(
+                    _parse_json_output(output), expected_dry_run=False, expected_applied=True,
+                )
     except (OSError, subprocess.CalledProcessError, RuntimeError) as error:
         if cleanup_started:
             raise RuntimeError(f"{error}\n{recovery_guidance(repo_root)}") from error
         raise
+
+    assert command is not None
 
     print(f"Local Baton {plan.mode} complete.")
     print(f"  checkout: {repo_root}")

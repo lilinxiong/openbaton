@@ -13,7 +13,7 @@ import {
   resolveEffectiveProxyFromParts,
   type EffectiveProxy,
 } from "./proxy.js";
-import type { CodedError, UnknownRecord } from "../types.js";
+import { isRecord, type CodedError } from "../types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -174,10 +174,6 @@ interface UpdateCheckCachePayload {
 }
 
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
-
-function isRecord(value: unknown): value is UnknownRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function tryRealpath(targetPath: string): string | null {
   try {
@@ -722,22 +718,9 @@ async function fetchJsonWithProxy(
     Accept: "application/vnd.npm.install-v1+json, application/json;q=0.9",
   };
 
-  if (fetchImpl) {
-    const response = await fetchImpl(url, {
-      headers,
-      signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
-    });
-    if (!response.ok) {
-      throw new Error(
-        `Registry request failed (${response.status}${response.statusText ? ` ${response.statusText}` : ""}) for ${url}`,
-      );
-    }
-    return await response.json();
-  }
-
   // Node.js global fetch does not automatically honor HTTP_PROXY/HTTPS_PROXY/ALL_PROXY.
-  // When a proxy is active in effective env, prefer curl if available so all schemes work.
-  if (hasAnyProxyEnv(env)) {
+  // When a proxy is active in effective env and no custom fetchImpl is provided, prefer curl if available.
+  if (!fetchImpl && hasAnyProxyEnv(env)) {
     const curlPath = resolveTrustedExecutable("curl", { env, platform });
     if (curlPath) {
       try {
@@ -761,8 +744,9 @@ async function fetchJsonWithProxy(
     }
   }
 
+  const doFetch = fetchImpl ?? fetch;
   try {
-    const response = await fetch(url, {
+    const response = await doFetch(url, {
       headers,
       signal: AbortSignal.timeout(DEFAULT_FETCH_TIMEOUT_MS),
     });
@@ -822,12 +806,19 @@ function parseRegistryPackageMetadata(
   };
 }
 
-/**
- * Check npm registry (with ~/.baton/update-check.json cache and effective proxy) for Baton updates.
- */
-export async function checkForUpdate(
-  options: CheckForUpdateOptions = {},
-): Promise<UpdateCheckResult> {
+interface ResolvedUpdateContext {
+  cwd: string;
+  baseEnv: NodeJS.ProcessEnv;
+  platform: NodeJS.Platform;
+  pkgRoot: string;
+  installMethod: InstallMethod;
+  currentVersion: string;
+  effectiveEnv: NodeJS.ProcessEnv;
+  preferredRegistry: string;
+  candidates: string[];
+}
+
+function resolveUpdateContext(options: CheckForUpdateOptions): ResolvedUpdateContext {
   const cwd = options.cwd || process.cwd();
   const baseEnv = options.env || process.env;
   const platform = options.platform || process.platform;
@@ -841,6 +832,38 @@ export async function checkForUpdate(
   const currentVersion = normalizeVersionString(
     options.currentVersion || readInstalledVersion(pkgRoot, "0.0.0"),
   );
+  const { env: effectiveEnv } = resolveUpdateProxyEnv(cwd, baseEnv);
+  const { preferredRegistry, candidates } = resolveUpdateRegistryPlan({
+    registryUrl: options.registryUrl,
+    installMethod,
+    env: effectiveEnv,
+  });
+  return {
+    cwd,
+    baseEnv,
+    platform,
+    pkgRoot,
+    installMethod,
+    currentVersion,
+    effectiveEnv,
+    preferredRegistry,
+    candidates,
+  };
+}
+
+async function checkForUpdateWithContext(
+  options: CheckForUpdateOptions,
+  ctx: ResolvedUpdateContext,
+): Promise<UpdateCheckResult> {
+  const {
+    platform,
+    pkgRoot,
+    installMethod,
+    currentVersion,
+    effectiveEnv,
+    preferredRegistry,
+    candidates,
+  } = ctx;
   const rawSpecifier = (options.version || "latest").trim();
   if (!rawSpecifier) {
     throw new Error("--version must not be empty");
@@ -849,12 +872,6 @@ export async function checkForUpdate(
     ? normalizeVersionString(rawSpecifier)
     : rawSpecifier;
 
-  const { env: effectiveEnv } = resolveUpdateProxyEnv(cwd, baseEnv);
-  const { preferredRegistry, candidates } = resolveUpdateRegistryPlan({
-    registryUrl: options.registryUrl,
-    installMethod,
-    env: effectiveEnv,
-  });
   const ttlMs = options.cacheTtlMs ?? DEFAULT_UPDATE_CHECK_TTL_MS;
   const nowFn = options.now || Date.now;
   const nowMs = nowFn();
@@ -954,6 +971,15 @@ export async function checkForUpdate(
     fromCache: false,
     distTags: parsed.distTags,
   };
+}
+
+/**
+ * Check npm registry (with ~/.baton/update-check.json cache and effective proxy) for Baton updates.
+ */
+export async function checkForUpdate(
+  options: CheckForUpdateOptions = {},
+): Promise<UpdateCheckResult> {
+  return checkForUpdateWithContext(options, resolveUpdateContext(options));
 }
 
 /**
@@ -1103,42 +1129,32 @@ export function resolveUpdatedBatonBinary(options: {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
   const binNames = platform === "win32" ? ["baton.cmd", "baton.exe", "baton"] : ["baton"];
-  const candidates: string[] = [];
+  const binDirs: string[] = [];
 
   if (options.installMethod === "bun-global") {
     const bunInstall = env.BUN_INSTALL?.trim() || path.join(hostHome(env), ".bun");
-    for (const name of binNames) candidates.push(path.join(bunInstall, "bin", name));
+    binDirs.push(path.join(bunInstall, "bin"));
   } else if (options.installMethod === "pnpm-global") {
     const pnpmHome = env.PNPM_HOME?.trim();
-    if (pnpmHome) {
-      for (const name of binNames) candidates.push(path.join(pnpmHome, name));
-    }
+    if (pnpmHome) binDirs.push(pnpmHome);
   } else if (options.installMethod === "npm-global") {
-    const npmPrefix = env.NPM_CONFIG_PREFIX?.trim() || env.npm_config_prefix?.trim();
-    if (npmPrefix) {
-      for (const name of binNames) {
-        candidates.push(
-          platform === "win32"
-            ? path.join(npmPrefix, name)
-            : path.join(npmPrefix, "bin", name),
-        );
-      }
-    }
-    const derivedPrefix = deriveNpmPrefixFromPackageRoot(options.packageRoot);
-    if (derivedPrefix) {
-      for (const name of binNames) {
-        candidates.push(
-          platform === "win32"
-            ? path.join(derivedPrefix, name)
-            : path.join(derivedPrefix, "bin", name),
-        );
+    const npmPrefixes = [
+      env.NPM_CONFIG_PREFIX?.trim() || env.npm_config_prefix?.trim(),
+      deriveNpmPrefixFromPackageRoot(options.packageRoot),
+    ];
+    for (const prefix of npmPrefixes) {
+      if (prefix) {
+        binDirs.push(platform === "win32" ? prefix : path.join(prefix, "bin"));
       }
     }
   }
 
-  for (const candidate of candidates) {
-    if (isExecutableOnDisk(candidate, platform)) {
-      return candidate;
+  for (const dir of binDirs) {
+    for (const name of binNames) {
+      const candidate = path.join(dir, name);
+      if (isExecutableOnDisk(candidate, platform)) {
+        return candidate;
+      }
     }
   }
 
@@ -1186,19 +1202,17 @@ function isUnsupportedSyncOnlyFlagOutput(stdout: string, stderr: string): boolea
 export async function applySelfUpdate(
   options: ApplySelfUpdateOptions = {},
 ): Promise<ApplyUpdateResult> {
-  const cwd = options.cwd || process.cwd();
-  const baseEnv = options.env || process.env;
-  const platform = options.platform || process.platform;
-  const pkgRoot = path.resolve(options.packageRoot || defaultPackageRoot());
-  const currentVersion = normalizeVersionString(
-    options.currentVersion || readInstalledVersion(pkgRoot, "0.0.0"),
-  );
-  const installMethod = detectInstallMethod({
-    packageRoot: pkgRoot,
-    binPath: options.binPath,
-    env: baseEnv,
+  const ctx = resolveUpdateContext(options);
+  const {
+    cwd,
     platform,
-  });
+    pkgRoot,
+    installMethod,
+    currentVersion,
+    effectiveEnv,
+    preferredRegistry: registryUrl,
+  } = ctx;
+
   const logs: string[] = [];
   const emit = (event: Omit<UpdateProgressEvent, "timestamp">) => {
     const fullEvent: UpdateProgressEvent = {
@@ -1213,69 +1227,62 @@ export async function applySelfUpdate(
     options.onProgress?.(fullEvent);
   };
 
-  const { env: effectiveEnv } = resolveUpdateProxyEnv(cwd, baseEnv);
-  const { preferredRegistry: registryUrl } = resolveUpdateRegistryPlan({
-    registryUrl: options.registryUrl,
+  const makeResult = (
+    overrides: Partial<ApplyUpdateResult> &
+      Pick<ApplyUpdateResult, "ok" | "status" | "message">,
+  ): ApplyUpdateResult => ({
     installMethod,
-    env: effectiveEnv,
+    packageRoot: pkgRoot,
+    previousVersion: currentVersion,
+    targetVersion: null,
+    installedVersion: null,
+    registryUrl,
+    command: null,
+    synced: false,
+    appRefreshed: false,
+    logs,
+    ...overrides,
   });
 
-  if (installMethod === "local-checkout") {
-    const message =
-      `Refusing to auto-update: Baton is running from a local source checkout (${pkgRoot}).`;
+  const fail = (
+    message: string,
+    overrides: Partial<ApplyUpdateResult> = {},
+    emitTargetVersion: string | null = overrides.targetVersion ?? null,
+  ): ApplyUpdateResult => {
     emit({
       stage: "failed",
       message,
       stream: "stderr",
       currentVersion,
-      targetVersion: null,
+      targetVersion: emitTargetVersion,
     });
-    return {
+    return makeResult({
       ok: false,
-      status: "local_checkout",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
-      targetVersion: null,
-      installedVersion: null,
-      registryUrl,
-      command: null,
-      synced: false,
-      appRefreshed: false,
-      logs,
+      status: "failed",
       message,
-      hint: `Run "${LOCAL_CHECKOUT_UPDATE_HINT}" to rebuild and update from this checkout, or "baton update --sync-only" to refresh ~/.baton and host skills.`,
       error: message,
-    };
+      ...overrides,
+    });
+  };
+
+  if (installMethod === "local-checkout") {
+    return fail(
+      `Refusing to auto-update: Baton is running from a local source checkout (${pkgRoot}).`,
+      {
+        status: "local_checkout",
+        hint: `Run "${LOCAL_CHECKOUT_UPDATE_HINT}" to rebuild and update from this checkout, or "baton update --sync-only" to refresh ~/.baton and host skills.`,
+      },
+    );
   }
 
   if (installMethod === "unknown") {
-    const message =
-      `Cannot self-update automatically: unable to detect a supported global package manager for ${pkgRoot}.`;
-    emit({
-      stage: "failed",
-      message,
-      stream: "stderr",
-      currentVersion,
-      targetVersion: null,
-    });
-    return {
-      ok: false,
-      status: "unsupported",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
-      targetVersion: null,
-      installedVersion: null,
-      registryUrl,
-      command: null,
-      synced: false,
-      appRefreshed: false,
-      logs,
-      message,
-      hint: `Reinstall globally via "npm install -g ${PACKAGE_NAME}", "bun add -g ${PACKAGE_NAME}", or "pnpm add -g ${PACKAGE_NAME}".`,
-      error: message,
-    };
+    return fail(
+      `Cannot self-update automatically: unable to detect a supported global package manager for ${pkgRoot}.`,
+      {
+        status: "unsupported",
+        hint: `Reinstall globally via "npm install -g ${PACKAGE_NAME}", "bun add -g ${PACKAGE_NAME}", or "pnpm add -g ${PACKAGE_NAME}".`,
+      },
+    );
   }
 
   emit({
@@ -1287,63 +1294,36 @@ export async function applySelfUpdate(
 
   let check: UpdateCheckResult;
   try {
-    check = await checkForUpdate({
-      ...options,
-      cwd,
-      env: baseEnv,
-      platform,
-      packageRoot: pkgRoot,
-      currentVersion,
-    });
+    check = await checkForUpdateWithContext(options, ctx);
   } catch (error) {
-    const message = redactProxyCredentials(
+    const detail = redactProxyCredentials(
       error instanceof Error ? error.message : String(error),
     );
     emit({
       stage: "failed",
-      message: `Update check failed: ${message}`,
+      message: `Update check failed: ${detail}`,
       stream: "stderr",
       currentVersion,
     });
-    return {
+    return makeResult({
       ok: false,
       status: "failed",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
-      targetVersion: null,
-      installedVersion: null,
-      registryUrl,
-      command: null,
-      synced: false,
-      appRefreshed: false,
-      logs,
-      message: `Update check failed: ${message}`,
-      error: message,
-    };
+      message: `Update check failed: ${detail}`,
+      error: detail,
+    });
   }
 
   const targetVersion = check.targetVersion;
   if (!targetVersion) {
-    const message = "Registry did not return a target version.";
-    emit({ stage: "failed", message, stream: "stderr", currentVersion });
-    return {
+    emit({ stage: "failed", message: "Registry did not return a target version.", stream: "stderr", currentVersion });
+    return makeResult({
       ok: false,
       status: "failed",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
-      targetVersion: null,
-      installedVersion: null,
       registryUrl: check.registryUrl,
-      command: null,
-      synced: false,
-      appRefreshed: false,
-      logs,
-      message,
-      error: message,
+      message: "Registry did not return a target version.",
+      error: "Registry did not return a target version.",
       check,
-    };
+    });
   }
 
   const explicitSemver = Boolean(options.version && isSemverVersion(options.version));
@@ -1361,22 +1341,15 @@ export async function applySelfUpdate(
       currentVersion,
       targetVersion,
     });
-    return {
+    return makeResult({
       ok: true,
       status: "up_to_date",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
       targetVersion,
       installedVersion: currentVersion,
       registryUrl: check.registryUrl,
-      command: null,
-      synced: false,
-      appRefreshed: false,
-      logs,
       message,
       check,
-    };
+    });
   }
 
   const pmCommand = resolvePackageManagerCommand(installMethod, targetVersion, {
@@ -1384,25 +1357,10 @@ export async function applySelfUpdate(
     registryUrl: check.registryUrl,
   });
   if (!pmCommand) {
-    const message = `Unsupported install method for self-update: ${installMethod}`;
-    emit({ stage: "failed", message, stream: "stderr", currentVersion, targetVersion });
-    return {
-      ok: false,
-      status: "unsupported",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
-      targetVersion,
-      installedVersion: null,
-      registryUrl: check.registryUrl,
-      command: null,
-      synced: false,
-      appRefreshed: false,
-      logs,
-      message,
-      error: message,
-      check,
-    };
+    return fail(
+      `Unsupported install method for self-update: ${installMethod}`,
+      { status: "unsupported", targetVersion, registryUrl: check.registryUrl, check },
+    );
   }
 
   const runner = options.spawnImpl || defaultSubprocessRunner;
@@ -1410,6 +1368,43 @@ export async function applySelfUpdate(
     ? pmCommand.command
     : resolveTrustedExecutable(pmCommand.command, { env: effectiveEnv, platform }) ||
       pmCommand.command;
+
+  const runStageCommand = (
+    stage: UpdateStage,
+    command: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+  ): Promise<SubprocessResult> =>
+    runner({
+      command,
+      args,
+      cwd,
+      env,
+      onStdoutLine: (line) =>
+        emit({
+          stage,
+          message: line,
+          logLine: line,
+          stream: "stdout",
+          currentVersion,
+          targetVersion,
+        }),
+      onStderrLine: (line) =>
+        emit({
+          stage,
+          message: line,
+          logLine: line,
+          stream: "stderr",
+          currentVersion,
+          targetVersion,
+        }),
+    });
+
+  const stageFailureDetail = (res: SubprocessResult): string =>
+    redactProxyCredentials(res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`);
+
+  const stageErrorDetail = (error: unknown): string =>
+    redactProxyCredentials(error instanceof Error ? error.message : String(error));
 
   emit({
     stage: "installing",
@@ -1427,81 +1422,18 @@ export async function applySelfUpdate(
   );
 
   try {
-    const installRes = await runner({
-      command: resolvedPmExe,
-      args: pmCommand.args,
-      cwd,
-      env: installEnv,
-      onStdoutLine: (line) =>
-        emit({
-          stage: "installing",
-          message: line,
-          logLine: line,
-          stream: "stdout",
-          currentVersion,
-          targetVersion,
-        }),
-      onStderrLine: (line) =>
-        emit({
-          stage: "installing",
-          message: line,
-          logLine: line,
-          stream: "stderr",
-          currentVersion,
-          targetVersion,
-        }),
-    });
+    const installRes = await runStageCommand("installing", resolvedPmExe, pmCommand.args, installEnv);
     if (installRes.exitCode !== 0) {
-      const detail = redactProxyCredentials(
-        installRes.stderr.trim() || installRes.stdout.trim() || `exit code ${installRes.exitCode}`,
+      return fail(
+        `Package manager upgrade failed (${pmCommand.command} ${pmCommand.args.join(" ")}): ${stageFailureDetail(installRes)}`,
+        { targetVersion, registryUrl: check.registryUrl, command: pmCommand, check },
       );
-      const message = `Package manager upgrade failed (${pmCommand.command} ${pmCommand.args.join(" ")}): ${detail}`;
-      emit({
-        stage: "failed",
-        message,
-        stream: "stderr",
-        currentVersion,
-        targetVersion,
-      });
-      return {
-        ok: false,
-        status: "failed",
-        installMethod,
-        packageRoot: pkgRoot,
-        previousVersion: currentVersion,
-        targetVersion,
-        installedVersion: null,
-        registryUrl: check.registryUrl,
-        command: pmCommand,
-        synced: false,
-        appRefreshed: false,
-        logs,
-        message,
-        error: message,
-        check,
-      };
     }
   } catch (error) {
-    const detail = redactProxyCredentials(error instanceof Error ? error.message : String(error));
-    const message = `Failed to run ${pmCommand.command}: ${detail}`;
-    emit({ stage: "failed", message, stream: "stderr", currentVersion, targetVersion });
-    return {
-      ok: false,
-      status: "failed",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
-      targetVersion,
-      installedVersion: null,
-      registryUrl: check.registryUrl,
-      command: pmCommand,
-      synced: false,
-      appRefreshed: false,
-      logs,
-      message,
-      error: message,
-      check,
-    };
+    return fail(
+      `Failed to run ${pmCommand.command}: ${stageErrorDetail(error)}`,
+      { targetVersion, registryUrl: check.registryUrl, command: pmCommand, check },
+    );
   } finally {
     cleanupInstallEnv();
   }
@@ -1515,28 +1447,18 @@ export async function applySelfUpdate(
   });
 
   if (!newBatonPath) {
-    const message =
-      "Package upgrade completed, but the newly installed baton executable could not be located to run post-update sync.";
-    emit({ stage: "failed", message, stream: "stderr", currentVersion, targetVersion });
-    return {
-      ok: false,
-      status: "failed",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
-      targetVersion,
-      installedVersion: targetVersion,
-      registryUrl: check.registryUrl,
-      command: pmCommand,
-      synced: false,
-      appRefreshed: false,
-      newBatonPath: null,
-      logs,
-      message,
-      hint: 'Run "baton update --sync-only" manually in a new shell.',
-      error: message,
-      check,
-    };
+    return fail(
+      "Package upgrade completed, but the newly installed baton executable could not be located to run post-update sync.",
+      {
+        targetVersion,
+        installedVersion: targetVersion,
+        registryUrl: check.registryUrl,
+        command: pmCommand,
+        newBatonPath: null,
+        hint: 'Run "baton update --sync-only" manually in a new shell.',
+        check,
+      },
+    );
   }
 
   // Post-update hook 1: spawn the NEWLY installed baton binary for local file sync
@@ -1550,35 +1472,8 @@ export async function applySelfUpdate(
 
   let synced = false;
   try {
-    const runSyncCommand = async (syncArgs: string[]) => {
-      const syncInvoke = buildBatonInvocation(newBatonPath, syncArgs);
-      return await runner({
-        command: syncInvoke.command,
-        args: syncInvoke.args,
-        cwd,
-        env: effectiveEnv,
-        onStdoutLine: (line) =>
-          emit({
-            stage: "syncing",
-            message: line,
-            logLine: line,
-            stream: "stdout",
-            currentVersion,
-            targetVersion,
-          }),
-        onStderrLine: (line) =>
-          emit({
-            stage: "syncing",
-            message: line,
-            logLine: line,
-            stream: "stderr",
-            currentVersion,
-            targetVersion,
-          }),
-      });
-    };
-
-    let syncRes = await runSyncCommand(["update", "--sync-only"]);
+    const syncInvoke = buildBatonInvocation(newBatonPath, ["update", "--sync-only"]);
+    let syncRes = await runStageCommand("syncing", syncInvoke.command, syncInvoke.args, effectiveEnv);
     if (syncRes.exitCode !== 0 && isUnsupportedSyncOnlyFlagOutput(syncRes.stdout, syncRes.stderr)) {
       emit({
         stage: "syncing",
@@ -1587,56 +1482,35 @@ export async function applySelfUpdate(
         currentVersion,
         targetVersion,
       });
-      syncRes = await runSyncCommand(["update"]);
+      const fallbackInvoke = buildBatonInvocation(newBatonPath, ["update"]);
+      syncRes = await runStageCommand("syncing", fallbackInvoke.command, fallbackInvoke.args, effectiveEnv);
     }
     if (syncRes.exitCode !== 0) {
-      const detail = redactProxyCredentials(
-        syncRes.stderr.trim() || syncRes.stdout.trim() || `exit code ${syncRes.exitCode}`,
+      return fail(
+        `Post-update sync failed: ${stageFailureDetail(syncRes)}`,
+        {
+          targetVersion,
+          installedVersion: targetVersion,
+          registryUrl: check.registryUrl,
+          command: pmCommand,
+          newBatonPath,
+          check,
+        },
       );
-      const message = `Post-update sync failed: ${detail}`;
-      emit({ stage: "failed", message, stream: "stderr", currentVersion, targetVersion });
-      return {
-        ok: false,
-        status: "failed",
-        installMethod,
-        packageRoot: pkgRoot,
-        previousVersion: currentVersion,
+    }
+    synced = true;
+  } catch (error) {
+    return fail(
+      `Failed to run post-update sync: ${stageErrorDetail(error)}`,
+      {
         targetVersion,
         installedVersion: targetVersion,
         registryUrl: check.registryUrl,
         command: pmCommand,
-        synced: false,
-        appRefreshed: false,
         newBatonPath,
-        logs,
-        message,
-        error: message,
         check,
-      };
-    }
-    synced = true;
-  } catch (error) {
-    const detail = redactProxyCredentials(error instanceof Error ? error.message : String(error));
-    const message = `Failed to run post-update sync: ${detail}`;
-    emit({ stage: "failed", message, stream: "stderr", currentVersion, targetVersion });
-    return {
-      ok: false,
-      status: "failed",
-      installMethod,
-      packageRoot: pkgRoot,
-      previousVersion: currentVersion,
-      targetVersion,
-      installedVersion: targetVersion,
-      registryUrl: check.registryUrl,
-      command: pmCommand,
-      synced: false,
-      appRefreshed: false,
-      newBatonPath,
-      logs,
-      message,
-      error: message,
-      check,
-    };
+      },
+    );
   }
 
   // Post-update hook 2: on macOS, refresh ~/Applications/OpenBaton.app if already installed
@@ -1652,78 +1526,35 @@ export async function applySelfUpdate(
     });
     try {
       const appInvoke = buildBatonInvocation(newBatonPath, ["app", "install"]);
-      const appRes = await runner({
-        command: appInvoke.command,
-        args: appInvoke.args,
-        cwd,
-        env: effectiveEnv,
-        onStdoutLine: (line) =>
-          emit({
-            stage: "refreshing_app",
-            message: line,
-            logLine: line,
-            stream: "stdout",
-            currentVersion,
-            targetVersion,
-          }),
-        onStderrLine: (line) =>
-          emit({
-            stage: "refreshing_app",
-            message: line,
-            logLine: line,
-            stream: "stderr",
-            currentVersion,
-            targetVersion,
-          }),
-      });
+      const appRes = await runStageCommand("refreshing_app", appInvoke.command, appInvoke.args, effectiveEnv);
       if (appRes.exitCode !== 0) {
-        const detail = redactProxyCredentials(
-          appRes.stderr.trim() || appRes.stdout.trim() || `exit code ${appRes.exitCode}`,
+        return fail(
+          `Post-update OpenBaton.app refresh failed: ${stageFailureDetail(appRes)}`,
+          {
+            targetVersion,
+            installedVersion: targetVersion,
+            registryUrl: check.registryUrl,
+            command: pmCommand,
+            synced,
+            newBatonPath,
+            check,
+          },
         );
-        const message = `Post-update OpenBaton.app refresh failed: ${detail}`;
-        emit({ stage: "failed", message, stream: "stderr", currentVersion, targetVersion });
-        return {
-          ok: false,
-          status: "failed",
-          installMethod,
-          packageRoot: pkgRoot,
-          previousVersion: currentVersion,
+      }
+      appRefreshed = true;
+    } catch (error) {
+      return fail(
+        `Failed to refresh OpenBaton.app: ${stageErrorDetail(error)}`,
+        {
           targetVersion,
           installedVersion: targetVersion,
           registryUrl: check.registryUrl,
           command: pmCommand,
           synced,
-          appRefreshed: false,
           newBatonPath,
-          logs,
-          message,
-          error: message,
           check,
-        };
-      }
-      appRefreshed = true;
-    } catch (error) {
-      const detail = redactProxyCredentials(error instanceof Error ? error.message : String(error));
-      const message = `Failed to refresh OpenBaton.app: ${detail}`;
-      emit({ stage: "failed", message, stream: "stderr", currentVersion, targetVersion });
-      return {
-        ok: false,
-        status: "failed",
-        installMethod,
-        packageRoot: pkgRoot,
-        previousVersion: currentVersion,
-        targetVersion,
-        installedVersion: targetVersion,
-        registryUrl: check.registryUrl,
-        command: pmCommand,
-        synced,
-        appRefreshed: false,
-        newBatonPath,
-        logs,
-        message,
-        error: message,
-        check,
-      };
+        },
+      );
     }
   }
 
@@ -1739,12 +1570,9 @@ export async function applySelfUpdate(
     targetVersion: installedVersion,
   });
 
-  return {
+  return makeResult({
     ok: true,
     status: "updated",
-    installMethod,
-    packageRoot: pkgRoot,
-    previousVersion: currentVersion,
     targetVersion,
     installedVersion,
     registryUrl: check.registryUrl,
@@ -1752,8 +1580,7 @@ export async function applySelfUpdate(
     synced,
     appRefreshed,
     newBatonPath,
-    logs,
     message: doneMessage,
     check,
-  };
+  });
 }

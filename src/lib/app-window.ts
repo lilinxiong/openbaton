@@ -188,13 +188,19 @@ function windowsCandidates(env: NodeJS.ProcessEnv): string[] {
   return candidates;
 }
 
-export function listChromiumCandidates(
+function listChromiumCandidates(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   if (platform === "darwin") return macCandidates(env);
   if (platform === "win32") return windowsCandidates(env);
   return [...LINUX_CANDIDATES];
+}
+
+function pathCommandCandidates(platform: NodeJS.Platform): readonly string[] {
+  if (platform === "win32") return ["msedge.exe", "chrome.exe", "brave.exe"];
+  if (platform === "darwin") return [];
+  return LINUX_CANDIDATES;
 }
 
 export function resolveChromiumBrowser(
@@ -204,22 +210,17 @@ export function resolveChromiumBrowser(
   const platform = options.platform || process.platform;
   const exists = options.existsSync || defaultExists;
 
-  const explicitOption = String(options.browser || "").trim();
-  if (explicitOption) {
-    const resolved = resolveExplicitBrowser(explicitOption, env, platform, exists);
+  const explicitSources: Array<{ value: string; source: "option" | "env" }> = [
+    { value: String(options.browser || "").trim(), source: "option" },
+    { value: String(env.BATON_UI_BROWSER || "").trim(), source: "env" },
+  ];
+  for (const entry of explicitSources) {
+    if (!entry.value) continue;
+    const resolved = resolveExplicitBrowser(entry.value, env, platform, exists);
     if (!resolved) {
-      throw browserNotFoundError(platform, { value: explicitOption, source: "option" });
+      throw browserNotFoundError(platform, entry);
     }
-    return { executable: resolved, source: "option" };
-  }
-
-  const fromEnv = String(env.BATON_UI_BROWSER || "").trim();
-  if (fromEnv) {
-    const resolved = resolveExplicitBrowser(fromEnv, env, platform, exists);
-    if (!resolved) {
-      throw browserNotFoundError(platform, { value: fromEnv, source: "env" });
-    }
-    return { executable: resolved, source: "env" };
+    return { executable: resolved, source: entry.source };
   }
 
   if (platform === "darwin" || platform === "win32") {
@@ -228,16 +229,9 @@ export function resolveChromiumBrowser(
         return { executable: candidate, source: "candidate" };
       }
     }
-    if (platform === "win32") {
-      for (const command of ["msedge.exe", "chrome.exe", "brave.exe"]) {
-        const found = resolveCommandOnPath(command, env, platform, exists);
-        if (found) return { executable: found, source: "candidate" };
-      }
-    }
-    throw browserNotFoundError(platform);
   }
 
-  for (const command of LINUX_CANDIDATES) {
+  for (const command of pathCommandCandidates(platform)) {
     const resolved = resolveCommandOnPath(command, env, platform, exists);
     if (resolved) return { executable: resolved, source: "candidate" };
   }
@@ -249,14 +243,19 @@ export function resolveUiProfileDir(env: NodeJS.ProcessEnv = process.env): strin
   return path.join(batonHomeDir(env), "ui-profile");
 }
 
-export function buildAppWindowArgs(
-  url: string,
-  options: { userDataDir?: string; env?: NodeJS.ProcessEnv; windowSize?: string } = {},
-): string[] {
+function requireAppWindowUrl(url: string): string {
   const trimmedUrl = String(url || "").trim();
   if (!trimmedUrl) {
     throw new Error("App window URL must be a non-empty string");
   }
+  return trimmedUrl;
+}
+
+export function buildAppWindowArgs(
+  url: string,
+  options: { userDataDir?: string; env?: NodeJS.ProcessEnv; windowSize?: string } = {},
+): string[] {
+  const trimmedUrl = requireAppWindowUrl(url);
   const userDataDir = options.userDataDir || resolveUiProfileDir(options.env);
   const windowSize = options.windowSize || DEFAULT_APP_WINDOW_SIZE;
   return [
@@ -277,10 +276,7 @@ export function launchAppWindow(
   const platform = options.platform || process.platform;
   const spawnImpl = options.spawnImpl || spawn;
   const windowSize = options.windowSize || DEFAULT_APP_WINDOW_SIZE;
-  const trimmedUrl = String(url || "").trim();
-  if (!trimmedUrl) {
-    throw new Error("App window URL must be a non-empty string");
-  }
+  const trimmedUrl = requireAppWindowUrl(url);
 
   const hasExplicitBrowser =
     Boolean(String(options.browser || "").trim()) ||
@@ -292,47 +288,37 @@ export function launchAppWindow(
       options.existsSync === undefined &&
       options.spawnImpl === undefined);
 
-  if (allowNativeMacApp) {
-    const bundle = ensureMacOsAppBundle({ env, platform });
-    if (bundle) {
-      const args = ["--url", trimmedUrl, "--window-size", windowSize];
-      const child = spawnImpl(bundle.executable, args, {
-        env,
-        stdio: "ignore",
-        detached: options.detached ?? false,
-      });
-      return {
-        browser: bundle.appDir,
-        source: "macos-native",
-        args,
-        userDataDir: bundle.appDir,
-        child,
-      };
-    }
+  const bundle = allowNativeMacApp ? ensureMacOsAppBundle({ env, platform }) : null;
+  let executable: string;
+  let browser: string;
+  let source: LaunchAppWindowResult["source"];
+  let args: string[];
+  let userDataDir: string;
+
+  if (bundle) {
+    executable = bundle.executable;
+    browser = bundle.appDir;
+    source = "macos-native";
+    args = ["--url", trimmedUrl, "--window-size", windowSize];
+    userDataDir = bundle.appDir;
+  } else {
+    const resolved = resolveChromiumBrowser({
+      browser: options.browser,
+      env,
+      platform,
+      existsSync: options.existsSync,
+    });
+    executable = resolved.executable;
+    browser = resolved.executable;
+    source = resolved.source;
+    userDataDir = options.userDataDir || resolveUiProfileDir(env);
+    args = buildAppWindowArgs(trimmedUrl, { userDataDir, env, windowSize });
   }
 
-  const resolved = resolveChromiumBrowser({
-    browser: options.browser,
-    env,
-    platform,
-    existsSync: options.existsSync,
-  });
-  const userDataDir = options.userDataDir || resolveUiProfileDir(env);
-  const args = buildAppWindowArgs(trimmedUrl, {
-    userDataDir,
-    env,
-    windowSize,
-  });
-  const child = spawnImpl(resolved.executable, args, {
+  const child = spawnImpl(executable, args, {
     env,
     stdio: "ignore",
     detached: options.detached ?? false,
   });
-  return {
-    browser: resolved.executable,
-    source: resolved.source,
-    args,
-    userDataDir,
-    child,
-  };
+  return { browser, source, args, userDataDir, child };
 }

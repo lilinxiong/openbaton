@@ -1,8 +1,10 @@
 export type UiLang = "zh-CN" | "en";
 export type UiTheme = "system" | "light" | "dark";
-export type MainTab = "workspace" | "insights";
 export type SseStatus = "connecting" | "open" | "error" | "closed";
 export type BannerType = "info" | "success" | "error";
+
+export const ALLOWED_REFRESH_SECS = [0, 15, 30, 60, 300] as const;
+export const ALLOWED_PAGE_SIZES = [5, 10, 20, 50] as const;
 
 export type WorkModePoolKey =
   | "execution_models"
@@ -334,17 +336,6 @@ export interface AboutInfo {
   runtime: string;
   cliPath: string | null;
   adapters: AboutAdapterInfo[];
-}
-
-export interface InsightsViewProps {
-  lang: UiLang;
-  t: TranslateFn;
-  token: string;
-  initialRefreshSec: number;
-  initialPageSize: number;
-  onPrefsChange: (patch: { insightsRefreshSec?: number; insightsPageSize?: number }) => void;
-  onJumpToWorkspace?: (host: string) => void;
-  onBanner?: (type: BannerType, text: string) => void;
 }
 
 declare global {

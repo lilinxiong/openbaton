@@ -1,6 +1,5 @@
 import type {
   DispatchRecord,
-  EquivalentSaving,
   InsightDistItem,
   InsightRun,
   InsightTask,
@@ -12,20 +11,9 @@ import type {
   ModelTier,
   TokenUsage,
 } from "./insights-types.js";
+import { DAY_MS } from "./insights-sqlite.js";
 import { WORK_MODES, type NativeResultRecord, type NativeResultStatus } from "./native.js";
-import { classifyModelTier, normalizeModelId } from "./pricing.js";
-
-/** Milliseconds in one calendar day. */
-export const DAY_MS = 86_400_000;
-
-/** Empty equivalent-saving structure used when pricing/usage is unavailable. */
-export const EMPTY_SAVING: EquivalentSaving = {
-  actual_usd: null,
-  baseline_usd: null,
-  saved_usd: null,
-  saved_pct: null,
-  baseline_model: null,
-};
+import { classifyModelTier, normalizeModelId, roundUsd } from "./pricing.js";
 
 /** Sum token usage records, returning null when all inputs are null. */
 export function sumUsage(usages: ReadonlyArray<TokenUsage | null>): TokenUsage | null {
@@ -54,11 +42,6 @@ export function sumUsage(usages: ReadonlyArray<TokenUsage | null>): TokenUsage |
 /** Round a numeric value to 1 decimal place. */
 export function round1(value: number): number {
   return Math.round(value * 10) / 10;
-}
-
-/** Round a USD amount to micro-dollar precision (6 decimal places). */
-export function roundUsd(value: number): number {
-  return Math.round(value * 1_000_000) / 1_000_000;
 }
 
 /** Normalize an untrusted range option to a supported InsightsRange. */
@@ -211,13 +194,23 @@ function buildTrend(
   }
   const trendHosts = rankBuckets(hostTotals);
 
-  const byDay = new Map<string, InsightTrendPoint>();
+  type InitializedTrendPoint = InsightTrendPoint & {
+    by_mode_runs: Record<string, number>;
+    by_mode_tokens: Record<string, number>;
+    by_mode_models: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
+    by_host_runs: Record<string, number>;
+    by_host_tokens: Record<string, number>;
+    by_model_runs: Record<string, number>;
+    by_model_tokens: Record<string, number>;
+  };
+
+  const byDay = new Map<string, InitializedTrendPoint>();
   const dayModeModels = new Map<
     string,
     Map<string, Map<string, { runs: number; tokens: number }>>
   >();
 
-  const makeEmptyPoint = (day: string): InsightTrendPoint => ({
+  const makeEmptyPoint = (day: string): InitializedTrendPoint => ({
     day,
     light_runs: 0,
     heavy_runs: 0,
@@ -250,20 +243,14 @@ function buildTrend(
       point.heavy_tokens += entry.tokens;
     }
 
-    if (point.by_mode_runs && point.by_mode_tokens) {
-      point.by_mode_runs[entry.mode] = (point.by_mode_runs[entry.mode] || 0) + 1;
-      point.by_mode_tokens[entry.mode] = (point.by_mode_tokens[entry.mode] || 0) + entry.tokens;
-    }
-    if (point.by_host_runs && point.by_host_tokens) {
-      point.by_host_runs[entry.host] = (point.by_host_runs[entry.host] || 0) + 1;
-      point.by_host_tokens[entry.host] = (point.by_host_tokens[entry.host] || 0) + entry.tokens;
-    }
+    point.by_mode_runs[entry.mode] = (point.by_mode_runs[entry.mode] || 0) + 1;
+    point.by_mode_tokens[entry.mode] = (point.by_mode_tokens[entry.mode] || 0) + entry.tokens;
+    point.by_host_runs[entry.host] = (point.by_host_runs[entry.host] || 0) + 1;
+    point.by_host_tokens[entry.host] = (point.by_host_tokens[entry.host] || 0) + entry.tokens;
 
     const modelName = (entry.model || "unknown").trim() || "unknown";
-    if (point.by_model_runs && point.by_model_tokens) {
-      point.by_model_runs[modelName] = (point.by_model_runs[modelName] || 0) + 1;
-      point.by_model_tokens[modelName] = (point.by_model_tokens[modelName] || 0) + entry.tokens;
-    }
+    point.by_model_runs[modelName] = (point.by_model_runs[modelName] || 0) + 1;
+    point.by_model_tokens[modelName] = (point.by_model_tokens[modelName] || 0) + entry.tokens;
 
     let modeMap = dayModeModels.get(entry.day);
     if (!modeMap) {
@@ -367,6 +354,25 @@ export function aggregateInsightsReport(params: {
   let totalTaskCount = 0;
   let totalTaskTokens = 0;
   let offloadedCount = 0;
+  const batonHostsWithUsage = new Set<string>();
+  const runUsageTotal: TokenUsage = {
+    input_tokens: 0,
+    cached_input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+  };
+  let hasRunUsage = false;
+  const workerUsageTotal: TokenUsage = {
+    input_tokens: 0,
+    cached_input_tokens: 0,
+    output_tokens: 0,
+    total_tokens: 0,
+  };
+  let hasWorkerUsage = false;
+  let actualUsdSum = 0;
+  let baselineUsdSum = 0;
+  let hasSavings = false;
+  let totalRunTokensForMode = 0;
 
   for (const run of runs) {
     const workerTasks = run.tasks.filter((task) => task.role === "worker");
@@ -408,11 +414,36 @@ export function aggregateInsightsReport(params: {
       });
     }
 
+    const workerRunTokens = run.worker_usage?.total_tokens ?? 0;
     const modeKey = run.work_mode || "unspecified";
     const modeBucket = modeBuckets.get(modeKey) || { runs: 0, tokens: 0 };
     modeBucket.runs += 1;
-    modeBucket.tokens += run.worker_usage?.total_tokens ?? 0;
+    modeBucket.tokens += workerRunTokens;
     modeBuckets.set(modeKey, modeBucket);
+    totalRunTokensForMode += workerRunTokens;
+
+    if (run.usage || run.worker_usage) {
+      batonHostsWithUsage.add(run.host);
+    }
+    if (run.usage) {
+      hasRunUsage = true;
+      runUsageTotal.input_tokens += run.usage.input_tokens;
+      runUsageTotal.cached_input_tokens += run.usage.cached_input_tokens;
+      runUsageTotal.output_tokens += run.usage.output_tokens;
+      runUsageTotal.total_tokens += run.usage.total_tokens;
+    }
+    if (run.worker_usage) {
+      hasWorkerUsage = true;
+      workerUsageTotal.input_tokens += run.worker_usage.input_tokens;
+      workerUsageTotal.cached_input_tokens += run.worker_usage.cached_input_tokens;
+      workerUsageTotal.output_tokens += run.worker_usage.output_tokens;
+      workerUsageTotal.total_tokens += run.worker_usage.total_tokens;
+    }
+    if (run.saving.actual_usd !== null && run.saving.baseline_usd !== null) {
+      hasSavings = true;
+      actualUsdSum += run.saving.actual_usd;
+      baselineUsdSum += run.saving.baseline_usd;
+    }
   }
 
   const dispatchOffloaded = dispatches.filter(
@@ -432,12 +463,6 @@ export function aggregateInsightsReport(params: {
         )
       : null;
 
-  const batonHostsWithUsage = new Set<string>();
-  for (const run of runs) {
-    if (run.usage || run.worker_usage) {
-      batonHostsWithUsage.add(run.host);
-    }
-  }
   const effectiveUsageAvailable = batonHostsWithUsage.size > 0;
   const effectiveHostsWithUsage = [...batonHostsWithUsage].sort();
 
@@ -447,8 +472,8 @@ export function aggregateInsightsReport(params: {
   let cache_hit_pct: number | null = null;
 
   if (effectiveUsageAvailable) {
-    const runUsageSum = sumUsage(runs.map((run) => run.usage));
-    const workerUsageSum = sumUsage(runs.map((run) => run.worker_usage));
+    const runUsageSum = hasRunUsage ? runUsageTotal : null;
+    const workerUsageSum = hasWorkerUsage ? workerUsageTotal : null;
 
     total_tokens = runUsageSum?.total_tokens ?? workerUsageSum?.total_tokens ?? 0;
     worker_tokens = workerUsageSum?.total_tokens ?? 0;
@@ -474,16 +499,6 @@ export function aggregateInsightsReport(params: {
         )
       : null;
 
-  let actualUsdSum = 0;
-  let baselineUsdSum = 0;
-  let hasSavings = false;
-  for (const run of runs) {
-    if (run.saving.actual_usd !== null && run.saving.baseline_usd !== null) {
-      hasSavings = true;
-      actualUsdSum += run.saving.actual_usd;
-      baselineUsdSum += run.saving.baseline_usd;
-    }
-  }
   const est_saved_usd = hasSavings ? roundUsd(baselineUsdSum - actualUsdSum) : null;
   const est_saved_pct =
     hasSavings && baselineUsdSum > 0
@@ -491,11 +506,6 @@ export function aggregateInsightsReport(params: {
       : hasSavings
         ? 0
         : null;
-
-  const totalRunTokensForMode = runs.reduce(
-    (sum, run) => sum + (run.worker_usage?.total_tokens ?? 0),
-    0,
-  );
 
   const trendModes: string[] = [...WORK_MODES];
   for (const observed of observedModes) {

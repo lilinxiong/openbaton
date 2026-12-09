@@ -1,12 +1,12 @@
 /** Read-only accounting of host observations. Never estimates usage or runs agents. */
-type Row = Record<string, unknown>;
+import { isRecord, type UnknownRecord } from "../types.js";
 const USAGE = ["input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "uncached_input_tokens"] as const;
 type UsageKey = typeof USAGE[number];
 
 function invalid(message: string): never { throw new Error(`OBSERVATION_INVALID: ${message}`); }
-function row(value: unknown, label: string): Row {
-  if (!value || typeof value !== "object" || Array.isArray(value)) invalid(`${label} must be an object`);
-  return value as Row;
+function row(value: unknown, label: string): UnknownRecord {
+  if (!isRecord(value)) invalid(`${label} must be an object`);
+  return value;
 }
 function text(value: unknown, label: string): string {
   if (typeof value !== "string" || !value.trim()) invalid(`${label} must be a non-empty string`);

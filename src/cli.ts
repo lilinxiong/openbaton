@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { createCliAdapterRegistrySnapshot, getCliAdapter, type CliAdapterProvider, type CliId } from "./adapters/registry.js";
+import { createCliAdapterRegistrySnapshot, type CliAdapterProvider } from "./adapters/registry.js";
 import { runApp, type AppCommandOptions } from "./commands/app.js";
 import { runConfig } from "./commands/config.js";
 import { runHost } from "./commands/host.js";
@@ -14,10 +14,11 @@ import { prepareBrief, type WorkerBrief } from "./lib/brief.js";
 import { loadConfig } from "./lib/config.js";
 import { tryAppendDispatches } from "./lib/dispatch-log.js";
 import { evaluateGuard } from "./lib/guard.js";
-import { trySaveUiModelCacheEntry } from "./lib/model-cache.js";
 import {
   NATIVE_RESULT_STATUSES,
+  WORK_MODES,
   appendNativeResult,
+  discoverLiveCatalog,
   recentNativeResults,
   summarizeNativeResult,
   resolveNativeHost,
@@ -27,7 +28,7 @@ import {
   type WorkMode,
 } from "./lib/native.js";
 import { summarizeObservations } from "./lib/observation.js";
-import { applyProxyEnv, redactProxyCredentials, resolveEffectiveProxy } from "./lib/proxy.js";
+import { redactProxyCredentials, resolveEffectiveProxy, type EffectiveProxy } from "./lib/proxy.js";
 import { mergeSelection, parseSpawnRequest, type SpawnRequest } from "./lib/spawn-request.js";
 import type { SelectPrompt } from "./lib/prompt.js";
 import type { CodedError, WritableLike } from "./types.js";
@@ -88,8 +89,8 @@ Usage:
 
 function parseWorkMode(value: string | undefined): WorkMode | undefined {
   if (value === undefined) return undefined;
-  if (value === "execution" || value === "implementation" || value === "investigation" || value === "review") return value;
-  throw new Error("--work-mode must be execution, implementation, investigation, or review");
+  if ((WORK_MODES as readonly string[]).includes(value)) return value as WorkMode;
+  throw new Error(`--work-mode must be ${WORK_MODES.slice(0, -1).join(", ")}, or ${WORK_MODES.at(-1)}`);
 }
 
 function parseContextTokens(value: string | undefined): number | undefined {
@@ -278,22 +279,20 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
       const flags = parseFlags(args, ["host"], ["json"]);
       const snapshot = createCliAdapterRegistrySnapshot(env);
       const host = resolveNativeHost(one(flags, "host"), env, snapshot);
-      const provider = options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot));
-      let discoveryEnv = env;
+      let effectiveProxy: EffectiveProxy | null = null;
       try {
         const config = loadConfig(cwd, { env });
-        discoveryEnv = applyProxyEnv(env, resolveEffectiveProxy(config, host));
+        effectiveProxy = resolveEffectiveProxy(config, host);
       } catch (error) {
         if ((error as CodedError)?.code !== "BATON_NOT_INITIALIZED") throw error;
       }
-      const catalog = await provider(host).discoverModels({ cwd, env: discoveryEnv });
-      if ((catalog.cli && catalog.cli !== host) || (catalog.adapter_id && catalog.adapter_id !== host)) {
-        throw new Error(`CATALOG_HOST_MISMATCH: requested ${host}`);
-      }
-      trySaveUiModelCacheEntry(env, host, {
-        version: catalog.version ?? null,
-        models: catalog.models,
-        fetchedAt: new Date().toISOString(),
+      const { catalog } = await discoverLiveCatalog({
+        host,
+        cwd,
+        env,
+        snapshot,
+        adapterProvider: options.adapterProvider,
+        effectiveProxy,
       });
       output(stdout, catalog, Boolean(flags.json), [
         `${host} models:`,

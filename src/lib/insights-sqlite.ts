@@ -1,6 +1,33 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord, type UnknownRecord } from "../types.js";
+
+/** Milliseconds in one calendar day. */
+export const DAY_MS = 86_400_000;
+
+/** Return trimmed string if non-empty, otherwise null. */
+export function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
+/** Parse non-empty JSON object lines from JSONL text, skipping malformed or non-object lines. */
+export function parseJsonlLines(raw: string): UnknownRecord[] {
+  const out: UnknownRecord[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (isRecord(parsed)) out.push(parsed);
+    } catch {
+      // Ignore malformed lines.
+    }
+  }
+  return out;
+}
 
 /** Minimal readonly SQLite query handle abstracted over bun:sqlite and node:sqlite. */
 export interface ReadonlySqlite {
@@ -32,38 +59,37 @@ export async function openReadonlySqlite(dbPath: string): Promise<ReadonlySqlite
   for (const modName of candidates) {
     try {
       const mod = (await import(modName)) as Record<string, unknown>;
+      let db: { close(): void } | null = null;
+      let runAll: ((sql: string, ...params: unknown[]) => unknown[]) | null = null;
+
       if (modName === "bun:sqlite" && typeof mod.Database === "function") {
         const DatabaseCtor = mod.Database as new (
           file: string,
           opts?: { readonly?: boolean },
         ) => BunSqliteDb;
-        const db = new DatabaseCtor(dbPath, { readonly: true });
-        return {
-          all<T>(sql: string, ...params: unknown[]): T[] {
-            return db.query(sql).all(...params) as T[];
-          },
-          close(): void {
-            try {
-              db.close();
-            } catch {
-              // Ignore close errors on readonly handle.
-            }
-          },
-        };
-      }
-      if (modName === "node:sqlite" && typeof mod.DatabaseSync === "function") {
+        const bunDb = new DatabaseCtor(dbPath, { readonly: true });
+        db = bunDb;
+        runAll = (sql, ...params) => bunDb.query(sql).all(...params);
+      } else if (modName === "node:sqlite" && typeof mod.DatabaseSync === "function") {
         const DatabaseSyncCtor = mod.DatabaseSync as new (
           file: string,
           opts?: { readOnly?: boolean },
         ) => NodeSqliteDb;
-        const db = new DatabaseSyncCtor(dbPath, { readOnly: true });
+        const nodeDb = new DatabaseSyncCtor(dbPath, { readOnly: true });
+        db = nodeDb;
+        runAll = (sql, ...params) => nodeDb.prepare(sql).all(...params);
+      }
+
+      if (db && runAll) {
+        const handle = db;
+        const query = runAll;
         return {
           all<T>(sql: string, ...params: unknown[]): T[] {
-            return db.prepare(sql).all(...params) as T[];
+            return query(sql, ...params) as T[];
           },
           close(): void {
             try {
-              db.close();
+              handle.close();
             } catch {
               // Ignore close errors on readonly handle.
             }
@@ -150,20 +176,13 @@ export async function readAgySummaryMetadata(
         "SELECT conversation_id, title, last_modified_time, workspace_uris, agent_name, parent_conversation_id FROM conversation_summaries",
       );
       for (const row of rows) {
-        const id = typeof row.conversation_id === "string" ? row.conversation_id.trim() : "";
+        const id = nonEmptyString(row.conversation_id);
         if (!id) continue;
-        const parentRaw =
-          typeof row.parent_conversation_id === "string"
-            ? row.parent_conversation_id.trim()
-            : "";
         map.set(id, {
-          title: typeof row.title === "string" && row.title.trim() ? row.title.trim() : null,
+          title: nonEmptyString(row.title),
           cwd: parseWorkspaceCwd(row.workspace_uris),
-          parentId: parentRaw || null,
-          agentName:
-            typeof row.agent_name === "string" && row.agent_name.trim()
-              ? row.agent_name.trim()
-              : null,
+          parentId: nonEmptyString(row.parent_conversation_id),
+          agentName: nonEmptyString(row.agent_name),
           lastModifiedTime: normalizeIsoTimestamp(row.last_modified_time),
           model: null,
         });
@@ -177,8 +196,8 @@ export async function readAgySummaryMetadata(
         "SELECT conversation_id, parent_id FROM conversation_parents",
       );
       for (const row of parents) {
-        const id = typeof row.conversation_id === "string" ? row.conversation_id.trim() : "";
-        const parentId = typeof row.parent_id === "string" ? row.parent_id.trim() : "";
+        const id = nonEmptyString(row.conversation_id);
+        const parentId = nonEmptyString(row.parent_id);
         if (!id || !parentId) continue;
         const existing = map.get(id);
         if (existing) {
@@ -228,17 +247,14 @@ export async function readAgyConversationDbFallback(
         const rows = db.all<Record<string, unknown>>(`SELECT * FROM ${table} LIMIT 1`);
         const row = rows[0];
         if (row) {
-          if (typeof row.title === "string" && row.title.trim()) meta.title = row.title.trim();
-          if (typeof row.cwd === "string" && row.cwd.trim()) meta.cwd = row.cwd.trim();
-          if (typeof row.parent_id === "string" && row.parent_id.trim()) {
-            meta.parentId = row.parent_id.trim();
-          } else if (
-            typeof row.parent_conversation_id === "string" &&
-            row.parent_conversation_id.trim()
-          ) {
-            meta.parentId = row.parent_conversation_id.trim();
-          }
-          if (typeof row.model === "string" && row.model.trim()) meta.model = row.model.trim();
+          const title = nonEmptyString(row.title);
+          const cwd = nonEmptyString(row.cwd);
+          const parentId = nonEmptyString(row.parent_id) ?? nonEmptyString(row.parent_conversation_id);
+          const model = nonEmptyString(row.model);
+          if (title) meta.title = title;
+          if (cwd) meta.cwd = cwd;
+          if (parentId) meta.parentId = parentId;
+          if (model) meta.model = model;
         }
       } catch {
         // Ignore unknown metadata schema.
@@ -248,10 +264,8 @@ export async function readAgyConversationDbFallback(
     if (!meta.parentId && tables.has("parent_references")) {
       try {
         const rows = db.all<Record<string, unknown>>("SELECT * FROM parent_references LIMIT 1");
-        const row = rows[0];
-        if (row && typeof row.parent_id === "string" && row.parent_id.trim()) {
-          meta.parentId = row.parent_id.trim();
-        }
+        const parentId = rows[0] ? nonEmptyString(rows[0].parent_id) : null;
+        if (parentId) meta.parentId = parentId;
       } catch {
         // Real parent_references stores protobuf blobs; ignore.
       }

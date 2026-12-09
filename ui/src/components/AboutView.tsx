@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { fetchAbout, openConfigDir } from "../api";
 import { formatFetchedAt } from "../i18n";
@@ -78,6 +79,43 @@ function manualUpdateCommand(info: UpdateCheckResponse | null): string {
     return "pnpm add -g @zhouliuya/openbaton@latest && baton update --sync-only";
   }
   return "npm i -g @zhouliuya/openbaton@latest && baton update --sync-only";
+}
+
+function AboutRow({
+  label,
+  valueClass = "about-row-value",
+  children,
+}: {
+  label: string;
+  valueClass?: string;
+  children: ComponentChildren;
+}) {
+  return (
+    <div class="about-row">
+      <span class="about-row-label">{label}</span>
+      <div class={valueClass}>{children}</div>
+    </div>
+  );
+}
+
+function CopyButton({
+  copyKey,
+  copiedKey,
+  value,
+  t,
+  onCopy,
+}: {
+  copyKey: string;
+  copiedKey: string | null;
+  value: string;
+  t: TranslateFn;
+  onCopy: (key: string, value: string) => void | Promise<void>;
+}) {
+  return (
+    <button type="button" class="btn btn-sm" onClick={() => void onCopy(copyKey, value)}>
+      {copiedKey === copyKey ? t("aboutCopied") : t("aboutCopy")}
+    </button>
+  );
 }
 
 export function AboutView({
@@ -180,69 +218,43 @@ export function AboutView({
           <div class="field-hint">{t("aboutLoading")}</div>
         ) : (
           <div class="about-rows">
-            <div class="about-row">
-              <span class="about-row-label">{t("aboutConfigDir")}</span>
-              <div class="about-row-value">
-                <span class="mono about-path" title={info.configFile}>{info.configDir}</span>
-                <button type="button" class="btn btn-sm" onClick={() => void handleCopy("configDir", info.configDir)}>
-                  {copiedKey === "configDir" ? t("aboutCopied") : t("aboutCopy")}
-                </button>
-                <button type="button" class="btn btn-sm" onClick={() => void handleOpenConfigDir()}>
-                  {t("aboutOpen")}
-                </button>
-              </div>
-            </div>
+            <AboutRow label={t("aboutConfigDir")}>
+              <span class="mono about-path" title={info.configFile}>{info.configDir}</span>
+              <CopyButton copyKey="configDir" copiedKey={copiedKey} value={info.configDir} t={t} onCopy={handleCopy} />
+              <button type="button" class="btn btn-sm" onClick={() => void handleOpenConfigDir()}>
+                {t("aboutOpen")}
+              </button>
+            </AboutRow>
 
-            <div class="about-row">
-              <span class="about-row-label">{t("aboutDataLogs")}</span>
-              <div class="about-row-value">
-                <span class="mono about-path" title={`${info.dispatchesFile}\n${info.resultsFile}`}>{info.dispatchesFile}</span>
-                <button type="button" class="btn btn-sm" onClick={() => void handleCopy("logs", info.dispatchesFile)}>
-                  {copiedKey === "logs" ? t("aboutCopied") : t("aboutCopy")}
-                </button>
-              </div>
-            </div>
+            <AboutRow label={t("aboutDataLogs")}>
+              <span class="mono about-path" title={`${info.dispatchesFile}\n${info.resultsFile}`}>{info.dispatchesFile}</span>
+              <CopyButton copyKey="logs" copiedKey={copiedKey} value={info.dispatchesFile} t={t} onCopy={handleCopy} />
+            </AboutRow>
 
-            <div class="about-row">
-              <span class="about-row-label">{t("aboutServerOrigin")}</span>
-              <div class="about-row-value">
-                <span class="mono about-path">{info.serverOrigin}</span>
-                <button type="button" class="btn btn-sm" onClick={() => void handleCopy("origin", info.serverOrigin)}>
-                  {copiedKey === "origin" ? t("aboutCopied") : t("aboutCopy")}
-                </button>
-              </div>
-            </div>
+            <AboutRow label={t("aboutServerOrigin")}>
+              <span class="mono about-path">{info.serverOrigin}</span>
+              <CopyButton copyKey="origin" copiedKey={copiedKey} value={info.serverOrigin} t={t} onCopy={handleCopy} />
+            </AboutRow>
 
-            <div class="about-row">
-              <span class="about-row-label">{t("aboutCliStatus")}</span>
-              <div class="about-row-value">
-                <span class={`dot ${info.cliPath ? "on" : "warn"}`} />
-                <span class="mono about-path">{info.cliPath || t("aboutCliNotFound")}</span>
-                {info.cliPath && (
-                  <button type="button" class="btn btn-sm" onClick={() => void handleCopy("cli", info.cliPath!)}>
-                    {copiedKey === "cli" ? t("aboutCopied") : t("aboutCopy")}
-                  </button>
-                )}
-              </div>
-            </div>
+            <AboutRow label={t("aboutCliStatus")}>
+              <span class={`dot ${info.cliPath ? "on" : "warn"}`} />
+              <span class="mono about-path">{info.cliPath || t("aboutCliNotFound")}</span>
+              {info.cliPath && (
+                <CopyButton copyKey="cli" copiedKey={copiedKey} value={info.cliPath} t={t} onCopy={handleCopy} />
+              )}
+            </AboutRow>
 
-            <div class="about-row">
-              <span class="about-row-label">{t("aboutRuntime")}</span>
-              <div class="about-row-value">
-                <span class="mono about-path">{platformLabel(info.platform, info.arch)} · {info.runtime}</span>
-              </div>
-            </div>
+            <AboutRow label={t("aboutRuntime")}>
+              <span class="mono about-path">{platformLabel(info.platform, info.arch)} · {info.runtime}</span>
+            </AboutRow>
 
-            <div class="about-row">
-              <span class="about-row-label">{t("aboutAdapters")}</span>
-              <div class="about-row-value about-adapters">
-                {info.adapters.map((adapter) => (
-                  <span key={adapter.id} class={`badge ${adapter.command ? "enabled" : ""}`} title={adapter.command || t("aboutAdapterMissing")}>
-                    {adapter.id}
-                  </span>
-                ))}
-              </div>
-            </div>
+            <AboutRow label={t("aboutAdapters")} valueClass="about-row-value about-adapters">
+              {info.adapters.map((adapter) => (
+                <span key={adapter.id} class={`badge ${adapter.command ? "enabled" : ""}`} title={adapter.command || t("aboutAdapterMissing")}>
+                  {adapter.id}
+                </span>
+              ))}
+            </AboutRow>
           </div>
         )}
       </div>
@@ -253,40 +265,28 @@ export function AboutView({
           <div class="card-subtitle">{t("aboutLinksSubtitle")}</div>
         </div>
         <div class="about-rows">
-          <div class="about-row">
-            <span class="about-row-label">{t("aboutRepo")}</span>
-            <div class="about-row-value">
-              <span class="mono about-path">github.com/lilinxiong/openbaton</span>
-              <a class="btn btn-sm" href={info?.homepage || "https://github.com/lilinxiong/openbaton"} target="_blank" rel="noopener noreferrer">
-                {t("aboutOpen")}
-              </a>
-            </div>
-          </div>
-          <div class="about-row">
-            <span class="about-row-label">{t("aboutDocs")}</span>
-            <div class="about-row-value">
-              <a class="btn btn-sm" href={docsUrl} target="_blank" rel="noopener noreferrer">
-                {t("aboutOpen")}
-              </a>
-            </div>
-          </div>
-          <div class="about-row">
-            <span class="about-row-label">{t("aboutIssues")}</span>
-            <div class="about-row-value">
-              <a class="btn btn-sm" href={info?.issuesUrl || "https://github.com/lilinxiong/openbaton/issues"} target="_blank" rel="noopener noreferrer">
-                {t("aboutOpen")}
-              </a>
-            </div>
-          </div>
-          <div class="about-row">
-            <span class="about-row-label">{t("aboutLicense")}</span>
-            <div class="about-row-value">
-              <span class="mono about-path">MIT License</span>
-              <a class="btn btn-sm" href={info?.licenseUrl || "https://github.com/lilinxiong/openbaton/blob/main/LICENSE"} target="_blank" rel="noopener noreferrer">
-                {t("aboutOpen")}
-              </a>
-            </div>
-          </div>
+          <AboutRow label={t("aboutRepo")}>
+            <span class="mono about-path">github.com/lilinxiong/openbaton</span>
+            <a class="btn btn-sm" href={info?.homepage || "https://github.com/lilinxiong/openbaton"} target="_blank" rel="noopener noreferrer">
+              {t("aboutOpen")}
+            </a>
+          </AboutRow>
+          <AboutRow label={t("aboutDocs")}>
+            <a class="btn btn-sm" href={docsUrl} target="_blank" rel="noopener noreferrer">
+              {t("aboutOpen")}
+            </a>
+          </AboutRow>
+          <AboutRow label={t("aboutIssues")}>
+            <a class="btn btn-sm" href={info?.issuesUrl || "https://github.com/lilinxiong/openbaton/issues"} target="_blank" rel="noopener noreferrer">
+              {t("aboutOpen")}
+            </a>
+          </AboutRow>
+          <AboutRow label={t("aboutLicense")}>
+            <span class="mono about-path">MIT License</span>
+            <a class="btn btn-sm" href={info?.licenseUrl || "https://github.com/lilinxiong/openbaton/blob/main/LICENSE"} target="_blank" rel="noopener noreferrer">
+              {t("aboutOpen")}
+            </a>
+          </AboutRow>
         </div>
       </div>
 
@@ -313,55 +313,43 @@ export function AboutView({
         </div>
 
         <div class="about-rows">
-          <div class="about-row">
-            <span class="about-row-label">{t("updateCurrentVersion")}</span>
-            <div class="about-row-value">
-              <span class="version-pill mono">v{currentVersion}</span>
-              {restartPending ? (
-                <span class="badge enabled">{t("updateStageCompleted")}</span>
-              ) : updateInfo && !updateInfo.updateAvailable ? (
-                <span class="badge enabled">{t("updateUpToDateBadge")}</span>
-              ) : updateInfo?.updateAvailable ? (
-                <span class="badge warn">{t("updateAvailableBadge")}</span>
-              ) : null}
-            </div>
-          </div>
+          <AboutRow label={t("updateCurrentVersion")}>
+            <span class="version-pill mono">v{currentVersion}</span>
+            {restartPending ? (
+              <span class="badge enabled">{t("updateStageCompleted")}</span>
+            ) : updateInfo && !updateInfo.updateAvailable ? (
+              <span class="badge enabled">{t("updateUpToDateBadge")}</span>
+            ) : updateInfo?.updateAvailable ? (
+              <span class="badge warn">{t("updateAvailableBadge")}</span>
+            ) : null}
+          </AboutRow>
 
           {updateInfo && (
             <>
-              <div class="about-row">
-                <span class="about-row-label">{t("updateLatestVersion")}</span>
-                <div class="about-row-value">
-                  <span class="mono about-path">
-                    {updateInfo.latestVersion ? `v${updateInfo.latestVersion}` : "-"}
+              <AboutRow label={t("updateLatestVersion")}>
+                <span class="mono about-path">
+                  {updateInfo.latestVersion ? `v${updateInfo.latestVersion}` : "-"}
+                </span>
+                {updateInfo.checkedAt && (
+                  <span class="field-hint">
+                    {t("updateLastChecked", { time: formatFetchedAt(updateInfo.checkedAt, lang) })}
                   </span>
-                  {updateInfo.checkedAt && (
-                    <span class="field-hint">
-                      {t("updateLastChecked", { time: formatFetchedAt(updateInfo.checkedAt, lang) })}
-                    </span>
-                  )}
-                  {updateInfo.fromCache && (
-                    <span class="badge">{t("updateCachedTag")}</span>
-                  )}
-                </div>
-              </div>
+                )}
+                {updateInfo.fromCache && (
+                  <span class="badge">{t("updateCachedTag")}</span>
+                )}
+              </AboutRow>
 
-              <div class="about-row">
-                <span class="about-row-label">{t("updateInstallMethod")}</span>
-                <div class="about-row-value">
-                  <span class="badge">{installMethodLabel(updateInfo.installMethod, t)}</span>
-                </div>
-              </div>
+              <AboutRow label={t("updateInstallMethod")}>
+                <span class="badge">{installMethodLabel(updateInfo.installMethod, t)}</span>
+              </AboutRow>
 
               {updateInfo.registryUrl && (
-                <div class="about-row">
-                  <span class="about-row-label">{t("updateRegistry")}</span>
-                  <div class="about-row-value">
-                    <span class="mono about-path" title={updateInfo.registryUrl}>
-                      {updateInfo.registryUrl}
-                    </span>
-                  </div>
-                </div>
+                <AboutRow label={t("updateRegistry")}>
+                  <span class="mono about-path" title={updateInfo.registryUrl}>
+                    {updateInfo.registryUrl}
+                  </span>
+                </AboutRow>
               )}
             </>
           )}
@@ -469,26 +457,14 @@ export function AboutView({
         )}
 
         <div class="about-rows" style={{ marginTop: "12px" }}>
-          <div class="about-row">
-            <span class="about-row-label">
-              {isLocalCheckout ? t("updateLocalCheckoutCmd") : t("aboutUpdateCmd")}
-            </span>
-            <div class="about-row-value">
-              <code class="mono about-cmd">{updateCmd}</code>
-              <button type="button" class="btn btn-sm" onClick={() => void handleCopy("update", updateCmd)}>
-                {copiedKey === "update" ? t("aboutCopied") : t("aboutCopy")}
-              </button>
-            </div>
-          </div>
-          <div class="about-row">
-            <span class="about-row-label">{t("aboutUninstallCmd")}</span>
-            <div class="about-row-value">
-              <code class="mono about-cmd">{uninstallCmd}</code>
-              <button type="button" class="btn btn-sm" onClick={() => void handleCopy("uninstall", uninstallCmd)}>
-                {copiedKey === "uninstall" ? t("aboutCopied") : t("aboutCopy")}
-              </button>
-            </div>
-          </div>
+          <AboutRow label={isLocalCheckout ? t("updateLocalCheckoutCmd") : t("aboutUpdateCmd")}>
+            <code class="mono about-cmd">{updateCmd}</code>
+            <CopyButton copyKey="update" copiedKey={copiedKey} value={updateCmd} t={t} onCopy={handleCopy} />
+          </AboutRow>
+          <AboutRow label={t("aboutUninstallCmd")}>
+            <code class="mono about-cmd">{uninstallCmd}</code>
+            <CopyButton copyKey="uninstall" copiedKey={copiedKey} value={uninstallCmd} t={t} onCopy={handleCopy} />
+          </AboutRow>
         </div>
       </div>
     </div>

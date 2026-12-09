@@ -8,7 +8,7 @@ import {
   displayHomePath,
 } from "../lib/paths.js";
 import { installHostSkills, syncHostAutoTrigger, type HostId } from "../lib/hosts.js";
-import { parseCliId, type CliId } from "../adapters/registry.js";
+import { createCliAdapterRegistrySnapshot, parseCliId, type CliId } from "../adapters/registry.js";
 import { loadConfig, saveConfig } from "../lib/config.js";
 import {
   buildInstallManifest,
@@ -46,7 +46,8 @@ export async function initProject(
   const adapters = installBundledAdapters(env);
   created.push(...adapters.installed, ...adapters.updated);
   skipped.push(...adapters.kept, ...adapters.conflicts);
-  const selectedCli = cli === undefined ? undefined : parseCliId(cli, env);
+  const snapshot = createCliAdapterRegistrySnapshot(env);
+  const selectedCli = cli === undefined ? undefined : parseCliId(cli, env, snapshot);
 
   const tmplRoot = packageRoot();
   const configTmpl = path.join(tmplRoot, "templates", "config.toml");
@@ -104,11 +105,12 @@ export async function initProject(
   // normalized profile; a fresh/forced config is also necessarily new.
   if (!configExisted || selectedCli) saveConfig(cwd, cfg, { env });
 
-  const hosts = installHostSkills(cwd, { force, env });
+  const hosts = installHostSkills(cwd, { force, env, snapshot });
   created.push(...hosts.created);
   skipped.push(...hosts.skipped);
-  const synced = syncHostAutoTrigger(cwd, loadConfig(cwd, { env }), {
+  const synced = syncHostAutoTrigger(cwd, cfg, {
     env,
+    snapshot,
     skipInactiveFiles: hosts.skippedFiles,
     refreshManifest: false,
   });

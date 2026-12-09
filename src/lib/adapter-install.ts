@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ADAPTER_MANIFEST_SCHEMA, validateAdapterManifest } from "../adapters/sdk.js";
+import { ADAPTER_ID_PATTERN, ADAPTER_MANIFEST_SCHEMA, validateAdapterManifest } from "../adapters/sdk.js";
 import { batonHomeDir, packageRoot, displayHomePath } from "./paths.js";
 import {
   buildInstallManifest,
@@ -31,7 +31,7 @@ function adapterRoot(env?: NodeJS.ProcessEnv): string {
 
 export function adapterInstallDir(id: string, env?: NodeJS.ProcessEnv): string {
   const normalized = String(id || "").trim().toLowerCase();
-  if (!/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/.test(normalized)) throw new Error(`invalid adapter id: ${id || "<empty>"}`);
+  if (!ADAPTER_ID_PATTERN.test(normalized)) throw new Error(`invalid adapter id: ${id || "<empty>"}`);
   return path.join(adapterRoot(env), normalized);
 }
 
@@ -50,7 +50,7 @@ function readBundledManifest(directory: string): { id: string; manifest: ReturnT
 }
 
 /** Enumerate adapter packages shipped with this Baton distribution. */
-export function bundledAdapterPackages(): BundledAdapterPackage[] {
+function bundledAdapterPackages(): BundledAdapterPackage[] {
   const root = path.join(packageRoot(), "adapters");
   if (!fs.existsSync(root)) return [];
   const packages: BundledAdapterPackage[] = [];

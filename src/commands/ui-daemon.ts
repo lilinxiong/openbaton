@@ -20,11 +20,11 @@ import { isRecord } from "./ui-prefs.js";
 import { startUiServer, type UiServer } from "./ui.js";
 
 export const DEFAULT_UI_STARTUP_GRACE_MS = 15_000;
-export const DEFAULT_UI_LAUNCH_BUFFER_MS = 15_000;
+const DEFAULT_UI_LAUNCH_BUFFER_MS = 15_000;
 export const DEFAULT_UI_BACKGROUND_HANDSHAKE_MS =
   MACOS_APP_BUILD_TIMEOUT_MS + DEFAULT_UI_STARTUP_GRACE_MS + DEFAULT_UI_LAUNCH_BUFFER_MS;
 
-export interface ParsedUiArgs {
+interface ParsedUiArgs {
   browser?: string;
   port?: number;
   foreground?: boolean;
@@ -107,6 +107,60 @@ function notifyIpc(message: UiDaemonIpcMessage, disconnectAfter = false): void {
   }
 }
 
+function buildIpcError(message: string, code?: string): UiDaemonIpcMessage {
+  return {
+    type: "baton_ui_error",
+    message: redactProxyCredentials(message),
+    ...(code ? { code } : {}),
+  };
+}
+
+function notifyIpcCaughtError(error: unknown): void {
+  const err = error instanceof Error ? error : new Error(String(error));
+  notifyIpc(buildIpcError(err.message, (err as CodedError).code), true);
+}
+
+function watchStartupGrace(
+  uiServer: UiServer,
+  startupGraceMs: number,
+  callbacks?: {
+    onConnect?: () => void;
+    onTimeout?: () => void;
+  },
+): { clear: () => void; dispose: () => void } {
+  let timer: NodeJS.Timeout | null = null;
+  const clear = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const unsubscribe = uiServer.onSseConnect(() => {
+    clear();
+    callbacks?.onConnect?.();
+  });
+  if (uiServer.hasHadSseClient()) {
+    clear();
+    callbacks?.onConnect?.();
+  } else {
+    timer = setTimeout(() => {
+      timer = null;
+      if (!uiServer.hasHadSseClient() && uiServer.clientCount() === 0) {
+        callbacks?.onTimeout?.();
+        void uiServer.close();
+      }
+    }, startupGraceMs);
+    timer.unref?.();
+  }
+  return {
+    clear,
+    dispose: () => {
+      clear();
+      unsubscribe();
+    },
+  };
+}
+
 function resolveBatonEntryScript(): string {
   const built = path.join(packageRoot(), "dist", "bin", "baton.js");
   if (fs.existsSync(built)) return built;
@@ -115,7 +169,7 @@ function resolveBatonEntryScript(): string {
   return built;
 }
 
-export function runUiBackground(
+function runUiBackground(
   parsed: ParsedUiArgs,
   options: {
     cwd: string;
@@ -279,31 +333,9 @@ async function runUiServerOnly(
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
-  let startupGraceTimer: NodeJS.Timeout | null = null;
-  const clearStartupGrace = () => {
-    if (startupGraceTimer) {
-      clearTimeout(startupGraceTimer);
-      startupGraceTimer = null;
-    }
-  };
-  let unsubscribeSse: (() => void) | null = null;
-  if (autoShutdown) {
-    const startupGraceMs = options.startupGraceMs ?? DEFAULT_UI_STARTUP_GRACE_MS;
-    unsubscribeSse = uiServer.onSseConnect(() => {
-      clearStartupGrace();
-    });
-    if (uiServer.hasHadSseClient()) {
-      clearStartupGrace();
-    } else {
-      startupGraceTimer = setTimeout(() => {
-        startupGraceTimer = null;
-        if (!uiServer.hasHadSseClient() && uiServer.clientCount() === 0) {
-          void uiServer.close();
-        }
-      }, startupGraceMs);
-      startupGraceTimer.unref?.();
-    }
-  }
+  const startupGrace = autoShutdown
+    ? watchStartupGrace(uiServer, options.startupGraceMs ?? DEFAULT_UI_STARTUP_GRACE_MS)
+    : null;
 
   const watchedStdin = autoShutdown ? null : shouldWatchStdinStream(options.stdin);
   if (watchedStdin) {
@@ -325,8 +357,7 @@ async function runUiServerOnly(
     await uiServer.waitForClose();
     return 0;
   } finally {
-    clearStartupGrace();
-    unsubscribeSse?.();
+    startupGrace?.dispose();
     process.removeListener("SIGINT", shutdown);
     process.removeListener("SIGTERM", shutdown);
     if (watchedStdin) {
@@ -383,8 +414,7 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
       heartbeatIntervalMs: options.heartbeatIntervalMs,
     });
   } catch (error) {
-    const err = error instanceof Error ? error : new Error(String(error));
-    notifyIpc({ type: "baton_ui_error", message: redactProxyCredentials(err.message), code: (err as CodedError).code }, true);
+    notifyIpcCaughtError(error);
     throw error;
   }
 
@@ -400,8 +430,7 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
     }
   } catch (error) {
     await uiServer.close();
-    const err = error instanceof Error ? error : new Error(String(error));
-    notifyIpc({ type: "baton_ui_error", message: redactProxyCredentials(err.message), code: (err as CodedError).code }, true);
+    notifyIpcCaughtError(error);
     throw error;
   }
 
@@ -419,57 +448,34 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
     sendIpcOnce({ type: "baton_ui_ready", origin: uiServer.origin, browser: launched.browser });
   };
   const sendErrorOnce = (message: string, code?: string) => {
-    sendIpcOnce({
-      type: "baton_ui_error",
-      message: redactProxyCredentials(message),
-      ...(code ? { code } : {}),
-    });
+    sendIpcOnce(buildIpcError(message, code));
   };
 
-  let startupGraceTimer: NodeJS.Timeout | null = null;
   let spawnError: Error | null = null;
   let earlyBrowserExitCode: number | null = null;
   let startupTimedOut = false;
 
-  const clearStartupGrace = () => {
-    if (startupGraceTimer) {
-      clearTimeout(startupGraceTimer);
-      startupGraceTimer = null;
-    }
-  };
-
-  const unsubscribeSse = uiServer.onSseConnect(() => {
-    earlyBrowserExitCode = null;
-    startupTimedOut = false;
-    clearStartupGrace();
-    sendReadyOnce();
-  });
-
-  if (uiServer.hasHadSseClient()) {
-    earlyBrowserExitCode = null;
-    clearStartupGrace();
-    sendReadyOnce();
-  } else {
-    startupGraceTimer = setTimeout(() => {
-      startupGraceTimer = null;
-      if (!uiServer.hasHadSseClient() && uiServer.clientCount() === 0) {
-        if (isDaemonChild) {
-          startupTimedOut = true;
-          sendErrorOnce(
-            `UI_STARTUP_TIMEOUT: OpenBaton UI did not connect within ${startupGraceMs}ms`,
-            "UI_STARTUP_TIMEOUT",
-          );
-        }
-        void uiServer.close();
+  const startupGrace = watchStartupGrace(uiServer, startupGraceMs, {
+    onConnect: () => {
+      earlyBrowserExitCode = null;
+      startupTimedOut = false;
+      sendReadyOnce();
+    },
+    onTimeout: () => {
+      if (isDaemonChild) {
+        startupTimedOut = true;
+        sendErrorOnce(
+          `UI_STARTUP_TIMEOUT: OpenBaton UI did not connect within ${startupGraceMs}ms`,
+          "UI_STARTUP_TIMEOUT",
+        );
       }
-    }, startupGraceMs);
-    startupGraceTimer.unref?.();
-  }
+    },
+  });
 
   const onChildError = (err: Error) => {
     if (!uiServer.hasHadSseClient()) {
       spawnError = err;
-      clearStartupGrace();
+      startupGrace.clear();
       const errCode = (err as CodedError).code || "UI_LAUNCH_ERROR";
       const message = err.message
         ? (err.message.startsWith(`${errCode}:`) ? err.message : `${errCode}: ${err.message}`)
@@ -483,7 +489,7 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
     if (uiServer.hasHadSseClient() || uiServer.clientCount() > 0) return;
     if ((code !== null && code !== 0) || signal !== null) {
       earlyBrowserExitCode = code && code > 0 ? code : 1;
-      clearStartupGrace();
+      startupGrace.clear();
       const detail = signal !== null ? `signal=${signal}` : `code=${code}`;
       sendErrorOnce(
         `UI_LAUNCHER_EXIT: OpenBaton UI launcher (${launched.browser}) exited before ready (${detail})`,
@@ -515,8 +521,7 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
     if (startupTimedOut) return 1;
     return 0;
   } finally {
-    clearStartupGrace();
-    unsubscribeSse();
+    startupGrace.dispose();
     launched.child.removeListener("error", onChildError);
     launched.child.removeListener("exit", onChildExit);
     process.removeListener("SIGINT", onSignal);
