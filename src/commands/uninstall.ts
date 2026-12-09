@@ -10,8 +10,6 @@ import type { WritableLike } from "../types.js";
 export interface UninstallCommandOptions {
   cwd: string;
   stdout: WritableLike;
-  stderr?: WritableLike;
-  interactive?: boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -49,7 +47,7 @@ export async function runUninstall(
     throw new Error("--clean cannot be combined with --host");
   const hosts: HostId[] = clean
     ? [...hostIds(env)]
-    : [resolveRuntimeHost({ cwd: options.cwd, env, explicitHost: explicit })];
+    : [resolveRuntimeHost({ env, explicitHost: explicit })];
   const plan = buildUninstallPlan({
     cwd: options.cwd,
     env,

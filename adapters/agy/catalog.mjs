@@ -87,11 +87,12 @@ function executable(file) {
   }
 }
 
+const AGY_EXECUTABLE_NAMES = process.platform === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
+
 function pathCandidates(env) {
   const raw = text(env.PATH);
-  const names = process.platform === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
   if (!raw) return [];
-  return raw.split(path.delimiter).filter(Boolean).flatMap((dir) => names.map((name) => path.resolve(dir, name)));
+  return raw.split(path.delimiter).filter(Boolean).flatMap((dir) => AGY_EXECUTABLE_NAMES.map((name) => path.resolve(dir, name)));
 }
 
 /**
@@ -107,13 +108,12 @@ export function resolveAgyCommand(env = process.env) {
   for (const candidate of pathCandidates(env)) if (executable(candidate)) return candidate;
   const home = text(env.HOME || env.USERPROFILE);
   if (!home) return null;
-  const names = process.platform === "win32" ? ["agy.exe", "agy.cmd", "agy"] : ["agy"];
   const fallbackDirs = [
     path.join(home, ".local", "bin"),
     path.join(home, ".gemini", "antigravity", "bin"),
   ];
   for (const dir of fallbackDirs) {
-    for (const name of names) {
+    for (const name of AGY_EXECUTABLE_NAMES) {
       const candidate = path.join(dir, name);
       if (executable(candidate)) return candidate;
     }

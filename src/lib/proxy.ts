@@ -1,5 +1,5 @@
 import type { CliId } from "../adapters/contract.js";
-import type { UnknownRecord } from "../types.js";
+import { isRecord, type UnknownRecord } from "../types.js";
 
 export const SUPPORTED_PROXY_SCHEMES = [
   "http:",
@@ -45,10 +45,6 @@ export interface EffectiveProxy extends ProxySettings {
 export interface ProxyConfigLike {
   proxy?: GlobalProxySettings;
   cli?: Partial<Record<CliId, { proxy?: CliProxySettings }>>;
-}
-
-function isRecord(value: unknown): value is UnknownRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**

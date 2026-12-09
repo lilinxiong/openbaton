@@ -1,6 +1,7 @@
 import * as v from "valibot";
+import { isRecord } from "../types.js";
 import { parseBrief, type WorkerBrief } from "./brief.js";
-import type { NativeModelRequirements } from "./native.js";
+import { WORK_MODES, type NativeModelRequirements } from "./native.js";
 
 export interface SpawnRequest {
   brief: WorkerBrief;
@@ -26,7 +27,7 @@ const contextTokensMsg = "context_tokens must be a positive integer or null";
 const unavailableModelsMsg = "unavailable_models must be an array of non-empty strings";
 
 const selectionEntriesSchema = v.strictObject({
-  work_mode: v.optional(v.picklist(["execution", "implementation", "investigation", "review"], "invalid work_mode")),
+  work_mode: v.optional(v.picklist(WORK_MODES, "invalid work_mode")),
   model: nullableOptional(trimmedNonEmpty("model must be a non-empty string or null")),
   effort: nullableOptional(trimmedNonEmpty("effort must be a non-empty string or null")),
   service_tier: nullableOptional(trimmedNonEmpty("service_tier must be a non-empty string or null")),
@@ -40,7 +41,7 @@ const selectionEntriesSchema = v.strictObject({
 
 const nonObjectSelection = v.custom<never>(() => false, "selection must be an object");
 const selectionSchema = v.lazy((input) =>
-  input && typeof input === "object" && !Array.isArray(input) ? selectionEntriesSchema : nonObjectSelection,
+  isRecord(input) ? selectionEntriesSchema : nonObjectSelection,
 );
 
 const envelopeSchema = v.strictObject({
@@ -58,7 +59,7 @@ function formatSelectionIssue(issue: v.BaseIssue<unknown>): string {
 
 /** A plain brief inherits CLI defaults; an envelope explicitly overrides them. */
 export function parseSpawnRequest(value: unknown): SpawnRequest {
-  if (!value || typeof value !== "object" || Array.isArray(value) || !("brief" in value)) {
+  if (!isRecord(value) || !("brief" in value)) {
     return { brief: parseBrief(value), selection: {} };
   }
   const result = v.safeParse(envelopeSchema, value, { abortEarly: true });

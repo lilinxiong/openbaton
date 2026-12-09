@@ -21,7 +21,7 @@ import {
   type WatchdogIntervalSec,
 } from "../lib/config.js";
 import { detectInvokingHost, syncHostAutoTrigger } from "../lib/hosts.js";
-import { trySaveUiModelCacheEntry } from "../lib/model-cache.js";
+import { discoverLiveCatalog } from "../lib/native.js";
 import {
   createTerminalPrompt,
   isInteractiveIo,
@@ -44,7 +44,6 @@ export interface ConfigCommandOptions {
   env?: NodeJS.ProcessEnv;
   adapterProvider?: CliAdapterProvider;
   prompt?: SelectPrompt;
-  clis?: CliId[];
   launchAppWindow?: UiCommandOptions["launchAppWindow"];
   idleGraceMs?: number;
   startupGraceMs?: number;
@@ -167,10 +166,31 @@ function askFor(
     "interactive config requires a TTY; pass --cli, model flags, and --enable or --disable",
   );
 }
-export function cliPromptChoices(
+function cliPromptChoices(
   env: NodeJS.ProcessEnv = process.env,
 ): PromptChoice<CliId>[] {
   return cliIds(env).map((value) => ({ value, label: value }));
+}
+
+async function resolveBooleanOption(options: {
+  enableFlag: unknown;
+  disableFlag: unknown;
+  current: boolean;
+  interactive: boolean;
+  ask: () => SelectPrompt;
+  message: string;
+  yesFirst?: boolean;
+}): Promise<boolean> {
+  if (options.enableFlag) return true;
+  if (options.disableFlag) return false;
+  if (!options.interactive) return options.current;
+  const yes = { value: true, label: "yes" };
+  const no = { value: false, label: "no" };
+  return options.ask().select({
+    message: options.message,
+    choices: options.yesFirst ? [yes, no] : [no, yes],
+    initial: options.current,
+  });
 }
 
 async function configure(
@@ -224,48 +244,31 @@ async function configure(
     current.fallback_models || [],
   );
   const max_concurrent_subagents = await capacity();
-  const enabled = flags.enable
-    ? true
-    : flags.disable
-      ? false
-      : interactive
-        ? await ask().select({
-            message: `Enable this ${cli} configuration?`,
-            choices: [
-              { value: true, label: "yes" },
-              { value: false, label: "no" },
-            ],
-            initial: current.enabled,
-          })
-        : current.enabled;
-  const auto_trigger = flags["auto-trigger"]
-    ? true
-    : flags["no-auto-trigger"]
-      ? false
-      : interactive
-        ? await ask().select({
-            message: `Enable auto-trigger for ${cli}? (allows host to auto-activate Baton for configured work modes)`,
-            choices: [
-              { value: false, label: "no" },
-              { value: true, label: "yes" },
-            ],
-            initial: current.auto_trigger === true,
-          })
-        : current.auto_trigger === true;
-  const fallback_to_root = flags["fallback-to-root"]
-    ? true
-    : flags["no-fallback-to-root"]
-      ? false
-      : interactive
-        ? await ask().select({
-            message: `Allow root takeover for ${cli} when all configured models fail? (never silent; always discloses failures to user)`,
-            choices: [
-              { value: false, label: "no" },
-              { value: true, label: "yes" },
-            ],
-            initial: current.fallback_to_root === true,
-          })
-        : current.fallback_to_root === true;
+  const enabled = await resolveBooleanOption({
+    enableFlag: flags.enable,
+    disableFlag: flags.disable,
+    current: current.enabled,
+    interactive,
+    ask,
+    message: `Enable this ${cli} configuration?`,
+    yesFirst: true,
+  });
+  const auto_trigger = await resolveBooleanOption({
+    enableFlag: flags["auto-trigger"],
+    disableFlag: flags["no-auto-trigger"],
+    current: current.auto_trigger === true,
+    interactive,
+    ask,
+    message: `Enable auto-trigger for ${cli}? (allows host to auto-activate Baton for configured work modes)`,
+  });
+  const fallback_to_root = await resolveBooleanOption({
+    enableFlag: flags["fallback-to-root"],
+    disableFlag: flags["no-fallback-to-root"],
+    current: current.fallback_to_root === true,
+    interactive,
+    ask,
+    message: `Allow root takeover for ${cli} when all configured models fail? (never silent; always discloses failures to user)`,
+  });
   const suppliedWatchdog = one(flags, "watchdog-interval");
   const currentWatchdog = effectiveWatchdogIntervalSec(current);
   const watchdog_interval_sec =
@@ -399,14 +402,12 @@ export async function runConfig(
     env = process.env,
     adapterProvider,
     prompt,
-    clis: preset,
   } = options;
   const flagged = one(flags, "cli");
-  const interactive = !preset?.length && flagged === undefined;
+  const interactive = flagged === undefined;
   const ask = () => askFor(prompt, stdin, stdout, env);
   let selected: CliId[];
-  if (preset?.length) selected = preset;
-  else if (flagged !== undefined) selected = [parseCli(flagged, env)];
+  if (flagged !== undefined) selected = [parseCli(flagged, env)];
   else {
     let initial: CliId[] = [];
     try {
@@ -429,12 +430,12 @@ export async function runConfig(
   for (const cli of selected) {
     const adapter = discover(cli);
     const effectiveProxy = resolveEffectiveProxy(config, cli);
-    const discoveryEnv = applyProxyEnv(env, effectiveProxy);
-    const catalog = await adapter.discoverModels({ cwd, env: discoveryEnv });
-    trySaveUiModelCacheEntry(env, cli, {
-      version: catalog.version ?? null,
-      models: catalog.models,
-      fetchedAt: new Date().toISOString(),
+    const { catalog } = await discoverLiveCatalog({
+      host: cli,
+      cwd,
+      env,
+      adapter,
+      effectiveProxy,
     });
     const profile = await configure(
       cli,

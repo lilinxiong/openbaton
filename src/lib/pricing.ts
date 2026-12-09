@@ -16,7 +16,7 @@ interface PricingEntry {
  * Public list-price table (USD per 1M tokens) for common Codex/OpenAI,
  * Gemini/Antigravity, and Claude models.
  */
-export const PUBLIC_MODEL_PRICING: Readonly<Record<string, PricingEntry>> = {
+const PUBLIC_MODEL_PRICING: Readonly<Record<string, PricingEntry>> = {
   // OpenAI / Codex
   "gpt-5.4": { tier: "flagship", input_per_1m: 2.5, cached_input_per_1m: 0.25, output_per_1m: 15.0 },
   "gpt-5.4-mini": { tier: "light", input_per_1m: 0.75, cached_input_per_1m: 0.075, output_per_1m: 4.5 },
@@ -124,7 +124,7 @@ export function defaultFlagshipModel(host?: string | null): string {
 }
 
 /** Resolve the flagship baseline pricing entry for equivalent saving comparisons. */
-export function resolveBaselinePricing(
+function resolveBaselinePricing(
   baselineModel?: string | null,
   host?: string | null,
 ): ModelPricing {
@@ -151,7 +151,7 @@ export function calculateTokenCostUsd(usage: TokenUsage, pricing: ModelPricing):
   );
 }
 
-function roundUsd(value: number): number {
+export function roundUsd(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
@@ -159,7 +159,7 @@ function roundPct(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-const EMPTY_SAVING: EquivalentSaving = {
+export const EMPTY_SAVING: EquivalentSaving = {
   actual_usd: null,
   baseline_usd: null,
   saved_usd: null,

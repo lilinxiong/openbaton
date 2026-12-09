@@ -7,6 +7,7 @@ import {
   manifestOwnsDirectory,
   manifestOwnsFile,
   readInstallManifest,
+  type InstallManifest,
 } from "./install-manifest.js";
 import { batonHomeDir, configPath, displayHomePath, hostHome } from "./paths.js";
 import { stripManagedBlockFromFile, type HostId } from "./hosts.js";
@@ -39,27 +40,10 @@ export interface ApplyUninstallPlanOptions {
 function shown(file: string, env?: NodeJS.ProcessEnv): string {
   return displayHomePath(file, { env });
 }
-function ownedFile(file: string, env?: NodeJS.ProcessEnv): UninstallTarget {
-  if (!fs.existsSync(file))
-    return {
-      action: "already-absent",
-      path: shown(file, env),
-      reason: "absent",
-    };
-  return manifestOwnsFile(readInstallManifest(env), file)
-    ? {
-        action: "remove",
-        path: shown(file, env),
-        reason: "manifest-owned file",
-      }
-    : {
-        action: "conflict",
-        path: shown(file, env),
-        reason: "modified or ownership is ambiguous",
-      };
-}
-function ownedDirectory(
+function ownedTarget(
+  kind: "file" | "directory",
   file: string,
+  manifest: InstallManifest | null,
   env?: NodeJS.ProcessEnv,
 ): UninstallTarget {
   if (!fs.existsSync(file))
@@ -68,11 +52,15 @@ function ownedDirectory(
       path: shown(file, env),
       reason: "absent",
     };
-  return manifestOwnsDirectory(readInstallManifest(env), file)
+  const owned =
+    kind === "directory"
+      ? manifestOwnsDirectory(manifest, file)
+      : manifestOwnsFile(manifest, file);
+  return owned
     ? {
         action: "remove",
         path: shown(file, env),
-        reason: "manifest-owned directory",
+        reason: `manifest-owned ${kind}`,
       }
     : {
         action: "conflict",
@@ -81,11 +69,11 @@ function ownedDirectory(
       };
 }
 function absolute(target: UninstallTarget, env?: NodeJS.ProcessEnv): string {
-  const home = batonHomeDir(env);
+  const home = hostHome(env);
   const file = target.path.startsWith("~/")
-    ? path.join(path.dirname(home), target.path.slice(2))
+    ? path.join(home, target.path.slice(2))
     : path.resolve(target.path);
-  const relative = path.relative(path.dirname(home), file);
+  const relative = path.relative(home, file);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative))
     throw new Error(`uninstall target escapes home: ${target.path}`);
   return file;
@@ -118,9 +106,7 @@ export function buildUninstallPlan(
           requested.has(entry.adapter)),
     ) || [];
   const targets = entries.map((entry) =>
-    entry.kind === "adapter-package"
-      ? ownedDirectory(entry.path, env)
-      : ownedFile(entry.path, env),
+    ownedTarget(entry.kind === "adapter-package" ? "directory" : "file", entry.path, manifest, env),
   );
   if (options.clean) {
     const home = batonHomeDir(env);
@@ -199,19 +185,22 @@ export function applyUninstallPlan(
   if (plan.dry_run || options.dry_run) return plan;
   const env = options.env || process.env;
   const managedBlockFiles = collectManagedBlockRuleFiles(plan, env);
+  let manifest: InstallManifest | null | undefined;
+  const loadedManifest = () =>
+    manifest === undefined ? (manifest = readInstallManifest(options.env)) : manifest;
   for (const target of plan.targets) {
     if (target.action !== "remove" || target.reason.startsWith("Baton "))
       continue;
     const file = absolute(target, options.env);
     if (
       target.reason === "manifest-owned directory" &&
-      !manifestOwnsDirectory(readInstallManifest(options.env), file)
+      !manifestOwnsDirectory(loadedManifest(), file)
     ) {
       throw new Error(`uninstall target changed: ${target.path}`);
     }
     if (
       target.reason === "manifest-owned file" &&
-      !manifestOwnsFile(readInstallManifest(options.env), file)
+      !manifestOwnsFile(loadedManifest(), file)
     ) {
       throw new Error(`uninstall target changed: ${target.path}`);
     }

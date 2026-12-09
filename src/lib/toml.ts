@@ -1,4 +1,5 @@
 import { parse, stringify } from "smol-toml";
+import { isRecord } from "../types.js";
 
 const FORBIDDEN_TOML_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const SAFE_TOML_KEY_RE = /^[A-Za-z0-9_-]+$/;
@@ -14,7 +15,7 @@ function assertSafeTomlKey(key: string, kind: "key" | "table segment" = "key", c
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value) && !(value instanceof Date);
+  return isRecord(value) && !(value instanceof Date);
 }
 
 function sanitizeParsed(value: unknown): unknown {

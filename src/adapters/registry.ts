@@ -73,14 +73,8 @@ export function cliIds(env: NodeJS.ProcessEnv = process.env, snapshot?: CliAdapt
   return listCliAdapters(env, snapshot).map((adapter) => adapter.id);
 }
 
-export function isCliId(value: string, env: NodeJS.ProcessEnv = process.env, snapshot?: CliAdapterRegistrySnapshot): value is CliId {
-  return listCliAdapters(env, snapshot).some((adapter) => adapter.id === value);
-}
-
 export function parseCliId(value: string, env: NodeJS.ProcessEnv = process.env, snapshot?: CliAdapterRegistrySnapshot): CliId {
-  const cli = String(value || "").trim().toLowerCase();
-  if (isCliId(cli, env, snapshot)) return cli;
-  throw new Error(`invalid CLI: ${value || "<empty>"} (expected ${listCliAdapters(env, snapshot).map((a) => a.id).join("|") || "none"})`);
+  return getCliAdapter(value, env, snapshot).id;
 }
 
 export function getCliAdapter(
@@ -89,9 +83,10 @@ export function getCliAdapter(
   snapshot?: CliAdapterRegistrySnapshot,
 ): CliAdapter {
   const cli = String(value || "").trim().toLowerCase();
-  const adapter = listCliAdapters(env, snapshot).find((candidate) => candidate.id === cli);
+  const adapters = listCliAdapters(env, snapshot);
+  const adapter = adapters.find((candidate) => candidate.id === cli);
   if (adapter) return adapter;
-  throw new Error(`invalid CLI: ${value || "<empty>"} (expected ${listCliAdapters(env, snapshot).map((a) => a.id).join("|") || "none"})`);
+  throw new Error(`invalid CLI: ${value || "<empty>"} (expected ${adapters.map((a) => a.id).join("|") || "none"})`);
 }
 
 export function runtimeSkillSource(

@@ -1,8 +1,7 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
-import path from "node:path";
-import type { CodedError, UnknownRecord } from "../types.js";
+import { isRecord, type CodedError, type UnknownRecord } from "../types.js";
 import type { CliId } from "../adapters/registry.js";
+import { writeFileAtomicSync } from "./fs-utils.js";
 import { configPath } from "./paths.js";
 import {
   hasProxyFields,
@@ -76,13 +75,7 @@ export interface ConfigEnvOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-export function isUnknownRecord(value: unknown): value is UnknownRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-export function emptyConfig(): Config {
-  return { schema_version: CONFIG_SCHEMA_VERSION, cli: {} };
-}
-export function emptyCliProfile(): CliProfileSettings {
+function emptyCliProfile(): CliProfileSettings {
   return { enabled: false };
 }
 
@@ -96,7 +89,7 @@ function stringList(value: unknown): string[] {
     : [];
 }
 function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSettings {
-  const profile = isUnknownRecord(value) ? value : {};
+  const profile = isRecord(value) ? value : {};
   const optional = (
     name:
       | "execution_models"
@@ -108,7 +101,7 @@ function normalizeCliProfile(value: unknown, hostId?: string): CliProfileSetting
     const models = stringList(profile[name]);
     return models.length ? { [name]: models } : {};
   };
-  const rawProxy = isUnknownRecord(profile.proxy)
+  const rawProxy = isRecord(profile.proxy)
     ? normalizeCliProxy(profile.proxy, hostId)
     : undefined;
   const proxy = rawProxy && shouldSerializeCliProxy(rawProxy) ? rawProxy : undefined;
@@ -145,19 +138,19 @@ function validateCliKey(id: string): void {
 }
 
 export function normalizeConfig(raw: unknown): Config {
-  const source = isUnknownRecord(raw) ? raw : {};
-  const rawProxy = isUnknownRecord(source.proxy)
+  const source = isRecord(raw) ? raw : {};
+  const rawProxy = isRecord(source.proxy)
     ? normalizeGlobalProxy(source.proxy)
     : undefined;
   const proxy =
     rawProxy && (rawProxy.enabled || hasProxyFields(rawProxy))
       ? rawProxy
       : undefined;
-  const cli = isUnknownRecord(source.cli) ? source.cli : {};
+  const cli = isRecord(source.cli) ? source.cli : {};
   const profiles: CliProfiles = {};
   for (const [id, value] of Object.entries(cli)) {
     validateCliKey(id);
-    if (isUnknownRecord(value)) profiles[id] = normalizeCliProfile(value, id);
+    if (isRecord(value)) profiles[id] = normalizeCliProfile(value, id);
   }
   return {
     schema_version: CONFIG_SCHEMA_VERSION,
@@ -251,17 +244,6 @@ export function saveConfig(
   options: ConfigEnvOptions = {},
 ): string {
   const file = configPath(cwd, { env: options.env });
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
-  try {
-    fs.writeFileSync(
-      temporary,
-      stringifyToml(serializeConfig(normalizeConfig(config))),
-      { encoding: "utf8", mode: 0o600 },
-    );
-    fs.renameSync(temporary, file);
-  } finally {
-    if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
-  }
+  writeFileAtomicSync(file, stringifyToml(serializeConfig(normalizeConfig(config))));
   return file;
 }
