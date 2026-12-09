@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CodedError } from "../types.js";
 import { batonHomeDir, hostHome, packageRoot } from "./paths.js";
 
-export const MACOS_APP_SHELL_VERSION = "6";
+export const MACOS_APP_SHELL_VERSION = "7";
 export const MACOS_APP_NAME = "OpenBaton";
 export const MACOS_APP_BUILD_TIMEOUT_MS = 60_000;
 
@@ -73,7 +73,7 @@ export interface OpenMacOsAppResult {
   executable: string;
 }
 
-const SWIFT_APP_SOURCE = String.raw`import Cocoa
+export const SWIFT_APP_SOURCE = String.raw`import Cocoa
 import WebKit
 
 enum LaunchMode {
@@ -495,6 +495,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     config.websiteDataStore = .default()
     config.userContentController.add(self, name: "openbatonTheme")
     config.userContentController.add(self, name: "openbatonHost")
+    config.userContentController.add(self, name: "openbatonInspector")
 
     let contentRect = NSRect(origin: .zero, size: initialSize)
     let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -562,6 +563,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
     win.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
+    if !isShowingDiagnosticPage, webView?.url?.host == "127.0.0.1" {
+      webView?.evaluateJavaScript(
+        "window.dispatchEvent(new Event('openbaton:window-shown'))",
+        completionHandler: nil
+      )
+    }
   }
 
   private func updateStatusMenuText(_ text: String) {
@@ -1065,6 +1072,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     if message.name == "openbatonTheme", let mode = message.body as? String {
       DispatchQueue.main.async { [weak self] in
         self?.applyWindowAppearance(mode)
+      }
+      return
+    }
+    if message.name == "openbatonInspector",
+       message.frameInfo.isMainFrame,
+       let enabled = message.body as? Bool {
+      DispatchQueue.main.async { [weak self] in
+        guard let webView = self?.webView else { return }
+        if #available(macOS 13.3, *) {
+          webView.isInspectable = enabled
+        }
       }
       return
     }

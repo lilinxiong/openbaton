@@ -20,6 +20,7 @@ import {
   startUiServer,
   type UiServer,
 } from "../src/commands/ui.js";
+import { loadUiPrefs, saveUiPrefs } from "../src/commands/ui-prefs.js";
 import { UI_BROWSER_NOT_FOUND } from "../src/lib/app-window.js";
 import { loadConfig, saveConfig } from "../src/lib/config.js";
 import { MACOS_APP_BUILD_TIMEOUT_MS } from "../src/lib/macos-app.js";
@@ -1772,5 +1773,63 @@ describe("baton ui --server-only hosted mode", () => {
     second.child.kill("SIGTERM");
     const exit2 = await waitExit(second.child);
     assert.equal(exit2.code, 0);
+  });
+});
+
+describe("webInspector ui-prefs persistence and validation", () => {
+  it("reads/writes boolean webInspector, ignores invalid disk values, and rejects non-boolean writes with 400", async () => {
+    const { home, cwd, env } = isolated();
+    assert.deepEqual(loadUiPrefs(env), {});
+
+    const savedTrue = saveUiPrefs(env, { webInspector: true });
+    assert.equal(savedTrue.webInspector, true);
+    assert.equal(loadUiPrefs(env).webInspector, true);
+
+    const savedFalse = saveUiPrefs(env, { webInspector: false });
+    assert.equal(savedFalse.webInspector, false);
+    assert.equal(loadUiPrefs(env).webInspector, false);
+
+    assert.throws(() => saveUiPrefs(env, { webInspector: "true" as unknown as boolean }), /Invalid webInspector/);
+
+    // Invalid value on disk is ignored on read
+    fs.writeFileSync(
+      path.join(home, ".baton", "ui-prefs.json"),
+      JSON.stringify({ lang: "en", webInspector: "yes" }),
+      "utf8",
+    );
+    assert.deepEqual(loadUiPrefs(env), { lang: "en" });
+
+    // HTTP PUT /api/ui-prefs validation & bootstrap injection
+    const srv = await startUiServer({ cwd, env, port: 0, autoShutdown: false, heartbeatIntervalMs: 0 });
+    openServers.push(srv);
+
+    const htmlDefault = await (await fetch(srv.url)).text();
+    assert.ok(htmlDefault.includes('"webInspector":false'));
+
+    for (const invalidVal of ["true", 1, null, {}]) {
+      const badRes = await fetch(`${srv.origin}/api/ui-prefs`, {
+        method: "PUT",
+        headers: { "X-Baton-Token": srv.token, "Content-Type": "application/json" },
+        body: JSON.stringify({ webInspector: invalidVal }),
+      });
+      assert.equal(badRes.status, 400);
+    }
+
+    const putTrue = await fetch(`${srv.origin}/api/ui-prefs`, {
+      method: "PUT",
+      headers: { "X-Baton-Token": srv.token, "Content-Type": "application/json" },
+      body: JSON.stringify({ webInspector: true }),
+    });
+    assert.equal(putTrue.status, 200);
+    assert.deepEqual(await putTrue.json(), { ok: true, uiPrefs: { lang: "en", webInspector: true } });
+
+    const stateRes = await fetch(`${srv.origin}/api/state`, {
+      headers: { "X-Baton-Token": srv.token },
+    });
+    const stateBody = (await stateRes.json()) as { uiPrefs?: { webInspector?: boolean } };
+    assert.equal(stateBody.uiPrefs?.webInspector, true);
+
+    const htmlEnabled = await (await fetch(srv.url)).text();
+    assert.ok(htmlEnabled.includes('"webInspector":true'));
   });
 });

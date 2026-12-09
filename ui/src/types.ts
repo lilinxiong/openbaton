@@ -24,6 +24,7 @@ export interface BootstrapConfig {
   insightsRefreshSec?: number;
   insightsPageSize?: number;
   activeTab?: string;
+  webInspector?: boolean;
 }
 
 export interface UiPrefs {
@@ -32,6 +33,7 @@ export interface UiPrefs {
   insightsRefreshSec?: number;
   insightsPageSize?: number;
   lastActiveTab?: string;
+  webInspector?: boolean;
 }
 
 export interface UiAdapterSummary {
@@ -255,6 +257,9 @@ declare global {
       messageHandlers?: {
         openbatonTheme?: {
           postMessage: (theme: UiTheme) => void;
+        };
+        openbatonInspector?: {
+          postMessage: (enabled: boolean) => void;
         };
       };
     };

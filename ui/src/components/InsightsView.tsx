@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  INSIGHTS_FETCH_TIMEOUT_MS,
+  RETURN_REFRESH_MIN_GAP_MS,
+  shouldRefreshOnReturn,
+} from "../api";
 import TrendChart, {
   formatCompactTokens,
   type InsightTrendPoint,
@@ -360,6 +365,7 @@ export function InsightsView({
   const activeKeyRef = useRef<string>(`${range}|${host}`);
   const requestSeqRef = useRef<number>(0);
   const loadingRef = useRef<boolean>(false);
+  const lastLoadedAtRef = useRef<number>(0);
   const onBannerRef = useRef(onBanner);
   const tRef = useRef(t);
   onBannerRef.current = onBanner;
@@ -401,11 +407,15 @@ export function InsightsView({
       setLoading(true);
       if (!opts.silent) setError(null);
 
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), INSIGHTS_FETCH_TIMEOUT_MS);
       try {
         const res = await fetch(
           `/api/insights?range=${encodeURIComponent(nextRange)}&host=${encodeURIComponent(nextHost)}`,
           {
             headers: token ? { "X-Baton-Token": token } : undefined,
+            cache: "no-store",
+            signal: controller.signal,
           },
         );
         const body = (await res.json().catch(() => null)) as InsightsReport | { error?: string; message?: string } | null;
@@ -419,6 +429,7 @@ export function InsightsView({
         const data = body as InsightsReport;
         cacheRef.current[key] = data;
         if (activeKeyRef.current === key && requestSeqRef.current === seq) {
+          lastLoadedAtRef.current = Date.now();
           setReport(data);
           setError(null);
           if (!data.usage_available) {
@@ -427,11 +438,16 @@ export function InsightsView({
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (activeKeyRef.current === key && requestSeqRef.current === seq && !opts.silent) {
-          setError(msg);
-          onBannerRef.current?.("error", tRef.current("insightsLoadError", { err: msg }));
+        if (activeKeyRef.current === key && requestSeqRef.current === seq) {
+          if (opts.silent) {
+            console.warn("[insights] background refresh failed", msg);
+          } else {
+            setError(msg);
+            onBannerRef.current?.("error", tRef.current("insightsLoadError", { err: msg }));
+          }
         }
       } finally {
+        window.clearTimeout(timeoutId);
         if (requestSeqRef.current === seq) {
           loadingRef.current = false;
           setLoading(false);
@@ -444,6 +460,41 @@ export function InsightsView({
   useEffect(() => {
     void loadInsights(range, host);
   }, [range, host, loadInsights]);
+
+  useEffect(() => {
+    if (refreshSec <= 0) return;
+    const requestReturnRefresh = () => {
+      if (
+        !shouldRefreshOnReturn({
+          refreshSec,
+          now: Date.now(),
+          lastLoadedAt: lastLoadedAtRef.current,
+          loading: loadingRef.current,
+          hidden: document.visibilityState === "hidden",
+          minGapMs: RETURN_REFRESH_MIN_GAP_MS,
+        })
+      ) {
+        return;
+      }
+      void loadInsights(range, host, { force: true, silent: true });
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        requestReturnRefresh();
+      }
+    };
+    const onFocus = () => requestReturnRefresh();
+    const onWindowShown = () => requestReturnRefresh();
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("openbaton:window-shown", onWindowShown);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("openbaton:window-shown", onWindowShown);
+    };
+  }, [refreshSec, range, host, loadInsights]);
 
   useEffect(() => {
     if (refreshSec <= 0) return;

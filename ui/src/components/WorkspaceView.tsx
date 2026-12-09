@@ -410,6 +410,7 @@ export interface WorkspaceViewProps {
   token: string;
   lang: UiLang;
   theme: UiTheme;
+  webInspector: boolean;
   t: TranslateFn;
   adapters: UiAdapterSummary[];
   savedConfig: UiDraftConfig;
@@ -419,6 +420,7 @@ export interface WorkspaceViewProps {
   probeByCli: Record<string, SubagentProbeState>;
   onLangChange: (nextLang: UiLang) => void;
   onThemeChange: (nextTheme: UiTheme) => void;
+  onWebInspectorChange: (enabled: boolean) => void;
   onDraftChange: (updater: (prev: UiDraftConfig) => UiDraftConfig) => void;
   onModelsChange: (cliId: string, updater: (prev: ModelCatalogState | undefined) => ModelCatalogState) => void;
   onProbeChange: (cliId: string, next: SubagentProbeState) => void;
@@ -426,8 +428,8 @@ export interface WorkspaceViewProps {
 
 export default function WorkspaceView(props: WorkspaceViewProps) {
   const {
-    token, lang, theme, t, adapters, savedConfig, draftConfig,
-    activeTab, modelsByCli, probeByCli, onLangChange, onThemeChange,
+    token, lang, theme, webInspector, t, adapters, savedConfig, draftConfig,
+    activeTab, modelsByCli, probeByCli, onLangChange, onThemeChange, onWebInspectorChange,
     onDraftChange, onModelsChange, onProbeChange,
   } = props;
 
@@ -597,6 +599,8 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
   const renderSettingsView = () => {
     const proxy = draftConfig.proxy;
     const missingGlobalUrl = Boolean(proxy.enabled && !hasGlobalProxyUrl(proxy));
+    const hasInspectorBridge =
+      typeof window !== "undefined" && Boolean(window.webkit?.messageHandlers?.openbatonInspector);
     return (
       <div class="content-container">
         <div class="card">
@@ -640,6 +644,24 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                 ))}
               </div>
             </div>
+            {hasInspectorBridge && (
+              <div class="pref-row">
+                <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                  <label class="pref-row-label" for="ui-web-inspector">{t("webInspectorLabel")}</label>
+                  <div class="field-hint" style={{ marginTop: "4px" }}>{t("webInspectorHint")}</div>
+                </div>
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    id="ui-web-inspector"
+                    checked={webInspector}
+                    onChange={(e) => onWebInspectorChange((e.currentTarget as HTMLInputElement).checked)}
+                  />
+                  <span class="toggle-track"><span class="toggle-thumb" /></span>
+                  <span>{webInspector ? t("enabled") : t("disabled")}</span>
+                </label>
+              </div>
+            )}
           </div>
           <div class="field-hint" style={{ marginTop: "8px" }}>{t("languageHint")}</div>
         </div>

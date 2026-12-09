@@ -67,6 +67,7 @@ function readBootstrap(): BootstrapConfig {
     insightsRefreshSec: typeof raw.insightsRefreshSec === "number" ? raw.insightsRefreshSec : 0,
     insightsPageSize: typeof raw.insightsPageSize === "number" ? raw.insightsPageSize : 10,
     activeTab: typeof raw.activeTab === "string" ? raw.activeTab : "",
+    webInspector: Boolean(raw.webInspector),
   };
 }
 
@@ -89,6 +90,14 @@ function applyThemeToDom(theme: UiTheme, systemDark: boolean): void {
   document.documentElement.setAttribute("data-system-theme", systemDark ? "dark" : "light");
   try {
     window.webkit?.messageHandlers?.openbatonTheme?.postMessage(safe);
+  } catch {
+    // ignore outside macOS WKWebView
+  }
+}
+
+function syncWebInspector(enabled: boolean): void {
+  try {
+    window.webkit?.messageHandlers?.openbatonInspector?.postMessage(Boolean(enabled));
   } catch {
     // ignore outside macOS WKWebView
   }
@@ -143,6 +152,7 @@ export default function App() {
   const [insightsPageSize, setInsightsPageSize] = useState<number>(() =>
     ALLOWED_PAGE_SIZES.includes(Number(bootstrap.insightsPageSize)) ? Number(bootstrap.insightsPageSize) : 10,
   );
+  const [webInspector, setWebInspector] = useState<boolean>(() => Boolean(bootstrap.webInspector));
   const [activeTab, setActiveTab] = useState<string>(() =>
     initialStoredTab === "__global_proxy__" ? "__settings__" : initialStoredTab,
   );
@@ -222,6 +232,10 @@ export default function App() {
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
   }, [theme]);
+
+  useEffect(() => {
+    syncWebInspector(webInspector);
+  }, [webInspector]);
 
   const persistTab = useCallback(
     (nextTab: string) => {
@@ -308,6 +322,7 @@ export default function App() {
       }
       if (typeof payload.uiPrefs?.insightsRefreshSec === "number") setInsightsRefreshSec(payload.uiPrefs.insightsRefreshSec);
       if (typeof payload.uiPrefs?.insightsPageSize === "number") setInsightsPageSize(payload.uiPrefs.insightsPageSize);
+      if (typeof payload.uiPrefs?.webInspector === "boolean") setWebInspector(payload.uiPrefs.webInspector);
       setVersion(payload.version || bootstrap.version);
       setHomeDir(payload.homeDir || "");
       setConfigPath(payload.configPath || "");
@@ -556,6 +571,11 @@ export default function App() {
     saveUiPrefs(token, { lang: nextLang }).catch(() => {});
   };
 
+  const handleWebInspectorChange = (enabled: boolean) => {
+    setWebInspector(enabled);
+    saveUiPrefs(token, { webInspector: enabled }).catch(() => {});
+  };
+
   if (loading) {
     return (
       <div class="center-screen">
@@ -794,6 +814,7 @@ export default function App() {
               token={token}
               lang={lang}
               theme={theme}
+              webInspector={webInspector}
               t={t}
               adapters={adapters}
               savedConfig={savedConfig}
@@ -803,6 +824,7 @@ export default function App() {
               probeByCli={probeByCli}
               onLangChange={handleLangChange}
               onThemeChange={handleThemeChange}
+              onWebInspectorChange={handleWebInspectorChange}
               onDraftChange={(updater) => setDraftConfig((prev) => (prev ? updater(prev) : prev))}
               onModelsChange={(cliId, updater) => setModelsByCli((prev) => ({ ...prev, [cliId]: updater(prev[cliId]) }))}
               onProbeChange={(cliId, next) => setProbeByCli((prev) => ({ ...prev, [cliId]: next }))}
