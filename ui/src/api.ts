@@ -13,6 +13,28 @@ import type {
   UiStatePayload,
 } from "./types";
 
+export const RETURN_REFRESH_MIN_GAP_MS = 3000;
+export const INSIGHTS_FETCH_TIMEOUT_MS = 15_000;
+
+export interface ShouldRefreshOnReturnInput {
+  refreshSec: number;
+  now: number;
+  lastLoadedAt: number;
+  loading: boolean;
+  hidden: boolean;
+  minGapMs?: number;
+}
+
+/** Decide whether a return-to-window event should trigger an immediate insights refresh. */
+export function shouldRefreshOnReturn(input: ShouldRefreshOnReturnInput): boolean {
+  if (input.refreshSec <= 0) return false;
+  if (input.hidden) return false;
+  if (input.loading) return false;
+  const minGap = input.minGapMs ?? RETURN_REFRESH_MIN_GAP_MS;
+  if (input.lastLoadedAt > 0 && input.now - input.lastLoadedAt < minGap) return false;
+  return true;
+}
+
 export async function apiFetch<T>(
   token: string,
   path: string,

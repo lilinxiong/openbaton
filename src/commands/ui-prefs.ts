@@ -43,6 +43,7 @@ export interface UiPrefs {
   insightsRefreshSec?: number;
   insightsPageSize?: number;
   lastActiveTab?: string;
+  webInspector?: boolean;
 }
 
 export interface UiStatePayload {
@@ -182,6 +183,9 @@ export function loadUiPrefs(env: NodeJS.ProcessEnv): UiPrefs {
       if (typeof raw.lastActiveTab === "string" && raw.lastActiveTab.trim() && raw.lastActiveTab.length <= 64) {
         prefs.lastActiveTab = raw.lastActiveTab.trim();
       }
+      if (typeof raw.webInspector === "boolean") {
+        prefs.webInspector = raw.webInspector;
+      }
       return prefs;
     }
   } catch {
@@ -227,6 +231,12 @@ export function saveUiPrefs(env: NodeJS.ProcessEnv, prefs: UiPrefs): UiPrefs {
       throw new HttpError(400, "Invalid lastActiveTab: expected a non-empty string");
     }
     normalized.lastActiveTab = prefs.lastActiveTab.trim();
+  }
+  if (prefs.webInspector !== undefined) {
+    if (typeof prefs.webInspector !== "boolean") {
+      throw new HttpError(400, "Invalid webInspector: expected a boolean");
+    }
+    normalized.webInspector = prefs.webInspector;
   }
   const file = uiPrefsPath(env);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

@@ -240,6 +240,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           initialInsightsRefreshSec: initialPrefs.insightsRefreshSec,
           initialInsightsPageSize: initialPrefs.insightsPageSize,
           initialActiveTab: initialPrefs.lastActiveTab,
+          initialWebInspector: initialPrefs.webInspector,
         }),
       );
       return;
@@ -474,6 +475,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           : {}),
         ...(body.lastActiveTab !== undefined
           ? { lastActiveTab: String(body.lastActiveTab) }
+          : {}),
+        ...(body.webInspector !== undefined
+          ? { webInspector: body.webInspector as UiPrefs["webInspector"] }
           : {}),
       });
       sendJson(res, 200, { ok: true, uiPrefs: next });

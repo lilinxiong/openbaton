@@ -17,11 +17,13 @@ import {
   installMacOsAppBundle,
   isMacOsNativeShellAvailable,
   MACOS_APP_BUILD_TIMEOUT_MS,
+  MACOS_APP_SHELL_VERSION,
   openMacOsAppBundle,
   resolveInstalledMacOsAppBinary,
   resolveInstalledMacOsAppBundleDir,
   resolveMacOsAppBinary,
   resolveMacOsAppBundleDir,
+  SWIFT_APP_SOURCE,
   uninstallMacOsAppBundle,
 } from "../src/lib/macos-app.js";
 import { runApp } from "../src/commands/app.js";
@@ -522,5 +524,15 @@ describe("standalone macOS OpenBaton.app management", () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it("exposes shell version 7 and Swift bridges for window-shown and Web Inspector", () => {
+    assert.equal(MACOS_APP_SHELL_VERSION, "7");
+    assert.ok(SWIFT_APP_SOURCE.includes("openbaton:window-shown"));
+    assert.ok(SWIFT_APP_SOURCE.includes("openbatonInspector"));
+    assert.ok(SWIFT_APP_SOURCE.includes("isInspectable"));
+    assert.ok(SWIFT_APP_SOURCE.includes("#available(macOS 13.3"));
+    assert.ok(SWIFT_APP_SOURCE.includes('!isShowingDiagnosticPage, webView?.url?.host == "127.0.0.1"'));
+    assert.match(SWIFT_APP_SOURCE, /message\.name == "openbatonInspector",\s+message\.frameInfo\.isMainFrame/);
   });
 });

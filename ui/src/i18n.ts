@@ -254,6 +254,9 @@ export const I18N: Record<UiLang, Record<string, string>> = {
     themeSystem: "跟随系统",
     themeLight: "浅色",
     themeDark: "深色",
+    webInspectorLabel: "允许 Web Inspector 调试",
+    webInspectorHint:
+      "开启后可在 Safari「开发」菜单 → 本机 → OpenBaton 中附加调试（需先在 Safari 设置 → 高级中勾选“显示网页开发者功能”，需 macOS 13.3+）。",
     navAbout: "关于",
     aboutTagline: "宿主原生 Subagent 编排与选模控制面",
     aboutEnvTitle: "本机环境与路径",
@@ -542,6 +545,9 @@ export const I18N: Record<UiLang, Record<string, string>> = {
     themeSystem: "Follow System",
     themeLight: "Light",
     themeDark: "Dark",
+    webInspectorLabel: "Allow Web Inspector Debugging",
+    webInspectorHint:
+      "When enabled, attach Safari Web Inspector from Develop → This Mac → OpenBaton (enable \"Show features for web developers\" in Safari Settings → Advanced; requires macOS 13.3+).",
     navAbout: "About",
     aboutTagline: "Host-native subagent orchestration and model selection control plane",
     aboutEnvTitle: "Environment & Paths",
