@@ -50,6 +50,7 @@ function makeIsolatedEnv(home: string, extra: NodeJS.ProcessEnv = {}): NodeJS.Pr
     "NPM_CONFIG_REGISTRY",
     "npm_config_registry",
     "BUN_CONFIG_REGISTRY",
+    "BATON_UPDATE_REGISTRY",
     "NPM_CONFIG_USERCONFIG",
     "NPM_CONFIG_PREFIX",
     "npm_config_prefix",
@@ -203,6 +204,10 @@ describe("resolveRegistryUrl and resolveUpdateProxyEnv", () => {
     assert.equal(
       resolveRegistryUrl({ env: makeIsolatedEnv(home, { npm_config_registry: "https://env.registry.local/" }) }),
       "https://env.registry.local",
+    );
+    assert.equal(
+      resolveRegistryUrl({ env: makeIsolatedEnv(home, { BATON_UPDATE_REGISTRY: "https://override.example.com/" }) }),
+      "https://override.example.com",
     );
 
     fs.writeFileSync(
@@ -376,6 +381,187 @@ describe("checkForUpdate", () => {
     assert.equal(expired.fromCache, false);
     assert.equal(urls.length, 3);
   });
+
+  it("prefers official npm registry over .npmrc mirror and falls back to configured mirror when official fails", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    fs.mkdirSync(home, { recursive: true });
+    const pkgRoot = path.join(root, "npm", "lib", "node_modules", "@zhouliuya", "openbaton");
+    fs.mkdirSync(pkgRoot, { recursive: true });
+    fs.writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }));
+    fs.writeFileSync(path.join(home, ".npmrc"), "registry=http://registry.npm.bilibili.co/\n");
+    const env = makeIsolatedEnv(home);
+
+    // 1. Official succeeds -> returns official registry even though .npmrc has mirror
+    const officialFirstUrls: string[] = [];
+    const officialRes = await checkForUpdate({
+      cwd: root,
+      env,
+      packageRoot: pkgRoot,
+      fetchImpl: makeFakeRegistryFetch(
+        { "dist-tags": { latest: "2.8.0" }, versions: { "2.7.0": {}, "2.8.0": {} } },
+        officialFirstUrls,
+      ),
+    });
+    assert.equal(officialRes.registryUrl, "https://registry.npmjs.org");
+    assert.equal(officialRes.latestVersion, "2.8.0");
+    assert.deepEqual(officialFirstUrls, ["https://registry.npmjs.org/@zhouliuya/openbaton"]);
+
+    // 2. Official fails (non-OK / network) -> falls back to configured mirror
+    const fallbackUrls: string[] = [];
+    const fallbackRes = await checkForUpdate({
+      cwd: root,
+      env,
+      packageRoot: pkgRoot,
+      force: true,
+      fetchImpl: async (url) => {
+        fallbackUrls.push(url);
+        if (url.startsWith("https://registry.npmjs.org/")) {
+          return {
+            ok: false,
+            status: 503,
+            statusText: "Service Unavailable",
+            async json() {
+              return {};
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          async json() {
+            return { "dist-tags": { latest: "2.7.5" }, versions: { "2.7.0": {}, "2.7.5": {} } };
+          },
+        };
+      },
+    });
+    assert.equal(fallbackRes.registryUrl, "http://registry.npm.bilibili.co");
+    assert.equal(fallbackRes.latestVersion, "2.7.5");
+    assert.deepEqual(fallbackUrls, [
+      "https://registry.npmjs.org/@zhouliuya/openbaton",
+      "http://registry.npm.bilibili.co/@zhouliuya/openbaton",
+    ]);
+  });
+
+  it("uses explicit options.registryUrl or BATON_UPDATE_REGISTRY directly without falling back", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    fs.mkdirSync(home, { recursive: true });
+    const pkgRoot = path.join(root, "npm", "lib", "node_modules", "@zhouliuya", "openbaton");
+    fs.mkdirSync(pkgRoot, { recursive: true });
+    fs.writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }));
+    fs.writeFileSync(path.join(home, ".npmrc"), "registry=http://registry.npm.bilibili.co/\n");
+    const env = makeIsolatedEnv(home);
+
+    const explicitUrls: string[] = [];
+    const explicitRes = await checkForUpdate({
+      cwd: root,
+      env,
+      packageRoot: pkgRoot,
+      registryUrl: "https://custom.registry.example/",
+      fetchImpl: makeFakeRegistryFetch(
+        { "dist-tags": { latest: "2.8.0" }, versions: { "2.7.0": {}, "2.8.0": {} } },
+        explicitUrls,
+      ),
+    });
+    assert.equal(explicitRes.registryUrl, "https://custom.registry.example");
+    assert.deepEqual(explicitUrls, ["https://custom.registry.example/@zhouliuya/openbaton"]);
+
+    const envUrls: string[] = [];
+    const envRes = await checkForUpdate({
+      cwd: root,
+      env: makeIsolatedEnv(home, { BATON_UPDATE_REGISTRY: "https://baton-env.registry.example/" }),
+      packageRoot: pkgRoot,
+      force: true,
+      fetchImpl: makeFakeRegistryFetch(
+        { "dist-tags": { latest: "2.8.0" }, versions: { "2.7.0": {}, "2.8.0": {} } },
+        envUrls,
+      ),
+    });
+    assert.equal(envRes.registryUrl, "https://baton-env.registry.example");
+    assert.deepEqual(envUrls, ["https://baton-env.registry.example/@zhouliuya/openbaton"]);
+
+    // Explicit override must NOT fall back to official or .npmrc mirror on failure
+    const failedUrls: string[] = [];
+    await assert.rejects(
+      () =>
+        checkForUpdate({
+          cwd: root,
+          env,
+          packageRoot: pkgRoot,
+          registryUrl: "https://unreachable.example",
+          force: true,
+          fetchImpl: async (url) => {
+            failedUrls.push(url);
+            throw new Error("ECONNREFUSED");
+          },
+        }),
+      /ECONNREFUSED/,
+    );
+    assert.deepEqual(failedUrls, ["https://unreachable.example/@zhouliuya/openbaton"]);
+  });
+
+  it("invalidates cached update checks when cached registryUrl mismatches preferred or explicit registry", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    fs.mkdirSync(home, { recursive: true });
+    const pkgRoot = path.join(root, "npm", "lib", "node_modules", "@zhouliuya", "openbaton");
+    fs.mkdirSync(pkgRoot, { recursive: true });
+    fs.writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }));
+    fs.writeFileSync(path.join(home, ".npmrc"), "registry=http://registry.npm.bilibili.co/\n");
+    const env = makeIsolatedEnv(home);
+
+    const nowMs = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const cacheFile = updateCheckCachePath(env);
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    fs.writeFileSync(
+      cacheFile,
+      JSON.stringify({
+        packageName: PACKAGE_NAME,
+        currentVersion: "2.7.0",
+        latestVersion: "2.7.0",
+        targetVersion: "2.7.0",
+        targetSpecifier: "latest",
+        registryUrl: "http://registry.npm.bilibili.co",
+        checkedAt: new Date(nowMs - 5 * 60 * 1000).toISOString(),
+      }),
+    );
+
+    const urls: string[] = [];
+    const refreshed = await checkForUpdate({
+      cwd: root,
+      env,
+      packageRoot: pkgRoot,
+      now: () => nowMs,
+      fetchImpl: makeFakeRegistryFetch(
+        { "dist-tags": { latest: "2.8.0" }, versions: { "2.7.0": {}, "2.8.0": {} } },
+        urls,
+      ),
+    });
+    assert.equal(refreshed.fromCache, false);
+    assert.equal(refreshed.registryUrl, "https://registry.npmjs.org");
+    assert.equal(refreshed.latestVersion, "2.8.0");
+    assert.deepEqual(urls, ["https://registry.npmjs.org/@zhouliuya/openbaton"]);
+
+    // Now cache holds official registry; explicit options.registryUrl with another URL must bypass cache too
+    const overrideUrls: string[] = [];
+    const overrideRes = await checkForUpdate({
+      cwd: root,
+      env,
+      packageRoot: pkgRoot,
+      registryUrl: "https://mirror.example.com",
+      now: () => nowMs + 60_000,
+      fetchImpl: makeFakeRegistryFetch(
+        { "dist-tags": { latest: "2.8.1" }, versions: { "2.7.0": {}, "2.8.1": {} } },
+        overrideUrls,
+      ),
+    });
+    assert.equal(overrideRes.fromCache, false);
+    assert.equal(overrideRes.registryUrl, "https://mirror.example.com");
+    assert.equal(overrideRes.latestVersion, "2.8.1");
+    assert.deepEqual(overrideUrls, ["https://mirror.example.com/@zhouliuya/openbaton"]);
+  });
 });
 
 describe("resolvePackageManagerCommand", () => {
@@ -386,12 +572,34 @@ describe("resolvePackageManagerCommand", () => {
       args: ["install", "-g", "@zhouliuya/openbaton@2.8.0"],
       specifier: "@zhouliuya/openbaton@2.8.0",
     });
+    assert.deepEqual(
+      resolvePackageManagerCommand("npm-global", "2.8.0", {
+        registryUrl: "https://registry.npmjs.org",
+      }),
+      {
+        manager: "npm",
+        command: "npm",
+        args: ["install", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "https://registry.npmjs.org"],
+        specifier: "@zhouliuya/openbaton@2.8.0",
+      },
+    );
     assert.deepEqual(resolvePackageManagerCommand("bun-global", "v2.8.0"), {
       manager: "bun",
       command: "bun",
       args: ["add", "-g", "@zhouliuya/openbaton@2.8.0"],
       specifier: "@zhouliuya/openbaton@2.8.0",
     });
+    assert.deepEqual(
+      resolvePackageManagerCommand("bun-global", "v2.8.0", {
+        registryUrl: "https://registry.npmjs.org",
+      }),
+      {
+        manager: "bun",
+        command: "bun",
+        args: ["add", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "https://registry.npmjs.org"],
+        specifier: "@zhouliuya/openbaton@2.8.0",
+      },
+    );
     assert.deepEqual(
       resolvePackageManagerCommand("pnpm-global", "next", {
         registryUrl: "https://registry.example.com",
@@ -458,6 +666,7 @@ describe("applySelfUpdate", () => {
   it("streams progress, runs package manager with proxy env, and invokes post-update hooks via newly installed baton", async () => {
     const root = makeTempDir();
     const home = path.join(root, "home");
+    fs.mkdirSync(home, { recursive: true });
     const prefix = path.join(root, "npm-prefix");
     const pkgRoot = path.join(prefix, "lib", "node_modules", "@zhouliuya", "openbaton");
     const newBatonBin = path.join(prefix, "bin", "baton");
@@ -521,7 +730,7 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(
       calls.map((c) => [c.command, ...c.args]),
       [
-        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0"],
+        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "https://registry.npmjs.org"],
         [newBatonBin, "update", "--sync-only"],
         [newBatonBin, "app", "install"],
       ],
@@ -595,7 +804,7 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(
       forceCalls.map((c) => [c.command, ...c.args]),
       [
-        ["bun", "add", "-g", "@zhouliuya/openbaton@2.8.0"],
+        ["bun", "add", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "https://registry.npmjs.org"],
         [bunBin, "update", "--sync-only"],
       ],
     );
@@ -636,6 +845,7 @@ describe("applySelfUpdate", () => {
   it("falls back from update --sync-only to update when downgrading to an older binary that rejects --sync-only", async () => {
     const root = makeTempDir();
     const home = path.join(root, "home");
+    fs.mkdirSync(home, { recursive: true });
     const prefix = path.join(root, "npm-prefix");
     const pkgRoot = path.join(prefix, "lib", "node_modules", "@zhouliuya", "openbaton");
     const oldBatonBin = path.join(prefix, "bin", "baton");
@@ -697,7 +907,7 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(
       calls.map((c) => [c.command, ...c.args]),
       [
-        ["npm", "install", "-g", "@zhouliuya/openbaton@2.7.0"],
+        ["npm", "install", "-g", "@zhouliuya/openbaton@2.7.0", "--registry", "https://registry.npmjs.org"],
         [oldBatonBin, "update", "--sync-only"],
         [oldBatonBin, "update"],
         [oldBatonBin, "app", "install"],
@@ -709,6 +919,7 @@ describe("applySelfUpdate", () => {
   it("does not retry with bare update when update --sync-only fails for non-flag errors", async () => {
     const root = makeTempDir();
     const home = path.join(root, "home");
+    fs.mkdirSync(home, { recursive: true });
     const prefix = path.join(root, "npm-prefix");
     const pkgRoot = path.join(prefix, "lib", "node_modules", "@zhouliuya", "openbaton");
     const newBatonBin = path.join(prefix, "bin", "baton");
@@ -746,7 +957,64 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(
       calls.map((c) => [c.command, ...c.args]),
       [
-        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0"],
+        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "https://registry.npmjs.org"],
+        [newBatonBin, "update", "--sync-only"],
+      ],
+    );
+  });
+
+  it("passes fallback mirror --registry to package manager when official registry fails during applySelfUpdate", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    fs.mkdirSync(home, { recursive: true });
+    const prefix = path.join(root, "npm-prefix");
+    const pkgRoot = path.join(prefix, "lib", "node_modules", "@zhouliuya", "openbaton");
+    const newBatonBin = path.join(prefix, "bin", "baton");
+    fs.mkdirSync(pkgRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(newBatonBin), { recursive: true });
+    fs.writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }));
+    fs.writeFileSync(newBatonBin, "#!/usr/bin/env node\n", { mode: 0o755 });
+    fs.chmodSync(newBatonBin, 0o755);
+    fs.writeFileSync(path.join(home, ".npmrc"), "registry=http://registry.npm.bilibili.co/\n");
+
+    const env = makeIsolatedEnv(home, { NPM_CONFIG_PREFIX: prefix });
+    const calls: SubprocessRequest[] = [];
+    const result = await applySelfUpdate({
+      cwd: root,
+      env,
+      platform: "linux",
+      packageRoot: pkgRoot,
+      fetchImpl: async (url) => {
+        if (url.startsWith("https://registry.npmjs.org/")) {
+          throw new Error("ETIMEDOUT");
+        }
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          async json() {
+            return { "dist-tags": { latest: "2.8.0" }, versions: { "2.7.0": {}, "2.8.0": {} } };
+          },
+        };
+      },
+      spawnImpl: async (req) => {
+        calls.push(req);
+        if (req.command === "npm") {
+          fs.writeFileSync(
+            path.join(pkgRoot, "package.json"),
+            JSON.stringify({ name: PACKAGE_NAME, version: "2.8.0" }),
+          );
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.registryUrl, "http://registry.npm.bilibili.co");
+    assert.deepEqual(
+      calls.map((c) => [c.command, ...c.args]),
+      [
+        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "http://registry.npm.bilibili.co"],
         [newBatonBin, "update", "--sync-only"],
       ],
     );

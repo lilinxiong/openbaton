@@ -352,6 +352,17 @@ export function AboutView({
                   <span class="badge">{installMethodLabel(updateInfo.installMethod, t)}</span>
                 </div>
               </div>
+
+              {updateInfo.registryUrl && (
+                <div class="about-row">
+                  <span class="about-row-label">{t("updateRegistry")}</span>
+                  <div class="about-row-value">
+                    <span class="mono about-path" title={updateInfo.registryUrl}>
+                      {updateInfo.registryUrl}
+                    </span>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

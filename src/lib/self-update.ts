@@ -504,6 +504,28 @@ function readRegistryFromNpmrc(env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
+function resolveExplicitRegistryOverride(
+  explicitOption: string | undefined,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  if (explicitOption !== undefined) {
+    const normalized = normalizeHttpRegistryUrl(explicitOption);
+    if (!normalized) {
+      throw new Error(`Invalid registry URL: "${explicitOption}"`);
+    }
+    return normalized;
+  }
+  const envOverride = env.BATON_UPDATE_REGISTRY?.trim();
+  if (envOverride) {
+    const normalized = normalizeHttpRegistryUrl(envOverride);
+    if (!normalized) {
+      throw new Error(`Invalid registry URL in BATON_UPDATE_REGISTRY: "${envOverride}"`);
+    }
+    return normalized;
+  }
+  return null;
+}
+
 /**
  * Resolve the npm registry URL from explicit override, env vars, `.npmrc`, or npmjs.org fallback.
  */
@@ -513,11 +535,8 @@ export function resolveRegistryUrl(options: {
   env?: NodeJS.ProcessEnv;
 } = {}): string {
   const env = options.env || process.env;
-  const explicit = normalizeHttpRegistryUrl(options.registryUrl);
+  const explicit = resolveExplicitRegistryOverride(options.registryUrl, env);
   if (explicit) return explicit;
-  if (options.registryUrl !== undefined) {
-    throw new Error(`Invalid registry URL: "${options.registryUrl}"`);
-  }
 
   const envRegistry =
     normalizeHttpRegistryUrl(
@@ -531,6 +550,34 @@ export function resolveRegistryUrl(options: {
   if (npmrcRegistry) return npmrcRegistry;
 
   return DEFAULT_REGISTRY_URL;
+}
+
+/**
+ * Resolve the preferred registry URL and ordered lookup candidates for update checks.
+ * When no explicit override (`options.registryUrl` or `BATON_UPDATE_REGISTRY`) is set,
+ * try `DEFAULT_REGISTRY_URL` first so stale mirrors do not mask new releases, and fall
+ * back to the configured package-manager registry if `DEFAULT_REGISTRY_URL` is unreachable.
+ */
+function resolveUpdateRegistryPlan(options: {
+  registryUrl?: string;
+  installMethod?: InstallMethod;
+  env: NodeJS.ProcessEnv;
+}): { preferredRegistry: string; candidates: string[] } {
+  const explicit = resolveExplicitRegistryOverride(options.registryUrl, options.env);
+  if (explicit) {
+    return { preferredRegistry: explicit, candidates: [explicit] };
+  }
+  const configuredRegistry = resolveRegistryUrl({
+    installMethod: options.installMethod,
+    env: options.env,
+  });
+  return {
+    preferredRegistry: DEFAULT_REGISTRY_URL,
+    candidates:
+      configuredRegistry !== DEFAULT_REGISTRY_URL
+        ? [DEFAULT_REGISTRY_URL, configuredRegistry]
+        : [DEFAULT_REGISTRY_URL],
+  };
 }
 
 /**
@@ -701,7 +748,7 @@ export async function checkForUpdate(
     : rawSpecifier;
 
   const { env: effectiveEnv } = resolveUpdateProxyEnv(cwd, baseEnv);
-  const registryUrl = resolveRegistryUrl({
+  const { preferredRegistry, candidates } = resolveUpdateRegistryPlan({
     registryUrl: options.registryUrl,
     installMethod,
     env: effectiveEnv,
@@ -713,7 +760,7 @@ export async function checkForUpdate(
   if (!options.force) {
     const cached = readUpdateCheckCache(
       effectiveEnv,
-      { currentVersion, targetSpecifier, registryUrl },
+      { currentVersion, targetSpecifier, registryUrl: preferredRegistry },
       ttlMs,
       nowMs,
     );
@@ -738,13 +785,44 @@ export async function checkForUpdate(
     }
   }
 
-  const metadataUrl = `${registryUrl}/${PACKAGE_NAME}`;
-  const rawMetadata = await fetchJsonWithProxy(
-    metadataUrl,
-    effectiveEnv,
-    platform,
-    options.fetchImpl,
-  );
+  let registryUrl = candidates[0]!;
+  let rawMetadata: unknown;
+  let lastFetchError: Error | null = null;
+  const failures: Array<{ registryUrl: string; error: Error }> = [];
+
+  for (const candidateUrl of candidates) {
+    const metadataUrl = `${candidateUrl}/${PACKAGE_NAME}`;
+    try {
+      const candidatePayload = await fetchJsonWithProxy(
+        metadataUrl,
+        effectiveEnv,
+        platform,
+        options.fetchImpl,
+      );
+      if (!isRecord(candidatePayload)) {
+        throw new Error("Invalid registry response: expected JSON object");
+      }
+      rawMetadata = candidatePayload;
+      registryUrl = candidateUrl;
+      lastFetchError = null;
+      break;
+    } catch (error) {
+      const err = error instanceof Error ? error : new Error(String(error));
+      lastFetchError = err;
+      failures.push({ registryUrl: candidateUrl, error: err });
+    }
+  }
+
+  if (lastFetchError) {
+    if (failures.length === 1) {
+      throw lastFetchError;
+    }
+    const detail = failures
+      .map((item) => `${item.registryUrl}: ${item.error.message}`)
+      .join("; ");
+    throw new Error(`Registry check failed across all registries (${detail})`);
+  }
+
   const parsed = parseRegistryPackageMetadata(rawMetadata, targetSpecifier);
   const checkedAt = new Date(nowMs).toISOString();
 
@@ -787,7 +865,8 @@ export function resolvePackageManagerCommand(
   const pkgName = options.packageName || PACKAGE_NAME;
   const normalizedTarget = normalizeVersionString(targetVersionOrTag.trim() || "latest");
   const specifier = `${pkgName}@${normalizedTarget}`;
-  const registryArgs = options.registryUrl ? ["--registry", options.registryUrl] : [];
+  const registryUrl = options.registryUrl?.trim();
+  const registryArgs = registryUrl ? ["--registry", registryUrl] : [];
 
   if (installMethod === "npm-global") {
     return {
@@ -1030,7 +1109,7 @@ export async function applySelfUpdate(
   };
 
   const { env: effectiveEnv } = resolveUpdateProxyEnv(cwd, baseEnv);
-  const registryUrl = resolveRegistryUrl({
+  const { preferredRegistry: registryUrl } = resolveUpdateRegistryPlan({
     registryUrl: options.registryUrl,
     installMethod,
     env: effectiveEnv,
@@ -1197,7 +1276,7 @@ export async function applySelfUpdate(
 
   const pmCommand = resolvePackageManagerCommand(installMethod, targetVersion, {
     packageName: PACKAGE_NAME,
-    registryUrl: options.registryUrl ? check.registryUrl : undefined,
+    registryUrl: check.registryUrl,
   });
   if (!pmCommand) {
     const message = `Unsupported install method for self-update: ${installMethod}`;
