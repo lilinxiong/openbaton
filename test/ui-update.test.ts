@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, it } from "bun:test";
-import { startUiServer, type UiServer } from "../src/commands/ui.js";
+import { spawnUpdatedUiServer, startUiServer, type UiServer } from "../src/commands/ui.js";
 import {
   LOCAL_CHECKOUT_UPDATE_HINT,
   PACKAGE_NAME,
@@ -649,9 +651,73 @@ describe("UI self-update APIs & SSE streaming", () => {
     assert.equal(res.status, 500);
     assert.ok(!res.body.includes("secret99"));
   });
+
+  it("spawnUpdatedUiServer passes --auto-shutdown alongside --server-only --port 0", async () => {
+    const { cwd, env } = isolatedEnv();
+    const fakeBin = path.join(cwd, "baton");
+    fs.writeFileSync(fakeBin, "#!/bin/sh\n", { mode: 0o755 });
+
+    const spawned: Array<{ command: string; args: string[] }> = [];
+    const fakeSpawn = ((command: string, args: string[]) => {
+      spawned.push({ command, args });
+      const child = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough;
+        stderr: PassThrough;
+        killed: boolean;
+        kill: () => boolean;
+        unref: () => void;
+      };
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.killed = false;
+      child.kill = () => {
+        child.killed = true;
+        return true;
+      };
+      child.unref = () => {};
+      queueMicrotask(() => {
+        child.stdout.write(
+          `${JSON.stringify({ type: "baton_ui_ready", url: "http://127.0.0.1:41234/?token=abc" })}\n`,
+        );
+      });
+      return child as unknown as ReturnType<typeof import("node:child_process").spawn>;
+    }) as typeof import("node:child_process").spawn;
+
+    const restarted = await spawnUpdatedUiServer({
+      cwd,
+      env,
+      preferredBatonPath: fakeBin,
+      spawnImpl: fakeSpawn,
+    });
+
+    assert.equal(restarted.url, "http://127.0.0.1:41234/?token=abc");
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0]?.command, fakeBin);
+    assert.deepEqual(spawned[0]?.args, ["ui", "--server-only", "--port", "0", "--auto-shutdown"]);
+  });
 });
 
-describe("UI self-update i18n and built bundle", () => {
+describe("UI self-update i18n, manual commands, and built bundle", () => {
+  it("uses baton update --sync-only in AboutView manual fallback commands", () => {
+    const aboutSrc = fs.readFileSync(
+      path.resolve(import.meta.dir, "..", "ui", "src", "components", "AboutView.tsx"),
+      "utf8",
+    );
+    assert.ok(aboutSrc.includes("bun add -g @zhouliuya/openbaton@latest && baton update --sync-only"));
+    assert.ok(aboutSrc.includes("pnpm add -g @zhouliuya/openbaton@latest && baton update --sync-only"));
+    assert.ok(aboutSrc.includes("npm i -g @zhouliuya/openbaton@latest && baton update --sync-only"));
+    assert.equal(/&& baton update["'`]/.test(aboutSrc), false);
+
+    const assetsDir = path.resolve(import.meta.dir, "..", "dist", "ui", "assets");
+    if (fs.existsSync(assetsDir)) {
+      const jsFiles = fs.readdirSync(assetsDir).filter((file) => file.endsWith(".js"));
+      assert.ok(jsFiles.length > 0);
+      const bundle = jsFiles.map((file) => fs.readFileSync(path.join(assetsDir, file), "utf8")).join("\n");
+      assert.ok(bundle.includes("&& baton update --sync-only"));
+      assert.equal(/&& baton update["'`]/.test(bundle), false);
+    }
+  });
+
   it("keeps zh-CN and en update i18n keys and placeholders aligned", () => {
     const zhKeys = Object.keys(I18N["zh-CN"]).filter((k) => k.startsWith("update"));
     const enKeys = Object.keys(I18N.en).filter((k) => k.startsWith("update"));

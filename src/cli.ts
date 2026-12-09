@@ -65,7 +65,7 @@ Usage:
                [--fallback-model ID ...] [--fallback-to-root | --no-fallback-to-root]
                [--watchdog-interval <0|60|90|120|180|300>]
   baton config --ui [--browser PATH] [--port PORT]
-  baton ui [--browser PATH] [--port PORT] [--foreground] [--server-only]
+  baton ui [--browser PATH] [--port PORT] [--foreground] [--server-only] [--auto-shutdown]
   baton app install [--dir PATH] [--open] [--json]
   baton app uninstall [--dir PATH] [--json]
   baton app open [--dir PATH] [--json]

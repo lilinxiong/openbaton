@@ -632,6 +632,125 @@ describe("applySelfUpdate", () => {
     assert.doesNotMatch(result.message, /supersecret/);
     assert.match(result.message, /\*\*\*:\*\*\*@127\.0\.0\.1:7890/);
   });
+
+  it("falls back from update --sync-only to update when downgrading to an older binary that rejects --sync-only", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    const prefix = path.join(root, "npm-prefix");
+    const pkgRoot = path.join(prefix, "lib", "node_modules", "@zhouliuya", "openbaton");
+    const oldBatonBin = path.join(prefix, "bin", "baton");
+    fs.mkdirSync(pkgRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(oldBatonBin), { recursive: true });
+    fs.writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.8.0" }));
+    fs.writeFileSync(oldBatonBin, "#!/usr/bin/env node\n", { mode: 0o755 });
+    fs.chmodSync(oldBatonBin, 0o755);
+    fs.mkdirSync(path.join(home, "Applications", "OpenBaton.app"), { recursive: true });
+
+    const env = makeIsolatedEnv(home, { NPM_CONFIG_PREFIX: prefix });
+    const calls: SubprocessRequest[] = [];
+    const events: UpdateProgressEvent[] = [];
+
+    const result = await applySelfUpdate({
+      cwd: root,
+      env,
+      platform: "darwin",
+      packageRoot: pkgRoot,
+      currentVersion: "2.8.0",
+      version: "2.7.0",
+      fetchImpl: makeFakeRegistryFetch({
+        "dist-tags": { latest: "2.8.0" },
+        versions: { "2.7.0": {}, "2.8.0": {} },
+      }),
+      onProgress: (ev) => events.push(ev),
+      spawnImpl: async (req) => {
+        calls.push(req);
+        if (req.command === "npm") {
+          fs.writeFileSync(
+            path.join(pkgRoot, "package.json"),
+            JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }),
+          );
+          return { exitCode: 0, stdout: "added 1 package", stderr: "" };
+        }
+        if (req.args.includes("--sync-only")) {
+          const errLine = "error: unknown option: --sync-only";
+          req.onStderrLine?.(errLine);
+          return { exitCode: 1, stdout: "", stderr: errLine };
+        }
+        if (req.args[0] === "update" && req.args.length === 1) {
+          req.onStdoutLine?.("updated Baton global files");
+          return { exitCode: 0, stdout: "updated Baton global files\n", stderr: "" };
+        }
+        if (req.args[0] === "app") {
+          req.onStdoutLine?.("Updated OpenBaton.app");
+          return { exitCode: 0, stdout: "Updated OpenBaton.app\n", stderr: "" };
+        }
+        return { exitCode: 1, stdout: "", stderr: "unexpected command" };
+      },
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.status, "updated");
+    assert.equal(result.previousVersion, "2.8.0");
+    assert.equal(result.installedVersion, "2.7.0");
+    assert.equal(result.synced, true);
+    assert.equal(result.appRefreshed, true);
+    assert.deepEqual(
+      calls.map((c) => [c.command, ...c.args]),
+      [
+        ["npm", "install", "-g", "@zhouliuya/openbaton@2.7.0"],
+        [oldBatonBin, "update", "--sync-only"],
+        [oldBatonBin, "update"],
+        [oldBatonBin, "app", "install"],
+      ],
+    );
+    assert.equal(events.at(-1)?.stage, "completed");
+  });
+
+  it("does not retry with bare update when update --sync-only fails for non-flag errors", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    const prefix = path.join(root, "npm-prefix");
+    const pkgRoot = path.join(prefix, "lib", "node_modules", "@zhouliuya", "openbaton");
+    const newBatonBin = path.join(prefix, "bin", "baton");
+    fs.mkdirSync(pkgRoot, { recursive: true });
+    fs.mkdirSync(path.dirname(newBatonBin), { recursive: true });
+    fs.writeFileSync(path.join(pkgRoot, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }));
+    fs.writeFileSync(newBatonBin, "#!/usr/bin/env node\n", { mode: 0o755 });
+    fs.chmodSync(newBatonBin, 0o755);
+
+    const env = makeIsolatedEnv(home, { NPM_CONFIG_PREFIX: prefix });
+    const calls: SubprocessRequest[] = [];
+
+    const result = await applySelfUpdate({
+      cwd: root,
+      env,
+      platform: "linux",
+      packageRoot: pkgRoot,
+      fetchImpl: makeFakeRegistryFetch({
+        "dist-tags": { latest: "2.8.0" },
+        versions: { "2.7.0": {}, "2.8.0": {} },
+      }),
+      spawnImpl: async (req) => {
+        calls.push(req);
+        if (req.command === "npm") {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 1, stdout: "", stderr: "EACCES: permission denied" };
+      },
+    });
+
+    assert.equal(result.ok, false);
+    assert.equal(result.status, "failed");
+    assert.equal(result.synced, false);
+    assert.match(result.message, /permission denied/i);
+    assert.deepEqual(
+      calls.map((c) => [c.command, ...c.args]),
+      [
+        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0"],
+        [newBatonBin, "update", "--sync-only"],
+      ],
+    );
+  });
 });
 
 describe("baton update CLI", () => {

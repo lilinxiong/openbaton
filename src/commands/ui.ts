@@ -112,12 +112,14 @@ function appendJobLog(job: UiUpdateJob, line: string): void {
   }
 }
 
-async function spawnUpdatedUiServer(options: {
+/** Spawns the newly installed UI server in server-only auto-shutdown mode for restart redirects. */
+export async function spawnUpdatedUiServer(options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   preferredBatonPath?: string | null;
+  spawnImpl?: typeof spawn;
 }): Promise<RestartUiServerResult> {
-  const { cwd, env, preferredBatonPath } = options;
+  const { cwd, env, preferredBatonPath, spawnImpl = spawn } = options;
   let batonBin =
     preferredBatonPath && fs.existsSync(preferredBatonPath) ? preferredBatonPath : null;
   if (!batonBin) {
@@ -138,12 +140,12 @@ async function spawnUpdatedUiServer(options: {
   const isScript = /\.(m?js|ts)$/i.test(batonBin);
   const command = isScript ? process.execPath : batonBin;
   const args = isScript
-    ? [...process.execArgv, batonBin, "ui", "--server-only", "--port", "0"]
-    : ["ui", "--server-only", "--port", "0"];
+    ? [...process.execArgv, batonBin, "ui", "--server-only", "--port", "0", "--auto-shutdown"]
+    : ["ui", "--server-only", "--port", "0", "--auto-shutdown"];
   const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
 
   return await new Promise<RestartUiServerResult>((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawnImpl(command, args, {
       cwd,
       env,
       detached: true,

@@ -72,12 +72,12 @@ function manualUpdateCommand(info: UpdateCheckResponse | null): string {
     return info.localCheckoutHint || "python3 scripts/update_local_baton.py";
   }
   if (info?.installMethod === "bun-global") {
-    return "bun add -g @zhouliuya/openbaton@latest && baton update";
+    return "bun add -g @zhouliuya/openbaton@latest && baton update --sync-only";
   }
   if (info?.installMethod === "pnpm-global") {
-    return "pnpm add -g @zhouliuya/openbaton@latest && baton update";
+    return "pnpm add -g @zhouliuya/openbaton@latest && baton update --sync-only";
   }
-  return "npm i -g @zhouliuya/openbaton@latest && baton update";
+  return "npm i -g @zhouliuya/openbaton@latest && baton update --sync-only";
 }
 
 export function AboutView({

@@ -983,6 +983,15 @@ function buildBatonInvocation(
   };
 }
 
+/** Detect whether a newly installed older binary rejected `--sync-only` as an unknown flag/option. */
+function isUnsupportedSyncOnlyFlagOutput(stdout: string, stderr: string): boolean {
+  const combined = `${stderr}\n${stdout}`;
+  if (!/--sync-only\b/.test(combined)) return false;
+  return /\b(?:unknown|unrecognized|unsupported|unexpected|invalid)\s+(?:option|flag|argument)\b/i.test(
+    combined,
+  );
+}
+
 /**
  * Perform a full Baton self-update:
  * 1. Detect install mode (refusing auto-overwrite for local git checkouts).
@@ -1348,31 +1357,45 @@ export async function applySelfUpdate(
 
   let synced = false;
   try {
-    const syncInvoke = buildBatonInvocation(newBatonPath, ["update", "--sync-only"]);
-    const syncRes = await runner({
-      command: syncInvoke.command,
-      args: syncInvoke.args,
-      cwd,
-      env: effectiveEnv,
-      onStdoutLine: (line) =>
-        emit({
-          stage: "syncing",
-          message: line,
-          logLine: line,
-          stream: "stdout",
-          currentVersion,
-          targetVersion,
-        }),
-      onStderrLine: (line) =>
-        emit({
-          stage: "syncing",
-          message: line,
-          logLine: line,
-          stream: "stderr",
-          currentVersion,
-          targetVersion,
-        }),
-    });
+    const runSyncCommand = async (syncArgs: string[]) => {
+      const syncInvoke = buildBatonInvocation(newBatonPath, syncArgs);
+      return await runner({
+        command: syncInvoke.command,
+        args: syncInvoke.args,
+        cwd,
+        env: effectiveEnv,
+        onStdoutLine: (line) =>
+          emit({
+            stage: "syncing",
+            message: line,
+            logLine: line,
+            stream: "stdout",
+            currentVersion,
+            targetVersion,
+          }),
+        onStderrLine: (line) =>
+          emit({
+            stage: "syncing",
+            message: line,
+            logLine: line,
+            stream: "stderr",
+            currentVersion,
+            targetVersion,
+          }),
+      });
+    };
+
+    let syncRes = await runSyncCommand(["update", "--sync-only"]);
+    if (syncRes.exitCode !== 0 && isUnsupportedSyncOnlyFlagOutput(syncRes.stdout, syncRes.stderr)) {
+      emit({
+        stage: "syncing",
+        message: `${newBatonPath} does not support --sync-only; retrying with ${newBatonPath} update...`,
+        stream: "info",
+        currentVersion,
+        targetVersion,
+      });
+      syncRes = await runSyncCommand(["update"]);
+    }
     if (syncRes.exitCode !== 0) {
       const detail = redactProxyCredentials(
         syncRes.stderr.trim() || syncRes.stdout.trim() || `exit code ${syncRes.exitCode}`,

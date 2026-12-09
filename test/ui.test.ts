@@ -256,10 +256,19 @@ describe("baton ui CLI args", () => {
       serverOnly: true,
       port: 0,
     });
+    assert.deepEqual(parseUiArgs(["--server-only", "--port", "0", "--auto-shutdown"]), {
+      serverOnly: true,
+      port: 0,
+      autoShutdown: true,
+    });
 
     assert.throws(
       () => parseUiArgs(["--server-only", "--browser", "/usr/bin/chrome"]),
       /--server-only cannot be combined with --browser/,
+    );
+    assert.throws(
+      () => parseUiArgs(["--auto-shutdown"]),
+      /--auto-shutdown requires --server-only/,
     );
     assert.throws(() => parseUiArgs(["extra"]), /unknown argument: extra/);
     assert.throws(() => parseUiArgs(["--unknown"]), /unknown option: --unknown/);
@@ -1773,6 +1782,101 @@ describe("baton ui --server-only hosted mode", () => {
     second.child.kill("SIGTERM");
     const exit2 = await waitExit(second.child);
     assert.equal(exit2.code, 0);
+  });
+
+  it("supports --server-only --auto-shutdown: emits ready JSON, skips stdin EOF exit, and shuts down after SSE disconnect", async () => {
+    const { cwd, env } = isolated();
+    const stdoutLines: string[] = [];
+    const stdin = new PassThrough();
+
+    let resolveReady!: (payload: {
+      type: string;
+      origin: string;
+      url: string;
+      port: number;
+      token: string;
+      pid: number;
+    }) => void;
+    const readyPromise = new Promise<{
+      type: string;
+      origin: string;
+      url: string;
+      port: number;
+      token: string;
+      pid: number;
+    }>((resolve) => {
+      resolveReady = resolve;
+    });
+
+    const runPromise = runUi(["--server-only", "--port", "0", "--auto-shutdown"], {
+      cwd,
+      env,
+      stdin,
+      idleGraceMs: 40,
+      startupGraceMs: 2000,
+      heartbeatIntervalMs: 0,
+      stdout: {
+        write: (chunk) => {
+          stdoutLines.push(chunk);
+          const trimmed = chunk.trim();
+          if (trimmed.startsWith("{")) {
+            resolveReady(JSON.parse(trimmed));
+          }
+        },
+      },
+    });
+
+    const ready = await readyPromise;
+    assert.equal(ready.type, "baton_ui_ready");
+    assert.equal(stdoutLines.length, 1);
+
+    // Closing stdin must NOT close a --server-only --auto-shutdown server
+    stdin.end();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const stateRes = await fetch(`${ready.origin}/api/state`, {
+      headers: { "X-Baton-Token": ready.token },
+    });
+    assert.equal(stateRes.status, 200);
+
+    // Connect then disconnect SSE; server must auto-shutdown after idleGraceMs
+    const sseController = new AbortController();
+    const sseRes = await fetch(`${ready.origin}/api/events`, {
+      headers: { "X-Baton-Token": ready.token },
+      signal: sseController.signal,
+    });
+    assert.equal(sseRes.status, 200);
+    const reader = sseRes.body!.getReader();
+    await reader.read();
+    sseController.abort();
+    await reader.cancel().catch(() => {});
+
+    const exitCode = await Promise.race([
+      runPromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Timed out waiting for --auto-shutdown server exit")), 2000),
+      ),
+    ]);
+    assert.equal(exitCode, 0);
+  });
+
+  it("closes --server-only --auto-shutdown after startupGraceMs if no SSE client connects", async () => {
+    const { cwd, env } = isolated();
+    const runPromise = runUi(["--server-only", "--port", "0", "--auto-shutdown"], {
+      cwd,
+      env,
+      idleGraceMs: 40,
+      startupGraceMs: 60,
+      heartbeatIntervalMs: 0,
+      stdout: { write: () => {} },
+    });
+
+    const exitCode = await Promise.race([
+      runPromise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("Timed out waiting for startupGraceMs shutdown")), 2000),
+      ),
+    ]);
+    assert.equal(exitCode, 0);
   });
 });
 
