@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CodedError } from "../types.js";
 import { batonHomeDir, hostHome, packageRoot } from "./paths.js";
 
-export const MACOS_APP_SHELL_VERSION = "7";
+export const MACOS_APP_SHELL_VERSION = "8";
 export const MACOS_APP_NAME = "OpenBaton";
 export const MACOS_APP_BUILD_TIMEOUT_MS = 60_000;
 
@@ -459,6 +459,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
   private var serverGeneration: UInt64 = 0
   private var isTerminating = false
   private var isShowingDiagnosticPage = false
+  private var hasLoadedMainPage = false
+  private var pendingCheckForUpdates = false
 
   init(mode: LaunchMode) {
     self.mode = mode
@@ -494,7 +496,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .default()
     config.userContentController.add(self, name: "openbatonTheme")
-    config.userContentController.add(self, name: "openbatonHost")
+    if isStandalone {
+      config.userContentController.add(self, name: "openbatonHost")
+    }
     config.userContentController.add(self, name: "openbatonInspector")
 
     let contentRect = NSRect(origin: .zero, size: initialSize)
@@ -683,8 +687,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     restartServer()
   }
 
+  @objc func checkForUpdates(_ sender: Any?) {
+    if let win = window {
+      if win.isMiniaturized {
+        win.deminiaturize(nil)
+      }
+      win.makeKeyAndOrderFront(nil)
+    }
+    NSApp.activate(ignoringOtherApps: true)
+    if isMainPageLoaded() {
+      pendingCheckForUpdates = false
+      dispatchCheckForUpdates()
+    } else if !isShowingDiagnosticPage {
+      pendingCheckForUpdates = true
+    }
+  }
+
+  private func isMainPageLoaded() -> Bool {
+    guard !isShowingDiagnosticPage,
+          hasLoadedMainPage,
+          let currentURL = webView?.url,
+          !(webView?.isLoading ?? true) else {
+      return false
+    }
+    if let expected = targetURL {
+      return currentURL.scheme == expected.scheme &&
+             currentURL.host == expected.host &&
+             currentURL.port == expected.port
+    }
+    return currentURL.host == "127.0.0.1"
+  }
+
+  private func dispatchCheckForUpdates() {
+    webView?.evaluateJavaScript(
+      "window.dispatchEvent(new CustomEvent('openbaton:check-updates'));",
+      completionHandler: nil
+    )
+  }
+
   private func restartServer() {
     guard isStandalone else { return }
+    hasLoadedMainPage = false
     serverGeneration &+= 1
     let generation = serverGeneration
     serverQueue.async { [weak self] in
@@ -996,6 +1039,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
   private func renderDiagnosticPage(title: String, summary: String, details: String) {
     isShowingDiagnosticPage = true
+    hasLoadedMainPage = false
+    pendingCheckForUpdates = false
     let html = """
     <!doctype html>
     <html>
@@ -1089,12 +1134,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     if message.name == "openbatonHost",
        isStandalone,
        message.frameInfo.isMainFrame,
-       isShowingDiagnosticPage,
        let body = message.body as? [String: Any],
-       (body["action"] as? String) == "retry" {
-      DispatchQueue.main.async { [weak self] in
-        self?.restartServer()
+       let action = body["action"] as? String {
+      if action == "retry", isShowingDiagnosticPage {
+        DispatchQueue.main.async { [weak self] in
+          self?.restartServer()
+        }
+      } else if action == "restartServer",
+                !isShowingDiagnosticPage,
+                message.frameInfo.securityOrigin.host == "127.0.0.1",
+                webView?.url?.host == "127.0.0.1" {
+        DispatchQueue.main.async { [weak self] in
+          self?.restartServer()
+        }
       }
+    }
+  }
+
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    hasLoadedMainPage = false
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard !isShowingDiagnosticPage,
+          let currentURL = webView.url,
+          let expected = targetURL,
+          currentURL.scheme == expected.scheme,
+          currentURL.host == expected.host,
+          currentURL.port == expected.port else {
+      hasLoadedMainPage = false
+      return
+    }
+    hasLoadedMainPage = true
+    if pendingCheckForUpdates {
+      pendingCheckForUpdates = false
+      dispatchCheckForUpdates()
     }
   }
 
@@ -1202,6 +1276,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     let appMenuItem = NSMenuItem()
     mainMenu.addItem(appMenuItem)
     let appMenu = NSMenu(title: "OpenBaton")
+    let checkUpdatesItem = appMenu.addItem(
+      withTitle: "Check for Updates${"\u2026"}",
+      action: #selector(checkForUpdates(_:)),
+      keyEquivalent: ""
+    )
+    checkUpdatesItem.target = self
+    appMenu.addItem(NSMenuItem.separator())
     appMenu.addItem(withTitle: "Hide OpenBaton", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
     hideOthers.keyEquivalentModifierMask = [.command, .option]

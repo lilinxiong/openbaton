@@ -4,13 +4,17 @@ import type {
   CancelProbeResponse,
   DiscoverModelsRequest,
   DiscoverModelsResponse,
+  RestartServerResponse,
   SaveConfigResponse,
   SaveUiPrefsResponse,
   SseStatus,
   StartProbeResponse,
+  StartUpdateResponse,
   SubagentTestEventPayload,
   UiPrefs,
   UiStatePayload,
+  UpdateCheckResponse,
+  UpdateSseEventPayload,
 } from "./types";
 
 export const RETURN_REFRESH_MIN_GAP_MS = 3000;
@@ -134,9 +138,38 @@ export function cancelSubagentProbe(token: string, cli: string): Promise<CancelP
   });
 }
 
+export function checkForUpdate(
+  token: string,
+  options: { force?: boolean; version?: string } = {},
+): Promise<UpdateCheckResponse> {
+  const params = new URLSearchParams();
+  if (options.force) params.set("force", "1");
+  if (options.version) params.set("version", options.version);
+  const query = params.toString();
+  return apiFetch<UpdateCheckResponse>(token, `/api/update/check${query ? `?${query}` : ""}`);
+}
+
+export function applySelfUpdate(
+  token: string,
+  options: { force?: boolean; version?: string } = {},
+): Promise<StartUpdateResponse> {
+  const hasBody = options.force !== undefined || options.version !== undefined;
+  return apiFetch<StartUpdateResponse>(token, "/api/update/apply", {
+    method: "POST",
+    ...(hasBody ? { body: JSON.stringify(options) } : {}),
+  });
+}
+
+export function restartUiServer(token: string): Promise<RestartServerResponse> {
+  return apiFetch<RestartServerResponse>(token, "/api/update/restart", {
+    method: "POST",
+  });
+}
+
 export interface BatonEventHandlers {
   onStatusChange: (status: SseStatus) => void;
   onSubagentTest: (payload: SubagentTestEventPayload) => void;
+  onUpdate?: (payload: UpdateSseEventPayload) => void;
 }
 
 export function connectBatonEvents(token: string, handlers: BatonEventHandlers): () => void {
@@ -188,11 +221,22 @@ export function connectBatonEvents(token: string, handlers: BatonEventHandlers):
     }
   });
 
+  es.addEventListener("update", (event) => {
+    try {
+      const payload = JSON.parse(event.data) as UpdateSseEventPayload;
+      handlers.onUpdate?.(payload);
+    } catch {
+      // ignore malformed payload
+    }
+  });
+
   es.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data) as Record<string, unknown>;
       if (data?.type === "subagent_test" || data?.event === "subagent_test") {
         handlers.onSubagentTest((data.payload || data) as SubagentTestEventPayload);
+      } else if (data?.type === "update" || data?.event === "update") {
+        handlers.onUpdate?.((data.payload || data) as UpdateSseEventPayload);
       } else if (data?.type === "lifecycle") {
         if (data.status === "closing" || data.state === "closing") {
           closeStream();

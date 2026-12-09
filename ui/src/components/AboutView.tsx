@@ -1,6 +1,16 @@
 import { useEffect, useState } from "preact/hooks";
 import { fetchAbout, openConfigDir } from "../api";
-import type { AboutInfo, BannerType, TranslateFn, UiLang } from "../types";
+import { formatFetchedAt } from "../i18n";
+import type {
+  AboutInfo,
+  BannerType,
+  InstallMethod,
+  TranslateFn,
+  UiLang,
+  UiUpdateJob,
+  UpdateCheckResponse,
+  UpdateStage,
+} from "../types";
 
 export interface AboutViewProps {
   token: string;
@@ -8,6 +18,16 @@ export interface AboutViewProps {
   version: string;
   t: TranslateFn;
   onBanner?: (type: BannerType, text: string) => void;
+  updateInfo: UpdateCheckResponse | null;
+  updateChecking: boolean;
+  updateCheckError: string | null;
+  updateStarting: boolean;
+  updateJob: UiUpdateJob | null;
+  restarting: boolean;
+  restartError: string | null;
+  onCheckUpdate: (force?: boolean) => void | Promise<void>;
+  onApplyUpdate: () => void | Promise<void>;
+  onRestartToApply: () => void | Promise<void>;
 }
 
 function platformLabel(platform: string, arch: string): string {
@@ -15,10 +35,72 @@ function platformLabel(platform: string, arch: string): string {
   return `${os} ${arch}`;
 }
 
-export function AboutView({ token, lang, version, t, onBanner }: AboutViewProps) {
+function installMethodLabel(method: InstallMethod, t: TranslateFn): string {
+  switch (method) {
+    case "npm-global":
+      return t("updateMethodNpm");
+    case "bun-global":
+      return t("updateMethodBun");
+    case "pnpm-global":
+      return t("updateMethodPnpm");
+    case "local-checkout":
+      return t("updateMethodLocalCheckout");
+    default:
+      return t("updateMethodUnknown");
+  }
+}
+
+function stageLabel(stage: UpdateStage, t: TranslateFn): string {
+  switch (stage) {
+    case "checking":
+      return t("updateStageChecking");
+    case "installing":
+      return t("updateStageInstalling");
+    case "syncing":
+      return t("updateStageSyncing");
+    case "refreshing_app":
+      return t("updateStageRefreshingApp");
+    case "completed":
+      return t("updateStageCompleted");
+    case "failed":
+      return t("updateStageFailed");
+  }
+}
+
+function manualUpdateCommand(info: UpdateCheckResponse | null): string {
+  if (info?.installMethod === "local-checkout") {
+    return info.localCheckoutHint || "python3 scripts/update_local_baton.py";
+  }
+  if (info?.installMethod === "bun-global") {
+    return "bun add -g @zhouliuya/openbaton@latest && baton update";
+  }
+  if (info?.installMethod === "pnpm-global") {
+    return "pnpm add -g @zhouliuya/openbaton@latest && baton update";
+  }
+  return "npm i -g @zhouliuya/openbaton@latest && baton update";
+}
+
+export function AboutView({
+  token,
+  lang,
+  version,
+  t,
+  onBanner,
+  updateInfo,
+  updateChecking,
+  updateCheckError,
+  updateStarting,
+  updateJob,
+  restarting,
+  restartError,
+  onCheckUpdate,
+  onApplyUpdate,
+  onRestartToApply,
+}: AboutViewProps) {
   const [info, setInfo] = useState<AboutInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [logsExpanded, setLogsExpanded] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -55,7 +137,19 @@ export function AboutView({ token, lang, version, t, onBanner }: AboutViewProps)
   };
 
   const docsUrl = info ? (lang === "zh-CN" ? info.docsUrlZh : info.docsUrlEn) : "https://github.com/lilinxiong/openbaton";
-  const updateCmd = "npm i -g @zhouliuya/openbaton@latest && baton update";
+  const releasesUrl = updateInfo?.releasesUrl || "https://github.com/lilinxiong/openbaton/releases";
+  const currentVersion = updateInfo?.currentVersion || info?.version || version;
+  const targetVersion = updateInfo?.targetVersion || updateInfo?.latestVersion || "";
+  const isLocalCheckout =
+    updateInfo?.installMethod === "local-checkout" ||
+    updateJob?.result?.status === "local_checkout";
+  const isUnknownInstall =
+    updateInfo?.installMethod === "unknown" || updateJob?.result?.status === "unsupported";
+  const isUpdating = updateStarting || updateJob?.status === "running";
+  const restartPending =
+    updateJob?.status === "completed" && updateJob.result?.status === "updated";
+  const updateFailed = updateJob?.status === "failed";
+  const updateCmd = manualUpdateCommand(updateInfo);
   const uninstallCmd = "baton uninstall";
 
   return (
@@ -197,13 +291,177 @@ export function AboutView({ token, lang, version, t, onBanner }: AboutViewProps)
       </div>
 
       <div class="card">
-        <div class="card-header">
-          <h3 class="card-title">{t("aboutMaintTitle")}</h3>
-          <div class="card-subtitle">{t("aboutMaintSubtitle")}</div>
+        <div class="card-header update-card-header">
+          <div>
+            <h3 class="card-title">{t("updateCardTitle")}</h3>
+            <div class="card-subtitle">{t("updateCardSubtitle")}</div>
+          </div>
+          <div class="update-header-actions">
+            <a class="btn btn-sm" href={releasesUrl} target="_blank" rel="noopener noreferrer">
+              {t("updateReleasesLink")}
+            </a>
+            <button
+              type="button"
+              id="btn-check-update"
+              class="btn btn-sm"
+              disabled={updateChecking || isUpdating || restarting}
+              onClick={() => void onCheckUpdate(true)}
+            >
+              {updateChecking ? t("updateCheckingBtn") : t("updateCheckBtn")}
+            </button>
+          </div>
         </div>
+
         <div class="about-rows">
           <div class="about-row">
-            <span class="about-row-label">{t("aboutUpdateCmd")}</span>
+            <span class="about-row-label">{t("updateCurrentVersion")}</span>
+            <div class="about-row-value">
+              <span class="version-pill mono">v{currentVersion}</span>
+              {restartPending ? (
+                <span class="badge enabled">{t("updateStageCompleted")}</span>
+              ) : updateInfo && !updateInfo.updateAvailable ? (
+                <span class="badge enabled">{t("updateUpToDateBadge")}</span>
+              ) : updateInfo?.updateAvailable ? (
+                <span class="badge warn">{t("updateAvailableBadge")}</span>
+              ) : null}
+            </div>
+          </div>
+
+          {updateInfo && (
+            <>
+              <div class="about-row">
+                <span class="about-row-label">{t("updateLatestVersion")}</span>
+                <div class="about-row-value">
+                  <span class="mono about-path">
+                    {updateInfo.latestVersion ? `v${updateInfo.latestVersion}` : "-"}
+                  </span>
+                  {updateInfo.checkedAt && (
+                    <span class="field-hint">
+                      {t("updateLastChecked", { time: formatFetchedAt(updateInfo.checkedAt, lang) })}
+                    </span>
+                  )}
+                  {updateInfo.fromCache && (
+                    <span class="badge">{t("updateCachedTag")}</span>
+                  )}
+                </div>
+              </div>
+
+              <div class="about-row">
+                <span class="about-row-label">{t("updateInstallMethod")}</span>
+                <div class="about-row-value">
+                  <span class="badge">{installMethodLabel(updateInfo.installMethod, t)}</span>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {updateCheckError && (
+          <div class="notice error update-status-box">
+            <span>{t("updateCheckFailed", { err: updateCheckError })}</span>
+          </div>
+        )}
+
+        {isLocalCheckout ? (
+          <div class="notice info update-status-box">
+            <span>{t("updateLocalCheckoutNotice")}</span>
+          </div>
+        ) : isUnknownInstall ? (
+          <div class="notice warning update-status-box">
+            <span>{t("updateUnknownNotice")}</span>
+          </div>
+        ) : restartPending ? (
+          <div class="update-status-panel">
+            <div class="notice success">
+              <span>{t("updateRestartHint")}</span>
+              <button
+                type="button"
+                id="btn-restart-to-apply"
+                class="btn btn-sm btn-primary"
+                disabled={restarting}
+                onClick={() => void onRestartToApply()}
+              >
+                {restarting ? t("updateRestartingBtn") : t("updateRestartBtn")}
+              </button>
+            </div>
+            {restartError && (
+              <div class="notice error">
+                <span>{t("updateRestartFailed", { err: restartError })}</span>
+              </div>
+            )}
+          </div>
+        ) : isUpdating ? (
+          <div class="update-progress-box">
+            <div class="update-progress-header">
+              <span class="badge custom">{stageLabel(updateJob?.stage || "checking", t)}</span>
+              <span class="update-progress-msg">{updateJob?.message || t("updateUpdatingBtn")}</span>
+            </div>
+          </div>
+        ) : updateFailed ? (
+          <div class="update-status-panel">
+            <div class="notice error">
+              <div>
+                <div>{t("updateApplyFailed", { err: updateJob?.error || updateJob?.message || "" })}</div>
+                {updateJob?.result?.hint && (
+                  <div class="field-hint" style={{ marginTop: "4px" }}>{updateJob.result.hint}</div>
+                )}
+              </div>
+              {updateInfo?.canSelfUpdate && (
+                <button
+                  type="button"
+                  id="btn-retry-update"
+                  class="btn btn-sm"
+                  disabled={updateStarting}
+                  onClick={() => void onApplyUpdate()}
+                >
+                  {t("updateRetryBtn")}
+                </button>
+              )}
+            </div>
+          </div>
+        ) : updateInfo?.updateAvailable && updateInfo.canSelfUpdate ? (
+          <div class="notice info update-status-box">
+            <span>
+              {t("updateAvailableNotice", {
+                current: currentVersion,
+                target: targetVersion,
+              })}
+            </span>
+            <button
+              type="button"
+              id="btn-apply-update"
+              class="btn btn-sm btn-primary"
+              disabled={updateStarting}
+              onClick={() => void onApplyUpdate()}
+            >
+              {t("updateApplyBtn", { version: targetVersion })}
+            </button>
+          </div>
+        ) : null}
+
+        {updateJob && updateJob.logs.length > 0 && (
+          <div class="update-logs-section">
+            <button
+              type="button"
+              id="btn-toggle-update-logs"
+              class="btn btn-sm"
+              onClick={() => setLogsExpanded((prev) => !prev)}
+            >
+              {logsExpanded
+                ? t("updateLogsHide", { count: updateJob.logs.length })
+                : t("updateLogsShow", { count: updateJob.logs.length })}
+            </button>
+            {logsExpanded && (
+              <pre class="update-logs mono">{updateJob.logs.join("\n")}</pre>
+            )}
+          </div>
+        )}
+
+        <div class="about-rows" style={{ marginTop: "12px" }}>
+          <div class="about-row">
+            <span class="about-row-label">
+              {isLocalCheckout ? t("updateLocalCheckoutCmd") : t("aboutUpdateCmd")}
+            </span>
             <div class="about-row-value">
               <code class="mono about-cmd">{updateCmd}</code>
               <button type="button" class="btn btn-sm" onClick={() => void handleCopy("update", updateCmd)}>

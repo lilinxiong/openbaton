@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  applySelfUpdate,
+  checkForUpdate,
   connectBatonEvents,
   discoverModels,
   fetchState,
   initBaton,
+  restartUiServer,
   saveConfig,
   saveUiPrefs,
 } from "./api";
@@ -32,6 +35,9 @@ import type {
   UiLang,
   UiStatePayload,
   UiTheme,
+  UiUpdateJob,
+  UpdateCheckResponse,
+  UpdateSseEventPayload,
 } from "./types";
 
 const LANG_STORAGE_KEY = "openbaton_ui_lang";
@@ -175,6 +181,16 @@ export default function App() {
   const [sseStatus, setSseStatus] = useState<SseStatus>("connecting");
   const [modelsByCli, setModelsByCli] = useState<Record<string, ModelCatalogState>>({});
   const [probeByCli, setProbeByCli] = useState<Record<string, SubagentProbeState>>({});
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
+  const [updateStarting, setUpdateStarting] = useState(false);
+  const [updateJob, setUpdateJob] = useState<UiUpdateJob | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [restartError, setRestartError] = useState<string | null>(null);
+  const initialUpdateCheckedRef = useRef(false);
+  const pendingCheckUpdatesRef = useRef(false);
 
   const t = useMemo(() => createTranslator(lang), [lang]);
   const tRef = useRef(t);
@@ -417,17 +433,160 @@ export default function App() {
     [],
   );
 
+  const handleUpdateSseEvent = useCallback((raw: UpdateSseEventPayload) => {
+    setUpdateJob((prev) => {
+      const nextId = raw.jobId || prev?.id || "live";
+      const isNewJob = Boolean(raw.jobId && prev?.id && raw.jobId !== prev.id);
+      const baseLogs = isNewJob ? [] : [...(prev?.logs ?? [])];
+      const line = raw.logLine || (raw.status === "running" && raw.message ? raw.message : undefined);
+      if (line && baseLogs[baseLogs.length - 1] !== line) {
+        baseLogs.push(line);
+      }
+      const result = raw.result !== undefined ? raw.result : isNewJob ? null : (prev?.result ?? null);
+      const nextLogs =
+        result && Array.isArray(result.logs) && result.logs.length > 0
+          ? result.logs
+          : baseLogs;
+      const nextStatus =
+        raw.status ||
+        (raw.stage === "completed" ? "completed" : raw.stage === "failed" ? "failed" : "running");
+      const nextStage = raw.stage || prev?.stage || "checking";
+      const nextTarget =
+        raw.targetVersion !== undefined
+          ? raw.targetVersion
+          : isNewJob
+            ? null
+            : (prev?.targetVersion ?? null);
+      return {
+        id: nextId,
+        status: nextStatus,
+        stage: nextStage,
+        message: raw.message || prev?.message || "",
+        startedAt: (isNewJob ? raw.timestamp : prev?.startedAt) || raw.timestamp || new Date().toISOString(),
+        finishedAt:
+          nextStatus === "completed" || nextStatus === "failed"
+            ? (raw.timestamp || new Date().toISOString())
+            : null,
+        targetVersion: nextTarget,
+        logs: nextLogs,
+        result,
+        error:
+          raw.error !== undefined
+            ? raw.error
+            : nextStatus === "failed"
+              ? (raw.message || prev?.error || null)
+              : null,
+      };
+    });
+  }, []);
+
+  const handleCheckUpdate = useCallback(
+    async (force = true) => {
+      setUpdateChecking(true);
+      setUpdateCheckError(null);
+      try {
+        const res = await checkForUpdate(token, { force });
+        setUpdateInfo(res);
+        if (res.job) {
+          setUpdateJob(res.job);
+        }
+        if (res.updateAvailable) {
+          setUpdateBannerDismissed(false);
+        }
+      } catch (err) {
+        setUpdateCheckError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [token],
+  );
+
+  const handleApplyUpdate = useCallback(async () => {
+    setUpdateStarting(true);
+    setUpdateCheckError(null);
+    setRestartError(null);
+    try {
+      const res = await applySelfUpdate(token);
+      if (res.job) {
+        setUpdateJob(res.job);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setUpdateJob((prev) => ({
+        id: prev?.id || "error",
+        status: "failed",
+        stage: "failed",
+        message: msg,
+        startedAt: prev?.startedAt || new Date().toISOString(),
+        finishedAt: new Date().toISOString(),
+        targetVersion: prev?.targetVersion ?? updateInfo?.targetVersion ?? null,
+        logs: prev?.logs ?? [],
+        result: null,
+        error: msg,
+      }));
+    } finally {
+      setUpdateStarting(false);
+    }
+  }, [token, updateInfo?.targetVersion]);
+
+  const handleRestartToApply = useCallback(async () => {
+    setRestartError(null);
+    setRestarting(true);
+    const macHost = window.webkit?.messageHandlers?.openbatonHost;
+    if (macHost && typeof macHost.postMessage === "function") {
+      try {
+        macHost.postMessage({ action: "restartServer" });
+      } catch (err) {
+        setRestarting(false);
+        setRestartError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    try {
+      const res = await restartUiServer(token);
+      if (res?.url) {
+        window.location.replace(res.url);
+        return;
+      }
+      setRestarting(false);
+      setRestartError("Missing redirect URL from restart endpoint");
+    } catch (err) {
+      setRestarting(false);
+      setRestartError(err instanceof Error ? err.message : String(err));
+    }
+  }, [token]);
+
   const loadInitialStateRef = useRef(loadInitialState);
   loadInitialStateRef.current = loadInitialState;
 
   useEffect(() => {
-    const closeSse = connectBatonEvents(token, { onStatusChange: setSseStatus, onSubagentTest: handleSubagentEvent });
+    const closeSse = connectBatonEvents(token, {
+      onStatusChange: setSseStatus,
+      onSubagentTest: handleSubagentEvent,
+      onUpdate: handleUpdateSseEvent,
+    });
     void loadInitialStateRef.current();
     return () => {
       closeSse();
       clearBannerTimer();
     };
-  }, [token, handleSubagentEvent, clearBannerTimer]);
+  }, [token, handleSubagentEvent, handleUpdateSseEvent, clearBannerTimer]);
+
+  useEffect(() => {
+    if (!initialized || initialUpdateCheckedRef.current) return;
+    initialUpdateCheckedRef.current = true;
+    checkForUpdate(token)
+      .then((res) => {
+        setUpdateInfo(res);
+        if (res.job) {
+          setUpdateJob(res.job);
+        }
+      })
+      .catch(() => {
+        // Silent background check: ignore network/registry failures on mount.
+      });
+  }, [initialized, token]);
 
   const handleSaveConfig = useCallback(async (): Promise<boolean> => {
     const currentDraft = draftRef.current;
@@ -529,6 +688,32 @@ export default function App() {
     },
     [pendingTab, saving, commitSelectTab],
   );
+
+  useEffect(() => {
+    const onCheckUpdates = () => {
+      if (initialized) {
+        handleSelectTab("__about__");
+        void handleCheckUpdate(true);
+      } else if (loading) {
+        pendingCheckUpdatesRef.current = true;
+      }
+    };
+    window.addEventListener("openbaton:check-updates", onCheckUpdates);
+    return () => {
+      window.removeEventListener("openbaton:check-updates", onCheckUpdates);
+    };
+  }, [initialized, loading, handleSelectTab, handleCheckUpdate]);
+
+  useEffect(() => {
+    if (!pendingCheckUpdatesRef.current) return;
+    if (initialized) {
+      pendingCheckUpdatesRef.current = false;
+      handleSelectTab("__about__");
+      void handleCheckUpdate(true);
+    } else if (!loading) {
+      pendingCheckUpdatesRef.current = false;
+    }
+  }, [initialized, loading, handleSelectTab, handleCheckUpdate]);
 
   const handleModalSaveAndSwitch = useCallback(async () => {
     const targetTab = pendingTab;
@@ -648,6 +833,9 @@ export default function App() {
   );
   const dirty = isDraftDirty(savedConfig, draftConfig);
   const validationErrors = validateDraftConfig(draftConfig, t);
+  const restartPending =
+    updateJob?.status === "completed" && updateJob.result?.status === "updated";
+  const hasUpdateAvailable = Boolean(updateInfo?.updateAvailable && !restartPending);
 
   return (
     <div class="app-shell">
@@ -658,7 +846,23 @@ export default function App() {
               <img class="brand-logo" src="/favicon.png" alt="OpenBaton" />
               OpenBaton
             </div>
-            <span class="version-pill mono">v{version}</span>
+            <button
+              type="button"
+              class={`version-pill mono ${hasUpdateAvailable || restartPending ? "has-update" : ""}`}
+              title={
+                hasUpdateAvailable
+                  ? t("updateVersionPillTitle", {
+                      version: updateInfo?.targetVersion || updateInfo?.latestVersion || "",
+                    })
+                  : undefined
+              }
+              onClick={() => handleSelectTab("__about__")}
+            >
+              v{version}
+              {(hasUpdateAvailable || restartPending) && (
+                <span class={`dot ${restartPending ? "on" : "warn"} version-pill-dot`} />
+              )}
+            </button>
           </div>
           <div class="brand-meta">
             <span class="sse-status" id="sse-status">
@@ -759,6 +963,13 @@ export default function App() {
               </svg>
               <span class="nav-item-label">{t("navAbout")}</span>
             </span>
+            <span class="nav-badges">
+              {restartPending ? (
+                <span class="badge enabled">{t("updateRestartBadge")}</span>
+              ) : hasUpdateAvailable ? (
+                <span class="badge warn">{t("updateAvailableBadge")}</span>
+              ) : null}
+            </span>
           </button>
         </div>
 
@@ -769,6 +980,56 @@ export default function App() {
 
       <div class="workspace" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>
         <main class="workspace-scroll" ref={workspaceScrollRef}>
+          {(hasUpdateAvailable || restartPending) && !updateBannerDismissed && activeTab !== "__about__" && (
+            <div class="content-container" id="update-banner" style={{ marginBottom: "14px" }}>
+              <div class={`notice ${restartPending ? "success" : "info"} update-top-banner`}>
+                <span>
+                  {restartPending
+                    ? t("updateBannerRestartReady", {
+                        version:
+                          updateJob?.result?.installedVersion ||
+                          updateJob?.targetVersion ||
+                          version,
+                      })
+                    : t("updateBannerAvailable", {
+                        latest: updateInfo?.targetVersion || updateInfo?.latestVersion || "",
+                        current: updateInfo?.currentVersion || version,
+                      })}
+                </span>
+                <div class="update-banner-actions">
+                  {restartPending ? (
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      id="btn-banner-restart"
+                      disabled={restarting}
+                      onClick={() => void handleRestartToApply()}
+                    >
+                      {restarting ? t("updateRestartingBtn") : t("updateRestartBtn")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      id="btn-banner-view-update"
+                      onClick={() => handleSelectTab("__about__")}
+                    >
+                      {t("updateViewAction")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    id="btn-dismiss-update-banner"
+                    onClick={() => setUpdateBannerDismissed(true)}
+                  >
+                    {t("dismiss")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {banner && (
             <div class="content-container" id="workspace-banner" style={{ marginBottom: "14px" }}>
               <div class={`notice ${banner.type || "info"}`}>
@@ -808,6 +1069,16 @@ export default function App() {
               version={version}
               t={t}
               onBanner={showBanner}
+              updateInfo={updateInfo}
+              updateChecking={updateChecking}
+              updateCheckError={updateCheckError}
+              updateStarting={updateStarting}
+              updateJob={updateJob}
+              restarting={restarting}
+              restartError={restartError}
+              onCheckUpdate={handleCheckUpdate}
+              onApplyUpdate={handleApplyUpdate}
+              onRestartToApply={handleRestartToApply}
             />
           ) : (
             <WorkspaceView
