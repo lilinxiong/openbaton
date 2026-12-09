@@ -12,7 +12,7 @@ import TrendChart, {
 
 type ModelTier = "light" | "balanced" | "flagship";
 type InsightsRange = "7d" | "30d" | "all";
-type InsightsHostFilter = "all" | "codex" | "agy";
+type InsightsHostFilter = "all" | "codex" | "agy" | (string & {});
 
 interface TokenUsage {
   input_tokens: number;
@@ -103,6 +103,7 @@ interface InsightsReport {
     by_model?: InsightDistItem[];
   };
   trend_modes?: string[];
+  trend_hosts?: string[];
   trend: InsightTrendPoint[];
   runs: InsightRun[];
 }
@@ -234,7 +235,10 @@ function getTrendSeriesColor(modeKey: string, index: number): string {
   return EXTRA_MODE_PALETTE[index % EXTRA_MODE_PALETTE.length];
 }
 
-function resolveTrendSeries(report: InsightsReport | null, t: InsightsViewProps["t"]): TrendSeriesDef[] {
+function resolveTrendSeries(
+  report: InsightsReport | null,
+  t: InsightsViewProps["t"],
+): TrendSeriesDef[] {
   const modes = Array.isArray(report?.trend_modes) ? report.trend_modes.filter(Boolean) : [];
   if (modes.length > 0) {
     return modes.map((key, idx) => ({
@@ -1009,6 +1013,7 @@ export function InsightsView({
 
             <TrendChart
               trend={report?.trend || []}
+              trendHosts={report?.trend_hosts}
               series={trendSeries}
               metric={activeTrendMetric}
               chartType={trendChartType}

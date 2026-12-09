@@ -6,6 +6,13 @@ import path from "node:path";
 import { afterEach, describe, it, mock } from "bun:test";
 import type { BuildInsightsOptions, InsightsReport } from "../src/lib/insights-types.js";
 import { renderUiPage } from "../src/ui/page.js";
+import {
+  getTooltipHostRows,
+  getTrendHostColor,
+  getTrendHostLabel,
+  getTrendPointValue,
+  type InsightTrendPoint,
+} from "../ui/src/components/TrendChart.tsx";
 import { fixtureAdapterEnv } from "./home.js";
 
 const insightsTsPath = path.resolve(import.meta.dir, "../src/lib/insights.ts");
@@ -303,6 +310,15 @@ describe("GET /api/insights endpoint", () => {
     assert.equal(bodyAgyAll.range, "all");
     assert.equal(bodyAgyAll.host, "agy");
 
+    const resRegisteredAdapter = await rawHttpRequest({
+      port: server.port,
+      path: "/api/insights?range=7d&host=alpha",
+      headers: { "X-Baton-Token": server.token },
+    });
+    assert.equal(resRegisteredAdapter.status, 200);
+    const bodyAdapter = JSON.parse(resRegisteredAdapter.body) as InsightsReport;
+    assert.equal(bodyAdapter.host, "alpha");
+
     const badRange = await rawHttpRequest({
       port: server.port,
       path: "/api/insights?range=90d",
@@ -321,7 +337,94 @@ describe("GET /api/insights endpoint", () => {
       { range: "7d", host: "all" },
       { range: "30d", host: "codex" },
       { range: "all", host: "agy" },
+      { range: "7d", host: "alpha" },
     ]);
+  });
+
+  it("extracts trend values across mode, tier, and model series", () => {
+    const pt: InsightTrendPoint = {
+      day: "2026-12-07",
+      light_runs: 3,
+      heavy_runs: 1,
+      light_tokens: 1500,
+      heavy_tokens: 4000,
+      by_mode_runs: { execution: 3, review: 1 },
+      by_mode_tokens: { execution: 1500, review: 4000 },
+      by_host_runs: { codex: 2, agy: 2 },
+      by_host_tokens: { codex: 3200, agy: 2300 },
+      by_model_runs: { "gpt-5.4-mini": 3 },
+      by_model_tokens: { "gpt-5.4-mini": 1500 },
+    };
+
+    assert.equal(getTrendPointValue(pt, { key: "execution", label: "Execution", color: "#000", source: "mode" }, "dispatches"), 3);
+    assert.equal(getTrendPointValue(pt, { key: "light", label: "Light", color: "#000", source: "tier" }, "tokens"), 1500);
+    assert.equal(getTrendPointValue(pt, { key: "gpt-5.4-mini", label: "gpt-5.4-mini", color: "#000", source: "model" }, "dispatches"), 3);
+    assert.equal(getTrendPointValue(pt, { key: "missing", label: "missing", color: "#000", source: "mode" }, "tokens"), 0);
+  });
+
+  it("builds tooltip host-agent breakdown for runs, tokens, zero-total days, and missing host data", () => {
+    const t = (key: string) => {
+      if (key === "insightsHostAgy") return "Antigravity";
+      if (key === "insightsHostCodex") return "Codex";
+      if (key === "insightsHostUnknown") return "Unknown";
+      return key;
+    };
+
+    assert.equal(getTrendHostLabel("agy", t), "Antigravity");
+    assert.equal(getTrendHostLabel("codex", t), "Codex");
+    assert.equal(getTrendHostLabel("claude", t), "Claude");
+    assert.equal(getTrendHostLabel("unknown", t), "Unknown");
+    assert.equal(getTrendHostColor("agy", 0), "var(--accent)");
+    assert.equal(getTrendHostColor("codex", 1), "var(--success)");
+
+    const activePoint: InsightTrendPoint = {
+      day: "2026-12-09",
+      light_runs: 12,
+      heavy_runs: 4,
+      light_tokens: 1_200_000,
+      heavy_tokens: 400_000,
+      by_host_runs: { codex: 4, agy: 12, claude: 0 },
+      by_host_tokens: { codex: 400_000, agy: 1_200_000, claude: 0 },
+    };
+
+    const runsBreakdown = getTooltipHostRows(activePoint, ["codex", "agy", "claude"], "dispatches");
+    assert.equal(runsBreakdown.total, 16);
+    assert.deepEqual(runsBreakdown.rows, [
+      { host: "agy", runs: 12, tokens: 1_200_000, value: 12, pct: 75 },
+      { host: "codex", runs: 4, tokens: 400_000, value: 4, pct: 25 },
+    ]);
+
+    const tokensBreakdown = getTooltipHostRows(activePoint, ["codex", "agy", "claude"], "tokens");
+    assert.equal(tokensBreakdown.total, 1_600_000);
+    assert.deepEqual(tokensBreakdown.rows, [
+      { host: "agy", runs: 12, tokens: 1_200_000, value: 1_200_000, pct: 75 },
+      { host: "codex", runs: 4, tokens: 400_000, value: 400_000, pct: 25 },
+    ]);
+
+    const zeroPoint: InsightTrendPoint = {
+      day: "2026-12-08",
+      light_runs: 0,
+      heavy_runs: 0,
+      light_tokens: 0,
+      heavy_tokens: 0,
+      by_host_runs: { codex: 0, agy: 0 },
+      by_host_tokens: { codex: 0, agy: 0 },
+    };
+    const zeroBreakdown = getTooltipHostRows(zeroPoint, ["agy", "codex"], "dispatches");
+    assert.equal(zeroBreakdown.total, 0);
+    assert.deepEqual(zeroBreakdown.rows, [
+      { host: "agy", runs: 0, tokens: 0, value: 0, pct: null },
+      { host: "codex", runs: 0, tokens: 0, value: 0, pct: null },
+    ]);
+
+    const noHostPoint: InsightTrendPoint = {
+      day: "2026-12-07",
+      light_runs: 1,
+      heavy_runs: 0,
+      light_tokens: 100,
+      heavy_tokens: 0,
+    };
+    assert.deepEqual(getTooltipHostRows(noHostPoint, [], "dispatches"), { total: 0, rows: [] });
   });
 });
 

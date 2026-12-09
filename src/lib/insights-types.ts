@@ -4,7 +4,7 @@ export type ModelTier = "light" | "balanced" | "flagship";
 
 export type InsightsRange = "7d" | "30d" | "all";
 
-export type InsightsHostFilter = "all" | "codex" | "agy";
+export type InsightsHostFilter = "all" | "codex" | "agy" | (string & {});
 
 export interface DispatchRecord {
   id: string;
@@ -93,6 +93,8 @@ export interface InsightTrendPoint {
   by_mode_runs?: Record<string, number>;
   by_mode_tokens?: Record<string, number>;
   by_mode_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
+  by_host_runs?: Record<string, number>;
+  by_host_tokens?: Record<string, number>;
   by_model_runs?: Record<string, number>;
   by_model_tokens?: Record<string, number>;
 }
@@ -129,6 +131,7 @@ export interface InsightsReport {
     by_model?: InsightDistItem[];
   };
   trend_modes?: string[];
+  trend_hosts?: string[];
   trend: InsightTrendPoint[];
   runs: InsightRun[];
 }

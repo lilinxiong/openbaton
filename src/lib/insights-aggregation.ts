@@ -69,8 +69,10 @@ export function normalizeRange(range: unknown): InsightsRange {
 
 /** Normalize an untrusted host filter option to a supported InsightsHostFilter. */
 export function normalizeHostFilter(host: unknown): InsightsHostFilter {
-  if (host === "all" || host === "codex" || host === "agy") return host;
-  return "all";
+  if (typeof host !== "string") return "all";
+  const normalized = host.trim().toLowerCase();
+  if (!normalized || normalized === "all") return "all";
+  return normalized;
 }
 
 /** Compare two model identifiers after case-folding and normalization. */
@@ -147,60 +149,96 @@ function toLocalDay(iso: string): string {
   return formatLocalDay(new Date(ms));
 }
 
+interface TrendEntry {
+  day: string;
+  tier: ModelTier;
+  mode: string;
+  host: string;
+  model: string;
+  tokens: number;
+}
+
+function rankBuckets(
+  totals: Map<string, { runs: number; tokens: number }>,
+): string[] {
+  return [...totals.entries()]
+    .sort(
+      (a, b) =>
+        b[1].tokens - a[1].tokens ||
+        b[1].runs - a[1].runs ||
+        a[0].localeCompare(b[0]),
+    )
+    .map(([key]) => key);
+}
+
+function initZeroRecord(keys: readonly string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const key of keys) {
+    out[key] = 0;
+  }
+  return out;
+}
+
 function buildTrend(
-  entries: ReadonlyArray<{
-    day: string;
-    tier: ModelTier;
-    mode: string;
-    model: string;
-    tokens: number;
-  }>,
+  entries: ReadonlyArray<TrendEntry>,
   range: InsightsRange,
   now: Date,
   trendModes: readonly string[],
-): InsightTrendPoint[] {
+): { trend: InsightTrendPoint[]; trendHosts: string[] } {
+  // Pre-compute calendar days for 7d / 30d windows so host ranking matches visible days.
+  const spanDays = range === "7d" ? 7 : range === "30d" ? 30 : 0;
+  const windowDays: string[] = [];
+  const windowDaySet = new Set<string>();
+  if (spanDays > 0) {
+    const endLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    for (let offset = spanDays - 1; offset >= 0; offset -= 1) {
+      const dt = new Date(endLocal.getTime() - offset * DAY_MS);
+      const day = formatLocalDay(dt);
+      windowDays.push(day);
+      windowDaySet.add(day);
+    }
+  }
+
+  const activeEntries =
+    spanDays > 0 ? entries.filter((entry) => windowDaySet.has(entry.day)) : entries;
+
+  const hostTotals = new Map<string, { runs: number; tokens: number }>();
+  for (const entry of activeEntries) {
+    const h = hostTotals.get(entry.host) || { runs: 0, tokens: 0 };
+    h.runs += 1;
+    h.tokens += entry.tokens;
+    hostTotals.set(entry.host, h);
+  }
+  const trendHosts = rankBuckets(hostTotals);
+
   const byDay = new Map<string, InsightTrendPoint>();
   const dayModeModels = new Map<
     string,
     Map<string, Map<string, { runs: number; tokens: number }>>
   >();
 
-  const makeEmptyPoint = (day: string): InsightTrendPoint => {
-    const by_mode_runs: Record<string, number> = {};
-    const by_mode_tokens: Record<string, number> = {};
-    for (const m of trendModes) {
-      by_mode_runs[m] = 0;
-      by_mode_tokens[m] = 0;
-    }
-    return {
-      day,
-      light_runs: 0,
-      heavy_runs: 0,
-      light_tokens: 0,
-      heavy_tokens: 0,
-      by_mode_runs,
-      by_mode_tokens,
-      by_mode_models: {},
-      by_model_runs: {},
-      by_model_tokens: {},
-    };
-  };
+  const makeEmptyPoint = (day: string): InsightTrendPoint => ({
+    day,
+    light_runs: 0,
+    heavy_runs: 0,
+    light_tokens: 0,
+    heavy_tokens: 0,
+    by_mode_runs: initZeroRecord(trendModes),
+    by_mode_tokens: initZeroRecord(trendModes),
+    by_mode_models: {},
+    by_host_runs: initZeroRecord(trendHosts),
+    by_host_tokens: initZeroRecord(trendHosts),
+    by_model_runs: {},
+    by_model_tokens: {},
+  });
 
-  // Pre-fill continuous local calendar days for 7d / 30d ranges
-  const spanDays = range === "7d" ? 7 : range === "30d" ? 30 : 0;
-  if (spanDays > 0) {
-    const endLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    for (let offset = spanDays - 1; offset >= 0; offset -= 1) {
-      const dt = new Date(endLocal.getTime() - offset * DAY_MS);
-      const day = formatLocalDay(dt);
-      byDay.set(day, makeEmptyPoint(day));
-    }
+  for (const day of windowDays) {
+    byDay.set(day, makeEmptyPoint(day));
   }
 
-  for (const entry of entries) {
+  for (const entry of activeEntries) {
     let point = byDay.get(entry.day);
     if (!point) {
-      if (spanDays > 0) continue; // Outside continuous window
       point = makeEmptyPoint(entry.day);
       byDay.set(entry.day, point);
     }
@@ -211,10 +249,22 @@ function buildTrend(
       point.heavy_runs += 1;
       point.heavy_tokens += entry.tokens;
     }
+
     if (point.by_mode_runs && point.by_mode_tokens) {
       point.by_mode_runs[entry.mode] = (point.by_mode_runs[entry.mode] || 0) + 1;
       point.by_mode_tokens[entry.mode] = (point.by_mode_tokens[entry.mode] || 0) + entry.tokens;
     }
+    if (point.by_host_runs && point.by_host_tokens) {
+      point.by_host_runs[entry.host] = (point.by_host_runs[entry.host] || 0) + 1;
+      point.by_host_tokens[entry.host] = (point.by_host_tokens[entry.host] || 0) + entry.tokens;
+    }
+
+    const modelName = (entry.model || "unknown").trim() || "unknown";
+    if (point.by_model_runs && point.by_model_tokens) {
+      point.by_model_runs[modelName] = (point.by_model_runs[modelName] || 0) + 1;
+      point.by_model_tokens[modelName] = (point.by_model_tokens[modelName] || 0) + entry.tokens;
+    }
+
     let modeMap = dayModeModels.get(entry.day);
     if (!modeMap) {
       modeMap = new Map();
@@ -224,11 +274,6 @@ function buildTrend(
     if (!modelMap) {
       modelMap = new Map();
       modeMap.set(entry.mode, modelMap);
-    }
-    const modelName = (entry.model || "unknown").trim() || "unknown";
-    if (point.by_model_runs && point.by_model_tokens) {
-      point.by_model_runs[modelName] = (point.by_model_runs[modelName] || 0) + 1;
-      point.by_model_tokens[modelName] = (point.by_model_tokens[modelName] || 0) + entry.tokens;
     }
     const cur = modelMap.get(modelName) || { runs: 0, tokens: 0 };
     cur.runs += 1;
@@ -248,7 +293,10 @@ function buildTrend(
     point.by_mode_models = byModeModels;
   }
 
-  return [...byDay.values()].sort((left, right) => left.day.localeCompare(right.day));
+  return {
+    trend: [...byDay.values()].sort((left, right) => left.day.localeCompare(right.day)),
+    trendHosts,
+  };
 }
 
 function computeTuningHint(
@@ -312,13 +360,7 @@ export function aggregateInsightsReport(params: {
   const tierBuckets = new Map<string, { runs: number; tokens: number }>();
   const modeBuckets = new Map<string, { runs: number; tokens: number }>();
   const modelBuckets = new Map<string, { runs: number; tokens: number }>();
-  const trendEntries: Array<{
-    day: string;
-    tier: ModelTier;
-    mode: string;
-    model: string;
-    tokens: number;
-  }> = [];
+  const trendEntries: TrendEntry[] = [];
   const observedModes = new Set<string>();
   let hasOtherMode = false;
 
@@ -355,7 +397,15 @@ export function aggregateInsightsReport(params: {
       } else {
         hasOtherMode = true;
       }
-      trendEntries.push({ day: taskDay, tier: task.tier, mode: entryMode, model: modelKey, tokens });
+      const entryHost = (run.host || "unknown").trim().toLowerCase() || "unknown";
+      trendEntries.push({
+        day: taskDay,
+        tier: task.tier,
+        mode: entryMode,
+        host: entryHost,
+        model: modelKey,
+        tokens,
+      });
     }
 
     const modeKey = run.work_mode || "unspecified";
@@ -455,6 +505,8 @@ export function aggregateInsightsReport(params: {
     trendModes.push("other");
   }
 
+  const { trend, trendHosts } = buildTrend(trendEntries, range, now, trendModes);
+
   return {
     generated_at: now.toISOString(),
     range,
@@ -480,7 +532,8 @@ export function aggregateInsightsReport(params: {
       by_model: toDistItems(modelBuckets, totalTaskCount, totalTaskTokens),
     },
     trend_modes: trendModes,
-    trend: buildTrend(trendEntries, range, now, trendModes),
+    trend_hosts: trendHosts,
+    trend,
     runs: runs.slice(0, maxRuns),
   };
 }

@@ -24,7 +24,7 @@ import type { CodedError, UnknownRecord } from "../types.js";
 
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
 const VALID_INSIGHTS_RANGES = new Set<InsightsRange>(["7d", "30d", "all"]);
-const VALID_INSIGHTS_HOSTS = new Set<InsightsHostFilter>(["all", "codex", "agy"]);
+const BASE_INSIGHTS_HOSTS = new Set<string>(["all", "codex", "agy"]);
 
 export interface UiAdapterSummary {
   id: string;
@@ -330,13 +330,22 @@ export function parseInsightsRangeParam(raw: string | null): InsightsRange {
   return normalized;
 }
 
-export function parseInsightsHostParam(raw: string | null): InsightsHostFilter {
+export function parseInsightsHostParam(
+  raw: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): InsightsHostFilter {
   if (raw === null || raw.trim() === "") return "all";
-  const normalized = raw.trim() as InsightsHostFilter;
-  if (!VALID_INSIGHTS_HOSTS.has(normalized)) {
-    throw new HttpError(400, "Invalid host parameter: expected all, codex, or agy");
+  const normalized = raw.trim().toLowerCase();
+  if (BASE_INSIGHTS_HOSTS.has(normalized)) return normalized;
+  const snapshot = createCliAdapterRegistrySnapshot(env);
+  if (snapshot.adapters.some((adapter) => adapter.id === normalized)) {
+    return normalized;
   }
-  return normalized;
+  const allowed = [
+    "all",
+    ...new Set(["codex", "agy", ...snapshot.adapters.map((adapter) => adapter.id)]),
+  ];
+  throw new HttpError(400, `Invalid host parameter: expected ${allowed.join(", ")}`);
 }
 
 export function resolveValidatedCli(

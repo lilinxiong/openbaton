@@ -439,7 +439,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         return;
       }
       const range = parseInsightsRangeParam(url.searchParams.get("range"));
-      const host = parseInsightsHostParam(url.searchParams.get("host"));
+      const host = parseInsightsHostParam(url.searchParams.get("host"), env);
       const reportBuilder = options.insightsProvider || buildInsightsReport;
       const report = await reportBuilder({ env, range, host });
       sendJson(res, 200, report);

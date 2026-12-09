@@ -17,8 +17,8 @@ import {
   scanAntigravitySessions,
   scanCodexSessions,
 } from "../src/lib/insights.js";
-import { resolveStatusFromResults } from "../src/lib/insights-aggregation.js";
-import type { DispatchRecord, TokenUsage } from "../src/lib/insights-types.js";
+import { aggregateInsightsReport, normalizeHostFilter, resolveStatusFromResults } from "../src/lib/insights-aggregation.js";
+import type { DispatchRecord, InsightRun, TokenUsage } from "../src/lib/insights-types.js";
 import { appendNativeResult, type NativeResultRecord } from "../src/lib/native.js";
 import {
   calculateEquivalentSaving,
@@ -634,6 +634,186 @@ describe("Antigravity and Codex local session scanning", () => {
     assert.equal(report.runs[0].tasks.length, 2);
     assert.equal(report.distribution.by_tier[0].key, "light");
     assert.equal(report.distribution.by_mode[0].key, "execution");
+  });
+
+  it("aggregates per-host-agent daily runs and tokens into trend_hosts and by_host_*", async () => {
+    const root = makeTempDir();
+    const env = makeEnv(root);
+    const codexSessions = path.join(env.BATON_CODEX_HOME!, "sessions", "2026", "12", "07");
+    const now = new Date("2026-12-07T12:00:00.000Z");
+
+    writeJsonl(path.join(codexSessions, "rollout-1.jsonl"), [
+      {
+        timestamp: "2026-12-07T09:00:00Z",
+        type: "session_meta",
+        payload: {
+          id: "thread-w1",
+          parent_thread_id: "thread-parent",
+          cwd: "/workspace/repo",
+        },
+      },
+      {
+        timestamp: "2026-12-07T09:00:01Z",
+        type: "turn_context",
+        payload: { model: "gpt-5.4-mini" },
+      },
+      {
+        timestamp: "2026-12-07T09:01:00Z",
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: { total_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 200, total_tokens: 1200 } },
+        },
+      },
+    ]);
+
+    writeJsonl(path.join(codexSessions, "rollout-2.jsonl"), [
+      {
+        timestamp: "2026-12-07T09:05:00Z",
+        type: "session_meta",
+        payload: {
+          id: "thread-w2",
+          parent_thread_id: "thread-parent",
+          cwd: "/workspace/repo",
+        },
+      },
+      {
+        timestamp: "2026-12-07T09:05:01Z",
+        type: "turn_context",
+        payload: { model: "gpt-5.4" },
+      },
+      {
+        timestamp: "2026-12-07T09:06:00Z",
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: { total_token_usage: { input_tokens: 800, cached_input_tokens: 0, output_tokens: 100, total_tokens: 900 } },
+        },
+      },
+    ]);
+
+    appendDispatches(
+      [
+        {
+          id: "disp-codex-host-1",
+          timestamp: "2026-12-07T08:59:55Z",
+          cwd: "/workspace/repo",
+          host: "codex",
+          work_mode: "investigation",
+          model_id: "gpt-5.4-mini",
+          reasoning_effort: "low",
+          brief_chars: 600,
+          goal: "Investigate host aggregation",
+          batch_size: 2,
+        },
+        {
+          id: "disp-claude-host-1",
+          timestamp: "2026-12-07T09:20:00Z",
+          cwd: "/workspace/other",
+          host: "claude",
+          work_mode: "review",
+          model_id: "claude-sonnet-4",
+          reasoning_effort: null,
+          brief_chars: 400,
+          goal: "Review diff",
+          batch_size: 1,
+        },
+      ],
+      env,
+    );
+
+    const report = await buildInsightsReport({ env, range: "7d", host: "all", now });
+    assert.deepEqual(report.trend_hosts, ["codex", "claude"]);
+
+    const dayPoint = report.trend.find((pt) => pt.day === "2026-12-07");
+    assert.ok(dayPoint);
+    assert.deepEqual(dayPoint.by_host_runs, { codex: 2, claude: 1 });
+    assert.deepEqual(dayPoint.by_host_tokens, { codex: 2100, claude: 0 });
+
+    const emptyDayPoint = report.trend.find((pt) => pt.day === "2026-12-06");
+    assert.ok(emptyDayPoint);
+    assert.deepEqual(emptyDayPoint.by_host_runs, { codex: 0, claude: 0 });
+    assert.deepEqual(emptyDayPoint.by_host_tokens, { codex: 0, claude: 0 });
+
+    const claudeFiltered = await buildInsightsReport({ env, range: "7d", host: "claude", now });
+    assert.equal(claudeFiltered.host, "claude");
+    assert.deepEqual(claudeFiltered.trend_hosts, ["claude"]);
+    assert.equal(claudeFiltered.runs.length, 1);
+  });
+
+  it("ranks trend_hosts by tokens/runs and normalizes dynamic host filters", () => {
+    assert.equal(normalizeHostFilter("Claude"), "claude");
+    assert.equal(normalizeHostFilter("  "), "all");
+    assert.equal(normalizeHostFilter(null), "all");
+
+    const now = new Date("2026-12-07T12:00:00.000Z");
+    const makeHostRun = (
+      idx: number,
+      host: string,
+      model: string,
+      tokens: number,
+    ): InsightRun => ({
+      id: `run-${idx}`,
+      timestamp: "2026-12-07T10:00:00.000Z",
+      host,
+      cwd: "/repo",
+      title: `Task ${idx}`,
+      source: "baton+host",
+      work_mode: "execution",
+      root_model: null,
+      worker_model: model,
+      worker_tier: "light",
+      effort: null,
+      brief_chars: 100,
+      accepted: true,
+      retries: 0,
+      elapsed_ms: 1000,
+      usage: { input_tokens: tokens, cached_input_tokens: 0, output_tokens: 0, total_tokens: tokens },
+      worker_usage: { input_tokens: tokens, cached_input_tokens: 0, output_tokens: 0, total_tokens: tokens },
+      saving: { actual_usd: null, baseline_usd: null, saved_usd: null, saved_pct: null, baseline_model: null },
+      tasks: [
+        {
+          id: `task-${idx}`,
+          role: "worker",
+          model,
+          tier: "light",
+          effort: null,
+          status: "completed",
+          note: `Task ${idx}`,
+          usage: { input_tokens: tokens, cached_input_tokens: 0, output_tokens: 0, total_tokens: tokens },
+          work_mode: "execution",
+          timestamp: "2026-12-07T10:00:00.000Z",
+        },
+      ],
+    });
+
+    const runs: InsightRun[] = [
+      makeHostRun(1, "agy", "gemini-3-flash", 9000),
+      makeHostRun(2, "codex", "gpt-5.4-mini", 8000),
+      makeHostRun(3, "agy", "gemini-3-flash", 7000),
+      makeHostRun(4, "codex", "gpt-5.4-mini", 6000),
+      makeHostRun(5, "agy", "gemini-3-flash", 5000),
+      makeHostRun(6, "claude", "claude-haiku-4", 4000),
+      makeHostRun(7, "codex", "gpt-5.4-mini", 300),
+      makeHostRun(8, "  ", "gemini-2.5-flash", 200),
+    ];
+
+    const report = aggregateInsightsReport({
+      runs,
+      dispatches: [],
+      results: [],
+      range: "7d",
+      host: "all",
+      now,
+      maxRuns: 50,
+      observedRunIds: new Set(),
+    });
+
+    assert.deepEqual(report.trend_hosts, ["agy", "codex", "claude", "unknown"]);
+    const pt = report.trend.find((item) => item.day === "2026-12-07");
+    assert.ok(pt);
+    assert.deepEqual(pt.by_host_runs, { agy: 3, codex: 3, claude: 1, unknown: 1 });
+    assert.deepEqual(pt.by_host_tokens, { agy: 21000, codex: 14300, claude: 4000, unknown: 200 });
   });
 });
 
