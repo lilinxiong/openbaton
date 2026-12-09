@@ -2,8 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { readDispatches } from "./dispatch-log.js";
 import {
-  DAY_MS,
-  EMPTY_SAVING,
   aggregateInsightsReport,
   modelsMatch,
   normalizeHostFilter,
@@ -16,6 +14,7 @@ import {
   scanCodexSessions,
   type HostSessionRecord,
 } from "./insights-scanners.js";
+import { DAY_MS, parseJsonlLines } from "./insights-sqlite.js";
 import type {
   BuildInsightsOptions,
   DispatchRecord,
@@ -26,6 +25,7 @@ import type {
 } from "./insights-types.js";
 import { NATIVE_RESULT_STATUSES, resultsPath, type NativeResultRecord } from "./native.js";
 import {
+  EMPTY_SAVING,
   calculateTasksEquivalentSaving,
   classifyModelTier,
   defaultFlagshipModel,
@@ -51,29 +51,22 @@ function readAllNativeResults(
   }
 
   const out: NativeResultRecord[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const item = JSON.parse(trimmed) as NativeResultRecord;
-      if (
-        !item ||
-        typeof item.cwd !== "string" ||
-        typeof item.host !== "string" ||
-        typeof item.model !== "string" ||
-        typeof item.timestamp !== "string" ||
-        !(NATIVE_RESULT_STATUSES as readonly string[]).includes(item.status)
-      ) {
-        continue;
-      }
-      if (hostFilter !== "all" && item.host.toLowerCase() !== hostFilter) continue;
-      const ts = Date.parse(item.timestamp);
-      if (Number.isNaN(ts)) continue;
-      if (cutoffMs !== null && ts < cutoffMs) continue;
-      out.push(item);
-    } catch {
-      // Ignore malformed lines.
+  for (const parsed of parseJsonlLines(raw)) {
+    const item = parsed as unknown as NativeResultRecord;
+    if (
+      typeof item.cwd !== "string" ||
+      typeof item.host !== "string" ||
+      typeof item.model !== "string" ||
+      typeof item.timestamp !== "string" ||
+      !(NATIVE_RESULT_STATUSES as readonly string[]).includes(item.status)
+    ) {
+      continue;
     }
+    if (hostFilter !== "all" && item.host.toLowerCase() !== hostFilter) continue;
+    const ts = Date.parse(item.timestamp);
+    if (Number.isNaN(ts)) continue;
+    if (cutoffMs !== null && ts < cutoffMs) continue;
+    out.push(item);
   }
   return out;
 }
@@ -350,23 +343,30 @@ function appendStandaloneAndDispatchRuns(params: {
     dispatchResults,
   } = params;
 
-  for (const { dispatch, session } of standaloneMatchedRuns) {
+  const entries: Array<{ dispatch: DispatchRecord; session: HostSessionRecord | null }> = [
+    ...standaloneMatchedRuns,
+    ...unmatchedDispatches.map((dispatch) => ({ dispatch, session: null })),
+  ];
+
+  for (const { dispatch, session } of entries) {
     const matchedRes = dispatchResults.get(dispatch.id) || [];
     const hasObservedResults = matchedRes.length > 0;
     const resState = resolveStatusFromResults(matchedRes);
     if (hasObservedResults) observedRunIds.add(dispatch.id);
 
-    const workerModel = session.model || dispatch.model_id;
+    const workerModel = session?.model || dispatch.model_id;
     const workerTier = classifyModelTier(workerModel);
+    const effort = session?.effort || dispatch.reasoning_effort;
+    const title = session ? dispatch.goal || session.title : dispatch.goal;
     const workerTask: InsightTask = {
-      id: session.id,
+      id: session ? session.id : dispatch.id,
       role: "worker",
       model: workerModel,
       tier: workerTier,
-      effort: session.effort || dispatch.reasoning_effort,
-      status: hasObservedResults ? resState.status : session.status,
-      note: dispatch.goal || session.title,
-      usage: session.usage,
+      effort,
+      status: hasObservedResults ? resState.status : session ? session.status : "unknown",
+      note: title,
+      usage: session ? session.usage : null,
     };
 
     runs.push({
@@ -374,64 +374,26 @@ function appendStandaloneAndDispatchRuns(params: {
       timestamp: dispatch.timestamp,
       host: dispatch.host,
       cwd: dispatch.cwd,
-      title: dispatch.goal || session.title,
-      source: "baton+host",
+      title,
+      source: session ? "baton+host" : "baton-dispatch",
       work_mode: dispatch.work_mode,
       root_model: null,
       worker_model: workerModel,
       worker_tier: workerTier,
-      effort: workerTask.effort,
+      effort,
       brief_chars: dispatch.brief_chars,
-      accepted: hasObservedResults ? resState.accepted : session.status !== "failed",
+      accepted:
+        hasObservedResults || !session ? resState.accepted : session.status !== "failed",
       retries: resState.retries,
-      elapsed_ms: session.elapsedMs,
-      usage: session.usage,
-      worker_usage: session.usage,
-      saving: calculateTasksEquivalentSaving({
-        tasks: [{ model: workerModel, usage: session.usage }],
-        host: dispatch.host,
-      }),
-      tasks: [workerTask],
-    });
-  }
-
-  for (const dispatch of unmatchedDispatches) {
-    const matchedRes = dispatchResults.get(dispatch.id) || [];
-    const hasObservedResults = matchedRes.length > 0;
-    const resState = resolveStatusFromResults(matchedRes);
-    if (hasObservedResults) observedRunIds.add(dispatch.id);
-
-    const workerTier = classifyModelTier(dispatch.model_id);
-    const workerTask: InsightTask = {
-      id: dispatch.id,
-      role: "worker",
-      model: dispatch.model_id,
-      tier: workerTier,
-      effort: dispatch.reasoning_effort,
-      status: hasObservedResults ? resState.status : "unknown",
-      note: dispatch.goal,
-      usage: null,
-    };
-
-    runs.push({
-      id: dispatch.id,
-      timestamp: dispatch.timestamp,
-      host: dispatch.host,
-      cwd: dispatch.cwd,
-      title: dispatch.goal,
-      source: "baton-dispatch",
-      work_mode: dispatch.work_mode,
-      root_model: null,
-      worker_model: dispatch.model_id,
-      worker_tier: workerTier,
-      effort: dispatch.reasoning_effort,
-      brief_chars: dispatch.brief_chars,
-      accepted: resState.accepted,
-      retries: resState.retries,
-      elapsed_ms: null,
-      usage: null,
-      worker_usage: null,
-      saving: { ...EMPTY_SAVING },
+      elapsed_ms: session ? session.elapsedMs : null,
+      usage: session ? session.usage : null,
+      worker_usage: session ? session.usage : null,
+      saving: session
+        ? calculateTasksEquivalentSaving({
+            tasks: [{ model: workerModel, usage: session.usage }],
+            host: dispatch.host,
+          })
+        : { ...EMPTY_SAVING },
       tasks: [workerTask],
     });
   }

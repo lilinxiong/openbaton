@@ -184,8 +184,14 @@ function entryModule(source) {
   return pathToFileURL(file).href;
 }
 
+function countCatalogLines(catalogLog) {
+  return fs.existsSync(catalogLog)
+    ? fs.readFileSync(catalogLog, "utf8").split("\n").filter(Boolean).length
+    : 0;
+}
+
 function invoke({ source, helper, home, adapter, project, catalogLog, bun, args }) {
-  const catalogBefore = fs.existsSync(catalogLog) ? fs.readFileSync(catalogLog, "utf8").split("\n").filter(Boolean).length : 0;
+  const catalogBefore = countCatalogLines(catalogLog);
   const started = performance.now();
   const child = childProcess.spawnSync(bun, [helper, entryModule(source), ...args], {
     cwd: project,
@@ -211,12 +217,18 @@ function invoke({ source, helper, home, adapter, project, catalogLog, bun, args 
   if (wrapper.code !== 0) throw new Error(`SOURCE_COMMAND_FAILED: ${wrapper.stderr || wrapper.stdout}`);
   let payload;
   try { payload = JSON.parse(wrapper.stdout); } catch { throw new Error(`SOURCE_COMMAND_NON_JSON: ${wrapper.stdout}`); }
-  const catalogAfter = fs.existsSync(catalogLog) ? fs.readFileSync(catalogLog, "utf8").split("\n").filter(Boolean).length : 0;
+  const catalogAfter = countCatalogLines(catalogLog);
   return { elapsedMs, wrapper, payload, output: wrapper.stdout, catalogInvocations: catalogAfter - catalogBefore };
 }
 
+function extractHandoffs(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.handoffs)) return payload.handoffs;
+  return [payload];
+}
+
 function normalize(payload, expectedCount) {
-  const handoffs = Array.isArray(payload) ? payload : Array.isArray(payload?.handoffs) ? payload.handoffs : [payload];
+  const handoffs = extractHandoffs(payload);
   if (handoffs.length !== expectedCount) throw new Error(`PARITY_HANDOFF_COUNT: expected ${expectedCount}, received ${handoffs.length}`);
   return handoffs.map((handoff) => ({
     host: handoff.host,
@@ -233,7 +245,7 @@ function normalize(payload, expectedCount) {
 }
 
 function assertPromptAcceptance(payload, sourceBriefs) {
-  const handoffs = Array.isArray(payload?.handoffs) ? payload.handoffs : Array.isArray(payload) ? payload : [payload];
+  const handoffs = extractHandoffs(payload);
   for (const [index, brief] of sourceBriefs.entries()) {
     const prompt = handoffs[index]?.prompt;
     if (typeof prompt !== "string") throw new Error(`PROMPT_ACCEPTANCE_FAILED: handoff ${index + 1} has no prompt`);
@@ -278,7 +290,8 @@ function measureScenario(options, handoffCount) {
     };
     const candidateRun = () => {
       const row = invoke({ source: options.candidate, helper, home, adapter, project, catalogLog, bun: options.bun, args: ["spawn", "--briefs", candidateBriefs, "--brief-budget-chars", String(options.briefBudgetChars), "--host", "alpha", "--work-mode", "execution", "--effort", "high", "--json"] });
-      return { elapsedMs: row.elapsedMs, manifestReads: row.wrapper.manifest_reads, catalogInvocations: row.catalogInvocations, outputChars: codePoints(row.output), promptChars: normalize(row.payload, handoffCount).reduce((total, item) => total + codePoints(Array.isArray(row.payload.handoffs) ? row.payload.handoffs.find((handoff) => handoff.scope === item.scope).prompt : row.payload.prompt), 0), payload: row.payload, handoffCount };
+      normalize(row.payload, handoffCount);
+      return { elapsedMs: row.elapsedMs, manifestReads: row.wrapper.manifest_reads, catalogInvocations: row.catalogInvocations, outputChars: codePoints(row.output), promptChars: extractHandoffs(row.payload).reduce((total, handoff) => total + codePoints(handoff.prompt || ""), 0), payload: row.payload, handoffCount };
     };
     const runPair = () => {
       const before = baselineRun();
@@ -293,15 +306,15 @@ function measureScenario(options, handoffCount) {
       const pair = runPair();
       baseline.push(pair.before); candidate.push(pair.after); parity = pair.parity;
     }
-    const aggregate = (rows, name) => ({
+    const aggregate = (rows) => ({
       median_elapsed_ms: median(rows.map((row) => row.elapsedMs)),
       manifest_read_count: median(rows.map((row) => row.manifestReads)),
       catalog_invocation_count: median(rows.map((row) => row.catalogInvocations)),
       output_character_count: median(rows.map((row) => row.outputChars)),
       prompt_character_count: median(rows.map((row) => row.promptChars)),
     });
-    const baselineMetrics = aggregate(baseline, "baseline");
-    const candidateMetrics = aggregate(candidate, "candidate");
+    const baselineMetrics = aggregate(baseline);
+    const candidateMetrics = aggregate(candidate);
     return { handoff_count: handoffCount, baseline: baselineMetrics, candidate: candidateMetrics, parity };
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  DAY_MS,
   cleanSnippet,
+  nonEmptyString,
   normalizeIsoTimestamp,
+  parseJsonlLines,
   readAgyConversationDbFallback,
   readAgySummaryMetadata,
   toNonNegInt,
@@ -12,8 +15,6 @@ import type { TokenUsage } from "./insights-types.js";
 import { WORK_MODES } from "./native.js";
 import { hostHome } from "./paths.js";
 import { extractModelEffort } from "./pricing.js";
-
-const DAY_MS = 86_400_000;
 
 /** Normalized session telemetry scanned from a local Antigravity or Codex host log. */
 export interface HostSessionRecord {
@@ -223,16 +224,7 @@ export async function scanAntigravitySessions(
     let fallbackTitle = "";
     let lastStatus: HostSessionRecord["status"] = "unknown";
 
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let obj: Record<string, unknown>;
-      try {
-        obj = JSON.parse(trimmed) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-
+    for (const obj of parseJsonlLines(raw)) {
       const createdAt = normalizeIsoTimestamp(obj.created_at);
       if (createdAt) {
         if (!firstAt) firstAt = createdAt;
@@ -251,9 +243,8 @@ export async function scanAntigravitySessions(
         inputTokens += uncached + cached;
         cachedTokens += cached;
         outputTokens += output;
-        if (typeof obj.model === "string" && obj.model.trim()) {
-          model = obj.model.trim();
-        }
+        const objModel = nonEmptyString(obj.model);
+        if (objModel) model = objModel;
         if (obj.status === "DONE") lastStatus = "completed";
       }
     }
@@ -268,12 +259,12 @@ export async function scanAntigravitySessions(
         dbFallback.model
       ) {
         summary = {
-          title: summary?.title || dbFallback.title || null,
-          cwd: summary?.cwd || dbFallback.cwd || null,
-          parentId: summary?.parentId || dbFallback.parentId || null,
-          agentName: summary?.agentName || null,
-          lastModifiedTime: summary?.lastModifiedTime || null,
-          model: summary?.model || dbFallback.model || null,
+          title: dbFallback.title || null,
+          cwd: dbFallback.cwd || null,
+          parentId: dbFallback.parentId || null,
+          agentName: null,
+          lastModifiedTime: null,
+          model: dbFallback.model || null,
         };
       }
     }
@@ -380,17 +371,10 @@ function readCodexSessionIndex(codexHome: string): Map<string, string> {
   } catch {
     return indexMap;
   }
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const obj = JSON.parse(trimmed) as Record<string, unknown>;
-      const id = typeof obj.id === "string" ? obj.id.trim() : "";
-      const name = typeof obj.thread_name === "string" ? obj.thread_name.trim() : "";
-      if (id && name) indexMap.set(id, name);
-    } catch {
-      // ignore malformed lines
-    }
+  for (const obj of parseJsonlLines(raw)) {
+    const id = nonEmptyString(obj.id);
+    const name = nonEmptyString(obj.thread_name);
+    if (id && name) indexMap.set(id, name);
   }
   return indexMap;
 }
@@ -462,16 +446,7 @@ export async function scanCodexSessions(
     let accumulatedLastOutput = 0;
     let hasLastDelta = false;
 
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      let obj: Record<string, unknown>;
-      try {
-        obj = JSON.parse(trimmed) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-
+    for (const obj of parseJsonlLines(raw)) {
       const lineTimestamp = normalizeIsoTimestamp(obj.timestamp);
       if (lineTimestamp) {
         if (!startTimestamp) startTimestamp = lineTimestamp;
@@ -484,49 +459,32 @@ export async function scanCodexSessions(
           : null;
 
       if (obj.type === "session_meta" && payload) {
-        const metaId =
-          typeof payload.id === "string" && payload.id.trim()
-            ? payload.id.trim()
-            : typeof payload.thread_id === "string" && payload.thread_id.trim()
-              ? payload.thread_id.trim()
-              : null;
+        const metaId = nonEmptyString(payload.id) ?? nonEmptyString(payload.thread_id);
         if (metaId) id = metaId;
 
-        const explicitParent =
-          typeof payload.parent_thread_id === "string" && payload.parent_thread_id.trim()
-            ? payload.parent_thread_id.trim()
-            : null;
-        const sessionId =
-          typeof payload.session_id === "string" && payload.session_id.trim()
-            ? payload.session_id.trim()
-            : null;
+        const explicitParent = nonEmptyString(payload.parent_thread_id);
+        const sessionId = nonEmptyString(payload.session_id);
         if (explicitParent && explicitParent !== id) {
           parentId = explicitParent;
         } else if (sessionId && sessionId !== id) {
           parentId = sessionId;
         }
 
-        if (typeof payload.cwd === "string" && payload.cwd.trim()) {
-          cwd = payload.cwd.trim();
-        }
-        if (typeof payload.agent_nickname === "string" && payload.agent_nickname.trim()) {
-          agentNickname = payload.agent_nickname.trim();
-        }
+        const metaCwd = nonEmptyString(payload.cwd);
+        if (metaCwd) cwd = metaCwd;
+        const nickname = nonEmptyString(payload.agent_nickname);
+        if (nickname) agentNickname = nickname;
         const metaTs = normalizeIsoTimestamp(payload.timestamp);
         if (metaTs) startTimestamp = metaTs;
       } else if (obj.type === "turn_context" && payload) {
-        if (typeof payload.model === "string" && payload.model.trim()) {
-          model = payload.model.trim();
-        }
-        if (!cwd && typeof payload.cwd === "string" && payload.cwd.trim()) {
-          cwd = payload.cwd.trim();
+        const ctxModel = nonEmptyString(payload.model);
+        if (ctxModel) model = ctxModel;
+        if (!cwd) {
+          const ctxCwd = nonEmptyString(payload.cwd);
+          if (ctxCwd) cwd = ctxCwd;
         }
         const ctxEffort =
-          typeof payload.reasoning_effort === "string" && payload.reasoning_effort.trim()
-            ? payload.reasoning_effort.trim()
-            : typeof payload.effort === "string" && payload.effort.trim()
-              ? payload.effort.trim()
-              : null;
+          nonEmptyString(payload.reasoning_effort) ?? nonEmptyString(payload.effort);
         if (ctxEffort) effort = ctxEffort;
       } else if (obj.type === "event_msg" && payload) {
         if (payload.type === "thread_settings_applied") {
@@ -534,16 +492,13 @@ export async function scanCodexSessions(
             payload.thread_settings && typeof payload.thread_settings === "object"
               ? (payload.thread_settings as Record<string, unknown>)
               : null;
-          if (!model && settings && typeof settings.model === "string" && settings.model.trim()) {
-            model = settings.model.trim();
+          if (!model && settings) {
+            const settingModel = nonEmptyString(settings.model);
+            if (settingModel) model = settingModel;
           }
-          if (
-            !effort &&
-            settings &&
-            typeof settings.reasoning_effort === "string" &&
-            settings.reasoning_effort.trim()
-          ) {
-            effort = settings.reasoning_effort.trim();
+          if (!effort && settings) {
+            const settingEffort = nonEmptyString(settings.reasoning_effort);
+            if (settingEffort) effort = settingEffort;
           }
         } else if (payload.type === "user_message" && !title) {
           title = cleanSnippet(payload.message ?? payload.text ?? payload.content);

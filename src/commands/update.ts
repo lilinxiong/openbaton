@@ -80,6 +80,7 @@ export function updateProject(
   }
 
   const destConfig = configPath(cwd, { env });
+  let currentConfig: ReturnType<typeof loadConfig> | undefined;
   if (!fs.existsSync(destConfig)) {
     fs.copyFileSync(
       path.join(tmplRoot, "templates", "config.toml"),
@@ -89,15 +90,15 @@ export function updateProject(
       `wrote ${displayHomePath(destConfig, { cwd, env })} (was missing)`,
     );
   } else {
-    const current = loadConfig(cwd, { env });
-    saveConfig(cwd, current, { env });
+    currentConfig = loadConfig(cwd, { env });
+    saveConfig(cwd, currentConfig, { env });
     actions.push(
       `kept profiles in ${displayHomePath(destConfig, { cwd, env })}`,
     );
   }
   const hosts = refreshInstalledHostSkills(cwd, { env });
   actions.push(...hosts.actions);
-  const synced = syncHostAutoTrigger(cwd, loadConfig(cwd, { env }), {
+  const synced = syncHostAutoTrigger(cwd, currentConfig ?? loadConfig(cwd, { env }), {
     env,
     refreshManifest: false,
   });
@@ -163,20 +164,22 @@ export async function runUpdate(
     return 0;
   }
 
+  const sharedUpdateOptions = {
+    cwd,
+    env,
+    platform,
+    packageRoot: options.packageRoot,
+    binPath: options.binPath,
+    currentVersion: options.currentVersion,
+    version,
+    force,
+    registryUrl: options.registryUrl,
+    fetchImpl: options.fetchImpl,
+    now: options.now,
+  };
+
   if (checkOnly) {
-    const result = await checkForUpdate({
-      cwd,
-      env,
-      platform,
-      packageRoot: options.packageRoot,
-      binPath: options.binPath,
-      currentVersion: options.currentVersion,
-      version,
-      force,
-      registryUrl: options.registryUrl,
-      fetchImpl: options.fetchImpl,
-      now: options.now,
-    });
+    const result = await checkForUpdate(sharedUpdateOptions);
     if (json) {
       stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     } else {
@@ -207,19 +210,9 @@ export async function runUpdate(
   }
 
   const result = await applySelfUpdate({
-    cwd,
-    env,
-    platform,
-    packageRoot: options.packageRoot,
-    binPath: options.binPath,
-    currentVersion: options.currentVersion,
-    version,
-    force,
-    registryUrl: options.registryUrl,
-    fetchImpl: options.fetchImpl,
+    ...sharedUpdateOptions,
     spawnImpl: options.spawnImpl,
     newBatonPath: options.newBatonPath,
-    now: options.now,
     onProgress: json
       ? undefined
       : (event) => {
