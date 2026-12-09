@@ -217,6 +217,103 @@ export interface AboutAdapterInfo {
   command: string | null;
 }
 
+export type InstallMethod =
+  | "npm-global"
+  | "bun-global"
+  | "pnpm-global"
+  | "local-checkout"
+  | "unknown";
+
+export type UpdateStage =
+  | "checking"
+  | "installing"
+  | "syncing"
+  | "refreshing_app"
+  | "completed"
+  | "failed";
+
+export type ApplyUpdateStatus =
+  | "updated"
+  | "up_to_date"
+  | "local_checkout"
+  | "unsupported"
+  | "failed";
+
+export interface ApplyUpdateResult {
+  ok: boolean;
+  status: ApplyUpdateStatus;
+  installMethod: InstallMethod;
+  packageRoot: string;
+  previousVersion: string;
+  targetVersion: string | null;
+  installedVersion: string | null;
+  registryUrl: string;
+  synced: boolean;
+  appRefreshed: boolean;
+  newBatonPath?: string | null;
+  logs: string[];
+  message: string;
+  hint?: string;
+  error?: string;
+}
+
+export interface UiUpdateJob {
+  id: string;
+  status: "running" | "completed" | "failed";
+  stage: UpdateStage;
+  message: string;
+  startedAt: string;
+  finishedAt: string | null;
+  targetVersion: string | null;
+  logs: string[];
+  result: ApplyUpdateResult | null;
+  error: string | null;
+}
+
+export interface UpdateCheckResponse {
+  packageName: string;
+  currentVersion: string;
+  latestVersion: string | null;
+  targetVersion: string | null;
+  targetSpecifier: string;
+  updateAvailable: boolean;
+  installMethod: InstallMethod;
+  packageRoot: string;
+  registryUrl: string;
+  checkedAt: string;
+  fromCache: boolean;
+  distTags?: Record<string, string>;
+  canSelfUpdate: boolean;
+  localCheckoutHint: string;
+  releasesUrl: string;
+  job: UiUpdateJob | null;
+}
+
+export interface UpdateSseEventPayload {
+  jobId?: string;
+  status?: "running" | "completed" | "failed";
+  stage?: UpdateStage;
+  message?: string;
+  logLine?: string;
+  stream?: "stdout" | "stderr" | "info";
+  currentVersion?: string;
+  targetVersion?: string | null;
+  result?: ApplyUpdateResult | null;
+  error?: string | null;
+  timestamp?: string;
+}
+
+export interface StartUpdateResponse {
+  started: boolean;
+  job: UiUpdateJob;
+}
+
+export interface RestartServerResponse {
+  ok: boolean;
+  mode: "redirect";
+  url: string;
+}
+
 export interface AboutInfo {
   name: string;
   packageName: string;
@@ -260,6 +357,9 @@ declare global {
         };
         openbatonInspector?: {
           postMessage: (enabled: boolean) => void;
+        };
+        openbatonHost?: {
+          postMessage: (message: { action: "restartServer" | "retry" }) => void;
         };
       };
     };

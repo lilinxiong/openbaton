@@ -29,6 +29,7 @@ export interface ParsedUiArgs {
   port?: number;
   foreground?: boolean;
   serverOnly?: boolean;
+  autoShutdown?: boolean;
 }
 
 export interface UiCommandOptions {
@@ -51,7 +52,11 @@ type UiDaemonIpcMessage =
   | { type: "baton_ui_error"; message: string; code?: string };
 
 export function parseUiArgs(args: string[]): ParsedUiArgs {
-  const flags = parseFlags(args, ["browser", "port"], ["foreground", "server-only"]);
+  const flags = parseFlags(
+    args,
+    ["browser", "port"],
+    ["foreground", "server-only", "auto-shutdown"],
+  );
   const rawBrowser = one(flags, "browser");
   let browser: string | undefined;
   if (rawBrowser !== undefined) {
@@ -61,6 +66,10 @@ export function parseUiArgs(args: string[]): ParsedUiArgs {
   const serverOnly = Boolean(flags["server-only"]);
   if (serverOnly && browser !== undefined) {
     throw new Error("--server-only cannot be combined with --browser");
+  }
+  const autoShutdown = Boolean(flags["auto-shutdown"]);
+  if (autoShutdown && !serverOnly) {
+    throw new Error("--auto-shutdown requires --server-only");
   }
   const rawPort = one(flags, "port");
   let port: number | undefined;
@@ -77,6 +86,7 @@ export function parseUiArgs(args: string[]): ParsedUiArgs {
     ...(port !== undefined ? { port } : {}),
     ...(flags.foreground ? { foreground: true } : {}),
     ...(serverOnly ? { serverOnly: true } : {}),
+    ...(autoShutdown ? { autoShutdown: true } : {}),
   };
 }
 
@@ -239,6 +249,7 @@ async function runUiServerOnly(
   const cwd = options.cwd || process.cwd();
   const stdout = options.stdout || process.stdout;
   const env = options.env || process.env;
+  const autoShutdown = Boolean(parsed.autoShutdown);
 
   const uiServer = await startUiServer({
     cwd,
@@ -248,7 +259,7 @@ async function runUiServerOnly(
     adapterProvider: options.adapterProvider,
     idleGraceMs: options.idleGraceMs,
     heartbeatIntervalMs: options.heartbeatIntervalMs,
-    autoShutdown: false,
+    autoShutdown,
   });
 
   const readyPayload = {
@@ -268,7 +279,33 @@ async function runUiServerOnly(
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
-  const watchedStdin = shouldWatchStdinStream(options.stdin);
+  let startupGraceTimer: NodeJS.Timeout | null = null;
+  const clearStartupGrace = () => {
+    if (startupGraceTimer) {
+      clearTimeout(startupGraceTimer);
+      startupGraceTimer = null;
+    }
+  };
+  let unsubscribeSse: (() => void) | null = null;
+  if (autoShutdown) {
+    const startupGraceMs = options.startupGraceMs ?? DEFAULT_UI_STARTUP_GRACE_MS;
+    unsubscribeSse = uiServer.onSseConnect(() => {
+      clearStartupGrace();
+    });
+    if (uiServer.hasHadSseClient()) {
+      clearStartupGrace();
+    } else {
+      startupGraceTimer = setTimeout(() => {
+        startupGraceTimer = null;
+        if (!uiServer.hasHadSseClient() && uiServer.clientCount() === 0) {
+          void uiServer.close();
+        }
+      }, startupGraceMs);
+      startupGraceTimer.unref?.();
+    }
+  }
+
+  const watchedStdin = autoShutdown ? null : shouldWatchStdinStream(options.stdin);
   if (watchedStdin) {
     const readable = watchedStdin as NodeJS.ReadableStream & {
       readableEnded?: boolean;
@@ -288,6 +325,8 @@ async function runUiServerOnly(
     await uiServer.waitForClose();
     return 0;
   } finally {
+    clearStartupGrace();
+    unsubscribeSse?.();
     process.removeListener("SIGINT", shutdown);
     process.removeListener("SIGTERM", shutdown);
     if (watchedStdin) {

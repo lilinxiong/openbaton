@@ -526,13 +526,30 @@ describe("standalone macOS OpenBaton.app management", () => {
     }
   });
 
-  it("exposes shell version 7 and Swift bridges for window-shown and Web Inspector", () => {
-    assert.equal(MACOS_APP_SHELL_VERSION, "7");
+  it("exposes shell version 8 and Swift bridges for window-shown, Web Inspector, and restartServer", () => {
+    assert.equal(MACOS_APP_SHELL_VERSION, "8");
     assert.ok(SWIFT_APP_SOURCE.includes("openbaton:window-shown"));
     assert.ok(SWIFT_APP_SOURCE.includes("openbatonInspector"));
+    assert.ok(SWIFT_APP_SOURCE.includes("openbatonHost"));
+    assert.ok(SWIFT_APP_SOURCE.includes('action == "restartServer"'));
     assert.ok(SWIFT_APP_SOURCE.includes("isInspectable"));
     assert.ok(SWIFT_APP_SOURCE.includes("#available(macOS 13.3"));
     assert.ok(SWIFT_APP_SOURCE.includes('!isShowingDiagnosticPage, webView?.url?.host == "127.0.0.1"'));
     assert.match(SWIFT_APP_SOURCE, /message\.name == "openbatonInspector",\s+message\.frameInfo\.isMainFrame/);
+  });
+
+  it("includes Check for Updates… menu item above Hide OpenBaton and dispatches openbaton:check-updates", () => {
+    assert.ok(SWIFT_APP_SOURCE.includes('withTitle: "Check for Updates…"'));
+    assert.ok(SWIFT_APP_SOURCE.includes("@objc func checkForUpdates(_ sender: Any?)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("window.dispatchEvent(new CustomEvent('openbaton:check-updates'))"));
+    assert.match(
+      SWIFT_APP_SOURCE,
+      /let appMenu = NSMenu\(title: "OpenBaton"\)[\s\S]*withTitle: "Check for Updates…"[\s\S]*#selector\(checkForUpdates\(_:\)\)[\s\S]*checkUpdatesItem\.target = self[\s\S]*NSMenuItem\.separator\(\)[\s\S]*withTitle: "Hide OpenBaton"/,
+    );
+
+    const appSource = fs.readFileSync(path.join(process.cwd(), "ui/src/App.tsx"), "utf8");
+    assert.ok(appSource.includes('window.addEventListener("openbaton:check-updates"'));
+    assert.ok(appSource.includes('handleSelectTab("__about__")'));
+    assert.ok(appSource.includes("handleCheckUpdate(true)"));
   });
 });

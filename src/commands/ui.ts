@@ -29,6 +29,19 @@ import {
   hasProxyUrlFields,
   redactProxyCredentials,
 } from "../lib/proxy.js";
+import {
+  applySelfUpdate,
+  checkForUpdate,
+  detectInstallMethod,
+  LOCAL_CHECKOUT_UPDATE_HINT,
+  resolveUpdatedBatonBinary,
+  type ApplySelfUpdateOptions,
+  type ApplyUpdateResult,
+  type CheckForUpdateOptions,
+  type UpdateCheckResult,
+  type UpdateProgressEvent,
+  type UpdateStage,
+} from "../lib/self-update.js";
 import { renderUiPage, uiDistDir } from "../ui/page.js";
 import { initProject } from "./init.js";
 import {
@@ -58,6 +71,169 @@ import {
 
 export const DEFAULT_UI_IDLE_GRACE_MS = 3000;
 export const DEFAULT_UI_HEARTBEAT_MS = 15_000;
+export const DEFAULT_UI_RESTART_TIMEOUT_MS = 15_000;
+export const RELEASES_URL = "https://github.com/lilinxiong/openbaton/releases";
+const MAX_UPDATE_LOG_LINES = 2000;
+
+export interface UiUpdateJob {
+  id: string;
+  status: "running" | "completed" | "failed";
+  stage: UpdateStage;
+  message: string;
+  startedAt: string;
+  finishedAt: string | null;
+  targetVersion: string | null;
+  logs: string[];
+  result: ApplyUpdateResult | null;
+  error: string | null;
+}
+
+export interface RestartUiServerResult {
+  url: string;
+}
+
+function canSelfUpdateMethod(method: UpdateCheckResult["installMethod"]): boolean {
+  return method === "npm-global" || method === "bun-global" || method === "pnpm-global";
+}
+
+function snapshotUpdateJob(job: UiUpdateJob | null): UiUpdateJob | null {
+  if (!job) return null;
+  return {
+    ...job,
+    logs: [...job.logs],
+  };
+}
+
+function appendJobLog(job: UiUpdateJob, line: string): void {
+  if (!line) return;
+  job.logs.push(line);
+  if (job.logs.length > MAX_UPDATE_LOG_LINES) {
+    job.logs.splice(0, job.logs.length - MAX_UPDATE_LOG_LINES);
+  }
+}
+
+/** Spawns the newly installed UI server in server-only auto-shutdown mode for restart redirects. */
+export async function spawnUpdatedUiServer(options: {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  preferredBatonPath?: string | null;
+  spawnImpl?: typeof spawn;
+}): Promise<RestartUiServerResult> {
+  const { cwd, env, preferredBatonPath, spawnImpl = spawn } = options;
+  let batonBin =
+    preferredBatonPath && fs.existsSync(preferredBatonPath) ? preferredBatonPath : null;
+  if (!batonBin) {
+    batonBin = resolveUpdatedBatonBinary({
+      installMethod: detectInstallMethod({ env }),
+      packageRoot: packageRoot(),
+      env,
+    });
+  }
+  if (!batonBin) {
+    const devEntry = path.join(packageRoot(), "bin", "baton.ts");
+    if (fs.existsSync(devEntry)) batonBin = devEntry;
+  }
+  if (!batonBin) {
+    throw new Error("Unable to locate Baton executable to start updated UI server");
+  }
+
+  const isScript = /\.(m?js|ts)$/i.test(batonBin);
+  const command = isScript ? process.execPath : batonBin;
+  const args = isScript
+    ? [...process.execArgv, batonBin, "ui", "--server-only", "--port", "0", "--auto-shutdown"]
+    : ["ui", "--server-only", "--port", "0", "--auto-shutdown"];
+  const isWinCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(command);
+
+  return await new Promise<RestartUiServerResult>((resolve, reject) => {
+    const child = spawnImpl(command, args, {
+      cwd,
+      env,
+      detached: true,
+      shell: isWinCmd,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let settled = false;
+    let outBuf = "";
+    let stderrTail = "";
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.stdout?.removeAllListeners("data");
+      child.stderr?.removeAllListeners("data");
+      child.removeListener("error", onError);
+      child.removeListener("exit", onExit);
+    };
+
+    const finish = (error: Error | null, result?: RestartUiServerResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) {
+        try {
+          if (!child.killed) child.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
+        reject(error);
+        return;
+      }
+      (child.stdout as { unref?: () => void } | null)?.unref?.();
+      (child.stderr as { unref?: () => void } | null)?.unref?.();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref?.();
+      resolve(result!);
+    };
+
+    const timer = setTimeout(() => {
+      const suffix = stderrTail.trim() ? `: ${redactProxyCredentials(stderrTail.trim())}` : "";
+      finish(new Error(`Timed out waiting for restarted OpenBaton UI server${suffix}`));
+    }, DEFAULT_UI_RESTART_TIMEOUT_MS);
+
+    const onError = (err: Error) => {
+      finish(err);
+    };
+
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      const detail = stderrTail.trim()
+        ? redactProxyCredentials(stderrTail.trim())
+        : `code=${code ?? "null"}, signal=${signal ?? "null"}`;
+      finish(new Error(`Restarted OpenBaton UI server exited before ready (${detail})`));
+    };
+
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+
+    child.stderr?.on("data", (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-4096);
+    });
+
+    child.stdout?.on("data", (chunk: string) => {
+      outBuf += chunk;
+      let idx = outBuf.indexOf("\n");
+      while (idx !== -1) {
+        const line = outBuf.slice(0, idx).trim();
+        outBuf = outBuf.slice(idx + 1);
+        if (line) {
+          try {
+            const parsed = JSON.parse(line) as unknown;
+            if (isRecord(parsed) && parsed.type === "baton_ui_ready" && typeof parsed.url === "string" && parsed.url) {
+              finish(null, { url: parsed.url });
+              return;
+            }
+          } catch {
+            // ignore non-JSON stdout line
+          }
+        }
+        idx = outBuf.indexOf("\n");
+      }
+    });
+
+    child.once("error", onError);
+    child.once("exit", onExit);
+  });
+}
 
 export {
   ALLOWED_INSIGHTS_PAGE_SIZES,
@@ -87,6 +263,9 @@ export interface StartUiServerOptions {
   version?: string;
   adapterProvider?: CliAdapterProvider;
   insightsProvider?: (options: BuildInsightsOptions) => InsightsReport | Promise<InsightsReport>;
+  checkForUpdateFn?: (options?: CheckForUpdateOptions) => Promise<UpdateCheckResult>;
+  applySelfUpdateFn?: (options?: ApplySelfUpdateOptions) => Promise<ApplyUpdateResult>;
+  restartServerFn?: (context: { cwd: string; env: NodeJS.ProcessEnv }) => Promise<RestartUiServerResult> | RestartUiServerResult;
   idleGraceMs?: number;
   heartbeatIntervalMs?: number;
   autoShutdown?: boolean;
@@ -125,6 +304,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     CliId,
     { controller: AbortController; finalized: boolean }
   >();
+  let currentUpdateJob: UiUpdateJob | null = null;
 
   let boundPort = requestedPort;
   let hadSseClient = false;
@@ -654,6 +834,230 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         });
 
       sendJson(res, 202, { ok: true, cli, status: "running" });
+      return;
+    }
+
+    if (pathname === "/api/update/check") {
+      if (method !== "GET") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const forceParam = url.searchParams.get("force");
+      const force = forceParam === "1" || forceParam === "true";
+      const requestedVersion = url.searchParams.get("version")?.trim() || undefined;
+      const checkFn = options.checkForUpdateFn || checkForUpdate;
+      let checkResult: UpdateCheckResult;
+      try {
+        checkResult = await checkFn({
+          cwd,
+          env,
+          currentVersion: version,
+          ...(force ? { force: true } : {}),
+          ...(requestedVersion ? { version: requestedVersion } : {}),
+        });
+      } catch (error) {
+        const message = redactProxyCredentials(
+          error instanceof Error ? error.message : String(error),
+        );
+        throw new HttpError(message.startsWith("Invalid ") ? 400 : 502, message);
+      }
+      sendJson(res, 200, {
+        ...checkResult,
+        canSelfUpdate: canSelfUpdateMethod(checkResult.installMethod),
+        localCheckoutHint: LOCAL_CHECKOUT_UPDATE_HINT,
+        releasesUrl: RELEASES_URL,
+        job: snapshotUpdateJob(currentUpdateJob),
+      });
+      return;
+    }
+
+    if (pathname === "/api/update/apply") {
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      const getRunningJob = (): UiUpdateJob | null =>
+        currentUpdateJob?.status === "running" ? currentUpdateJob : null;
+      const rejectIfBusy = (): boolean => {
+        if (closing) {
+          throw new HttpError(503, "Server is shutting down");
+        }
+        const active = getRunningJob();
+        if (active) {
+          sendJson(res, 409, {
+            error: "Self-update is already running",
+            job: snapshotUpdateJob(active),
+          });
+          return true;
+        }
+        return false;
+      };
+      if (rejectIfBusy()) return;
+      const body = await readOptionalJsonBody(req);
+      if (rejectIfBusy()) return;
+      const requestedVersion =
+        typeof body?.version === "string" && body.version.trim()
+          ? body.version.trim()
+          : undefined;
+      const force = body?.force === true;
+
+      const startedAt = new Date().toISOString();
+      const job: UiUpdateJob = {
+        id: crypto.randomUUID(),
+        status: "running",
+        stage: "checking",
+        message: "Starting OpenBaton update...",
+        startedAt,
+        finishedAt: null,
+        targetVersion: requestedVersion || null,
+        logs: [],
+        result: null,
+        error: null,
+      };
+      currentUpdateJob = job;
+
+      broadcastSse("update", {
+        jobId: job.id,
+        status: "running",
+        stage: job.stage,
+        message: job.message,
+        currentVersion: version,
+        targetVersion: job.targetVersion,
+        timestamp: startedAt,
+      });
+
+      const applyFn = options.applySelfUpdateFn || applySelfUpdate;
+      void applyFn({
+        cwd,
+        env,
+        currentVersion: version,
+        ...(requestedVersion ? { version: requestedVersion } : {}),
+        ...(force ? { force: true } : {}),
+        onProgress: (event: UpdateProgressEvent) => {
+          const cleanMessage = redactProxyCredentials(event.message || "");
+          const cleanLogLine = event.logLine ? redactProxyCredentials(event.logLine) : undefined;
+          job.stage = event.stage;
+          if (cleanMessage) job.message = cleanMessage;
+          if (event.targetVersion !== undefined) {
+            job.targetVersion = event.targetVersion ?? null;
+          }
+          if (cleanLogLine) {
+            appendJobLog(job, cleanLogLine);
+          } else if (cleanMessage && event.stage !== "completed" && event.stage !== "failed") {
+            appendJobLog(job, cleanMessage);
+          }
+          if (event.stage !== "completed" && event.stage !== "failed") {
+            broadcastSse("update", {
+              jobId: job.id,
+              status: "running",
+              stage: event.stage,
+              message: cleanMessage,
+              ...(cleanLogLine ? { logLine: cleanLogLine } : {}),
+              ...(event.stream ? { stream: event.stream } : {}),
+              currentVersion: event.currentVersion || version,
+              targetVersion: event.targetVersion ?? job.targetVersion,
+              timestamp: event.timestamp || new Date().toISOString(),
+            });
+          }
+        },
+      })
+        .then((result) => {
+          const finishedAt = new Date().toISOString();
+          job.status = result.ok ? "completed" : "failed";
+          job.stage = result.ok ? "completed" : "failed";
+          job.message = redactProxyCredentials(result.message);
+          job.finishedAt = finishedAt;
+          job.targetVersion = result.installedVersion ?? result.targetVersion ?? job.targetVersion;
+          if (Array.isArray(result.logs) && result.logs.length > 0) {
+            job.logs = result.logs
+              .slice(-MAX_UPDATE_LOG_LINES)
+              .map((line) => redactProxyCredentials(line));
+          }
+          job.result = result;
+          job.error = result.ok ? null : redactProxyCredentials(result.error || result.message);
+          broadcastSse("update", {
+            jobId: job.id,
+            status: job.status,
+            stage: job.stage,
+            message: job.message,
+            currentVersion: version,
+            targetVersion: job.targetVersion,
+            result,
+            error: job.error,
+            timestamp: finishedAt,
+          });
+        })
+        .catch((error) => {
+          const finishedAt = new Date().toISOString();
+          const errMsg = redactProxyCredentials(
+            error instanceof Error ? error.message : String(error),
+          );
+          job.status = "failed";
+          job.stage = "failed";
+          job.message = errMsg;
+          job.finishedAt = finishedAt;
+          appendJobLog(job, errMsg);
+          job.result = null;
+          job.error = errMsg;
+          broadcastSse("update", {
+            jobId: job.id,
+            status: "failed",
+            stage: "failed",
+            message: errMsg,
+            currentVersion: version,
+            targetVersion: job.targetVersion,
+            result: null,
+            error: errMsg,
+            timestamp: finishedAt,
+          });
+        });
+
+      sendJson(res, 202, { started: true, job: snapshotUpdateJob(job) });
+      return;
+    }
+
+    if (pathname === "/api/update/restart") {
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "Method not allowed" });
+        return;
+      }
+      if (closing) {
+        throw new HttpError(503, "Server is shutting down");
+      }
+      if (currentUpdateJob?.status === "running") {
+        throw new HttpError(409, "Cannot restart while self-update is running");
+      }
+      let restarted: RestartUiServerResult;
+      try {
+        restarted = options.restartServerFn
+          ? await options.restartServerFn({ cwd, env })
+          : await spawnUpdatedUiServer({
+              cwd,
+              env,
+              preferredBatonPath: currentUpdateJob?.result?.newBatonPath,
+            });
+      } catch (error) {
+        throw new HttpError(
+          500,
+          redactProxyCredentials(error instanceof Error ? error.message : String(error)),
+        );
+      }
+      if (!restarted || typeof restarted.url !== "string" || !restarted.url) {
+        throw new HttpError(500, "Restarted UI server did not return a valid URL");
+      }
+
+      sendJson(res, 200, { ok: true, mode: "redirect", url: restarted.url });
+      const scheduleClose = () => {
+        const timer = setTimeout(() => {
+          void close();
+        }, 150);
+        timer.unref?.();
+      };
+      if (res.writableFinished) {
+        scheduleClose();
+      } else {
+        res.once("finish", scheduleClose);
+      }
       return;
     }
 

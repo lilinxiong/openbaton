@@ -180,12 +180,29 @@
     }
 
     .version-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       font-size: 11px;
       padding: 1px 7px;
       border-radius: 999px;
       background: var(--bg-surface);
       border: 1px solid var(--border);
       color: var(--text-secondary);
+    }
+    button.version-pill {
+      cursor: pointer;
+    }
+    button.version-pill:hover {
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+    }
+    .version-pill.has-update {
+      border-color: var(--info-border);
+    }
+    .version-pill-dot {
+      width: 6px;
+      height: 6px;
     }
 
     .brand-meta {
@@ -649,6 +666,83 @@
     }
     .about-view a.btn {
       text-decoration: none;
+    }
+
+    /* Self-update controls */
+    .update-top-banner {
+      align-items: center;
+    }
+    .update-banner-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .update-card-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .update-header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .update-status-box {
+      margin-top: 12px;
+      align-items: center;
+    }
+    .update-status-panel {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .update-status-panel .notice {
+      align-items: center;
+    }
+    .update-progress-box {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--info-border);
+      background: var(--info-bg);
+    }
+    .update-progress-header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .update-progress-msg {
+      font-size: 12.5px;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+    .update-logs-section {
+      margin-top: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 8px;
+    }
+    .update-logs {
+      width: 100%;
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      line-height: 1.45;
+      max-height: 220px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
 
     /* Confirmation Modal */

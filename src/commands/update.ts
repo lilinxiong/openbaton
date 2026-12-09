@@ -1,12 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import {
-  packageRoot,
-  batonHomeDir,
-  skillPath,
-  configPath,
-  displayHomePath,
-} from "../lib/paths.js";
+import { one, parseFlags } from "../lib/args.js";
 import { loadConfig, saveConfig } from "../lib/config.js";
 import { hostIds, refreshInstalledHostSkills, syncHostAutoTrigger } from "../lib/hosts.js";
 import {
@@ -14,6 +8,21 @@ import {
   writeInstallManifest,
 } from "../lib/install-manifest.js";
 import { installBundledAdapters } from "../lib/adapter-install.js";
+import {
+  batonHomeDir,
+  configPath,
+  displayHomePath,
+  packageRoot,
+  skillPath,
+} from "../lib/paths.js";
+import {
+  applySelfUpdate,
+  checkForUpdate,
+  type SubprocessRunner,
+  type UpdateFetchLike,
+  type UpdateProgressEvent,
+} from "../lib/self-update.js";
+import type { WritableLike } from "../types.js";
 
 export interface UpdateProjectOptions {
   forceSkill?: boolean;
@@ -22,6 +31,22 @@ export interface UpdateProjectOptions {
 
 export interface UpdateProjectResult {
   actions: string[];
+}
+
+export interface UpdateCommandOptions {
+  cwd?: string;
+  stdout?: WritableLike;
+  stderr?: WritableLike;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  currentVersion?: string;
+  packageRoot?: string;
+  binPath?: string;
+  registryUrl?: string;
+  fetchImpl?: UpdateFetchLike;
+  spawnImpl?: SubprocessRunner;
+  newBatonPath?: string;
+  now?: () => number;
 }
 
 /**
@@ -83,4 +108,143 @@ export function updateProject(
   );
 
   return { actions };
+}
+
+function formatProgressLine(event: UpdateProgressEvent): string | null {
+  if (event.logLine) {
+    return `  ${event.logLine}`;
+  }
+  if (event.stage === "completed" || event.stage === "failed") {
+    return null;
+  }
+  return `${event.message}`;
+}
+
+/**
+ * Handle `baton update [--check] [--sync-only] [--version <ver|tag>] [--force] [--json]`.
+ */
+export async function runUpdate(
+  args: string[],
+  options: UpdateCommandOptions = {},
+): Promise<number> {
+  const cwd = options.cwd || process.cwd();
+  const stdout = options.stdout || process.stdout;
+  const stderr = options.stderr || process.stderr;
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+
+  const flags = parseFlags(args, ["version"], ["check", "sync-only", "json", "force"], {
+    argumentLabel: "unknown update argument",
+  });
+  const checkOnly = Boolean(flags.check);
+  const syncOnly = Boolean(flags["sync-only"]);
+  const json = Boolean(flags.json);
+  const force = Boolean(flags.force);
+  const version = one(flags, "version");
+
+  if (checkOnly && syncOnly) {
+    throw new Error("--check and --sync-only are mutually exclusive");
+  }
+  if (syncOnly && version !== undefined) {
+    throw new Error("--version cannot be combined with --sync-only");
+  }
+  if (version !== undefined && !version.trim()) {
+    throw new Error("--version must not be empty");
+  }
+
+  if (syncOnly) {
+    const result = updateProject(cwd, { env });
+    if (json) {
+      stdout.write(`${JSON.stringify({ ok: true, mode: "sync-only", actions: result.actions }, null, 2)}\n`);
+    } else {
+      stdout.write("updated Baton global files\n");
+      for (const action of result.actions) stdout.write(`  ${action}\n`);
+    }
+    return 0;
+  }
+
+  if (checkOnly) {
+    const result = await checkForUpdate({
+      cwd,
+      env,
+      platform,
+      packageRoot: options.packageRoot,
+      binPath: options.binPath,
+      currentVersion: options.currentVersion,
+      version,
+      force,
+      registryUrl: options.registryUrl,
+      fetchImpl: options.fetchImpl,
+      now: options.now,
+    });
+    if (json) {
+      stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    } else {
+      stdout.write(`Current version: v${result.currentVersion}\n`);
+      stdout.write(
+        `Target (${result.targetSpecifier}): ${result.targetVersion ? `v${result.targetVersion}` : "unknown"}\n`,
+      );
+      stdout.write(
+        `Latest version: ${result.latestVersion ? `v${result.latestVersion}` : "unknown"}\n`,
+      );
+      stdout.write(`Install method: ${result.installMethod}\n`);
+      stdout.write(`Registry: ${result.registryUrl}\n`);
+      if (result.fromCache) {
+        stdout.write(`Cached check: ${result.checkedAt}\n`);
+      }
+      if (result.updateAvailable) {
+        stdout.write(
+          `Update available: v${result.currentVersion} -> v${result.targetVersion}\n`,
+        );
+        if (result.installMethod === "local-checkout") {
+          stdout.write("Hint: local source checkout detected; run python3 scripts/update_local_baton.py\n");
+        }
+      } else {
+        stdout.write(`OpenBaton is up to date (v${result.currentVersion}).\n`);
+      }
+    }
+    return 0;
+  }
+
+  const result = await applySelfUpdate({
+    cwd,
+    env,
+    platform,
+    packageRoot: options.packageRoot,
+    binPath: options.binPath,
+    currentVersion: options.currentVersion,
+    version,
+    force,
+    registryUrl: options.registryUrl,
+    fetchImpl: options.fetchImpl,
+    spawnImpl: options.spawnImpl,
+    newBatonPath: options.newBatonPath,
+    now: options.now,
+    onProgress: json
+      ? undefined
+      : (event) => {
+          const line = formatProgressLine(event);
+          if (line) stdout.write(`${line}\n`);
+        },
+  });
+
+  if (json) {
+    stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else if (result.ok) {
+    stdout.write(`${result.message}\n`);
+    if (result.status === "updated") {
+      stdout.write(`  install method: ${result.installMethod}\n`);
+      stdout.write(`  post-sync:      ${result.synced ? "done" : "skipped"}\n`);
+      if (platform === "darwin") {
+        stdout.write(`  macOS app:      ${result.appRefreshed ? "refreshed" : "not installed"}\n`);
+      }
+    }
+  } else {
+    stderr.write(`${result.message}\n`);
+    if (result.hint) {
+      stderr.write(`hint: ${result.hint}\n`);
+    }
+  }
+
+  return result.ok ? 0 : 1;
 }
