@@ -1,6 +1,6 @@
 /** @jsxImportSource preact */
 import { useRef, useState } from "preact/hooks";
-import { cancelSubagentProbe, discoverModels, startSubagentProbe } from "../api";
+import { cancelSubagentProbe, startSubagentProbe } from "../api";
 import { formatFetchedAt } from "../i18n";
 import type {
   BatonConfig,
@@ -25,11 +25,14 @@ import type {
   WatchdogIntervalSec,
   WorkModePoolKey,
 } from "../types";
+import { ModelPoolBox, type PoolDragSource } from "./ModelPoolBox";
+import { hasGlobalProxyUrl, ProxyFieldsForm, trimStr, validateProxyUrl } from "./ProxyFieldsForm";
+import { SettingsView } from "./SettingsView";
 
 export const WATCHDOG_INTERVAL_OPTIONS = [0, 60, 90, 120, 180, 300] as const;
 export const DEFAULT_WATCHDOG_INTERVAL_SEC = 90 as const;
 
-export const WORK_MODE_POOLS: ReadonlyArray<{
+const WORK_MODE_POOLS: ReadonlyArray<{
   key: WorkModePoolKey;
   title: string;
   descKey: string;
@@ -69,19 +72,11 @@ const WATCHDOG_OPTION_I18N_KEY: Record<WatchdogIntervalSec, string> = {
   300: "watchdogOption300",
 };
 
-const ALLOWED_PROXY_SCHEMES = ["http:", "https:", "socks4:", "socks5:", "socks5h:"];
 const PROXY_URL_FIELDS = [
   ["http_proxy", "HTTP Proxy"],
   ["https_proxy", "HTTPS Proxy"],
   ["all_proxy", "ALL Proxy"],
 ] as const;
-
-type ProxyFieldKey = "http_proxy" | "https_proxy" | "all_proxy" | "no_proxy";
-type DragSource =
-  | { type: "catalog"; cli: string; modelId: string }
-  | { type: "pool"; cli: string; poolKey: ModelPoolKey; index: number; modelId: string };
-
-const trimStr = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
 function uniqueStrings(arr: unknown): string[] {
   return Array.isArray(arr) ? Array.from(new Set(arr.map((v) => trimStr(v)).filter(Boolean))) : [];
@@ -105,13 +100,13 @@ function pickNonEmptyProxyFields(src: Required<ProxyFields>): ProxyFields {
   return out;
 }
 
-export function normalizeCliProxy(raw: unknown): UiCliProxy {
+function normalizeCliProxy(raw: unknown): UiCliProxy {
   const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const mode: CliProxyMode = src.mode === "custom" || src.mode === "direct" ? src.mode : "inherit";
   return { mode, ...readProxyFields(src) };
 }
 
-export function normalizeWatchdogIntervalSec(value: unknown): WatchdogIntervalSec {
+function normalizeWatchdogIntervalSec(value: unknown): WatchdogIntervalSec {
   return typeof value === "number" && (WATCHDOG_INTERVAL_OPTIONS as readonly number[]).includes(value)
     ? (value as WatchdogIntervalSec)
     : DEFAULT_WATCHDOG_INTERVAL_SEC;
@@ -224,28 +219,6 @@ export function isDraftDirty(saved: UiDraftConfig | null, draft: UiDraftConfig |
   return false;
 }
 
-export function hasGlobalProxyUrl(proxy: UiGlobalProxy | null | undefined): boolean {
-  return Boolean(proxy && (trimStr(proxy.http_proxy) || trimStr(proxy.https_proxy) || trimStr(proxy.all_proxy)));
-}
-
-export function validateProxyUrl(value: string, label: string, t: TranslateFn): string | null {
-  const trimmed = trimStr(value);
-  if (!trimmed) return null;
-  if (/[\r\n\s]/.test(trimmed)) return t("proxyErrWhitespace", { label });
-  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(trimmed);
-  if (!schemeMatch) return t("proxyErrInvalidUrl", { label });
-  if (!ALLOWED_PROXY_SCHEMES.includes(`${schemeMatch[1].toLowerCase()}:`)) return t("proxyErrScheme", { label });
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    return t("proxyErrInvalidUrl", { label });
-  }
-  if (!parsed.hostname) return t("proxyErrNoHost", { label });
-  if (parsed.hash) return t("proxyErrHash", { label });
-  return null;
-}
-
 function isMaxSubagentsInvalid(maxVal: number | ""): boolean {
   return maxVal !== "" && (!Number.isInteger(Number(maxVal)) || Number(maxVal) < 1 || Number(maxVal) > 20);
 }
@@ -296,117 +269,7 @@ export function prepareCliProxyRequest(
   return { error: null, body };
 }
 
-function ThemeIcon({ mode }: { mode: UiTheme }) {
-  if (mode === "light") {
-    return (
-      <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-        <circle cx="8" cy="8" r="3" />
-        <path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1" />
-      </svg>
-    );
-  }
-  if (mode === "dark") {
-    return (
-      <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M13.2 9.6A5.5 5.5 0 0 1 6.4 2.8a5.5 5.5 0 1 0 6.8 6.8Z" />
-      </svg>
-    );
-  }
-  return (
-    <svg class="theme-seg-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="2" y="2.5" width="12" height="8.5" rx="1.5" />
-      <path d="M5.5 13.5h5M8 11v2.5" />
-    </svg>
-  );
-}
-
-/** Shared 4-field proxy form used by Global Proxy and Per-CLI Custom Proxy. */
-function ProxyFieldsForm({
-  idPrefix,
-  values,
-  t,
-  onChange,
-  showSchemeHint,
-}: {
-  idPrefix: string;
-  values: Required<ProxyFields>;
-  t: TranslateFn;
-  onChange: (key: ProxyFieldKey, value: string) => void;
-  showSchemeHint?: boolean;
-}) {
-  const httpErr = validateProxyUrl(values.http_proxy, "HTTP Proxy", t);
-  const httpsErr = validateProxyUrl(values.https_proxy, "HTTPS Proxy", t);
-  const allErr = validateProxyUrl(values.all_proxy, "ALL Proxy", t);
-  return (
-    <div class="form-grid">
-      <div class="field">
-        <div class="field-label-row">
-          <label class="field-label" for={`${idPrefix}-http`}>HTTP Proxy</label>
-        </div>
-        <input
-          id={`${idPrefix}-http`}
-          class={`input mono ${httpErr ? "invalid" : ""}`}
-          type="text"
-          placeholder="http://127.0.0.1:7890"
-          value={values.http_proxy}
-          onInput={(e) => onChange("http_proxy", (e.currentTarget as HTMLInputElement).value)}
-        />
-        {httpErr && <div class="field-error">{httpErr}</div>}
-      </div>
-      <div class="field">
-        <div class="field-label-row">
-          <label class="field-label" for={`${idPrefix}-https`}>HTTPS Proxy</label>
-          <button type="button" id={`${idPrefix}-sync-https`} class="btn btn-sm" onClick={() => onChange("https_proxy", values.http_proxy)}>
-            {t("syncHttpHttps")}
-          </button>
-        </div>
-        <input
-          id={`${idPrefix}-https`}
-          class={`input mono ${httpsErr ? "invalid" : ""}`}
-          type="text"
-          placeholder="http://127.0.0.1:7890"
-          value={values.https_proxy}
-          onInput={(e) => onChange("https_proxy", (e.currentTarget as HTMLInputElement).value)}
-        />
-        {httpsErr && <div class="field-error">{httpsErr}</div>}
-      </div>
-      <div class="field">
-        <div class="field-label-row">
-          <label class="field-label" for={`${idPrefix}-all`}>ALL Proxy</label>
-        </div>
-        <input
-          id={`${idPrefix}-all`}
-          class={`input mono ${allErr ? "invalid" : ""}`}
-          type="text"
-          placeholder="socks5h://127.0.0.1:7891"
-          value={values.all_proxy}
-          onInput={(e) => onChange("all_proxy", (e.currentTarget as HTMLInputElement).value)}
-        />
-        {allErr && <div class="field-error">{allErr}</div>}
-      </div>
-      <div class="field">
-        <div class="field-label-row">
-          <label class="field-label" for={`${idPrefix}-no`}>NO_PROXY</label>
-        </div>
-        <input
-          id={`${idPrefix}-no`}
-          class="input mono"
-          type="text"
-          placeholder="localhost,127.0.0.1,.local"
-          value={values.no_proxy}
-          onInput={(e) => onChange("no_proxy", (e.currentTarget as HTMLInputElement).value)}
-        />
-      </div>
-      {showSchemeHint && (
-        <div class="field full">
-          <div class="field-hint">{t("supportedSchemes")}</div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-export interface WorkspaceViewProps {
+interface WorkspaceViewProps {
   token: string;
   lang: UiLang;
   theme: UiTheme;
@@ -422,7 +285,7 @@ export interface WorkspaceViewProps {
   onThemeChange: (nextTheme: UiTheme) => void;
   onWebInspectorChange: (enabled: boolean) => void;
   onDraftChange: (updater: (prev: UiDraftConfig) => UiDraftConfig) => void;
-  onModelsChange: (cliId: string, updater: (prev: ModelCatalogState | undefined) => ModelCatalogState) => void;
+  onRefreshModels: (cliId: string) => void;
   onProbeChange: (cliId: string, next: SubagentProbeState) => void;
 }
 
@@ -430,14 +293,14 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
   const {
     token, lang, theme, webInspector, t, adapters, savedConfig, draftConfig,
     activeTab, modelsByCli, probeByCli, onLangChange, onThemeChange, onWebInspectorChange,
-    onDraftChange, onModelsChange, onProbeChange,
+    onDraftChange, onRefreshModels, onProbeChange,
   } = props;
 
   const [catalogSearchByCli, setCatalogSearchByCli] = useState<Record<string, string>>({});
   const [dragOverPool, setDragOverPool] = useState<ModelPoolKey | null>(null);
   const [dragOverItemKey, setDragOverItemKey] = useState<string | null>(null);
   const [draggingKey, setDraggingKey] = useState<string | null>(null);
-  const dragSourceRef = useRef<DragSource | null>(null);
+  const dragSourceRef = useRef<PoolDragSource | null>(null);
 
   const activeAdapter = adapters.find((a) => a.id === activeTab);
   const isSettingsTab = activeTab === "__settings__" || !activeAdapter;
@@ -447,47 +310,6 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
       ...prev,
       cli: { ...prev.cli, [cliId]: updater(prev.cli[cliId] || normalizeCliProfile({})) },
     }));
-  };
-
-  const handleRefreshModels = async (cliId: string) => {
-    if (modelsByCli[cliId]?.loading) return;
-    const profile = draftConfig.cli[cliId] || normalizeCliProfile({});
-    const { error: validationError, body } = prepareCliProxyRequest(cliId, profile, draftConfig, savedConfig, t);
-    if (validationError || !body) {
-      onModelsChange(cliId, (prev) => ({
-        loading: false,
-        version: prev?.version ?? null,
-        models: prev?.models ?? [],
-        error: validationError,
-        fetchedAt: prev?.fetchedAt ?? null,
-      }));
-      return;
-    }
-    onModelsChange(cliId, (prev) => ({
-      loading: true,
-      version: prev?.version ?? null,
-      models: prev?.models ?? [],
-      error: null,
-      fetchedAt: prev?.fetchedAt ?? null,
-    }));
-    try {
-      const res = await discoverModels(token, cliId, body);
-      onModelsChange(cliId, () => ({
-        loading: false,
-        version: res.version || null,
-        models: Array.isArray(res.models) ? res.models : [],
-        error: null,
-        fetchedAt: res.fetchedAt || new Date().toISOString(),
-      }));
-    } catch (err) {
-      onModelsChange(cliId, (prev) => ({
-        loading: false,
-        version: prev?.version ?? null,
-        models: prev?.models ?? [],
-        error: err instanceof Error ? err.message : String(err),
-        fetchedAt: prev?.fetchedAt ?? null,
-      }));
-    }
   };
 
   const handleStartProbe = async (cliId: string) => {
@@ -596,120 +418,6 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     return parts.length ? t("globalProxyInheritSummary", { parts: parts.join(" · ") }) : t("globalProxyEmptySummary");
   };
 
-  const renderSettingsView = () => {
-    const proxy = draftConfig.proxy;
-    const missingGlobalUrl = Boolean(proxy.enabled && !hasGlobalProxyUrl(proxy));
-    const hasInspectorBridge =
-      typeof window !== "undefined" && Boolean(window.webkit?.messageHandlers?.openbatonInspector);
-    return (
-      <div class="content-container">
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">{t("settingsTitle")}</h2>
-              <div class="card-subtitle">{t("settingsSubtitle")}</div>
-            </div>
-          </div>
-          <div class="pref-rows">
-            <div class="pref-row">
-              <span class="pref-row-label">{t("themeLabel")}</span>
-              <div class="theme-segmented" role="group" aria-label={t("themeLabel")}>
-                {([["system", "themeSystem"], ["light", "themeLight"], ["dark", "themeDark"]] as const).map(([mode, labelKey]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    class={`theme-seg-btn ${theme === mode ? "active" : ""}`}
-                    data-ui-theme={mode}
-                    onClick={() => onThemeChange(mode)}
-                  >
-                    <ThemeIcon mode={mode} />
-                    <span>{t(labelKey)}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div class="pref-row">
-              <label class="pref-row-label" for="ui-lang-select">{t("languageLabel")}</label>
-              <div class="theme-segmented" role="group" aria-label={t("languageLabel")}>
-                {([["zh-CN", "langZh"], ["en", "langEn"]] as const).map(([code, labelKey]) => (
-                  <button
-                    key={code}
-                    type="button"
-                    class={`theme-seg-btn ${lang === code ? "active" : ""}`}
-                    data-ui-lang={code}
-                    onClick={() => onLangChange(code)}
-                  >
-                    {t(labelKey)}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {hasInspectorBridge && (
-              <div class="pref-row">
-                <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-                  <label class="pref-row-label" for="ui-web-inspector">{t("webInspectorLabel")}</label>
-                  <div class="field-hint" style={{ marginTop: "4px" }}>{t("webInspectorHint")}</div>
-                </div>
-                <label class="toggle">
-                  <input
-                    type="checkbox"
-                    id="ui-web-inspector"
-                    checked={webInspector}
-                    onChange={(e) => onWebInspectorChange((e.currentTarget as HTMLInputElement).checked)}
-                  />
-                  <span class="toggle-track"><span class="toggle-thumb" /></span>
-                  <span>{webInspector ? t("enabled") : t("disabled")}</span>
-                </label>
-              </div>
-            )}
-          </div>
-          <div class="field-hint" style={{ marginTop: "8px" }}>{t("languageHint")}</div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">{t("globalProxyTitle")}</h2>
-              <div class="card-subtitle">{t("globalProxySubtitle")}</div>
-            </div>
-            <label class="toggle">
-              <input
-                type="checkbox"
-                id="global-proxy-enabled"
-                checked={proxy.enabled}
-                onChange={(e) =>
-                  onDraftChange((prev) => ({
-                    ...prev,
-                    proxy: { ...prev.proxy, enabled: (e.currentTarget as HTMLInputElement).checked },
-                  }))
-                }
-              />
-              <span class="toggle-track"><span class="toggle-thumb" /></span>
-              <span>{proxy.enabled ? t("enabled") : t("disabled")}</span>
-            </label>
-          </div>
-          <div class="notice info" style={{ marginBottom: "14px" }}>
-            <div><strong>{t("proxyScopeLabel")}</strong>{t("proxyScopeBody")}</div>
-          </div>
-          {missingGlobalUrl && (
-            <div id="gp-required-error" class="notice error" style={{ marginBottom: "12px" }}>
-              {t("globalProxyRequiredError")}
-            </div>
-          )}
-          <ProxyFieldsForm
-            idPrefix="gp"
-            values={proxy}
-            t={t}
-            showSchemeHint
-            onChange={(key, value) =>
-              onDraftChange((prev) => ({ ...prev, proxy: { ...prev.proxy, [key]: value } }))
-            }
-          />
-        </div>
-      </div>
-    );
-  };
-
   const renderCliView = (adapter: UiAdapterSummary) => {
     const cliId = adapter.id;
     const profile = draftConfig.cli[cliId] || normalizeCliProfile({});
@@ -738,107 +446,29 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     const catalogLoaded = Boolean(modelState.fetchedAt);
 
     const renderPoolBox = (pool: { key: ModelPoolKey; title: string; descKey: string; shortKey: string }) => {
-      const selectedIds = profile[pool.key];
       const isFallbackPool = pool.key === "fallback_models";
       return (
-        <div
+        <ModelPoolBox
           key={pool.key}
           id={isFallbackPool ? "pool-fallback-models" : undefined}
-          class={`pool-box ${dragOverPool === pool.key ? "pool-drop-active" : ""}`}
-          style={isFallbackPool ? { borderStyle: "dashed" } : undefined}
-          onDragOver={(e) => {
-            const src = dragSourceRef.current;
-            if (!src || src.cli !== cliId) return;
-            e.preventDefault();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = src.type === "pool" && src.poolKey === pool.key ? "move" : "copy";
-            if (dragOverPool !== pool.key) setDragOverPool(pool.key);
-          }}
-          onDragLeave={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverPool((prev) => (prev === pool.key ? null : prev));
-          }}
-          onDrop={(e) => {
-            const src = dragSourceRef.current;
-            if (!src || src.cli !== cliId) return;
-            e.preventDefault();
-            clearDragMarkers();
-            if (src.type === "catalog" || src.poolKey !== pool.key) insertPoolItem(cliId, pool.key, src.modelId);
-            else if (selectedIds.length > 1) movePoolItem(cliId, pool.key, src.index, selectedIds.length - 1);
-          }}
-        >
-          <div class="pool-header">
-            <div>
-              <div class="pool-title">
-                <span class="mono">{pool.title}</span>
-                {isFallbackPool && <span class="badge">{t("poolFallbackTitle")}</span>}
-                <span class="badge">{t("poolCount", { count: selectedIds.length })}</span>
-              </div>
-              <div class="pool-desc">{t(pool.descKey)}</div>
-            </div>
-          </div>
-          {selectedIds.length ? (
-            <div class="pool-list">
-              {selectedIds.map((modelId, index) => {
-                const info = modelMap.get(modelId);
-                const displayName = info?.display_name && info.display_name !== modelId ? info.display_name : "";
-                const itemKey = `${pool.key}:${index}:${modelId}`;
-                return (
-                  <div
-                    key={`${pool.key}:${modelId}`}
-                    class={`pool-item ${draggingKey === itemKey ? "dragging" : ""} ${dragOverItemKey === itemKey ? "drag-over" : ""}`}
-                    draggable
-                    onDragStart={(e) => {
-                      dragSourceRef.current = { type: "pool", cli: cliId, poolKey: pool.key, index, modelId };
-                      setDraggingKey(itemKey);
-                      if (e.dataTransfer) {
-                        e.dataTransfer.effectAllowed = "copyMove";
-                        e.dataTransfer.setData("text/plain", modelId);
-                      }
-                    }}
-                    onDragEnd={clearDragMarkers}
-                    onDragOver={(e) => {
-                      const src = dragSourceRef.current;
-                      if (!src || src.cli !== cliId) return;
-                      e.preventDefault();
-                      if (e.dataTransfer) e.dataTransfer.dropEffect = src.type === "pool" && src.poolKey === pool.key ? "move" : "copy";
-                      if (dragOverItemKey !== itemKey) setDragOverItemKey(itemKey);
-                    }}
-                    onDragLeave={(e) => {
-                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOverItemKey((prev) => (prev === itemKey ? null : prev));
-                    }}
-                    onDrop={(e) => {
-                      const src = dragSourceRef.current;
-                      if (!src || src.cli !== cliId) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      clearDragMarkers();
-                      if (src.type === "pool" && src.poolKey === pool.key) movePoolItem(cliId, pool.key, src.index, index);
-                      else insertPoolItem(cliId, pool.key, src.modelId, index);
-                    }}
-                  >
-                    <div class="pool-item-left">
-                      <span class="drag-handle" title={t("poolDragHint")}>⋮⋮</span>
-                      <span class="priority-rank mono">#{index + 1}</span>
-                      <div class="model-name-wrap">
-                        <span class="model-id">{modelId}</span>
-                        {displayName && <span class="model-display">{displayName}</span>}
-                        {catalogLoaded && !info && (
-                          <span class="badge warn" title={t("poolMissingTitle")}>{t("poolMissingBadge")}</span>
-                        )}
-                      </div>
-                    </div>
-                    <div class="pool-item-actions">
-                      <button type="button" class="btn btn-icon" disabled={index === 0} title={t("moveUp")} onClick={() => movePoolItem(cliId, pool.key, index, index - 1)}>↑</button>
-                      <button type="button" class="btn btn-icon" disabled={index === selectedIds.length - 1} title={t("moveDown")} onClick={() => movePoolItem(cliId, pool.key, index, index + 1)}>↓</button>
-                      <button type="button" class="btn btn-icon btn-danger" title={t("remove")} onClick={() => removePoolItem(cliId, pool.key, index)}>×</button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div class="pool-empty">{t("poolEmpty", { short: t(pool.shortKey) })}</div>
-          )}
-        </div>
+          cliId={cliId}
+          pool={pool}
+          selectedIds={profile[pool.key]}
+          modelMap={modelMap}
+          catalogLoaded={catalogLoaded}
+          t={t}
+          dragOverPool={dragOverPool}
+          dragOverItemKey={dragOverItemKey}
+          draggingKey={draggingKey}
+          dragSourceRef={dragSourceRef}
+          onDragOverPool={setDragOverPool}
+          onDragOverItem={setDragOverItemKey}
+          onDraggingKey={setDraggingKey}
+          onClearDragMarkers={clearDragMarkers}
+          onInsertItem={(poolKey, modelId, targetIndex) => insertPoolItem(cliId, poolKey, modelId, targetIndex)}
+          onMoveItem={(poolKey, fromIndex, toIndex) => movePoolItem(cliId, poolKey, fromIndex, toIndex)}
+          onRemoveItem={(poolKey, index) => removePoolItem(cliId, poolKey, index)}
+        />
       );
     };
 
@@ -859,7 +489,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
               </div>
             </div>
             <div class="header-actions">
-              <button type="button" class="btn" id="btn-refresh-models" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
+              <button type="button" class="btn" id="btn-refresh-models" disabled={modelState.loading} onClick={() => onRefreshModels(cliId)}>
                 {modelState.loading ? t("refreshingModels") : t("refreshModels")}
               </button>
               <label class="toggle">
@@ -992,7 +622,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                   <span>{t("catalogTitle")}</span>
                   <span class="badge">{visibleModels.length}</span>
                 </div>
-                <button type="button" id="btn-catalog-refresh" class="btn btn-sm" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
+                <button type="button" id="btn-catalog-refresh" class="btn btn-sm" disabled={modelState.loading} onClick={() => onRefreshModels(cliId)}>
                   {modelState.loading ? t("catalogRefreshing") : t("catalogRefresh")}
                 </button>
               </div>
@@ -1013,12 +643,12 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
                 ) : modelState.error && !visibleModels.length ? (
                   <div class="catalog-empty">
                     <div style={{ color: "var(--danger)", marginBottom: "8px" }}>{t("catalogError", { err: modelState.error })}</div>
-                    <button type="button" class="btn btn-sm" onClick={() => void handleRefreshModels(cliId)}>{t("catalogRetry")}</button>
+                    <button type="button" class="btn btn-sm" onClick={() => onRefreshModels(cliId)}>{t("catalogRetry")}</button>
                   </div>
                 ) : !visibleModels.length ? (
                   <div class="catalog-empty">
                     <div style={{ marginBottom: "8px" }}>{t("catalogEmpty")}</div>
-                    <button type="button" class="btn btn-sm" onClick={() => void handleRefreshModels(cliId)}>{t("catalogFetchNow")}</button>
+                    <button type="button" class="btn btn-sm" onClick={() => onRefreshModels(cliId)}>{t("catalogFetchNow")}</button>
                   </div>
                 ) : !filteredModels.length ? (
                   <div class="catalog-empty">{t("catalogNoMatch", { query: normalizedQuery })}</div>
@@ -1185,7 +815,7 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
               <h3 class="card-title">{t("cliProxyTitle")}</h3>
               <div class="card-subtitle">{t("cliProxySubtitle")}</div>
             </div>
-            <button type="button" id="btn-test-proxy-refresh" class="btn btn-sm" disabled={modelState.loading} onClick={() => void handleRefreshModels(cliId)}>
+            <button type="button" id="btn-test-proxy-refresh" class="btn btn-sm" disabled={modelState.loading} onClick={() => onRefreshModels(cliId)}>
               {modelState.loading ? t("testProxyRefreshing") : t("testProxyRefresh")}
             </button>
           </div>
@@ -1222,5 +852,19 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     );
   };
 
-  return isSettingsTab ? renderSettingsView() : renderCliView(activeAdapter);
+  return isSettingsTab ? (
+    <SettingsView
+      lang={lang}
+      theme={theme}
+      webInspector={webInspector}
+      t={t}
+      draftConfig={draftConfig}
+      onLangChange={onLangChange}
+      onThemeChange={onThemeChange}
+      onWebInspectorChange={onWebInspectorChange}
+      onDraftChange={onDraftChange}
+    />
+  ) : (
+    renderCliView(activeAdapter)
+  );
 }

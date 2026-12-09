@@ -1,7 +1,4 @@
     /* Insights Dashboard */
-    .tabular-nums {
-      font-variant-numeric: tabular-nums;
-    }
     .insights-toolbar {
       display: flex;
       align-items: center;
@@ -90,29 +87,6 @@
       min-width: 4px;
       transition: width 0.2s ease;
     }
-    .insights-legend-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      gap: 10px;
-      margin-top: 12px;
-    }
-    .insights-legend-card {
-      border: 1px solid var(--border);
-      border-radius: var(--radius-sm);
-      background: var(--bg-subtle);
-      padding: 9px 11px;
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-    }
-    .insights-legend-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      font-size: 12px;
-      font-weight: 600;
-    }
     .insights-legend-title {
       display: inline-flex;
       align-items: center;
@@ -125,11 +99,6 @@
       border-radius: 50%;
       display: inline-block;
       flex-shrink: 0;
-    }
-    .insights-legend-meta {
-      font-size: 11.5px;
-      color: var(--text-secondary);
-      font-variant-numeric: tabular-nums;
     }
     .insights-rank-list {
       display: flex;
@@ -220,12 +189,6 @@
       position: relative;
       width: 100%;
       overflow-x: auto;
-    }
-    .insights-chart-svg {
-      width: 100%;
-      min-width: 0;
-      height: auto;
-      display: block;
     }
     .insights-chart-tooltip {
       position: fixed;

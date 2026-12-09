@@ -43,10 +43,9 @@ export async function apiFetch<T>(
   token: string,
   path: string,
   options: RequestInit = {},
-  formatHttpError?: (status: number) => string,
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  headers.set("X-Baton-Token", token);
+  if (token) headers.set("X-Baton-Token", token);
   if (options.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -73,11 +72,21 @@ export async function apiFetch<T>(
       errObj?.message ??
       (typeof errField === "string" ? errField : undefined) ??
       rec.message ??
-      (formatHttpError ? formatHttpError(response.status) : `Request failed (${response.status})`);
+      `Request failed (${response.status})`;
     throw new Error(String(message));
   }
 
   return data as T;
+}
+
+export function fetchInsights<T>(
+  token: string,
+  range: string,
+  host: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const params = new URLSearchParams({ range, host });
+  return apiFetch<T>(token, `/api/insights?${params.toString()}`, options);
 }
 
 export function fetchState(token: string): Promise<UiStatePayload> {
@@ -229,28 +238,6 @@ export function connectBatonEvents(token: string, handlers: BatonEventHandlers):
       // ignore malformed payload
     }
   });
-
-  es.onmessage = (event) => {
-    try {
-      const data = JSON.parse(event.data) as Record<string, unknown>;
-      if (data?.type === "subagent_test" || data?.event === "subagent_test") {
-        handlers.onSubagentTest((data.payload || data) as SubagentTestEventPayload);
-      } else if (data?.type === "update" || data?.event === "update") {
-        handlers.onUpdate?.((data.payload || data) as UpdateSseEventPayload);
-      } else if (data?.type === "lifecycle") {
-        if (data.status === "closing" || data.state === "closing") {
-          closeStream();
-          handlers.onStatusChange("closed");
-          return;
-        }
-        setStatus("open");
-      } else if (data?.type === "heartbeat") {
-        setStatus("open");
-      }
-    } catch {
-      // ignore non-JSON heartbeat comments
-    }
-  };
 
   return closeStream;
 }

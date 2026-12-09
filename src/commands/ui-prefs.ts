@@ -8,7 +8,9 @@ import {
   type CliAdapterProvider,
   type CliId,
 } from "../adapters/registry.js";
+import { VERSION } from "../cli.js";
 import { loadConfig, type Config } from "../lib/config.js";
+import { writeFileAtomicSync } from "../lib/fs-utils.js";
 import type { InsightsHostFilter, InsightsRange } from "../lib/insights-types.js";
 import { loadUiModelCache, type CachedCliModelCatalog } from "../lib/model-cache.js";
 import { batonHomeDir, configPath, packageRoot } from "../lib/paths.js";
@@ -34,8 +36,8 @@ export interface UiAdapterSummary {
 
 export type UiTheme = "system" | "light" | "dark";
 
-export const ALLOWED_INSIGHTS_REFRESH_SECS = [0, 15, 30, 60, 300] as const;
-export const ALLOWED_INSIGHTS_PAGE_SIZES = [5, 10, 20, 50] as const;
+const ALLOWED_INSIGHTS_REFRESH_SECS = [0, 15, 30, 60, 300] as const;
+const ALLOWED_INSIGHTS_PAGE_SIZES = [5, 10, 20, 50] as const;
 
 export interface UiPrefs {
   lang?: "zh-CN" | "en";
@@ -75,9 +77,9 @@ export function readPackageVersion(): string {
       return raw.version.trim();
     }
   } catch {
-    // Fall back to release version if package.json cannot be read.
+    // Fall back to CLI VERSION if package.json cannot be read.
   }
-  return "2.0.3";
+  return VERSION;
 }
 
 export function isRecord(value: unknown): value is UnknownRecord {
@@ -155,39 +157,70 @@ function uiPrefsPath(env: NodeJS.ProcessEnv): string {
   return path.join(batonHomeDir(env), "ui-prefs.json");
 }
 
+function normalizeUiPrefs(raw: unknown, { strict }: { strict: boolean }): UiPrefs {
+  if (!isRecord(raw)) {
+    if (strict) {
+      throw new HttpError(400, "Invalid request body: expected JSON object");
+    }
+    return {};
+  }
+  const prefs: UiPrefs = {};
+  if (raw.lang !== undefined) {
+    if (raw.lang === "zh-CN" || raw.lang === "en") {
+      prefs.lang = raw.lang;
+    } else if (strict) {
+      throw new HttpError(400, "Invalid lang: expected zh-CN or en");
+    }
+  }
+  if (raw.theme !== undefined) {
+    if (raw.theme === "system" || raw.theme === "light" || raw.theme === "dark") {
+      prefs.theme = raw.theme;
+    } else if (strict) {
+      throw new HttpError(400, "Invalid theme: expected system, light, or dark");
+    }
+  }
+  if (raw.insightsRefreshSec !== undefined) {
+    if (
+      typeof raw.insightsRefreshSec === "number" &&
+      (ALLOWED_INSIGHTS_REFRESH_SECS as readonly number[]).includes(raw.insightsRefreshSec)
+    ) {
+      prefs.insightsRefreshSec = raw.insightsRefreshSec;
+    } else if (strict) {
+      throw new HttpError(400, "Invalid insightsRefreshSec: expected one of 0, 15, 30, 60, 300");
+    }
+  }
+  if (raw.insightsPageSize !== undefined) {
+    if (
+      typeof raw.insightsPageSize === "number" &&
+      (ALLOWED_INSIGHTS_PAGE_SIZES as readonly number[]).includes(raw.insightsPageSize)
+    ) {
+      prefs.insightsPageSize = raw.insightsPageSize;
+    } else if (strict) {
+      throw new HttpError(400, "Invalid insightsPageSize: expected one of 5, 10, 20, 50");
+    }
+  }
+  if (raw.lastActiveTab !== undefined) {
+    if (typeof raw.lastActiveTab === "string" && raw.lastActiveTab.trim() && raw.lastActiveTab.length <= 64) {
+      prefs.lastActiveTab = raw.lastActiveTab.trim();
+    } else if (strict) {
+      throw new HttpError(400, "Invalid lastActiveTab: expected a non-empty string");
+    }
+  }
+  if (raw.webInspector !== undefined) {
+    if (typeof raw.webInspector === "boolean") {
+      prefs.webInspector = raw.webInspector;
+    } else if (strict) {
+      throw new HttpError(400, "Invalid webInspector: expected a boolean");
+    }
+  }
+  return prefs;
+}
+
 export function loadUiPrefs(env: NodeJS.ProcessEnv): UiPrefs {
   const file = uiPrefsPath(env);
   if (!fs.existsSync(file)) return {};
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8")) as UnknownRecord;
-    if (isRecord(raw)) {
-      const prefs: UiPrefs = {};
-      if (raw.lang === "zh-CN" || raw.lang === "en") {
-        prefs.lang = raw.lang;
-      }
-      if (raw.theme === "system" || raw.theme === "light" || raw.theme === "dark") {
-        prefs.theme = raw.theme;
-      }
-      if (
-        typeof raw.insightsRefreshSec === "number" &&
-        (ALLOWED_INSIGHTS_REFRESH_SECS as readonly number[]).includes(raw.insightsRefreshSec)
-      ) {
-        prefs.insightsRefreshSec = raw.insightsRefreshSec;
-      }
-      if (
-        typeof raw.insightsPageSize === "number" &&
-        (ALLOWED_INSIGHTS_PAGE_SIZES as readonly number[]).includes(raw.insightsPageSize)
-      ) {
-        prefs.insightsPageSize = raw.insightsPageSize;
-      }
-      if (typeof raw.lastActiveTab === "string" && raw.lastActiveTab.trim() && raw.lastActiveTab.length <= 64) {
-        prefs.lastActiveTab = raw.lastActiveTab.trim();
-      }
-      if (typeof raw.webInspector === "boolean") {
-        prefs.webInspector = raw.webInspector;
-      }
-      return prefs;
-    }
+    return normalizeUiPrefs(JSON.parse(fs.readFileSync(file, "utf8")), { strict: false });
   } catch {
     // ignore malformed prefs file
   }
@@ -195,61 +228,8 @@ export function loadUiPrefs(env: NodeJS.ProcessEnv): UiPrefs {
 }
 
 export function saveUiPrefs(env: NodeJS.ProcessEnv, prefs: UiPrefs): UiPrefs {
-  const normalized: UiPrefs = {};
-  if (prefs.lang !== undefined) {
-    if (prefs.lang !== "zh-CN" && prefs.lang !== "en") {
-      throw new HttpError(400, "Invalid lang: expected zh-CN or en");
-    }
-    normalized.lang = prefs.lang;
-  }
-  if (prefs.theme !== undefined) {
-    if (prefs.theme !== "system" && prefs.theme !== "light" && prefs.theme !== "dark") {
-      throw new HttpError(400, "Invalid theme: expected system, light, or dark");
-    }
-    normalized.theme = prefs.theme;
-  }
-  if (prefs.insightsRefreshSec !== undefined) {
-    if (
-      typeof prefs.insightsRefreshSec !== "number" ||
-      !(ALLOWED_INSIGHTS_REFRESH_SECS as readonly number[]).includes(prefs.insightsRefreshSec)
-    ) {
-      throw new HttpError(400, "Invalid insightsRefreshSec: expected one of 0, 15, 30, 60, 300");
-    }
-    normalized.insightsRefreshSec = prefs.insightsRefreshSec;
-  }
-  if (prefs.insightsPageSize !== undefined) {
-    if (
-      typeof prefs.insightsPageSize !== "number" ||
-      !(ALLOWED_INSIGHTS_PAGE_SIZES as readonly number[]).includes(prefs.insightsPageSize)
-    ) {
-      throw new HttpError(400, "Invalid insightsPageSize: expected one of 5, 10, 20, 50");
-    }
-    normalized.insightsPageSize = prefs.insightsPageSize;
-  }
-  if (prefs.lastActiveTab !== undefined) {
-    if (typeof prefs.lastActiveTab !== "string" || !prefs.lastActiveTab.trim() || prefs.lastActiveTab.length > 64) {
-      throw new HttpError(400, "Invalid lastActiveTab: expected a non-empty string");
-    }
-    normalized.lastActiveTab = prefs.lastActiveTab.trim();
-  }
-  if (prefs.webInspector !== undefined) {
-    if (typeof prefs.webInspector !== "boolean") {
-      throw new HttpError(400, "Invalid webInspector: expected a boolean");
-    }
-    normalized.webInspector = prefs.webInspector;
-  }
-  const file = uiPrefsPath(env);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.tmp-${process.pid}-${crypto.randomUUID()}`;
-  try {
-    fs.writeFileSync(temp, `${JSON.stringify(normalized, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    fs.renameSync(temp, file);
-  } finally {
-    if (fs.existsSync(temp)) fs.unlinkSync(temp);
-  }
+  const normalized = normalizeUiPrefs(prefs, { strict: true });
+  writeFileAtomicSync(uiPrefsPath(env), `${JSON.stringify(normalized, null, 2)}\n`);
   return normalized;
 }
 

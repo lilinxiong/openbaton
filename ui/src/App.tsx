@@ -1,12 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
-  applySelfUpdate,
-  checkForUpdate,
   connectBatonEvents,
   discoverModels,
   fetchState,
   initBaton,
-  restartUiServer,
   saveConfig,
   saveUiPrefs,
 } from "./api";
@@ -21,30 +18,28 @@ import WorkspaceView, {
   serializeConfigForSave,
   validateDraftConfig,
 } from "./components/WorkspaceView";
+import { useSelfUpdate } from "./hooks/useSelfUpdate";
 import { createTranslator } from "./i18n";
-import type {
-  BannerState,
-  BannerType,
-  BootstrapConfig,
-  ModelCatalogState,
-  SseStatus,
-  SubagentProbeState,
-  SubagentTestEventPayload,
-  UiAdapterSummary,
-  UiDraftConfig,
-  UiLang,
-  UiStatePayload,
-  UiTheme,
-  UiUpdateJob,
-  UpdateCheckResponse,
-  UpdateSseEventPayload,
+import {
+  ALLOWED_PAGE_SIZES,
+  ALLOWED_REFRESH_SECS,
+  type BannerState,
+  type BannerType,
+  type BootstrapConfig,
+  type ModelCatalogState,
+  type SseStatus,
+  type SubagentProbeState,
+  type SubagentTestEventPayload,
+  type UiAdapterSummary,
+  type UiDraftConfig,
+  type UiLang,
+  type UiStatePayload,
+  type UiTheme,
 } from "./types";
 
 const LANG_STORAGE_KEY = "openbaton_ui_lang";
 const THEME_STORAGE_KEY = "openbaton.ui.theme";
 const ACTIVE_TAB_STORAGE_KEY = "openbaton.ui.activeTab";
-const ALLOWED_REFRESH_SECS = [0, 15, 30, 60, 300];
-const ALLOWED_PAGE_SIZES = [5, 10, 20, 50];
 const BANNER_AUTO_DISMISS_MS = 3800;
 
 function readStorage(key: string): string {
@@ -153,10 +148,14 @@ export default function App() {
   const [lang, setLangState] = useState<UiLang>(() => detectInitialLang(bootstrap));
   const [theme, setThemeState] = useState<UiTheme>(() => detectInitialTheme(bootstrap));
   const [insightsRefreshSec, setInsightsRefreshSec] = useState<number>(() =>
-    ALLOWED_REFRESH_SECS.includes(Number(bootstrap.insightsRefreshSec)) ? Number(bootstrap.insightsRefreshSec) : 0,
+    (ALLOWED_REFRESH_SECS as readonly number[]).includes(Number(bootstrap.insightsRefreshSec))
+      ? Number(bootstrap.insightsRefreshSec)
+      : 0,
   );
   const [insightsPageSize, setInsightsPageSize] = useState<number>(() =>
-    ALLOWED_PAGE_SIZES.includes(Number(bootstrap.insightsPageSize)) ? Number(bootstrap.insightsPageSize) : 10,
+    (ALLOWED_PAGE_SIZES as readonly number[]).includes(Number(bootstrap.insightsPageSize))
+      ? Number(bootstrap.insightsPageSize)
+      : 10,
   );
   const [webInspector, setWebInspector] = useState<boolean>(() => Boolean(bootstrap.webInspector));
   const [activeTab, setActiveTab] = useState<string>(() =>
@@ -181,16 +180,22 @@ export default function App() {
   const [sseStatus, setSseStatus] = useState<SseStatus>("connecting");
   const [modelsByCli, setModelsByCli] = useState<Record<string, ModelCatalogState>>({});
   const [probeByCli, setProbeByCli] = useState<Record<string, SubagentProbeState>>({});
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
-  const [updateChecking, setUpdateChecking] = useState(false);
-  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
-  const [updateStarting, setUpdateStarting] = useState(false);
-  const [updateJob, setUpdateJob] = useState<UiUpdateJob | null>(null);
-  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
-  const [restarting, setRestarting] = useState(false);
-  const [restartError, setRestartError] = useState<string | null>(null);
-  const initialUpdateCheckedRef = useRef(false);
   const pendingCheckUpdatesRef = useRef(false);
+  const {
+    updateInfo,
+    updateChecking,
+    updateCheckError,
+    updateStarting,
+    updateJob,
+    updateBannerDismissed,
+    restarting,
+    restartError,
+    handleUpdateSseEvent,
+    handleCheckUpdate,
+    handleApplyUpdate,
+    handleRestartToApply,
+    dismissUpdateBanner,
+  } = useSelfUpdate(token, initialized);
 
   const t = useMemo(() => createTranslator(lang), [lang]);
   const tRef = useRef(t);
@@ -238,7 +243,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.lang = lang;
     document.title = "OpenBaton";
-  }, [lang, version, t]);
+  }, [lang]);
 
   useEffect(() => {
     const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
@@ -262,16 +267,25 @@ export default function App() {
     [token],
   );
 
-  const ensureModelsLoaded = useCallback(
-    (cliId: string, nextDraft?: UiDraftConfig, nextSaved?: UiDraftConfig, nextAdapters?: UiAdapterSummary[]) => {
-      const adapterList = nextAdapters || adaptersRef.current;
+  const loadCliModels = useCallback(
+    (
+      cliId: string,
+      opts: {
+        force?: boolean;
+        nextDraft?: UiDraftConfig;
+        nextSaved?: UiDraftConfig;
+        nextAdapters?: UiAdapterSummary[];
+      } = {},
+    ) => {
+      const adapterList = opts.nextAdapters || adaptersRef.current;
       if (!cliId || !adapterList.some((a) => a.id === cliId)) return;
       const existing = modelsRef.current[cliId];
-      if (existing && (existing.loading || existing.fetchedAt || existing.error)) return;
+      if (existing?.loading) return;
+      if (!opts.force && existing && (existing.fetchedAt || existing.error)) return;
 
-      const draft = nextDraft || draftRef.current;
-      const saved = nextSaved || savedRef.current;
-      const profile = draft?.cli[cliId];
+      const draft = opts.nextDraft || draftRef.current;
+      const saved = opts.nextSaved || savedRef.current;
+      const profile = draft?.cli[cliId] || (opts.force ? normalizeCliProfile({}) : undefined);
       if (!draft || !profile) return;
 
       const { error: validationError, body } = prepareCliProxyRequest(cliId, profile, draft, saved, t);
@@ -374,10 +388,10 @@ export default function App() {
       setActiveTab(resolvedTab);
 
       if (payload.initialized && resolvedTab !== "__insights__" && resolvedTab !== "__settings__" && resolvedTab !== "__about__") {
-        ensureModelsLoaded(resolvedTab, normalized, normalized, nextAdapters);
+        loadCliModels(resolvedTab, { nextDraft: normalized, nextSaved: normalized, nextAdapters });
       }
     },
-    [bootstrap.version, ensureModelsLoaded],
+    [bootstrap.version, loadCliModels],
   );
 
   const loadInitialState = useCallback(async () => {
@@ -433,130 +447,6 @@ export default function App() {
     [],
   );
 
-  const handleUpdateSseEvent = useCallback((raw: UpdateSseEventPayload) => {
-    setUpdateJob((prev) => {
-      const nextId = raw.jobId || prev?.id || "live";
-      const isNewJob = Boolean(raw.jobId && prev?.id && raw.jobId !== prev.id);
-      const baseLogs = isNewJob ? [] : [...(prev?.logs ?? [])];
-      const line = raw.logLine || (raw.status === "running" && raw.message ? raw.message : undefined);
-      if (line && baseLogs[baseLogs.length - 1] !== line) {
-        baseLogs.push(line);
-      }
-      const result = raw.result !== undefined ? raw.result : isNewJob ? null : (prev?.result ?? null);
-      const nextLogs =
-        result && Array.isArray(result.logs) && result.logs.length > 0
-          ? result.logs
-          : baseLogs;
-      const nextStatus =
-        raw.status ||
-        (raw.stage === "completed" ? "completed" : raw.stage === "failed" ? "failed" : "running");
-      const nextStage = raw.stage || prev?.stage || "checking";
-      const nextTarget =
-        raw.targetVersion !== undefined
-          ? raw.targetVersion
-          : isNewJob
-            ? null
-            : (prev?.targetVersion ?? null);
-      return {
-        id: nextId,
-        status: nextStatus,
-        stage: nextStage,
-        message: raw.message || prev?.message || "",
-        startedAt: (isNewJob ? raw.timestamp : prev?.startedAt) || raw.timestamp || new Date().toISOString(),
-        finishedAt:
-          nextStatus === "completed" || nextStatus === "failed"
-            ? (raw.timestamp || new Date().toISOString())
-            : null,
-        targetVersion: nextTarget,
-        logs: nextLogs,
-        result,
-        error:
-          raw.error !== undefined
-            ? raw.error
-            : nextStatus === "failed"
-              ? (raw.message || prev?.error || null)
-              : null,
-      };
-    });
-  }, []);
-
-  const handleCheckUpdate = useCallback(
-    async (force = true) => {
-      setUpdateChecking(true);
-      setUpdateCheckError(null);
-      try {
-        const res = await checkForUpdate(token, { force });
-        setUpdateInfo(res);
-        if (res.job) {
-          setUpdateJob(res.job);
-        }
-        if (res.updateAvailable) {
-          setUpdateBannerDismissed(false);
-        }
-      } catch (err) {
-        setUpdateCheckError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setUpdateChecking(false);
-      }
-    },
-    [token],
-  );
-
-  const handleApplyUpdate = useCallback(async () => {
-    setUpdateStarting(true);
-    setUpdateCheckError(null);
-    setRestartError(null);
-    try {
-      const res = await applySelfUpdate(token);
-      if (res.job) {
-        setUpdateJob(res.job);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setUpdateJob((prev) => ({
-        id: prev?.id || "error",
-        status: "failed",
-        stage: "failed",
-        message: msg,
-        startedAt: prev?.startedAt || new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        targetVersion: prev?.targetVersion ?? updateInfo?.targetVersion ?? null,
-        logs: prev?.logs ?? [],
-        result: null,
-        error: msg,
-      }));
-    } finally {
-      setUpdateStarting(false);
-    }
-  }, [token, updateInfo?.targetVersion]);
-
-  const handleRestartToApply = useCallback(async () => {
-    setRestartError(null);
-    setRestarting(true);
-    const macHost = window.webkit?.messageHandlers?.openbatonHost;
-    if (macHost && typeof macHost.postMessage === "function") {
-      try {
-        macHost.postMessage({ action: "restartServer" });
-      } catch (err) {
-        setRestarting(false);
-        setRestartError(err instanceof Error ? err.message : String(err));
-      }
-      return;
-    }
-    try {
-      const res = await restartUiServer(token);
-      if (res?.url) {
-        window.location.replace(res.url);
-        return;
-      }
-      setRestarting(false);
-      setRestartError("Missing redirect URL from restart endpoint");
-    } catch (err) {
-      setRestarting(false);
-      setRestartError(err instanceof Error ? err.message : String(err));
-    }
-  }, [token]);
-
   const loadInitialStateRef = useRef(loadInitialState);
   loadInitialStateRef.current = loadInitialState;
 
@@ -572,21 +462,6 @@ export default function App() {
       clearBannerTimer();
     };
   }, [token, handleSubagentEvent, handleUpdateSseEvent, clearBannerTimer]);
-
-  useEffect(() => {
-    if (!initialized || initialUpdateCheckedRef.current) return;
-    initialUpdateCheckedRef.current = true;
-    checkForUpdate(token)
-      .then((res) => {
-        setUpdateInfo(res);
-        if (res.job) {
-          setUpdateJob(res.job);
-        }
-      })
-      .catch(() => {
-        // Silent background check: ignore network/registry failures on mount.
-      });
-  }, [initialized, token]);
 
   const handleSaveConfig = useCallback(async (): Promise<boolean> => {
     const currentDraft = draftRef.current;
@@ -619,13 +494,18 @@ export default function App() {
     }
   }, [token, t, showBanner, dismissBanner]);
 
-  const handleResetConfig = useCallback(() => {
-    if (!savedRef.current) return;
+  const revertDraftToSaved = useCallback((): boolean => {
+    if (!savedRef.current) return false;
     const reverted = structuredClone(savedRef.current);
     draftRef.current = reverted;
     setDraftConfig(reverted);
+    return true;
+  }, []);
+
+  const handleResetConfig = useCallback(() => {
+    if (!revertDraftToSaved()) return;
     showBanner("info", t("resetBanner"));
-  }, [showBanner, t]);
+  }, [revertDraftToSaved, showBanner, t]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -663,10 +543,10 @@ export default function App() {
       setActiveTab(tab);
       persistTab(tab);
       if (tab !== "__insights__" && tab !== "__settings__" && tab !== "__about__") {
-        ensureModelsLoaded(tab);
+        loadCliModels(tab);
       }
     },
-    [persistTab, ensureModelsLoaded],
+    [persistTab, loadCliModels],
   );
 
   const handleSelectTab = useCallback(
@@ -728,16 +608,12 @@ export default function App() {
   const handleModalDiscard = useCallback(() => {
     if (saving) return;
     const targetTab = pendingTab;
-    if (savedRef.current) {
-      const reverted = structuredClone(savedRef.current);
-      draftRef.current = reverted;
-      setDraftConfig(reverted);
-    }
+    revertDraftToSaved();
     setPendingTab(null);
     if (targetTab) {
       commitSelectTab(targetTab);
     }
-  }, [saving, pendingTab, commitSelectTab]);
+  }, [saving, pendingTab, revertDraftToSaved, commitSelectTab]);
 
   const handleModalCancel = useCallback(() => {
     if (saving) return;
@@ -760,6 +636,9 @@ export default function App() {
     setWebInspector(enabled);
     saveUiPrefs(token, { webInspector: enabled }).catch(() => {});
   };
+
+  const dirty = useMemo(() => isDraftDirty(savedConfig, draftConfig), [savedConfig, draftConfig]);
+  const validationErrors = useMemo(() => validateDraftConfig(draftConfig, t), [draftConfig, t]);
 
   if (loading) {
     return (
@@ -831,8 +710,6 @@ export default function App() {
   const sseLabel = t(
     sseStatus === "open" ? "sseOpen" : sseStatus === "error" ? "sseError" : sseStatus === "closed" ? "sseClosed" : "sseConnecting",
   );
-  const dirty = isDraftDirty(savedConfig, draftConfig);
-  const validationErrors = validateDraftConfig(draftConfig, t);
   const restartPending =
     updateJob?.status === "completed" && updateJob.result?.status === "updated";
   const hasUpdateAvailable = Boolean(updateInfo?.updateAvailable && !restartPending);
@@ -1021,7 +898,7 @@ export default function App() {
                     type="button"
                     class="btn btn-sm"
                     id="btn-dismiss-update-banner"
-                    onClick={() => setUpdateBannerDismissed(true)}
+                    onClick={dismissUpdateBanner}
                   >
                     {t("dismiss")}
                   </button>
@@ -1097,7 +974,7 @@ export default function App() {
               onThemeChange={handleThemeChange}
               onWebInspectorChange={handleWebInspectorChange}
               onDraftChange={(updater) => setDraftConfig((prev) => (prev ? updater(prev) : prev))}
-              onModelsChange={(cliId, updater) => setModelsByCli((prev) => ({ ...prev, [cliId]: updater(prev[cliId]) }))}
+              onRefreshModels={(cliId) => loadCliModels(cliId, { force: true })}
               onProbeChange={(cliId, next) => setProbeByCli((prev) => ({ ...prev, [cliId]: next }))}
             />
           )}

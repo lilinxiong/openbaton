@@ -22,7 +22,7 @@ import { buildInsightsReport } from "../lib/insights.js";
 import type { BuildInsightsOptions, InsightsReport } from "../lib/insights-types.js";
 import { resolveDirectoryOpener } from "../lib/fs-utils.js";
 import { syncHostAutoTrigger } from "../lib/hosts.js";
-import { trySaveUiModelCacheEntry, type CachedCliModelCatalog } from "../lib/model-cache.js";
+import { discoverLiveCatalog } from "../lib/native.js";
 import { batonHomeDir, packageRoot } from "../lib/paths.js";
 import {
   applyProxyEnv,
@@ -45,8 +45,6 @@ import {
 import { renderUiPage, uiDistDir } from "../ui/page.js";
 import { initProject } from "./init.js";
 import {
-  ALLOWED_INSIGHTS_PAGE_SIZES,
-  ALLOWED_INSIGHTS_REFRESH_SECS,
   buildStatePayload,
   HttpError,
   isRecord,
@@ -63,19 +61,16 @@ import {
   sendError,
   sendHtml,
   sendJson,
-  type UiAdapterSummary,
   type UiPrefs,
-  type UiStatePayload,
-  type UiTheme,
 } from "./ui-prefs.js";
 
-export const DEFAULT_UI_IDLE_GRACE_MS = 3000;
-export const DEFAULT_UI_HEARTBEAT_MS = 15_000;
-export const DEFAULT_UI_RESTART_TIMEOUT_MS = 15_000;
-export const RELEASES_URL = "https://github.com/lilinxiong/openbaton/releases";
+const DEFAULT_UI_IDLE_GRACE_MS = 3000;
+const DEFAULT_UI_HEARTBEAT_MS = 15_000;
+const DEFAULT_UI_RESTART_TIMEOUT_MS = 15_000;
+const RELEASES_URL = "https://github.com/lilinxiong/openbaton/releases";
 const MAX_UPDATE_LOG_LINES = 2000;
 
-export interface UiUpdateJob {
+interface UiUpdateJob {
   id: string;
   status: "running" | "completed" | "failed";
   stage: UpdateStage;
@@ -236,22 +231,10 @@ export async function spawnUpdatedUiServer(options: {
 }
 
 export {
-  ALLOWED_INSIGHTS_PAGE_SIZES,
-  ALLOWED_INSIGHTS_REFRESH_SECS,
-  type CachedCliModelCatalog,
-  type UiAdapterSummary,
-  type UiPrefs,
-  type UiStatePayload,
-  type UiTheme,
-};
-
-export {
   DEFAULT_UI_BACKGROUND_HANDSHAKE_MS,
-  DEFAULT_UI_LAUNCH_BUFFER_MS,
   DEFAULT_UI_STARTUP_GRACE_MS,
   parseUiArgs,
   runUi,
-  type ParsedUiArgs,
   type UiCommandOptions,
 } from "./ui-daemon.js";
 
@@ -361,28 +344,88 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     });
   });
 
-  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const expectedHost = `127.0.0.1:${boundPort}`;
-    const expectedOrigin = `http://${expectedHost}`;
-
-    if (req.headers.host !== expectedHost) {
-      sendJson(res, 403, { error: "Forbidden: invalid Host header" });
-      return;
+  function assertMethod(method: string, expected: string): void {
+    if (method !== expected) {
+      throw new HttpError(405, "Method not allowed");
     }
-    if (req.headers.origin !== undefined && req.headers.origin !== expectedOrigin) {
-      sendJson(res, 403, { error: "Forbidden: invalid Origin header" });
-      return;
+  }
+
+  function resolveCliRoute(pathname: string, prefix: string) {
+    const rawCli = pathname.slice(prefix.length);
+    if (!rawCli || rawCli.includes("/")) {
+      throw new HttpError(404, "Not found");
     }
+    const { cli, snapshot } = resolveValidatedCli(rawCli, env);
+    const adapter = (options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot)))(cli);
+    return { cli, adapter };
+  }
 
-    const url = new URL(req.url || "/", expectedOrigin);
-    const pathname = url.pathname;
-    const method = (req.method || "GET").toUpperCase();
-
-    if (pathname === "/favicon.png" || pathname === "/favicon.ico") {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
+  function findCliBinaryPath(): string | null {
+    const pathEntries = (env.PATH || "").split(path.delimiter).filter(Boolean);
+    const exeNames = process.platform === "win32" ? ["baton.cmd", "baton.exe", "baton"] : ["baton"];
+    for (const dir of pathEntries) {
+      for (const name of exeNames) {
+        const candidate = path.join(dir, name);
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            return candidate;
+          }
+        } catch {
+          // ignore inaccessible PATH entry
+        }
       }
+    }
+    return null;
+  }
+
+  function finalizeUpdateJob(
+    job: UiUpdateJob,
+    outcome: {
+      ok: boolean;
+      message: string;
+      result: ApplyUpdateResult | null;
+      error: string | null;
+    },
+  ): void {
+    const finishedAt = new Date().toISOString();
+    job.status = outcome.ok ? "completed" : "failed";
+    job.stage = job.status;
+    job.message = redactProxyCredentials(outcome.message);
+    job.finishedAt = finishedAt;
+    job.result = outcome.result;
+    job.error = outcome.error ? redactProxyCredentials(outcome.error) : null;
+    if (outcome.result) {
+      job.targetVersion =
+        outcome.result.installedVersion ?? outcome.result.targetVersion ?? job.targetVersion;
+      if (Array.isArray(outcome.result.logs) && outcome.result.logs.length > 0) {
+        job.logs = outcome.result.logs
+          .slice(-MAX_UPDATE_LOG_LINES)
+          .map((line) => redactProxyCredentials(line));
+      }
+    } else {
+      appendJobLog(job, job.message);
+    }
+    broadcastSse("update", {
+      jobId: job.id,
+      status: job.status,
+      stage: job.stage,
+      message: job.message,
+      currentVersion: version,
+      targetVersion: job.targetVersion,
+      result: job.result,
+      error: job.error,
+      timestamp: finishedAt,
+    });
+  }
+
+  function handleStaticRequest(
+    pathname: string,
+    method: string,
+    url: URL,
+    res: ServerResponse,
+  ): boolean {
+    if (pathname === "/favicon.png" || pathname === "/favicon.ico") {
+      assertMethod(method, "GET");
       const logoFile = path.join(packageRoot(), "assets", "logo.png");
       try {
         const iconBytes = fs.readFileSync(logoFile);
@@ -393,20 +436,16 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         });
         res.end(iconBytes);
       } catch {
-        sendJson(res, 404, { error: "Icon not found" });
+        throw new HttpError(404, "Icon not found");
       }
-      return;
+      return true;
     }
 
     if (pathname === "/") {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "GET");
       const queryToken = url.searchParams.get("token");
       if (!queryToken || !safeTokenEquals(queryToken, token)) {
-        sendJson(res, 401, { error: "Unauthorized: invalid or missing token" });
-        return;
+        throw new HttpError(401, "Unauthorized: invalid or missing token");
       }
       const initialPrefs = loadUiPrefs(env);
       sendHtml(
@@ -423,24 +462,19 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           initialWebInspector: initialPrefs.webInspector,
         }),
       );
-      return;
+      return true;
     }
 
     if (pathname.startsWith("/assets/")) {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "GET");
       const rel = pathname.slice("/assets/".length);
       if (!rel || rel.includes("..") || rel.includes("\\") || rel.includes("\0")) {
-        sendJson(res, 404, { error: "Asset not found" });
-        return;
+        throw new HttpError(404, "Asset not found");
       }
       const assetsRoot = path.resolve(uiDistDir(), "assets");
       const targetFile = path.resolve(assetsRoot, rel);
       if (!targetFile.startsWith(assetsRoot + path.sep) || !fs.existsSync(targetFile) || !fs.statSync(targetFile).isFile()) {
-        sendJson(res, 404, { error: "Asset not found" });
-        return;
+        throw new HttpError(404, "Asset not found");
       }
       const ext = path.extname(targetFile).toLowerCase();
       const contentType =
@@ -456,100 +490,76 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         "X-Content-Type-Options": "nosniff",
       });
       res.end(fs.readFileSync(targetFile));
-      return;
+      return true;
     }
 
-    if (!pathname.startsWith("/api/")) {
-      sendJson(res, 404, { error: "Not found" });
-      return;
+    return false;
+  }
+
+  function handleEventsStream(
+    req: IncomingMessage,
+    res: ServerResponse,
+    method: string,
+    url: URL,
+  ): void {
+    assertMethod(method, "GET");
+    const queryToken = url.searchParams.get("token");
+    const headerToken = typeof req.headers["x-baton-token"] === "string" ? req.headers["x-baton-token"] : null;
+    const presentedToken = queryToken !== null ? queryToken : headerToken;
+    if (!presentedToken || !safeTokenEquals(presentedToken, token)) {
+      throw new HttpError(401, "Unauthorized: invalid or missing token");
+    }
+    if (closing) {
+      throw new HttpError(503, "Server is shutting down");
     }
 
-    if (pathname === "/api/events") {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      const queryToken = url.searchParams.get("token");
-      const headerToken = typeof req.headers["x-baton-token"] === "string" ? req.headers["x-baton-token"] : null;
-      const presentedToken = queryToken !== null ? queryToken : headerToken;
-      if (!presentedToken || !safeTokenEquals(presentedToken, token)) {
-        sendJson(res, 401, { error: "Unauthorized: invalid or missing token" });
-        return;
-      }
-      if (closing) {
-        sendJson(res, 503, { error: "Server is shutting down" });
-        return;
-      }
+    clearIdleTimer();
+    hadSseClient = true;
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+      "X-Content-Type-Options": "nosniff",
+    });
+    sseClients.add(res);
+    writeSseEvent(res, "lifecycle", { type: "connected" });
 
-      clearIdleTimer();
-      hadSseClient = true;
-      res.writeHead(200, {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-        "X-Accel-Buffering": "no",
-        "X-Content-Type-Options": "nosniff",
-      });
-      sseClients.add(res);
-      writeSseEvent(res, "lifecycle", { type: "connected" });
-
-      for (const listener of sseConnectListeners) {
-        try {
-          listener();
-        } catch {
-          // Listener errors must not break SSE setup.
-        }
+    for (const listener of sseConnectListeners) {
+      try {
+        listener();
+      } catch {
+        // Listener errors must not break SSE setup.
       }
-
-      const cleanup = () => {
-        if (!sseClients.delete(res)) return;
-        scheduleIdleShutdown();
-      };
-      req.on("close", cleanup);
-      res.on("close", cleanup);
-      res.on("error", cleanup);
-      return;
     }
 
-    const headerToken = req.headers["x-baton-token"];
-    if (typeof headerToken !== "string" || !safeTokenEquals(headerToken, token)) {
-      sendJson(res, 401, { error: "Unauthorized: invalid or missing X-Baton-Token" });
-      return;
-    }
+    const cleanup = () => {
+      if (!sseClients.delete(res)) return;
+      scheduleIdleShutdown();
+    };
+    req.on("close", cleanup);
+    res.on("close", cleanup);
+    res.on("error", cleanup);
+  }
 
+  async function handleCoreApiRoute(
+    pathname: string,
+    method: string,
+    url: URL,
+    req: IncomingMessage,
+    res: ServerResponse,
+    expectedOrigin: string,
+  ): Promise<boolean> {
     if (pathname === "/api/state") {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "GET");
       sendJson(res, 200, buildStatePayload(cwd, env, version, options.adapterProvider));
-      return;
+      return true;
     }
 
     if (pathname === "/api/about") {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "GET");
       const home = batonHomeDir(env);
       const snapshot = createCliAdapterRegistrySnapshot(env);
-      const pathEntries = (env.PATH || "").split(path.delimiter).filter(Boolean);
-      const exeNames = process.platform === "win32" ? ["baton.cmd", "baton.exe", "baton"] : ["baton"];
-      let cliPath: string | null = null;
-      for (const dir of pathEntries) {
-        for (const name of exeNames) {
-          const candidate = path.join(dir, name);
-          try {
-            if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-              cliPath = candidate;
-              break;
-            }
-          } catch {
-            // ignore inaccessible PATH entry
-          }
-        }
-        if (cliPath) break;
-      }
       sendJson(res, 200, {
         name: "OpenBaton",
         packageName: "@zhouliuya/openbaton",
@@ -568,20 +578,17 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         platform: process.platform,
         arch: process.arch,
         runtime: process.versions.bun ? `Bun ${process.versions.bun}` : `Node ${process.version}`,
-        cliPath,
+        cliPath: findCliBinaryPath(),
         adapters: snapshot.adapters.map((adapter) => ({
           id: adapter.id,
           command: adapter.resolveCommand(env),
         })),
       });
-      return;
+      return true;
     }
 
     if (pathname === "/api/open-config-dir") {
-      if (method !== "POST") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "POST");
       const home = batonHomeDir(env);
       fs.mkdirSync(home, { recursive: true, mode: 0o700 });
       const opener = resolveDirectoryOpener({
@@ -589,10 +596,10 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         excludeDirs: [cwd, home, process.cwd()],
       });
       if (!opener) {
-        sendJson(res, 500, {
-          error: "Failed to open config directory: unable to resolve trusted directory opener executable",
-        });
-        return;
+        throw new HttpError(
+          500,
+          "Failed to open config directory: unable to resolve trusted directory opener executable",
+        );
       }
       try {
         await new Promise<void>((resolve, reject) => {
@@ -604,71 +611,49 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           });
         });
       } catch (error) {
-        sendJson(res, 500, {
-          error: `Failed to open config directory with ${opener}: ${error instanceof Error ? error.message : String(error)}`,
-        });
-        return;
+        throw new HttpError(
+          500,
+          `Failed to open config directory with ${opener}: ${error instanceof Error ? error.message : String(error)}`,
+        );
       }
       sendJson(res, 200, { ok: true, path: home });
-      return;
+      return true;
     }
 
     if (pathname === "/api/insights") {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "GET");
       const range = parseInsightsRangeParam(url.searchParams.get("range"));
       const host = parseInsightsHostParam(url.searchParams.get("host"), env);
       const reportBuilder = options.insightsProvider || buildInsightsReport;
       const report = await reportBuilder({ env, range, host });
       sendJson(res, 200, report);
-      return;
+      return true;
     }
 
     if (pathname === "/api/init") {
-      if (method !== "POST") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "POST");
       await initProject(cwd, { env });
       sendJson(res, 200, buildStatePayload(cwd, env, version, options.adapterProvider));
-      return;
+      return true;
     }
 
     if (pathname === "/api/ui-prefs") {
-      if (method !== "PUT") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "PUT");
       const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
       const current = loadUiPrefs(env);
       const next = saveUiPrefs(env, {
         ...current,
-        ...(body.lang !== undefined ? { lang: body.lang as UiPrefs["lang"] } : {}),
-        ...(body.theme !== undefined ? { theme: body.theme as UiPrefs["theme"] } : {}),
-        ...(body.insightsRefreshSec !== undefined
-          ? { insightsRefreshSec: Number(body.insightsRefreshSec) }
-          : {}),
-        ...(body.insightsPageSize !== undefined
-          ? { insightsPageSize: Number(body.insightsPageSize) }
-          : {}),
-        ...(body.lastActiveTab !== undefined
-          ? { lastActiveTab: String(body.lastActiveTab) }
-          : {}),
-        ...(body.webInspector !== undefined
-          ? { webInspector: body.webInspector as UiPrefs["webInspector"] }
-          : {}),
+        ...(body as UiPrefs),
       });
       sendJson(res, 200, { ok: true, uiPrefs: next });
-      return;
+      return true;
     }
 
     if (pathname === "/api/config") {
-      if (method !== "PUT") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "PUT");
       const body = await readOptionalJsonBody(req);
       if (!body || !isRecord(body.config)) {
         throw new HttpError(400, "Invalid request body: expected { config }");
@@ -694,60 +679,58 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       const config = loadConfig(cwd, { env });
       syncHostAutoTrigger(cwd, config, { env });
       sendJson(res, 200, { ok: true, config, configPath: file });
-      return;
+      return true;
     }
 
+    return false;
+  }
+
+  async function handleCliApiRoute(
+    pathname: string,
+    method: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<boolean> {
     if (pathname.startsWith("/api/models/")) {
-      if (method !== "POST") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      const rawCli = pathname.slice("/api/models/".length);
-      if (!rawCli || rawCli.includes("/")) {
-        throw new HttpError(404, "Not found");
-      }
-      const { cli, snapshot } = resolveValidatedCli(rawCli, env);
+      assertMethod(method, "POST");
+      const { cli, adapter } = resolveCliRoute(pathname, "/api/models/");
       const body = await readOptionalJsonBody(req);
-      const savedConfig = loadSavedConfigOptional(cwd, env);
-      const effectiveProxy = resolveDraftEffectiveProxy(body, savedConfig, cli);
-      const discoveryEnv = applyProxyEnv(env, effectiveProxy);
-      const adapter = (options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot)))(cli);
+      const effectiveProxy = resolveDraftEffectiveProxy(
+        body,
+        loadSavedConfigOptional(cwd, env),
+        cli,
+      );
       let catalog;
+      let fetchedAt: string;
       try {
-        catalog = await adapter.discoverModels({ cwd, env: discoveryEnv });
+        ({ catalog, fetchedAt } = await discoverLiveCatalog({
+          host: cli,
+          cwd,
+          env,
+          adapter,
+          effectiveProxy,
+          persistCache: true,
+        }));
       } catch (error) {
         throw new HttpError(502, error instanceof Error ? error.message : String(error));
       }
-      if ((catalog.cli && catalog.cli !== cli) || (catalog.adapter_id && catalog.adapter_id !== cli)) {
-        throw new HttpError(502, `CATALOG_HOST_MISMATCH: requested ${cli}`);
-      }
-      const fetchedAt = new Date().toISOString();
-      trySaveUiModelCacheEntry(env, cli, {
-        version: catalog.version ?? null,
-        models: catalog.models,
-        fetchedAt,
-      });
       sendJson(res, 200, {
         cli,
         version: catalog.version ?? null,
         models: catalog.models,
         fetchedAt,
       });
-      return;
+      return true;
     }
 
     if (pathname.startsWith("/api/test-subagents/")) {
-      const rawCli = pathname.slice("/api/test-subagents/".length);
-      if (!rawCli || rawCli.includes("/")) {
-        throw new HttpError(404, "Not found");
-      }
-      const { cli, snapshot } = resolveValidatedCli(rawCli, env);
+      const { cli, adapter } = resolveCliRoute(pathname, "/api/test-subagents/");
 
       if (method === "DELETE") {
         const active = activeProbes.get(cli);
         if (!active) {
           sendJson(res, 200, { ok: true, cli, cancelled: false, status: "idle" });
-          return;
+          return true;
         }
         active.controller.abort();
         if (!active.finalized) {
@@ -756,15 +739,10 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           broadcastSse("subagent_test", { cli, status: "cancelled" });
         }
         sendJson(res, 200, { ok: true, cli, cancelled: true, status: "cancelled" });
-        return;
+        return true;
       }
 
-      if (method !== "POST") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-
-      const adapter = (options.adapterProvider || ((id: CliId) => getCliAdapter(id, env, snapshot)))(cli);
+      assertMethod(method, "POST");
       if (!adapter.testSubagents) {
         throw new HttpError(400, `${cli} does not support subagent capacity testing`);
       }
@@ -779,8 +757,11 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       if (activeProbes.has(cli)) {
         throw new HttpError(409, `Subagent test is already running for ${cli}`);
       }
-      const savedConfig = loadSavedConfigOptional(cwd, env);
-      const effectiveProxy = resolveDraftEffectiveProxy(body, savedConfig, cli);
+      const effectiveProxy = resolveDraftEffectiveProxy(
+        body,
+        loadSavedConfigOptional(cwd, env),
+        cli,
+      );
       const probeEnv = applyProxyEnv(env, effectiveProxy);
       const controller = new AbortController();
       const entry = { controller, finalized: false };
@@ -834,14 +815,21 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         });
 
       sendJson(res, 202, { ok: true, cli, status: "running" });
-      return;
+      return true;
     }
 
+    return false;
+  }
+
+  async function handleUpdateApiRoute(
+    pathname: string,
+    method: string,
+    url: URL,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<boolean> {
     if (pathname === "/api/update/check") {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "GET");
       const forceParam = url.searchParams.get("force");
       const force = forceParam === "1" || forceParam === "true";
       const requestedVersion = url.searchParams.get("version")?.trim() || undefined;
@@ -868,33 +856,27 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         releasesUrl: RELEASES_URL,
         job: snapshotUpdateJob(currentUpdateJob),
       });
-      return;
+      return true;
     }
 
     if (pathname === "/api/update/apply") {
-      if (method !== "POST") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
-      const getRunningJob = (): UiUpdateJob | null =>
-        currentUpdateJob?.status === "running" ? currentUpdateJob : null;
+      assertMethod(method, "POST");
       const rejectIfBusy = (): boolean => {
         if (closing) {
           throw new HttpError(503, "Server is shutting down");
         }
-        const active = getRunningJob();
-        if (active) {
+        if (currentUpdateJob?.status === "running") {
           sendJson(res, 409, {
             error: "Self-update is already running",
-            job: snapshotUpdateJob(active),
+            job: snapshotUpdateJob(currentUpdateJob),
           });
           return true;
         }
         return false;
       };
-      if (rejectIfBusy()) return;
+      if (rejectIfBusy()) return true;
       const body = await readOptionalJsonBody(req);
-      if (rejectIfBusy()) return;
+      if (rejectIfBusy()) return true;
       const requestedVersion =
         typeof body?.version === "string" && body.version.trim()
           ? body.version.trim()
@@ -962,65 +944,24 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         },
       })
         .then((result) => {
-          const finishedAt = new Date().toISOString();
-          job.status = result.ok ? "completed" : "failed";
-          job.stage = result.ok ? "completed" : "failed";
-          job.message = redactProxyCredentials(result.message);
-          job.finishedAt = finishedAt;
-          job.targetVersion = result.installedVersion ?? result.targetVersion ?? job.targetVersion;
-          if (Array.isArray(result.logs) && result.logs.length > 0) {
-            job.logs = result.logs
-              .slice(-MAX_UPDATE_LOG_LINES)
-              .map((line) => redactProxyCredentials(line));
-          }
-          job.result = result;
-          job.error = result.ok ? null : redactProxyCredentials(result.error || result.message);
-          broadcastSse("update", {
-            jobId: job.id,
-            status: job.status,
-            stage: job.stage,
-            message: job.message,
-            currentVersion: version,
-            targetVersion: job.targetVersion,
+          finalizeUpdateJob(job, {
+            ok: result.ok,
+            message: result.message,
             result,
-            error: job.error,
-            timestamp: finishedAt,
+            error: result.ok ? null : result.error || result.message,
           });
         })
         .catch((error) => {
-          const finishedAt = new Date().toISOString();
-          const errMsg = redactProxyCredentials(
-            error instanceof Error ? error.message : String(error),
-          );
-          job.status = "failed";
-          job.stage = "failed";
-          job.message = errMsg;
-          job.finishedAt = finishedAt;
-          appendJobLog(job, errMsg);
-          job.result = null;
-          job.error = errMsg;
-          broadcastSse("update", {
-            jobId: job.id,
-            status: "failed",
-            stage: "failed",
-            message: errMsg,
-            currentVersion: version,
-            targetVersion: job.targetVersion,
-            result: null,
-            error: errMsg,
-            timestamp: finishedAt,
-          });
+          const errMsg = error instanceof Error ? error.message : String(error);
+          finalizeUpdateJob(job, { ok: false, message: errMsg, result: null, error: errMsg });
         });
 
       sendJson(res, 202, { started: true, job: snapshotUpdateJob(job) });
-      return;
+      return true;
     }
 
     if (pathname === "/api/update/restart") {
-      if (method !== "POST") {
-        sendJson(res, 405, { error: "Method not allowed" });
-        return;
-      }
+      assertMethod(method, "POST");
       if (closing) {
         throw new HttpError(503, "Server is shutting down");
       }
@@ -1058,10 +999,48 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       } else {
         res.once("finish", scheduleClose);
       }
+      return true;
+    }
+
+    return false;
+  }
+
+  async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const expectedHost = `127.0.0.1:${boundPort}`;
+    const expectedOrigin = `http://${expectedHost}`;
+
+    if (req.headers.host !== expectedHost) {
+      throw new HttpError(403, "Forbidden: invalid Host header");
+    }
+    if (req.headers.origin !== undefined && req.headers.origin !== expectedOrigin) {
+      throw new HttpError(403, "Forbidden: invalid Origin header");
+    }
+
+    const url = new URL(req.url || "/", expectedOrigin);
+    const pathname = url.pathname;
+    const method = (req.method || "GET").toUpperCase();
+
+    if (handleStaticRequest(pathname, method, url, res)) return;
+
+    if (!pathname.startsWith("/api/")) {
+      throw new HttpError(404, "Not found");
+    }
+
+    if (pathname === "/api/events") {
+      handleEventsStream(req, res, method, url);
       return;
     }
 
-    sendJson(res, 404, { error: "Not found" });
+    const headerToken = req.headers["x-baton-token"];
+    if (typeof headerToken !== "string" || !safeTokenEquals(headerToken, token)) {
+      throw new HttpError(401, "Unauthorized: invalid or missing X-Baton-Token");
+    }
+
+    if (await handleCoreApiRoute(pathname, method, url, req, res, expectedOrigin)) return;
+    if (await handleCliApiRoute(pathname, method, req, res)) return;
+    if (await handleUpdateApiRoute(pathname, method, url, req, res)) return;
+
+    throw new HttpError(404, "Not found");
   }
 
   async function close(): Promise<void> {
