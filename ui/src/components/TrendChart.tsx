@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import uPlot from "uplot";
 
@@ -10,6 +11,12 @@ export interface InsightTrendPoint {
   by_mode_runs?: Record<string, number>;
   by_mode_tokens?: Record<string, number>;
   by_mode_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
+  by_host_runs?: Record<string, number>;
+  by_host_tokens?: Record<string, number>;
+  by_host_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
+  by_agent_runs?: Record<string, number>;
+  by_agent_tokens?: Record<string, number>;
+  by_agent_models?: Record<string, Array<{ model: string; runs: number; tokens: number }>>;
   by_model_runs?: Record<string, number>;
   by_model_tokens?: Record<string, number>;
 }
@@ -18,7 +25,7 @@ export interface TrendSeriesDef {
   key: string;
   label: string;
   color: string;
-  source: "mode" | "tier" | "model";
+  source: "mode" | "host" | "agent" | "tier" | "model";
 }
 
 export interface TrendChartProps {
@@ -62,6 +69,14 @@ export function getTrendPointValue(
   }
   if (def.source === "mode") {
     const map = metric === "tokens" ? pt.by_mode_tokens : pt.by_mode_runs;
+    return Math.max(0, Number(map?.[def.key] || 0));
+  }
+  if (def.source === "host") {
+    const map = metric === "tokens" ? pt.by_host_tokens : pt.by_host_runs;
+    return Math.max(0, Number(map?.[def.key] || 0));
+  }
+  if (def.source === "agent") {
+    const map = metric === "tokens" ? pt.by_agent_tokens : pt.by_agent_runs;
     return Math.max(0, Number(map?.[def.key] || 0));
   }
   if (def.key === "light") {
@@ -378,7 +393,14 @@ export function TrendChart({
   const tooltipRows = hoveredPoint
     ? activeSeries.map((def) => {
         const val = getTrendPointValue(hoveredPoint, def, metric);
-        const rawModels = def.source === "mode" ? hoveredPoint.by_mode_models?.[def.key] : undefined;
+        const rawModels =
+          def.source === "mode"
+            ? hoveredPoint.by_mode_models?.[def.key]
+            : def.source === "host"
+              ? hoveredPoint.by_host_models?.[def.key]
+              : def.source === "agent"
+                ? hoveredPoint.by_agent_models?.[def.key]
+                : undefined;
         const models = Array.isArray(rawModels)
           ? rawModels.slice(0, 4).map((m) => ({
               model: m.model,

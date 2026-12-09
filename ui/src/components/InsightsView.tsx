@@ -12,7 +12,8 @@ import TrendChart, {
 
 type ModelTier = "light" | "balanced" | "flagship";
 type InsightsRange = "7d" | "30d" | "all";
-type InsightsHostFilter = "all" | "codex" | "agy";
+type InsightsHostFilter = "all" | "codex" | "agy" | (string & {});
+type TrendDimension = "mode" | "host" | "agent";
 
 interface TokenUsage {
   input_tokens: number;
@@ -38,6 +39,7 @@ interface InsightTask {
   status: "completed" | "retry" | "failed" | "unknown";
   note: string;
   usage: TokenUsage | null;
+  agent_name?: string | null;
   work_mode?: string | null;
   timestamp?: string | null;
 }
@@ -103,6 +105,8 @@ interface InsightsReport {
     by_model?: InsightDistItem[];
   };
   trend_modes?: string[];
+  trend_hosts?: string[];
+  trend_agents?: string[];
   trend: InsightTrendPoint[];
   runs: InsightRun[];
 }
@@ -234,7 +238,115 @@ function getTrendSeriesColor(modeKey: string, index: number): string {
   return EXTRA_MODE_PALETTE[index % EXTRA_MODE_PALETTE.length];
 }
 
-function resolveTrendSeries(report: InsightsReport | null, t: InsightsViewProps["t"]): TrendSeriesDef[] {
+const AGENT_PALETTE = [
+  "var(--accent)",
+  "var(--success)",
+  "var(--chart-purple)",
+  "var(--warning)",
+  "#0ea5e9",
+  "#ec4899",
+  "#14b8a6",
+];
+
+function getTrendHostColor(hostKey: string, index: number): string {
+  if (hostKey === "agy" || hostKey === "antigravity") return "var(--accent)";
+  if (hostKey === "codex") return "var(--success)";
+  if (hostKey === "claude") return "var(--warning)";
+  if (hostKey === "unknown" || hostKey === "other") return "var(--text-muted)";
+  return EXTRA_MODE_PALETTE[index % EXTRA_MODE_PALETTE.length];
+}
+
+function getTrendHostLabel(hostKey: string, t: InsightsViewProps["t"]): string {
+  if (hostKey === "agy" || hostKey === "antigravity") return t("insightsHostAgy");
+  if (hostKey === "codex") return t("insightsHostCodex");
+  if (hostKey === "claude") return "Claude";
+  if (!hostKey || hostKey === "unknown") return t("insightsHostUnknown");
+  return hostKey;
+}
+
+function getTrendAgentColor(agentKey: string, index: number): string {
+  if (agentKey === "other") return "var(--text-muted)";
+  if (agentKey === "unnamed") return "#94a3b8";
+  return AGENT_PALETTE[index % AGENT_PALETTE.length];
+}
+
+function getTrendAgentLabel(agentKey: string, t: InsightsViewProps["t"]): string {
+  if (!agentKey || agentKey === "unnamed") return t("insightsAgentUnnamed");
+  if (agentKey === "other") return t("insightsAgentOther");
+  return agentKey;
+}
+
+function collectTrendKeys(
+  report: InsightsReport | null,
+  explicitKeys: string[] | undefined,
+  runSelector: (pt: InsightTrendPoint) => Record<string, number> | undefined,
+  tokenSelector: (pt: InsightTrendPoint) => Record<string, number> | undefined,
+): string[] {
+  if (Array.isArray(explicitKeys) && explicitKeys.length > 0) {
+    return explicitKeys.filter(Boolean);
+  }
+  const seen = new Set<string>();
+  for (const pt of report?.trend || []) {
+    for (const map of [runSelector(pt), tokenSelector(pt)]) {
+      if (!map) continue;
+      for (const k of Object.keys(map)) {
+        if (k) seen.add(k);
+      }
+    }
+  }
+  return [...seen];
+}
+
+function resolveTrendSeries(
+  report: InsightsReport | null,
+  dimension: TrendDimension,
+  hostFilter: InsightsHostFilter,
+  t: InsightsViewProps["t"],
+): TrendSeriesDef[] {
+  if (dimension === "host") {
+    const observed = collectTrendKeys(
+      report,
+      report?.trend_hosts,
+      (pt) => pt.by_host_runs,
+      (pt) => pt.by_host_tokens,
+    );
+    const hosts =
+      observed.length > 0
+        ? observed
+        : hostFilter !== "all"
+          ? [hostFilter]
+          : ["codex", "agy"];
+    return hosts.map((key, idx) => ({
+      key,
+      label: getTrendHostLabel(key, t),
+      color: getTrendHostColor(key, idx),
+      source: "host",
+    }));
+  }
+
+  if (dimension === "agent") {
+    const observed = collectTrendKeys(
+      report,
+      report?.trend_agents,
+      (pt) => pt.by_agent_runs,
+      (pt) => pt.by_agent_tokens,
+    );
+    const agents = observed.length > 0 ? observed : ["unnamed"];
+    let namedIdx = 0;
+    return agents.map((key) => {
+      const color =
+        key === "other" || key === "unnamed"
+          ? getTrendAgentColor(key, 0)
+          : getTrendAgentColor(key, namedIdx++);
+      return {
+        key,
+        label: getTrendAgentLabel(key, t),
+        color,
+        source: "agent",
+      };
+    });
+  }
+
   const modes = Array.isArray(report?.trend_modes) ? report.trend_modes.filter(Boolean) : [];
   if (modes.length > 0) {
     return modes.map((key, idx) => ({
@@ -354,6 +466,7 @@ export function InsightsView({
   const [page, setPage] = useState<number>(1);
   const [trendMetric, setTrendMetric] = useState<"dispatches" | "tokens">("tokens");
   const [trendChartType, setTrendChartType] = useState<"line" | "bar">("line");
+  const [trendDimension, setTrendDimension] = useState<TrendDimension>("mode");
   const [modelViewType, setModelViewType] = useState<"line" | "list">("line");
   const [distExpanded, setDistExpanded] = useState<boolean>(false);
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
@@ -595,7 +708,10 @@ export function InsightsView({
     }));
   }, [hasModelDist, distItems]);
 
-  const trendSeries = useMemo(() => resolveTrendSeries(report, t), [report, t]);
+  const trendSeries = useMemo(
+    () => resolveTrendSeries(report, trendDimension, host, t),
+    [report, trendDimension, host, t],
+  );
 
   // Pagination
   const totalPages = Math.max(1, Math.ceil(runs.length / pageSize));
@@ -616,6 +732,9 @@ export function InsightsView({
     if (nextHost === host) return;
     setHost(nextHost);
     setPage(1);
+    if (nextHost !== "all" && trendDimension === "host") {
+      setTrendDimension("mode");
+    }
   };
 
   const handleRangeChange = (nextRange: InsightsRange) => {
@@ -951,9 +1070,36 @@ export function InsightsView({
             <div class="card-header">
               <div>
                 <h3 class="card-title">{t("insightsTrendTitle")}</h3>
-                <div class="card-subtitle">{t("insightsTrendSubtitle")}</div>
+                <div class="card-subtitle">
+                  {t(
+                    trendDimension === "mode"
+                      ? "insightsTrendSubtitleMode"
+                      : trendDimension === "host"
+                        ? "insightsTrendSubtitleHost"
+                        : "insightsTrendSubtitleAgent",
+                  )}
+                </div>
               </div>
               <div class="insights-toolbar">
+                <div class="segmented" role="group" aria-label={t("insightsTrendDimAria")}>
+                  {(["mode", "host", "agent"] as const).map((dim) => (
+                    <button
+                      key={dim}
+                      type="button"
+                      data-insights-trend-dim={dim}
+                      class={trendDimension === dim ? "active" : ""}
+                      onClick={() => setTrendDimension(dim)}
+                    >
+                      {t(
+                        dim === "mode"
+                          ? "insightsTrendDimMode"
+                          : dim === "host"
+                            ? "insightsTrendDimHost"
+                            : "insightsTrendDimAgent",
+                      )}
+                    </button>
+                  ))}
+                </div>
                 <div class="segmented" role="group" aria-label="Chart type">
                   <button
                     type="button"

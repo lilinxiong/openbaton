@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, it, mock } from "bun:test";
 import type { BuildInsightsOptions, InsightsReport } from "../src/lib/insights-types.js";
 import { renderUiPage } from "../src/ui/page.js";
+import { getTrendPointValue, type InsightTrendPoint } from "../ui/src/components/TrendChart.tsx";
 import { fixtureAdapterEnv } from "./home.js";
 
 const insightsTsPath = path.resolve(import.meta.dir, "../src/lib/insights.ts");
@@ -303,6 +304,15 @@ describe("GET /api/insights endpoint", () => {
     assert.equal(bodyAgyAll.range, "all");
     assert.equal(bodyAgyAll.host, "agy");
 
+    const resRegisteredAdapter = await rawHttpRequest({
+      port: server.port,
+      path: "/api/insights?range=7d&host=alpha",
+      headers: { "X-Baton-Token": server.token },
+    });
+    assert.equal(resRegisteredAdapter.status, 200);
+    const bodyAdapter = JSON.parse(resRegisteredAdapter.body) as InsightsReport;
+    assert.equal(bodyAdapter.host, "alpha");
+
     const badRange = await rawHttpRequest({
       port: server.port,
       path: "/api/insights?range=90d",
@@ -321,7 +331,34 @@ describe("GET /api/insights endpoint", () => {
       { range: "7d", host: "all" },
       { range: "30d", host: "codex" },
       { range: "all", host: "agy" },
+      { range: "7d", host: "alpha" },
     ]);
+  });
+
+  it("extracts trend values across mode, host, agent, tier, and model series", () => {
+    const pt: InsightTrendPoint = {
+      day: "2026-12-07",
+      light_runs: 3,
+      heavy_runs: 1,
+      light_tokens: 1500,
+      heavy_tokens: 4000,
+      by_mode_runs: { execution: 3, review: 1 },
+      by_mode_tokens: { execution: 1500, review: 4000 },
+      by_host_runs: { codex: 2, agy: 2 },
+      by_host_tokens: { codex: 3200, agy: 2300 },
+      by_agent_runs: { research: 2, unnamed: 1, other: 1 },
+      by_agent_tokens: { research: 3000, unnamed: 1500, other: 1000 },
+      by_model_runs: { "gpt-5.4-mini": 3 },
+      by_model_tokens: { "gpt-5.4-mini": 1500 },
+    };
+
+    assert.equal(getTrendPointValue(pt, { key: "execution", label: "Execution", color: "#000", source: "mode" }, "dispatches"), 3);
+    assert.equal(getTrendPointValue(pt, { key: "codex", label: "Codex", color: "#000", source: "host" }, "tokens"), 3200);
+    assert.equal(getTrendPointValue(pt, { key: "agy", label: "Antigravity", color: "#000", source: "host" }, "dispatches"), 2);
+    assert.equal(getTrendPointValue(pt, { key: "research", label: "research", color: "#000", source: "agent" }, "tokens"), 3000);
+    assert.equal(getTrendPointValue(pt, { key: "unnamed", label: "Unnamed", color: "#000", source: "agent" }, "dispatches"), 1);
+    assert.equal(getTrendPointValue(pt, { key: "other", label: "Other", color: "#000", source: "agent" }, "tokens"), 1000);
+    assert.equal(getTrendPointValue(pt, { key: "missing", label: "missing", color: "#000", source: "agent" }, "tokens"), 0);
   });
 });
 

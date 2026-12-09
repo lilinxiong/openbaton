@@ -454,6 +454,8 @@ export async function scanCodexSessions(
     let startTimestamp: string | null = null;
     let endTimestamp: string | null = null;
     let title = "";
+    let agentRole = "";
+    let agentPathLeaf = "";
     let agentNickname = "";
     let completed = false;
     let latestTotalUsage: TokenUsage | null = null;
@@ -508,6 +510,19 @@ export async function scanCodexSessions(
 
         if (typeof payload.cwd === "string" && payload.cwd.trim()) {
           cwd = payload.cwd.trim();
+        }
+        if (typeof payload.agent_role === "string" && payload.agent_role.trim()) {
+          agentRole = payload.agent_role.trim();
+        }
+        if (typeof payload.agent_path === "string" && payload.agent_path.trim()) {
+          const segments = payload.agent_path
+            .trim()
+            .split("/")
+            .map((segment) => segment.trim())
+            .filter(Boolean);
+          if (segments.length > 0) {
+            agentPathLeaf = segments[segments.length - 1];
+          }
         }
         if (typeof payload.agent_nickname === "string" && payload.agent_nickname.trim()) {
           agentNickname = payload.agent_nickname.trim();
@@ -620,6 +635,7 @@ export async function scanCodexSessions(
       elapsedMs,
       usage,
       status: completed ? "completed" : usage ? "completed" : "unknown",
+      agentName: agentRole || agentPathLeaf || agentNickname || null,
       batonAttributed: isBaton,
       detectedWorkModes: isBaton ? extractBatonWorkModes(raw) : [],
     };
