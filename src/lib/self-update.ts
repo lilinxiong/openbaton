@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { loadConfig } from "./config.js";
@@ -469,30 +470,131 @@ function normalizeHttpRegistryUrl(raw: string | undefined): string | null {
   }
 }
 
-function readRegistryFromNpmrc(env: NodeJS.ProcessEnv): string | null {
-  const candidates = [
+function extractPackageScope(packageName: string): string | null {
+  if (!packageName.startsWith("@")) return null;
+  const slashIdx = packageName.indexOf("/");
+  return slashIdx > 1 ? packageName.slice(0, slashIdx) : null;
+}
+
+function cloneEnvWithoutScopedRegistry(
+  env: NodeJS.ProcessEnv,
+  scopePrefix: string,
+): NodeJS.ProcessEnv {
+  const nextEnv: NodeJS.ProcessEnv = { ...env };
+  const lowerTargetKey = `npm_config_${scopePrefix}:registry`.toLowerCase();
+  for (const existingKey of Object.keys(nextEnv)) {
+    if (existingKey.toLowerCase() === lowerTargetKey) {
+      delete nextEnv[existingKey];
+    }
+  }
+  return nextEnv;
+}
+
+function npmrcCandidates(env: NodeJS.ProcessEnv): string[] {
+  return [
     env.NPM_CONFIG_USERCONFIG?.trim(),
     path.join(hostHome(env), ".npmrc"),
   ].filter((item): item is string => Boolean(item));
+}
 
-  const scopePrefix = PACKAGE_NAME.split("/")[0]; // "@zhouliuya"
-  for (const file of candidates) {
+function parseNpmrcAssignment(rawLine: string): { key: string; value: string } | null {
+  const trimmed = rawLine.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+    return null;
+  }
+  const eqIdx = trimmed.indexOf("=");
+  if (eqIdx === -1) return null;
+  return {
+    key: trimmed.slice(0, eqIdx).trim(),
+    value: trimmed.slice(eqIdx + 1).trim(),
+  };
+}
+
+function preparePackageManagerInstallEnv(
+  env: NodeJS.ProcessEnv,
+  installMethod: InstallMethod,
+  registryUrl: string,
+  packageName = PACKAGE_NAME,
+): { env: NodeJS.ProcessEnv; cleanup: () => void } {
+  const scopePrefix = extractPackageScope(packageName);
+  if (!scopePrefix) {
+    return { env, cleanup: () => {} };
+  }
+
+  const nextEnv = cloneEnvWithoutScopedRegistry(env, scopePrefix);
+  const scopedKey = `${scopePrefix}:registry`;
+  nextEnv[`npm_config_${scopedKey}`] = registryUrl;
+
+  // `bun add` rejects `--@scope:registry=...` and ignores `npm_config_@scope:registry`,
+  // so sanitize `.npmrc` via a temporary `NPM_CONFIG_USERCONFIG` when a scoped entry exists.
+  if (installMethod !== "bun-global") {
+    return { env: nextEnv, cleanup: () => {} };
+  }
+
+  const userNpmrc = npmrcCandidates(nextEnv).find((file) => {
+    try {
+      return fs.existsSync(file);
+    } catch {
+      return false;
+    }
+  });
+  if (!userNpmrc) {
+    return { env: nextEnv, cleanup: () => {} };
+  }
+
+  try {
+    const content = fs.readFileSync(userNpmrc, "utf8");
+    const lines = content.split(/\r?\n/);
+    let hasScopedRegistry = false;
+    const filtered = lines.filter((rawLine) => {
+      const assignment = parseNpmrcAssignment(rawLine);
+      if (assignment?.key === scopedKey) {
+        hasScopedRegistry = true;
+        return false;
+      }
+      return true;
+    });
+
+    if (!hasScopedRegistry) {
+      return { env: nextEnv, cleanup: () => {} };
+    }
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-bun-npmrc-"));
+    const tempNpmrc = path.join(tempDir, ".npmrc");
+    const sanitizedLines = filtered.filter((line, idx) => idx < filtered.length - 1 || line !== "");
+    sanitizedLines.push(`${scopedKey}=${registryUrl}`);
+    fs.writeFileSync(tempNpmrc, `${sanitizedLines.join("\n")}\n`, { mode: 0o600 });
+    nextEnv.NPM_CONFIG_USERCONFIG = tempNpmrc;
+    return {
+      env: nextEnv,
+      cleanup: () => {
+        try {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      },
+    };
+  } catch {
+    return { env: nextEnv, cleanup: () => {} };
+  }
+}
+
+function readRegistryFromNpmrc(env: NodeJS.ProcessEnv): string | null {
+  const scopePrefix = extractPackageScope(PACKAGE_NAME); // "@zhouliuya"
+  for (const file of npmrcCandidates(env)) {
     try {
       if (!fs.existsSync(file)) continue;
       const content = fs.readFileSync(file, "utf8");
       let genericRegistry: string | null = null;
       for (const rawLine of content.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith("#") || line.startsWith(";")) continue;
-        const eqIdx = line.indexOf("=");
-        if (eqIdx === -1) continue;
-        const key = line.slice(0, eqIdx).trim();
-        const value = line.slice(eqIdx + 1).trim();
-        if (key === `${scopePrefix}:registry`) {
-          const parsed = normalizeHttpRegistryUrl(value);
+        const assignment = parseNpmrcAssignment(rawLine);
+        if (!assignment) continue;
+        if (scopePrefix && assignment.key === `${scopePrefix}:registry`) {
+          const parsed = normalizeHttpRegistryUrl(assignment.value);
           if (parsed) return parsed;
-        } else if (key === "registry") {
-          const parsed = normalizeHttpRegistryUrl(value);
+        } else if (assignment.key === "registry") {
+          const parsed = normalizeHttpRegistryUrl(assignment.value);
           if (parsed) genericRegistry = parsed;
         }
       }
@@ -866,13 +968,16 @@ export function resolvePackageManagerCommand(
   const normalizedTarget = normalizeVersionString(targetVersionOrTag.trim() || "latest");
   const specifier = `${pkgName}@${normalizedTarget}`;
   const registryUrl = options.registryUrl?.trim();
+  const scopePrefix = extractPackageScope(pkgName);
   const registryArgs = registryUrl ? ["--registry", registryUrl] : [];
+  const scopedRegistryArgs =
+    registryUrl && scopePrefix ? [`--${scopePrefix}:registry=${registryUrl}`] : [];
 
   if (installMethod === "npm-global") {
     return {
       manager: "npm",
       command: "npm",
-      args: ["install", "-g", specifier, ...registryArgs],
+      args: ["install", "-g", specifier, ...registryArgs, ...scopedRegistryArgs],
       specifier,
     };
   }
@@ -888,7 +993,7 @@ export function resolvePackageManagerCommand(
     return {
       manager: "pnpm",
       command: "pnpm",
-      args: ["add", "-g", specifier, ...registryArgs],
+      args: ["add", "-g", specifier, ...registryArgs, ...scopedRegistryArgs],
       specifier,
     };
   }
@@ -1314,12 +1419,19 @@ export async function applySelfUpdate(
     targetVersion,
   });
 
+  const { env: installEnv, cleanup: cleanupInstallEnv } = preparePackageManagerInstallEnv(
+    effectiveEnv,
+    installMethod,
+    check.registryUrl,
+    PACKAGE_NAME,
+  );
+
   try {
     const installRes = await runner({
       command: resolvedPmExe,
       args: pmCommand.args,
       cwd,
-      env: effectiveEnv,
+      env: installEnv,
       onStdoutLine: (line) =>
         emit({
           stage: "installing",
@@ -1390,6 +1502,8 @@ export async function applySelfUpdate(
       error: message,
       check,
     };
+  } finally {
+    cleanupInstallEnv();
   }
 
   const newBatonPath = resolveUpdatedBatonBinary({

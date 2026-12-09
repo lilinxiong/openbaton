@@ -579,7 +579,14 @@ describe("resolvePackageManagerCommand", () => {
       {
         manager: "npm",
         command: "npm",
-        args: ["install", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "https://registry.npmjs.org"],
+        args: [
+          "install",
+          "-g",
+          "@zhouliuya/openbaton@2.8.0",
+          "--registry",
+          "https://registry.npmjs.org",
+          "--@zhouliuya:registry=https://registry.npmjs.org",
+        ],
         specifier: "@zhouliuya/openbaton@2.8.0",
       },
     );
@@ -607,7 +614,14 @@ describe("resolvePackageManagerCommand", () => {
       {
         manager: "pnpm",
         command: "pnpm",
-        args: ["add", "-g", "@zhouliuya/openbaton@next", "--registry", "https://registry.example.com"],
+        args: [
+          "add",
+          "-g",
+          "@zhouliuya/openbaton@next",
+          "--registry",
+          "https://registry.example.com",
+          "--@zhouliuya:registry=https://registry.example.com",
+        ],
         specifier: "@zhouliuya/openbaton@next",
       },
     );
@@ -730,7 +744,15 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(
       calls.map((c) => [c.command, ...c.args]),
       [
-        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "https://registry.npmjs.org"],
+        [
+          "npm",
+          "install",
+          "-g",
+          "@zhouliuya/openbaton@2.8.0",
+          "--registry",
+          "https://registry.npmjs.org",
+          "--@zhouliuya:registry=https://registry.npmjs.org",
+        ],
         [newBatonBin, "update", "--sync-only"],
         [newBatonBin, "app", "install"],
       ],
@@ -907,7 +929,15 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(
       calls.map((c) => [c.command, ...c.args]),
       [
-        ["npm", "install", "-g", "@zhouliuya/openbaton@2.7.0", "--registry", "https://registry.npmjs.org"],
+        [
+          "npm",
+          "install",
+          "-g",
+          "@zhouliuya/openbaton@2.7.0",
+          "--registry",
+          "https://registry.npmjs.org",
+          "--@zhouliuya:registry=https://registry.npmjs.org",
+        ],
         [oldBatonBin, "update", "--sync-only"],
         [oldBatonBin, "update"],
         [oldBatonBin, "app", "install"],
@@ -957,7 +987,15 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(
       calls.map((c) => [c.command, ...c.args]),
       [
-        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "https://registry.npmjs.org"],
+        [
+          "npm",
+          "install",
+          "-g",
+          "@zhouliuya/openbaton@2.8.0",
+          "--registry",
+          "https://registry.npmjs.org",
+          "--@zhouliuya:registry=https://registry.npmjs.org",
+        ],
         [newBatonBin, "update", "--sync-only"],
       ],
     );
@@ -1014,10 +1052,166 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(
       calls.map((c) => [c.command, ...c.args]),
       [
-        ["npm", "install", "-g", "@zhouliuya/openbaton@2.8.0", "--registry", "http://registry.npm.bilibili.co"],
+        [
+          "npm",
+          "install",
+          "-g",
+          "@zhouliuya/openbaton@2.8.0",
+          "--registry",
+          "http://registry.npm.bilibili.co",
+          "--@zhouliuya:registry=http://registry.npm.bilibili.co",
+        ],
         [newBatonBin, "update", "--sync-only"],
       ],
     );
+  });
+
+  it("overrides @zhouliuya:registry in npm/pnpm/bun install subprocesses when scoped .npmrc or env entries are set", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(
+      path.join(home, ".npmrc"),
+      [
+        "//registry.npmjs.org/:_authToken=keep-token",
+        "@zhouliuya:registry=http://scoped.mirror.invalid/",
+      ].join("\n"),
+    );
+
+    // 1. npm-global: passes --@zhouliuya:registry=<url> and npm_config_@zhouliuya:registry=<url>,
+    //    clears case-variant env overrides, and does not leak scoped override to post-update sync.
+    const npmPrefix = path.join(root, "npm-prefix");
+    const npmPkg = path.join(npmPrefix, "lib", "node_modules", "@zhouliuya", "openbaton");
+    const npmBin = path.join(npmPrefix, "bin", "baton");
+    fs.mkdirSync(npmPkg, { recursive: true });
+    fs.mkdirSync(path.dirname(npmBin), { recursive: true });
+    fs.writeFileSync(path.join(npmPkg, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }));
+    fs.writeFileSync(npmBin, "#!/usr/bin/env node\n", { mode: 0o755 });
+    fs.chmodSync(npmBin, 0o755);
+
+    const npmCalls: SubprocessRequest[] = [];
+    const npmRes = await applySelfUpdate({
+      cwd: root,
+      env: makeIsolatedEnv(home, {
+        NPM_CONFIG_PREFIX: npmPrefix,
+        "NPM_CONFIG_@zhouliuya:registry": "http://env.mirror.invalid",
+      }),
+      platform: "linux",
+      packageRoot: npmPkg,
+      fetchImpl: makeFakeRegistryFetch({
+        "dist-tags": { latest: "2.8.0" },
+        versions: { "2.7.0": {}, "2.8.0": {} },
+      }),
+      spawnImpl: async (req) => {
+        npmCalls.push(req);
+        if (req.command === "npm") {
+          fs.writeFileSync(path.join(npmPkg, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.8.0" }));
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(npmRes.ok, true);
+    assert.equal(npmRes.registryUrl, "https://registry.npmjs.org");
+    assert.deepEqual(npmCalls[0].args, [
+      "install",
+      "-g",
+      "@zhouliuya/openbaton@2.8.0",
+      "--registry",
+      "https://registry.npmjs.org",
+      "--@zhouliuya:registry=https://registry.npmjs.org",
+    ]);
+    assert.equal(npmCalls[0].env["npm_config_@zhouliuya:registry"], "https://registry.npmjs.org");
+    assert.equal(npmCalls[0].env["NPM_CONFIG_@zhouliuya:registry"], undefined);
+    assert.equal(npmCalls[1].env["npm_config_@zhouliuya:registry"], undefined);
+
+    // 2. pnpm-global: passes --@zhouliuya:registry=<url> and npm_config_@zhouliuya:registry=<url>.
+    const pnpmHome = path.join(root, "pnpm-home");
+    const pnpmPkg = path.join(pnpmHome, "global", "5", "node_modules", "@zhouliuya", "openbaton");
+    const pnpmBin = path.join(pnpmHome, "baton");
+    fs.mkdirSync(pnpmPkg, { recursive: true });
+    fs.writeFileSync(path.join(pnpmPkg, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }));
+    fs.writeFileSync(pnpmBin, "#!/usr/bin/env node\n", { mode: 0o755 });
+    fs.chmodSync(pnpmBin, 0o755);
+
+    const pnpmCalls: SubprocessRequest[] = [];
+    const pnpmRes = await applySelfUpdate({
+      cwd: root,
+      env: makeIsolatedEnv(home, { PNPM_HOME: pnpmHome }),
+      platform: "linux",
+      packageRoot: pnpmPkg,
+      fetchImpl: makeFakeRegistryFetch({
+        "dist-tags": { latest: "2.8.0" },
+        versions: { "2.7.0": {}, "2.8.0": {} },
+      }),
+      spawnImpl: async (req) => {
+        pnpmCalls.push(req);
+        if (req.command === "pnpm") {
+          fs.writeFileSync(path.join(pnpmPkg, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.8.0" }));
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(pnpmRes.ok, true);
+    assert.deepEqual(pnpmCalls[0].args, [
+      "add",
+      "-g",
+      "@zhouliuya/openbaton@2.8.0",
+      "--registry",
+      "https://registry.npmjs.org",
+      "--@zhouliuya:registry=https://registry.npmjs.org",
+    ]);
+    assert.equal(pnpmCalls[0].env["npm_config_@zhouliuya:registry"], "https://registry.npmjs.org");
+
+    // 3. bun-global: does NOT pass unknown --@zhouliuya:registry flag, sets npm_config_@zhouliuya:registry,
+    //    and provides a sanitized temporary NPM_CONFIG_USERCONFIG overriding @zhouliuya:registry while
+    //    preserving existing .npmrc entries, then cleans up the temp file afterward.
+    const bunPkg = path.join(home, ".bun", "install", "global", "node_modules", "@zhouliuya", "openbaton");
+    const bunBin = path.join(home, ".bun", "bin", "baton");
+    fs.mkdirSync(bunPkg, { recursive: true });
+    fs.mkdirSync(path.dirname(bunBin), { recursive: true });
+    fs.writeFileSync(path.join(bunPkg, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.7.0" }));
+    fs.writeFileSync(bunBin, "#!/usr/bin/env node\n", { mode: 0o755 });
+    fs.chmodSync(bunBin, 0o755);
+
+    const bunCalls: SubprocessRequest[] = [];
+    let observedTempNpmrcContent = "";
+    let observedTempNpmrcPath: string | undefined;
+    const bunRes = await applySelfUpdate({
+      cwd: root,
+      env: makeIsolatedEnv(home),
+      platform: "linux",
+      packageRoot: bunPkg,
+      fetchImpl: makeFakeRegistryFetch({
+        "dist-tags": { latest: "2.8.0" },
+        versions: { "2.7.0": {}, "2.8.0": {} },
+      }),
+      spawnImpl: async (req) => {
+        bunCalls.push(req);
+        if (req.command === "bun") {
+          observedTempNpmrcPath = req.env.NPM_CONFIG_USERCONFIG;
+          if (observedTempNpmrcPath) {
+            observedTempNpmrcContent = fs.readFileSync(observedTempNpmrcPath, "utf8");
+          }
+          fs.writeFileSync(path.join(bunPkg, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.8.0" }));
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(bunRes.ok, true);
+    assert.deepEqual(bunCalls[0].args, [
+      "add",
+      "-g",
+      "@zhouliuya/openbaton@2.8.0",
+      "--registry",
+      "https://registry.npmjs.org",
+    ]);
+    assert.equal(bunCalls[0].env["npm_config_@zhouliuya:registry"], "https://registry.npmjs.org");
+    assert.ok(observedTempNpmrcPath);
+    assert.match(observedTempNpmrcContent, /\/\/registry\.npmjs\.org\/:_authToken=keep-token/);
+    assert.match(observedTempNpmrcContent, /@zhouliuya:registry=https:\/\/registry\.npmjs\.org/);
+    assert.doesNotMatch(observedTempNpmrcContent, /scoped\.mirror\.invalid/);
+    assert.equal(fs.existsSync(observedTempNpmrcPath!), false);
+    assert.equal(bunCalls[1].env.NPM_CONFIG_USERCONFIG, undefined);
   });
 });
 
