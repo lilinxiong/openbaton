@@ -25,6 +25,7 @@ import { buildUninstallPlan } from "../src/lib/uninstall.js";
 import { configPath, skillPath } from "../src/lib/paths.js";
 import { loadConfig, saveConfig } from "../src/lib/config.js";
 import { parseToml } from "../src/lib/toml.js";
+import { compareSemver, parseSemver, resolveCodexCommand } from "../adapters/codex/catalog.mjs";
 
 const repoRoot = process.cwd();
 const packageSource = path.join(repoRoot, "adapters", "codex");
@@ -268,6 +269,257 @@ describe("external Codex adapter package", () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
       fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+function writeVersionScript(filePath: string, body: string): string {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `#!/bin/sh\n${body}\n`, "utf8");
+  fs.chmodSync(filePath, 0o755);
+  return filePath;
+}
+
+describe("resolveCodexCommand", () => {
+  it("honors BATON_CODEX_PATH as an immediate override and fails closed when invalid", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-override-"));
+    try {
+      const marker = path.join(tempDir, "probed.txt");
+      const overrideBin = writeVersionScript(
+        path.join(tempDir, "override", "codex"),
+        `printf 'override\\n' >> ${JSON.stringify(marker)}\necho 'codex-cli 0.1.0'`,
+      );
+      const pathBin = writeVersionScript(
+        path.join(tempDir, "bin", "codex"),
+        `printf 'path\\n' >> ${JSON.stringify(marker)}\necho 'codex-cli 9.9.9'`,
+      );
+      const bundleBin = writeVersionScript(
+        path.join(tempDir, "bundle", "codex"),
+        `printf 'bundle\\n' >> ${JSON.stringify(marker)}\necho 'codex-cli 9.9.9'`,
+      );
+
+      const resolved = resolveCodexCommand(
+        { BATON_CODEX_PATH: overrideBin, PATH: path.dirname(pathBin), HOME: tempDir },
+        { bundleCandidates: [bundleBin] },
+      );
+      assert.equal(resolved, overrideBin);
+      assert.equal(fs.existsSync(marker), false);
+
+      const invalid = resolveCodexCommand(
+        { BATON_CODEX_PATH: path.join(tempDir, "missing-codex"), PATH: path.dirname(pathBin), HOME: tempDir },
+        { bundleCandidates: [bundleBin] },
+      );
+      assert.equal(invalid, null);
+      assert.equal(fs.existsSync(marker), false);
+
+      const nonExec = path.join(tempDir, "not-exec");
+      fs.writeFileSync(nonExec, "#!/bin/sh\necho codex-cli 0.177.4\n", "utf8");
+      fs.chmodSync(nonExec, 0o644);
+      assert.equal(
+        resolveCodexCommand(
+          { BATON_CODEX_PATH: nonExec, PATH: path.dirname(pathBin), HOME: tempDir },
+          { bundleCandidates: [bundleBin] },
+        ),
+        null,
+      );
+
+      // Whitespace-only BATON_CODEX_PATH is treated as unset.
+      const whitespaceOverride = resolveCodexCommand(
+        { BATON_CODEX_PATH: "   ", PATH: path.dirname(pathBin), HOME: tempDir },
+        { bundleCandidates: [] },
+      );
+      assert.equal(whitespaceOverride, pathBin);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("discovers the nested macOS ChatGPT.app bundle path", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-bundle-"));
+    try {
+      const nestedBundle = writeVersionScript(
+        path.join(
+          tempDir,
+          "Applications",
+          "ChatGPT.app",
+          "Contents",
+          "Resources",
+          "codex-cli",
+          "CodexCLI.app",
+          "Contents",
+          "MacOS",
+          "codex",
+        ),
+        "echo 'codex-cli 999.0.0'",
+      );
+
+      // Uses default bundleCandidates (including ~/Applications/ChatGPT.app/.../MacOS/codex)
+      // with high semver so it wins deterministically even if /Applications/ChatGPT.app exists.
+      const discoveredDefault = resolveCodexCommand({ HOME: tempDir, PATH: "" });
+      assert.equal(discoveredDefault, nestedBundle);
+
+      // Also verify direct discovery when isolated from host /Applications.
+      const discoveredIsolated = resolveCodexCommand(
+        { HOME: tempDir, PATH: "" },
+        { bundleCandidates: [nestedBundle] },
+      );
+      assert.equal(discoveredIsolated, nestedBundle);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("picks a newer desktop bundle binary over an older PATH binary", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-newer-bundle-"));
+    try {
+      const pathBin = writeVersionScript(path.join(tempDir, "path-bin", "codex"), "echo 'codex-cli 0.176.0'");
+      const bundleBin = writeVersionScript(
+        path.join(
+          tempDir,
+          "Applications",
+          "ChatGPT.app",
+          "Contents",
+          "Resources",
+          "codex-cli",
+          "CodexCLI.app",
+          "Contents",
+          "MacOS",
+          "codex",
+        ),
+        "echo 'codex-cli 0.177.4'",
+      );
+
+      const resolved = resolveCodexCommand(
+        { HOME: tempDir, PATH: path.dirname(pathBin) },
+        { bundleCandidates: [bundleBin] },
+      );
+      assert.equal(resolved, bundleBin);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("picks a newer PATH binary over an older desktop bundle binary", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-newer-path-"));
+    try {
+      const pathBin = writeVersionScript(path.join(tempDir, "path-bin", "codex"), "echo 'codex-cli 0.178.0'");
+      const bundleBin = writeVersionScript(
+        path.join(
+          tempDir,
+          "Applications",
+          "ChatGPT.app",
+          "Contents",
+          "Resources",
+          "codex-cli",
+          "CodexCLI.app",
+          "Contents",
+          "MacOS",
+          "codex",
+        ),
+        "echo 'codex-cli 0.177.4'",
+      );
+
+      const resolved = resolveCodexCommand(
+        { HOME: tempDir, PATH: path.dirname(pathBin) },
+        { bundleCandidates: [bundleBin] },
+      );
+      assert.equal(resolved, pathBin);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("breaks ties and unparseable versions by discovery order and handles prereleases/timeouts safely", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-ties-"));
+    try {
+      const pathOne = writeVersionScript(path.join(tempDir, "path-1", "codex"), "echo 'codex-cli 0.177.4'");
+      const pathTwo = writeVersionScript(path.join(tempDir, "path-2", "codex"), "echo 'codex-cli 0.177.4'");
+      const bundleTie = writeVersionScript(path.join(tempDir, "bundle-tie", "codex"), "echo 'codex-cli 0.177.4'");
+
+      // Tie across PATH and bundle: earliest PATH wins.
+      assert.equal(
+        resolveCodexCommand(
+          { HOME: tempDir, PATH: `${path.dirname(pathOne)}${path.delimiter}${path.dirname(pathTwo)}` },
+          { bundleCandidates: [bundleTie] },
+        ),
+        pathOne,
+      );
+
+      // Both unparseable / failing: discovery order wins (first PATH entry).
+      const unparseableOne = writeVersionScript(path.join(tempDir, "bad-1", "codex"), "echo 'codex-dev-build'");
+      const unparseableTwo = writeVersionScript(path.join(tempDir, "bad-2", "codex"), "exit 1");
+      assert.equal(
+        resolveCodexCommand(
+          { HOME: tempDir, PATH: path.dirname(unparseableOne) },
+          { bundleCandidates: [unparseableTwo] },
+        ),
+        unparseableOne,
+      );
+
+      // Timed-out or failing first candidate is skipped in favor of a valid semver candidate.
+      const slowBin = writeVersionScript(path.join(tempDir, "slow", "codex"), "exec sleep 2");
+      assert.equal(
+        resolveCodexCommand(
+          { HOME: tempDir, PATH: path.dirname(slowBin) },
+          { bundleCandidates: [bundleTie], timeoutMs: 100 },
+        ),
+        bundleTie,
+      );
+
+      // Prerelease vs stable: stable 0.177.4 beats 0.177.4-rc.1.
+      const prereleaseBin = writeVersionScript(path.join(tempDir, "pre", "codex"), "echo 'codex-cli 0.177.4-rc.1'");
+      assert.equal(
+        resolveCodexCommand(
+          { HOME: tempDir, PATH: path.dirname(prereleaseBin) },
+          { bundleCandidates: [bundleTie] },
+        ),
+        bundleTie,
+      );
+
+      assert.equal(compareSemver(parseSemver("codex-cli 0.177.4")!, parseSemver("codex-cli 0.177.4-alpha.2")!) > 0, true);
+      assert.equal(compareSemver(parseSemver("0.177.4-alpha.10")!, parseSemver("0.177.4-alpha.2")!) > 0, true);
+      assert.equal(parseSemver("not-a-version"), null);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("avoids invoking --version when only one unique executable candidate exists", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-codex-single-"));
+    try {
+      const marker = path.join(tempDir, "version-probed.txt");
+      const singlePathBin = writeVersionScript(
+        path.join(tempDir, "bin-a", "codex"),
+        `printf 'probed\\n' >> ${JSON.stringify(marker)}\necho 'codex-cli 0.177.4'`,
+      );
+      const symlinkDir = path.join(tempDir, "bin-b");
+      fs.mkdirSync(symlinkDir, { recursive: true });
+      fs.symlinkSync(singlePathBin, path.join(symlinkDir, "codex"));
+
+      // Duplicate PATH entries and symlinks to the same file deduplicate to 1 candidate.
+      const resolvedPath = resolveCodexCommand(
+        {
+          HOME: tempDir,
+          PATH: `${path.dirname(singlePathBin)}${path.delimiter}${path.dirname(singlePathBin)}${path.delimiter}${symlinkDir}`,
+        },
+        { bundleCandidates: [singlePathBin] },
+      );
+      assert.equal(resolvedPath, singlePathBin);
+      assert.equal(fs.existsSync(marker), false);
+
+      // Single bundle candidate also skips --version probe.
+      const singleBundleBin = writeVersionScript(
+        path.join(tempDir, "bundle", "codex"),
+        `printf 'bundle-probed\\n' >> ${JSON.stringify(marker)}\necho 'codex-cli 0.177.4'`,
+      );
+      const resolvedBundle = resolveCodexCommand(
+        { HOME: tempDir, PATH: "" },
+        { bundleCandidates: [singleBundleBin] },
+      );
+      assert.equal(resolvedBundle, singleBundleBin);
+      assert.equal(fs.existsSync(marker), false);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
 });
