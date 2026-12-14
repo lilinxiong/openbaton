@@ -11,12 +11,13 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 export const ADAPTER_ID = "codex";
 export const CATALOG_TIMEOUT_MS = 30000;
+export const VERSION_PROBE_TIMEOUT_MS = 2000;
 export const APP_SERVER_ARGS = ["app-server", "--stdio"];
 
 function record(value) {
@@ -106,6 +107,14 @@ function executable(file) {
   }
 }
 
+function canonicalPath(file) {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
 function pathCandidates(env) {
   const raw = text(env.PATH);
   const names = process.platform === "win32" ? ["codex.exe", "codex.cmd", "codex"] : ["codex"];
@@ -113,28 +122,126 @@ function pathCandidates(env) {
   return raw.split(path.delimiter).filter(Boolean).flatMap((dir) => names.map((name) => path.resolve(dir, name)));
 }
 
+function defaultBundleCandidates(env) {
+  const home = text(env.HOME || env.USERPROFILE);
+  return [
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/Applications/ChatGPT.app/Contents/Resources/codex",
+    "/Applications/Codex.app/Contents/Resources/codex",
+    ...(home ? [
+      path.join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "CodexCLI.app", "Contents", "MacOS", "codex"),
+      path.join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex"),
+      path.join(home, "Applications", "Codex.app", "Contents", "Resources", "codex"),
+    ] : []),
+  ];
+}
+
+function collectCodexCandidates(env, bundleCandidates) {
+  const seen = new Set();
+  const candidates = [];
+  for (const rawCandidate of [...pathCandidates(env), ...bundleCandidates]) {
+    const candidate = path.resolve(rawCandidate);
+    if (!executable(candidate)) continue;
+    const key = canonicalPath(candidate);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push(candidate);
+  }
+  return candidates;
+}
+
+/** Parse a semver triple (with optional prerelease/build metadata) from CLI output. */
+export function parseSemver(value) {
+  const input = text(value);
+  if (!input) return null;
+  const match = input.match(/\bv?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?\b/);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split(".") : [],
+  };
+}
+
+/** Compare two parsed semver objects (>0 when a is newer than b). */
+export function compareSemver(a, b) {
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (a.prerelease.length === 0 && b.prerelease.length === 0) return 0;
+  if (a.prerelease.length === 0) return 1;
+  if (b.prerelease.length === 0) return -1;
+  const length = Math.max(a.prerelease.length, b.prerelease.length);
+  for (let i = 0; i < length; i += 1) {
+    const left = a.prerelease[i];
+    const right = b.prerelease[i];
+    if (left === undefined) return -1;
+    if (right === undefined) return 1;
+    if (left === right) continue;
+    const leftNumeric = /^\d+$/.test(left);
+    const rightNumeric = /^\d+$/.test(right);
+    if (leftNumeric && rightNumeric) return Number(left) - Number(right);
+    if (leftNumeric) return -1;
+    if (rightNumeric) return 1;
+    return left < right ? -1 : 1;
+  }
+  return 0;
+}
+
+function probeCodexVersion(executablePath, { env, timeoutMs = VERSION_PROBE_TIMEOUT_MS } = {}) {
+  try {
+    const result = spawnSync(executablePath, ["--version"], {
+      env,
+      encoding: "utf8",
+      timeout: timeoutMs,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (result.error || result.status !== 0) return null;
+    return parseSemver(text(result.stdout) || text(result.stderr));
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Resolve Codex in a stable order: explicit override, PATH entries in order,
- * then the known desktop bundle locations. An invalid explicit override is a
- * hard failure rather than an invitation to silently use another binary.
+ * Resolve Codex across explicit override, PATH entries, and desktop bundles.
+ * An invalid explicit override is a hard failure rather than an invitation to
+ * silently use another binary. When multiple candidates exist, prefer the
+ * highest semver `--version` and break ties by discovery order (PATH first).
  */
-export function resolveCodexCommand(env = process.env) {
+export function resolveCodexCommand(env = process.env, options = {}) {
   const override = text(env.BATON_CODEX_PATH);
   if (override) {
     const resolved = path.resolve(override);
     return executable(resolved) ? resolved : null;
   }
-  for (const candidate of pathCandidates(env)) if (executable(candidate)) return candidate;
-  const home = text(env.HOME || env.USERPROFILE);
-  const bundleCandidates = [
-    "/Applications/ChatGPT.app/Contents/Resources/codex",
-    "/Applications/Codex.app/Contents/Resources/codex",
-    ...(home ? [
-      path.join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex"),
-      path.join(home, "Applications", "Codex.app", "Contents", "Resources", "codex"),
-    ] : []),
-  ];
-  return bundleCandidates.find(executable) || null;
+  const bundleCandidates = Array.isArray(options?.bundleCandidates)
+    ? options.bundleCandidates
+    : defaultBundleCandidates(env);
+  const candidates = collectCodexCandidates(env, bundleCandidates);
+  if (candidates.length === 0) return null;
+  if (candidates.length === 1) return candidates[0];
+
+  const timeoutMs = typeof options?.timeoutMs === "number" && options.timeoutMs > 0
+    ? options.timeoutMs
+    : VERSION_PROBE_TIMEOUT_MS;
+  const probe = typeof options?.probeVersion === "function"
+    ? (candidate) => parseSemver(options.probeVersion(candidate))
+    : (candidate) => probeCodexVersion(candidate, { env, timeoutMs });
+
+  let best = candidates[0];
+  let bestVersion = probe(best);
+  for (let i = 1; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    const candidateVersion = probe(candidate);
+    if (candidateVersion && (!bestVersion || compareSemver(candidateVersion, bestVersion) > 0)) {
+      best = candidate;
+      bestVersion = candidateVersion;
+    }
+  }
+  return best;
 }
 
 
