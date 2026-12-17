@@ -55,6 +55,19 @@ type UiDaemonIpcMessage =
   | { type: "baton_ui_ready"; origin: string; browser: string }
   | { type: "baton_ui_error"; message: string; code?: string };
 
+const UI_TAB_ALIASES: Record<string, string> = {
+  mr: "__mr__",
+  insights: "__insights__",
+  settings: "__settings__",
+  about: "__about__",
+};
+
+/** Normalize friendly CLI/bootstrap tab names (`mr`, `insights`, `settings`, `about`) to internal tab IDs. */
+export function normalizeUiTabAlias(raw: string): string {
+  const trimmed = raw.trim();
+  return UI_TAB_ALIASES[trimmed.toLowerCase()] ?? trimmed;
+}
+
 export function parseUiArgs(args: string[]): ParsedUiArgs {
   const flags = parseFlags(
     args,
@@ -88,8 +101,9 @@ export function parseUiArgs(args: string[]): ParsedUiArgs {
   const rawTab = one(flags, "tab");
   let tab: string | undefined;
   if (rawTab !== undefined) {
-    tab = rawTab.trim();
-    if (!tab) throw new Error("--tab must not be empty");
+    const trimmed = rawTab.trim();
+    if (!trimmed) throw new Error("--tab must not be empty");
+    tab = normalizeUiTabAlias(trimmed);
   }
   const rawMr = one(flags, "mr");
   let mr: string | undefined;
@@ -326,7 +340,10 @@ async function runUiServerOnly(
   const autoShutdown = Boolean(parsed.autoShutdown);
 
   const initialMrUrl = parsed.mr ?? options.initialMrUrl;
-  const initialTab = parsed.tab ?? options.initialTab ?? (initialMrUrl ? "__mr__" : undefined);
+  const rawInitialTab = parsed.tab ?? (options.initialTab?.trim() || undefined);
+  const initialTab =
+    (rawInitialTab ? normalizeUiTabAlias(rawInitialTab) : undefined) ??
+    (initialMrUrl ? "__mr__" : undefined);
 
   const uiServer = await startUiServer({
     cwd,
@@ -397,7 +414,10 @@ async function runUiServerOnly(
 export async function runUi(args: string[], options: UiCommandOptions = {}): Promise<number> {
   const parsed = parseUiArgs(args);
   const initialMrUrl = parsed.mr ?? (options.initialMrUrl?.trim() || undefined);
-  const initialTab = parsed.tab ?? (options.initialTab?.trim() || undefined) ?? (initialMrUrl ? "__mr__" : undefined);
+  const rawInitialTab = parsed.tab ?? (options.initialTab?.trim() || undefined);
+  const initialTab =
+    (rawInitialTab ? normalizeUiTabAlias(rawInitialTab) : undefined) ??
+    (initialMrUrl ? "__mr__" : undefined);
   const effectiveParsed: ParsedUiArgs = {
     ...parsed,
     ...(initialTab ? { tab: initialTab } : {}),

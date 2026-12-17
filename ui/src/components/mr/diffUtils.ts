@@ -372,11 +372,20 @@ interface MutableDirNode {
   files: FileTreeFileNode[];
 }
 
-function finalizeDirNode(dir: MutableDirNode): FileTreeDirNode {
+export type FileTreeFileComparator = (a: MrFileDiff, b: MrFileDiff) => number;
+
+function finalizeDirNode(
+  dir: MutableDirNode,
+  fileComparator?: FileTreeFileComparator,
+): FileTreeDirNode {
   const dirChildren = Array.from(dir.dirs.values())
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map(finalizeDirNode);
-  const fileChildren = [...dir.files].sort((a, b) => a.name.localeCompare(b.name));
+    .map((child) => finalizeDirNode(child, fileComparator));
+  const fileChildren = [...dir.files].sort(
+    fileComparator
+      ? (a, b) => fileComparator(a.file, b.file)
+      : (a, b) => a.name.localeCompare(b.name),
+  );
   let children: FileTreeNode[] = [...dirChildren, ...fileChildren];
 
   // Fold single-child directory chains (no direct files, exactly 1 sub-directory)
@@ -397,7 +406,10 @@ function finalizeDirNode(dir: MutableDirNode): FileTreeDirNode {
   };
 }
 
-export function buildCompressedFileTree(files: readonly MrFileDiff[]): FileTreeNode[] {
+export function buildCompressedFileTree(
+  files: readonly MrFileDiff[],
+  fileComparator?: FileTreeFileComparator,
+): FileTreeNode[] {
   const root: MutableDirNode = {
     name: "",
     path: "",
@@ -445,8 +457,12 @@ export function buildCompressedFileTree(files: readonly MrFileDiff[]): FileTreeN
 
   const dirs = Array.from(root.dirs.values())
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map(finalizeDirNode);
-  const topFiles = [...root.files].sort((a, b) => a.name.localeCompare(b.name));
+    .map((child) => finalizeDirNode(child, fileComparator));
+  const topFiles = [...root.files].sort(
+    fileComparator
+      ? (a, b) => fileComparator(a.file, b.file)
+      : (a, b) => a.name.localeCompare(b.name),
+  );
   return [...dirs, ...topFiles];
 }
 

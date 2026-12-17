@@ -1,5 +1,5 @@
 /** @jsxImportSource preact */
-import { useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import type {
   ReviewHunkItem,
   SynthesizedReviewResult,
@@ -36,7 +36,22 @@ export function HunkReviewCard({
   t,
 }: HunkReviewCardProps) {
   const [selectedEngineFilter, setSelectedEngineFilter] = useState<string>("all");
-  const [showLowAndNone, setShowLowAndNone] = useState<boolean>(false);
+  const [showNoneFindings, setShowNoneFindings] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (
+      selectedEngineFilter !== "all" &&
+      !engineStates.some((e) => e.engineId === selectedEngineFilter)
+    ) {
+      setSelectedEngineFilter("all");
+    }
+  }, [selectedEngineFilter, engineStates]);
+
+  const effectiveEngineFilter =
+    selectedEngineFilter !== "all" &&
+    engineStates.some((e) => e.engineId === selectedEngineFilter)
+      ? selectedEngineFilter
+      : "all";
 
   const synthesisItem = useMemo(
     () => synthesis?.items.find((item) => item.hunk === hunkIndex) ?? null,
@@ -59,29 +74,27 @@ export function HunkReviewCard({
     return null;
   }
 
-  const lowOrNoneCount = engineStates.filter(
-    (e) => e.item && (e.item.risk === "none" || e.item.risk === "low"),
+  const noneCount = engineStates.filter(
+    (e) => e.item && e.item.risk === "none",
   ).length;
-  const hasHighOrMedOrUnknown = engineStates.some(
-    (e) =>
-      e.item &&
-      (e.item.risk === "high" || e.item.risk === "medium" || e.item.risk === "unknown"),
+  const hasFindingsAboveNone = engineStates.some(
+    (e) => e.item && e.item.risk !== "none",
   );
-  // If there are ONLY low/none findings and user hasn't toggled, keep low/none collapsed if >= 2 or if synthesis already summarizes it
-  const shouldCollapseLowNone =
-    !showLowAndNone &&
-    lowOrNoneCount > 0 &&
-    (hasHighOrMedOrUnknown || Boolean(synthesisItem) || lowOrNoneCount >= 2);
+  // Collapse only "none" findings by default (keep "low" defects visible)
+  const shouldCollapseNone =
+    !showNoneFindings &&
+    noneCount > 0 &&
+    (hasFindingsAboveNone || Boolean(synthesisItem) || noneCount >= 2);
 
   const filteredEngines = engineStates.filter((entry) => {
-    if (selectedEngineFilter !== "all" && entry.engineId !== selectedEngineFilter) {
+    if (effectiveEngineFilter !== "all" && entry.engineId !== effectiveEngineFilter) {
       return false;
     }
     if (
-      selectedEngineFilter === "all" &&
-      shouldCollapseLowNone &&
+      effectiveEngineFilter === "all" &&
+      shouldCollapseNone &&
       entry.item &&
-      (entry.item.risk === "none" || entry.item.risk === "low")
+      entry.item.risk === "none"
     ) {
       return false;
     }
@@ -152,7 +165,7 @@ export function HunkReviewCard({
                 <div class="mr-engine-filter-pills">
                   <button
                     type="button"
-                    class={`mr-chip ${selectedEngineFilter === "all" ? "active" : ""}`}
+                    class={`mr-chip ${effectiveEngineFilter === "all" ? "active" : ""}`}
                     onClick={() => setSelectedEngineFilter("all")}
                   >
                     {t("mrFilterAllEngines")}
@@ -161,7 +174,7 @@ export function HunkReviewCard({
                     <button
                       key={e.engineId}
                       type="button"
-                      class={`mr-chip ${selectedEngineFilter === e.engineId ? "active" : ""}`}
+                      class={`mr-chip ${effectiveEngineFilter === e.engineId ? "active" : ""}`}
                       onClick={() => setSelectedEngineFilter(e.engineId)}
                     >
                       {e.engineName}
@@ -170,15 +183,15 @@ export function HunkReviewCard({
                 </div>
               )}
 
-              {selectedEngineFilter === "all" && lowOrNoneCount > 0 && (
+              {effectiveEngineFilter === "all" && noneCount > 0 && (
                 <button
                   type="button"
                   class="mr-chip"
-                  onClick={() => setShowLowAndNone((v) => !v)}
+                  onClick={() => setShowNoneFindings((v) => !v)}
                 >
-                  {shouldCollapseLowNone
-                    ? t("mrShowLowNone", { count: lowOrNoneCount })
-                    : t("mrHideLowNone", { count: lowOrNoneCount })}
+                  {shouldCollapseNone
+                    ? t("mrShowLowNone", { count: noneCount })
+                    : t("mrHideLowNone", { count: noneCount })}
                 </button>
               )}
             </div>

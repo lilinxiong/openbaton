@@ -528,13 +528,28 @@ function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
   }
 
   return new Promise((resolve, reject) => {
+    let tmpCwd: string | null = null;
+    const cleanupTmpCwd = () => {
+      if (!tmpCwd) return;
+      const dir = tmpCwd;
+      tmpCwd = null;
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // ignore temp cwd cleanup errors
+      }
+    };
+
     let child: ReturnType<typeof spawn>;
     try {
+      tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-cli-"));
       child = spawn(req.command, req.args, {
+        cwd: tmpCwd,
         env: req.env,
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (error) {
+      cleanupTmpCwd();
       reject(
         new Error(
           `Failed to spawn ${req.cli}: ${redactProxyCredentials(
@@ -567,6 +582,7 @@ function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
       if (req.signal) {
         req.signal.removeEventListener("abort", onAbort);
       }
+      cleanupTmpCwd();
     };
 
     const onAbort = () => {

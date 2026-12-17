@@ -15,6 +15,7 @@ Baton 帮助你的编程 agent 选择模型、准备聚焦的任务，并通过�
 - **增量接续**：同一任务的后续反馈复用已有原生 worker，只发送变化内容。
 - **执行期早停与越界守卫**：在任务说明中可选配置 `guardrails`（写前确认 `checkpoint: "before-write"`、重试/文件数/diff 行数上限、自定义熔断条件），让跑偏或卡住的 worker 提前暂停交棒；并通过 `baton guard --brief FILE --json` 进行零 token 的本地 git 越界校验。
 - **本地面板与用量可见**：运行 `baton ui` 打开本地配置与效能洞察面板（模型池拖拽编排、代理配置、并发能力探测、每日趋势图、系统设置与「关于」环境信息页）；通过 `observe` 汇总宿主报告的观察记录。实际节省取决于任务、所选模型和宿主提供的上下文。
+- **内置 MR/PR 代码审查**：运行 `baton mr [url]` 打开本地审查工作台，支持 GitLab MR 与 GitHub PR、多引擎交叉审查、可选本地 git 精确 diff 与可配置的最终综合建议。
 
 ## 安装
 
@@ -127,6 +128,20 @@ baton config --ui
 - **Agent 工作台**：支持 **Antigravity**、**Codex** 等已接入宿主的模型目录搜索与刷新、4 类工作模式池（`execution` / `implementation` / `investigation` / `review`）拖拽与快捷编排、最大并发数配置与实时并发探测，以及按宿主自定义或继承代理。
 - **系统设置与关于页**：支持外观（跟随系统 / 浅色 / 深色）、语言（`简体中文` / `English`）与全局代理配置；**「关于」**页展示版本与协议、本机配置与日志目录（一键复制与在 Finder 中打开）、`baton` CLI `PATH` 检测、运行时环境、已接入宿主适配器以及更新/卸载命令。
 - **原生独立窗口**：在 macOS 上自动编译原生 WKWebView 窗口壳，支持与深浅主题一致的透明标题栏及整条标题栏双击缩放/全屏；其他平台以独立浏览器 `--app` 窗口打开。
+
+### MR/PR 代码审查（`baton mr`）
+
+直接打开内置代码审查工作台：
+
+```bash
+baton mr [url]
+# 或
+baton ui --tab mr --mr <url>
+```
+
+- **支持 GitLab 与 GitHub**：兼容 GitLab MR（`gitlab.com` 与自建实例）及 GitHub PR（`github.com` 与 GitHub Enterprise），支持可选本地 git 工作区精确 diff 与 LFS 展开、压缩目录树、Split/Unified 双视图与行内高亮，以及持久化到 `~/.baton/mr-review.sqlite` 的 SHA-256 增量刷新。
+- **鉴权方式**：`OpenBaton.app` 提供内置浏览器登录窗口（`WKWebView` + `WKHTTPCookieStore`），按域名捕获 SSO/会话 Cookie 并以 `0o600` 权限保存在 `~/.baton/mr-secrets.json`（绝不写入 `config.toml`），同时支持回退到 `gh`、`glab` 或环境变量 token。
+- **多引擎审查与设置**：提供独立总开关，支持同时勾选多个审查引擎——包括内置 **Antigravity** 与 **Codex**（直接复用 Baton 的 `review_models`，不修改其 Agent 规则）以及自定义 API Key 引擎（内置 **DeepSeek**、**Kimi**、**Gemini**、**OpenAI**、**Anthropic** 预设），并可在**交叉审查**模式（在每个 hunk 下展示各模型意见并生成默认由 Codex 汇总、可自定义引擎的最终综合建议）与**负载均衡**模式之间切换。
 
 ## 文档
 

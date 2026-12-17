@@ -19,6 +19,7 @@ import {
   type Config,
 } from "../lib/config.js";
 import { buildInsightsReport } from "../lib/insights.js";
+import { normalizeUiTabAlias } from "./ui-daemon.js";
 import type { BuildInsightsOptions, InsightsReport } from "../lib/insights-types.js";
 import { resolveDirectoryOpener } from "../lib/fs-utils.js";
 import { syncHostAutoTrigger } from "../lib/hosts.js";
@@ -235,6 +236,7 @@ export async function spawnUpdatedUiServer(options: {
 export {
   DEFAULT_UI_BACKGROUND_HANDSHAKE_MS,
   DEFAULT_UI_STARTUP_GRACE_MS,
+  normalizeUiTabAlias,
   parseUiArgs,
   runUi,
   type UiCommandOptions,
@@ -467,7 +469,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       const initialPrefs = loadUiPrefs(env);
       const effectiveTab =
         typeof options.initialTab === "string" && options.initialTab.trim()
-          ? options.initialTab.trim()
+          ? normalizeUiTabAlias(options.initialTab)
           : initialPrefs.lastActiveTab;
       const effectiveMrUrl =
         typeof options.initialMrUrl === "string" && options.initialMrUrl.trim()
@@ -684,9 +686,14 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       if (!body || !isRecord(body.config)) {
         throw new HttpError(400, "Invalid request body: expected { config }");
       }
+      const existing = loadSavedConfigOptional(cwd, env);
+      const nextRawConfig =
+        existing?.mr !== undefined && body.config.mr === undefined
+          ? { ...body.config, mr: existing.mr }
+          : body.config;
       let normalized: Config;
       try {
-        normalized = normalizeConfig(body.config);
+        normalized = normalizeConfig(nextRawConfig);
       } catch (error) {
         throw new HttpError(400, error instanceof Error ? error.message : String(error));
       }
@@ -698,7 +705,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       }
       let file: string;
       try {
-        file = saveConfig(cwd, body.config, { env });
+        file = saveConfig(cwd, nextRawConfig, { env });
       } catch (error) {
         throw new HttpError(400, error instanceof Error ? error.message : String(error));
       }

@@ -26,6 +26,9 @@ work through the current host's native subagents.
   diagnostics view; summarize host-reported observations with `observe`. Actual
   savings depend on the workload, selected models, and context supplied by the
   host.
+- **Built-in MR/PR Code Review:** run `baton mr [url]` to review GitLab MRs and
+  GitHub PRs with multi-engine cross-review, optional local git exact diffs, and
+  configurable final synthesis.
 
 ## Install
 
@@ -184,6 +187,33 @@ baton config --ui
 - **Standalone window:** on macOS, `baton ui` launches a native WKWebView app
   shell with theme-matched transparent titlebar and full-titlebar double-click
   zoom; on other platforms it opens an isolated browser `--app` window.
+
+### MR/PR Code Review (`baton mr`)
+
+Launch the built-in Code Review workspace directly:
+
+```bash
+baton mr [url]
+# or
+baton ui --tab mr --mr <url>
+```
+
+- **GitLab & GitHub support:** works with GitLab MRs (`gitlab.com` and
+  self-hosted instances) and GitHub PRs (`github.com` and GitHub Enterprise),
+  with optional local git workspace exact-diff and LFS expansion, compressed
+  directory tree, Split/Unified diff with intraline highlights, and SHA-256
+  incremental refresh persisted in `~/.baton/mr-review.sqlite`.
+- **Authentication:** `OpenBaton.app` provides an in-app browser login window
+  (`WKWebView` + `WKHTTPCookieStore`) that captures per-host SSO/session cookies
+  into `~/.baton/mr-secrets.json` (`0o600`, never written to `config.toml`),
+  with fallback to `gh`, `glab`, or environment tokens.
+- **Multi-engine review & settings:** configure a master switch, select
+  multiple engines simultaneously—built-in **Antigravity** and **Codex**
+  (reusing Baton's `review_models` without altering their Agent rules) plus
+  custom API key engines (presets for **DeepSeek**, **Kimi**, **Gemini**,
+  **OpenAI**, and **Anthropic**)—and choose between **cross-review** mode
+  (per-hunk suggestions from each model plus a configurable final synthesis,
+  defaulting to Codex) and **load-balance** mode.
 
 ## Documentation
 

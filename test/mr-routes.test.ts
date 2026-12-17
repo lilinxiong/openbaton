@@ -7,7 +7,7 @@ import { run } from "../src/cli.js";
 import { parseMrArgs, runMr } from "../src/commands/mr.js";
 import { parseUiArgs, runUi, startUiServer, type UiServer } from "../src/commands/ui.js";
 import { loadConfig, saveConfig } from "../src/lib/config.js";
-import { clearMrSnapshotCache } from "../src/lib/mr/export.js";
+import { clearMrSnapshotCache, getCachedMrSnapshot } from "../src/lib/mr/export.js";
 import { SWIFT_APP_SOURCE } from "../src/lib/macos-app.js";
 import { mrSecretsPath } from "../src/lib/paths.js";
 import { renderUiPage } from "../src/ui/page.js";
@@ -198,6 +198,38 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     const dsAfter = afterDel.engines.find((e) => e.id === "deepseek-main");
     assert.equal(dsAfter?.hasApiKey, false);
     assert.equal(dsAfter?.maskedApiKey, "");
+
+    // Regression: PUT /api/config without mr must preserve existing [mr] in config.toml
+    const putUiConfigRes = await fetch(`${ui.origin}/api/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        config: {
+          schema_version: 4,
+          proxy: { enabled: true, https_proxy: "http://127.0.0.1:7897" },
+          cli: {
+            codex: {
+              enabled: true,
+              auto_trigger: true,
+              execution_models: ["gpt-5"],
+              review_models: ["gpt-5", "gpt-5-codex"],
+              fallback_models: ["gpt-5-mini"],
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(putUiConfigRes.status, 200);
+    const afterUiPut = loadConfig(cwd, { env });
+    assert.equal(afterUiPut.mr?.enabled, true);
+    assert.equal(afterUiPut.mr?.mode, "cross_review");
+    assert.equal(
+      afterUiPut.mr?.engines.some((e) => e.id === "deepseek-main"),
+      true,
+    );
   });
 
   it("manages host cookies (>1 MiB allowed) and tokens without leaking raw secrets", async () => {
@@ -449,6 +481,9 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     assert.match(lfsJson.file.patch, /\+hello world/);
     assert.ok(lfsJson.fingerprint.length === 64);
 
+    // Verify pointer fingerprint stability across LFS expand, review, and reload
+    assert.equal(lfsJson.fingerprint, loaded.fingerprints["assets/data.txt"]);
+
     // History now visible in GET /api/mr/config
     const cfgRes = await fetch(`${ui.origin}/api/mr/config`, {
       headers: { "X-Baton-Token": ui.token },
@@ -456,6 +491,210 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     const cfgJson = (await cfgRes.json()) as { history: Array<{ canonicalUrl: string }> };
     assert.equal(cfgJson.history.length, 1);
     assert.equal(cfgJson.history[0]?.canonicalUrl, mrUrl);
+
+    // Auth mutations must invalidate cached MR snapshot for that host
+    assert.ok(getCachedMrSnapshot(mrUrl));
+    const authTokenRes = await fetch(`${ui.origin}/api/mr/auth/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({ host: "gitlab.example.com", token: "glpat-rotated-token" }),
+    });
+    assert.equal(authTokenRes.status, 200);
+    assert.equal(getCachedMrSnapshot(mrUrl), null);
+  });
+
+  it("rotates load_balance engines across consecutive POST /api/mr/review requests and keeps LFS pointer fingerprint", async () => {
+    const { cwd, env } = isolatedEnv();
+    const baseSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const mrUrl = "https://github.com/octocat/lb/pull/5";
+    const lfsBody = "hello lfs world\n";
+    const lfsSha = "86e5c57f3751f49770e0a0090fc01b8609d55a07a0e292ef2a4fc8a8414fb94e";
+    // Compute exact sha256 for lfsBody
+    const { createHash } = await import("node:crypto");
+    const exactSha = createHash("sha256").update(lfsBody).digest("hex");
+    assert.notEqual(exactSha, lfsSha);
+    const lfsPointerPatch = [
+      "@@ -0,0 +1,3 @@",
+      "+version https://git-lfs.github.com/spec/v1",
+      `+oid sha256:${exactSha}`,
+      `+size ${Buffer.byteLength(lfsBody)}`,
+    ].join("\n");
+
+    const fakeGitHubFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/repos/octocat/lb/pulls/5")) {
+        return new Response(
+          JSON.stringify({
+            number: 5,
+            title: "feat: lb + lfs",
+            html_url: mrUrl,
+            base: { sha: baseSha, ref: "main" },
+            head: { sha: headSha, ref: "feat" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos/octocat/lb/pulls/5/files")) {
+        return new Response(
+          JSON.stringify([
+            {
+              filename: "src/a.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              patch: "@@ -1,1 +1,2 @@\n const a = 1;\n+const b = 2;",
+            },
+            {
+              filename: "assets/data.txt",
+              status: "added",
+              additions: 3,
+              deletions: 0,
+              patch: lfsPointerPatch,
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos/octocat/lb/contents/assets/data.txt")) {
+        return new Response(lfsBody, { status: 200 });
+      }
+      if (url.includes("/repos/octocat/lb/contents/")) {
+        return new Response("const a = 1;\nconst b = 2;\n", { status: 200 });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const calledModels: string[] = [];
+    const fakeReviewFetch: typeof fetch = async (_input, init) => {
+      const payload = JSON.parse(String(init?.body ?? "{}")) as { model?: string };
+      calledModels.push(payload.model ?? "unknown");
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: [{ hunk: 1, risk: "low", reason: "ok", suggestion: "none" }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    saveConfig(
+      cwd,
+      {
+        schema_version: 4,
+        cli: {},
+        mr: {
+          enabled: true,
+          mode: "load_balance",
+          synthesizer_enabled: false,
+          engines: [
+            {
+              id: "eng-1",
+              name: "Engine 1",
+              kind: "api-key",
+              enabled: true,
+              protocol: "openai-compatible",
+              preset: "deepseek",
+              baseUrl: "https://api.deepseek.com/v1",
+              model: "model-1",
+            },
+            {
+              id: "eng-2",
+              name: "Engine 2",
+              kind: "api-key",
+              enabled: true,
+              protocol: "openai-compatible",
+              preset: "kimi",
+              baseUrl: "https://api.moonshot.cn/v1",
+              model: "model-2",
+            },
+          ],
+        },
+      },
+      { env },
+    );
+
+    const { setEngineApiKey } = await import("../src/lib/mr/secrets.js");
+    setEngineApiKey("eng-1", "sk-test-1", { env });
+    setEngineApiKey("eng-2", "sk-test-2", { env });
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+      mrFetchImpl: fakeGitHubFetch,
+      mrReviewFetchOverride: fakeReviewFetch as never,
+    });
+    openServers.push(ui);
+
+    const loadRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(loadRes.status, 200);
+    const loaded = (await loadRes.json()) as {
+      fingerprints: Record<string, string>;
+      snapshot: { base: { sha: string }; head: { sha: string } };
+    };
+
+    const review1 = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        baseSha,
+        headSha,
+        path: "src/a.ts",
+      }),
+    });
+    assert.equal(review1.status, 200);
+    await review1.text();
+
+    const review2 = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        baseSha,
+        headSha,
+        path: "assets/data.txt",
+        isLfs: true,
+      }),
+    });
+    assert.equal(review2.status, 200);
+    await review2.text();
+
+    assert.deepEqual(calledModels, ["model-1", "model-2"]);
+
+    // Reload MR and ensure LFS review was stored under the stable pointer fingerprint
+    const reloadRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl, refresh: true }),
+    });
+    assert.equal(reloadRes.status, 200);
+    const reloaded = (await reloadRes.json()) as {
+      fingerprints: Record<string, string>;
+      state: {
+        engineReviews: Array<{ path: string; fingerprint: string; isLfs: boolean; engineId: string }>;
+      };
+    };
+    const lfsReview = reloaded.state.engineReviews.find((r) => r.path === "assets/data.txt");
+    assert.ok(lfsReview);
+    assert.equal(lfsReview.isLfs, true);
+    assert.equal(lfsReview.fingerprint, reloaded.fingerprints["assets/data.txt"]);
   });
 
   it("streams NDJSON events from POST /api/mr/review and aborts on disconnect & server shutdown", async () => {
@@ -711,6 +950,10 @@ describe("baton mr CLI, --tab/--mr flags, bootstrap, and Swift auth bridge", () 
         mr: "https://gitlab.example.com/a/b/-/merge_requests/1",
       },
     );
+    assert.deepEqual(parseUiArgs(["--tab", "mr"]), { tab: "__mr__" });
+    assert.deepEqual(parseUiArgs(["--tab", "insights"]), { tab: "__insights__" });
+    assert.deepEqual(parseUiArgs(["--tab", "settings"]), { tab: "__settings__" });
+    assert.deepEqual(parseUiArgs(["--tab", "about"]), { tab: "__about__" });
     assert.throws(() => parseUiArgs(["--tab", "  "]), /--tab must not be empty/);
     assert.throws(() => parseUiArgs(["--mr", "  "]), /--mr must not be empty/);
 
@@ -846,5 +1089,6 @@ describe("baton mr CLI, --tab/--mr flags, bootstrap, and Swift auth bridge", () 
     assert.ok(SWIFT_APP_SOURCE.includes("createWebViewWith"));
     assert.ok(SWIFT_APP_SOURCE.includes("width: 1240, height: 800"));
     assert.ok(SWIFT_APP_SOURCE.includes("width: 900, height: 620"));
+    assert.equal(SWIFT_APP_SOURCE.includes('doneButton.keyEquivalent = "\\r"'), false);
   });
 });

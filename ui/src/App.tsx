@@ -59,14 +59,32 @@ function writeStorage(key: string, value: string): void {
   }
 }
 
+function normalizeTabAlias(raw: string): string {
+  const trimmed = raw.trim();
+  switch (trimmed.toLowerCase()) {
+    case "mr":
+      return "__mr__";
+    case "insights":
+      return "__insights__";
+    case "settings":
+    case "__global_proxy__":
+      return "__settings__";
+    case "about":
+      return "__about__";
+    default:
+      return trimmed;
+  }
+}
+
 function readBootstrap(): BootstrapConfig {
   const raw = window.__BATON_BOOTSTRAP__ || {};
-  const initialTab =
-    typeof raw.initialTab === "string" && raw.initialTab
+  const rawInitialTab =
+    typeof raw.initialTab === "string" && raw.initialTab.trim()
       ? raw.initialTab
       : typeof raw.activeTab === "string"
         ? raw.activeTab
         : "";
+  const initialTab = rawInitialTab ? normalizeTabAlias(rawInitialTab) : "";
   return {
     token: typeof raw.token === "string" ? raw.token : "",
     version: typeof raw.version === "string" ? raw.version : "",
@@ -150,7 +168,7 @@ export default function App() {
   const bootstrap = useMemo(() => readBootstrap(), []);
   const token = bootstrap.token;
   const initialStoredTab = useMemo(
-    () => (bootstrap.initialTab || bootstrap.activeTab || readStorage(ACTIVE_TAB_STORAGE_KEY)).trim(),
+    () => normalizeTabAlias(bootstrap.initialTab || bootstrap.activeTab || readStorage(ACTIVE_TAB_STORAGE_KEY)),
     [bootstrap],
   );
 
@@ -387,7 +405,7 @@ export default function App() {
       setDraftConfig(structuredClone(normalized));
 
       const rawTab = activeTabRef.current || payload.uiPrefs?.lastActiveTab?.trim() || "";
-      const candidate = rawTab === "__global_proxy__" ? "__settings__" : rawTab;
+      const candidate = normalizeTabAlias(rawTab);
       const resolvedTab =
         candidate === "__insights__" ||
         candidate === "__mr__" ||
@@ -740,7 +758,7 @@ export default function App() {
 
   return (
     <div class={`app-shell ${isMainSidebarCollapsed ? "sidebar-collapsed" : ""}`}>
-      <aside class="sidebar" inert={pendingTab !== null || isMainSidebarCollapsed} aria-hidden={pendingTab !== null || isMainSidebarCollapsed ? "true" : undefined}>
+      <aside class="sidebar" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>
         <div class="sidebar-brand">
           <div class="brand-row">
             <div class="brand-title">
@@ -987,6 +1005,11 @@ export default function App() {
               mainSidebarCollapsed={mrSidebarCollapsed}
               t={t}
               onToggleMainSidebar={() => setMrSidebarCollapsed((prev) => !prev)}
+              onConfigInitialized={() => {
+                if (!initialized) {
+                  void fetchState(token).then(applyServerState).catch(() => {});
+                }
+              }}
             />
           ) : activeTab === "__about__" ? (
             <AboutView

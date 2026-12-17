@@ -63,6 +63,11 @@ function writeStoredSidebarWidth(width: number): void {
   }
 }
 
+function churnComparator(a: MrFileDiff, b: MrFileDiff): number {
+  const diff = b.plus + b.minus - (a.plus + a.minus);
+  return diff !== 0 ? diff : a.path.localeCompare(b.path);
+}
+
 export function filterAndSortMrFiles(params: {
   files: readonly MrFileDiff[];
   readPaths: ReadonlySet<string>;
@@ -91,11 +96,6 @@ export function filterAndSortMrFiles(params: {
     return true;
   });
 
-  const churnComparator = (a: MrFileDiff, b: MrFileDiff) => {
-    const diff = b.plus + b.minus - (a.plus + a.minus);
-    return diff !== 0 ? diff : a.path.localeCompare(b.path);
-  };
-
   const changedFiles = filtered.filter((f) => !isPureMoveFile(f));
   const movedFiles = filtered.filter((f) => isPureMoveFile(f));
   if (params.sortByChurn) {
@@ -106,12 +106,11 @@ export function filterAndSortMrFiles(params: {
   let orderedPaths: string[];
   if (params.viewMode === "flat") {
     orderedPaths = [...changedFiles, ...movedFiles].map((f) => f.path);
-  } else if (params.sortByChurn) {
-    const sortedForTree = [...filtered].sort(churnComparator);
-    const tree = buildCompressedFileTree(sortedForTree);
-    orderedPaths = flattenTreePaths(tree);
   } else {
-    const tree = buildCompressedFileTree(filtered);
+    const tree = buildCompressedFileTree(
+      filtered,
+      params.sortByChurn ? churnComparator : undefined,
+    );
     orderedPaths = flattenTreePaths(tree);
   }
 
@@ -172,7 +171,10 @@ export function FileTreeSidebar({
     [files, readPaths, searchQuery, unreadOnly, hidePureMove, sortByChurn, viewMode],
   );
 
-  const treeNodes = useMemo(() => buildCompressedFileTree(filtered), [filtered]);
+  const treeNodes = useMemo(
+    () => buildCompressedFileTree(filtered, sortByChurn ? churnComparator : undefined),
+    [filtered, sortByChurn],
+  );
   const allDirPaths = useMemo(() => collectAllDirPaths(treeNodes), [treeNodes]);
 
   useEffect(() => {

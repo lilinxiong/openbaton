@@ -85,6 +85,27 @@ export function clearMrSnapshotCache(): void {
   expandedLfsCache.clear();
 }
 
+/** Evict cached snapshots and expanded LFS entries for a specific host after auth changes. */
+export function invalidateMrCacheForHost(host: string): void {
+  const normalizedHost = host.trim().toLowerCase();
+  if (!normalizedHost) return;
+  for (const [key, entry] of snapshotCache.entries()) {
+    if (entry.snapshot.host.toLowerCase() === normalizedHost) {
+      snapshotCache.delete(key);
+    }
+  }
+  for (const key of expandedLfsCache.keys()) {
+    const canonicalUrl = key.split("\0", 1)[0];
+    try {
+      if (new URL(canonicalUrl).host.toLowerCase() === normalizedHost) {
+        expandedLfsCache.delete(key);
+      }
+    } catch {
+      // ignore malformed cache key
+    }
+  }
+}
+
 export function getCachedMrSnapshot(
   canonicalUrl: string,
   nowMs = Date.now(),

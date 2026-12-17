@@ -635,10 +635,36 @@ export function collectLocalGitDiff(
       fs.mkdirSync(path.dirname(altFile), { recursive: true });
       fs.writeFileSync(altFile, `${absObjDir}\n`, "utf8");
 
-      const headerArgs: string[] = [];
-      for (const h of options?.extraHeaders ?? []) {
-        if (h.trim()) {
-          headerArgs.push("-c", `http.extraHeader=${h.trim()}`);
+      const sanitizedHeaders = (options?.extraHeaders ?? [])
+        .map((h) => h.trim())
+        .filter((h) => h.length > 0 && !/[\r\n\0]/.test(h));
+      if (sanitizedHeaders.length > 0) {
+        let httpOrigin: string | null = null;
+        try {
+          const parsedRemote = new URL(remoteUrl);
+          if (parsedRemote.protocol === "http:" || parsedRemote.protocol === "https:") {
+            httpOrigin = parsedRemote.origin;
+          }
+        } catch {
+          // Non-HTTP(S) remotes (SSH / local path) do not use http.extraHeader
+        }
+        if (httpOrigin) {
+          const bareConfigPath = path.join(tmpBareDir, "config");
+          const escapeGitConfigValue = (val: string) =>
+            val.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+          const configBlock = [
+            `[http "${escapeGitConfigValue(httpOrigin)}"]`,
+            ...sanitizedHeaders.map(
+              (h) => `\textraHeader = "${escapeGitConfigValue(h)}"`,
+            ),
+          ].join("\n");
+          fs.appendFileSync(bareConfigPath, `\n${configBlock}\n`, {
+            encoding: "utf8",
+            mode: 0o600,
+          });
+          if (process.platform !== "win32") {
+            fs.chmodSync(bareConfigPath, 0o600);
+          }
         }
       }
 
@@ -650,7 +676,6 @@ export function collectLocalGitDiff(
         [
           "-C",
           tmpBareDir,
-          ...headerArgs,
           "fetch",
           "--no-tags",
           "--depth=1",
@@ -668,7 +693,6 @@ export function collectLocalGitDiff(
               [
                 "-C",
                 tmpBareDir,
-                ...headerArgs,
                 "fetch",
                 "--no-tags",
                 "--depth=1",
@@ -688,7 +712,6 @@ export function collectLocalGitDiff(
             [
               "-C",
               tmpBareDir,
-              ...headerArgs,
               "fetch",
               "--no-tags",
               "--depth=1",

@@ -28,6 +28,7 @@ export interface MrSettingsPanelProps {
   configData: MrConfigResponse | null;
   t: TranslateFn;
   onConfigUpdated: (next: MrConfigResponse) => void;
+  onConfigSaved?: () => void;
 }
 
 interface DraftEngineRow {
@@ -115,16 +116,25 @@ function deriveLoginInfo(
       return null;
     }
   }
-  const cleanHost = trimmed.replace(/\/+$/, "").toLowerCase();
-  if (!cleanHost) return null;
-  const detectedPlatform: MrPlatform =
-    cleanHost === "github.com" || cleanHost.endsWith(".github.com") ? "github" : platformChoice;
-  const loginPath = detectedPlatform === "gitlab" ? "/users/sign_in" : "/login";
-  return {
-    host: cleanHost,
-    url: `https://${cleanHost}${loginPath}`,
-    platform: detectedPlatform,
-  };
+  try {
+    const parsed = new URL(`https://${trimmed}`);
+    const cleanHost = parsed.host.toLowerCase();
+    if (!cleanHost) return null;
+    const detectedPlatform: MrPlatform =
+      cleanHost === "github.com" || cleanHost.endsWith(".github.com")
+        ? "github"
+        : trimmed.includes("/pull/")
+          ? "github"
+          : platformChoice;
+    const loginPath = detectedPlatform === "gitlab" ? "/users/sign_in" : "/login";
+    return {
+      host: cleanHost,
+      url: `https://${cleanHost}${loginPath}`,
+      platform: detectedPlatform,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function MrSettingsPanel({
@@ -132,6 +142,7 @@ export function MrSettingsPanel({
   configData,
   t,
   onConfigUpdated,
+  onConfigSaved,
 }: MrSettingsPanelProps) {
   const [enabled, setEnabled] = useState<boolean>(false);
   const [autoReview, setAutoReview] = useState<boolean>(true);
@@ -385,6 +396,7 @@ export function MrSettingsPanel({
               kind: "builtin-cli",
               enabled: e.enabled,
               ...(e.cli ? { cli: e.cli } : {}),
+              ...(e.model ? { model: e.model } : {}),
             }
           : {
               id: e.id,
@@ -417,6 +429,7 @@ export function MrSettingsPanel({
         ...(hasKeyMutations ? { engineApiKeys: pendingApiKeys } : {}),
       });
       onConfigUpdated(updated);
+      onConfigSaved?.();
       setPendingApiKeys({});
       setSaveNotice({ type: "success", text: t("mrSettingsSaved") });
     } catch (err) {
@@ -1100,26 +1113,24 @@ export function MrSettingsPanel({
               )}
             </div>
 
-            {!hasNativeBridge && (
-              <div class="mr-inline-add-row" style={{ marginTop: "8px" }}>
-                <input
-                  type="password"
-                  autocomplete="off"
-                  class="input mono"
-                  value={authTokenValue}
-                  placeholder={t("mrAuthTokenInputPlaceholder")}
-                  onInput={(e) => setAuthTokenValue((e.currentTarget as HTMLInputElement).value)}
-                />
-                <button
-                  type="button"
-                  class="btn btn-primary"
-                  disabled={authBusy || !authInput.trim() || !authTokenValue.trim()}
-                  onClick={() => void handleSaveManualToken()}
-                >
-                  {t("mrSaveTokenBtn")}
-                </button>
-              </div>
-            )}
+            <div class="mr-inline-add-row" style={{ marginTop: "8px" }}>
+              <input
+                type="password"
+                autocomplete="off"
+                class="input mono"
+                value={authTokenValue}
+                placeholder={t("mrAuthTokenInputPlaceholder")}
+                onInput={(e) => setAuthTokenValue((e.currentTarget as HTMLInputElement).value)}
+              />
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={authBusy || !authInput.trim() || !authTokenValue.trim()}
+                onClick={() => void handleSaveManualToken()}
+              >
+                {t("mrSaveTokenBtn")}
+              </button>
+            </div>
           </div>
         </div>
 

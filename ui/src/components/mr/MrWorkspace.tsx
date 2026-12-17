@@ -47,6 +47,7 @@ export interface MrWorkspaceProps {
   mainSidebarCollapsed: boolean;
   t: TranslateFn;
   onToggleMainSidebar: () => void;
+  onConfigInitialized?: () => void;
 }
 
 interface PendingAuthRetry {
@@ -66,6 +67,10 @@ function hydrateReviewsFromLoadResponse(
 ): Record<string, FileReviewRuntimeState> {
   const out: Record<string, FileReviewRuntimeState> = {};
   const fpByPath = res.fingerprints;
+  const isLfsFileByPath = new Map<string, boolean>();
+  for (const file of res.snapshot.files) {
+    isLfsFileByPath.set(file.path, Boolean(file.isLfsPointer || file.lfs === "expanded"));
+  }
   const engineNameMap = new Map<string, string>();
   for (const eng of configData?.engines ?? []) {
     engineNameMap.set(eng.id, eng.name);
@@ -73,6 +78,8 @@ function hydrateReviewsFromLoadResponse(
 
   for (const row of res.state.engineReviews) {
     if (fpByPath[row.path] !== row.fingerprint) continue;
+    const expectLfs = isLfsFileByPath.get(row.path) ?? false;
+    if (row.isLfs !== expectLfs) continue;
     const existing = out[row.path] ?? {
       reviewing: false,
       engineStates: [],
@@ -97,6 +104,8 @@ function hydrateReviewsFromLoadResponse(
 
   for (const syn of res.state.syntheses) {
     if (fpByPath[syn.path] !== syn.fingerprint) continue;
+    const expectLfs = isLfsFileByPath.get(syn.path) ?? false;
+    if (syn.isLfs !== expectLfs) continue;
     const existing = out[syn.path] ?? {
       reviewing: false,
       engineStates: [],
@@ -125,6 +134,7 @@ export function MrWorkspace({
   mainSidebarCollapsed,
   t,
   onToggleMainSidebar,
+  onConfigInitialized,
 }: MrWorkspaceProps) {
   const [subView, setSubView] = useState<MrSubView>("review");
   const [configData, setConfigData] = useState<MrConfigResponse | null>(null);
@@ -225,8 +235,12 @@ export function MrWorkspace({
   }, [stopReviewQueue]);
 
   const handleAuthRequired = useCallback(
-    async (authPayload: MrAuthRequiredErrorPayload, retryFn: () => Promise<void>) => {
-      if (isNativeAuthBridgeAvailable()) {
+    async (
+      authPayload: MrAuthRequiredErrorPayload,
+      retryFn: () => Promise<void>,
+      allowNativePrompt = true,
+    ) => {
+      if (allowNativePrompt && isNativeAuthBridgeAvailable()) {
         try {
           const result = await openNativeHostLogin({
             url: authPayload.loginUrl,
@@ -234,20 +248,30 @@ export function MrWorkspace({
             platform: authPayload.platform,
           });
           if (!result.cancelled && !result.error) {
-            await saveMrAuthCookies(token, {
-              host: result.host || authPayload.host,
-              platform: authPayload.platform,
-              cookies: result.cookies ?? [],
-            });
-            await refreshConfig();
-            await retryFn();
-            return;
+            const cookies = result.cookies ?? [];
+            if (cookies.length > 0) {
+              await saveMrAuthCookies(token, {
+                host: result.host || authPayload.host,
+                platform: authPayload.platform,
+                cookies,
+              });
+              await refreshConfig();
+              await retryFn();
+              return;
+            }
+            setLoadError(
+              t("mrAuthFailedNotice", {
+                host: authPayload.host,
+                err: "No cookies captured",
+              }),
+            );
+          } else {
+            setLoadError(
+              result.error
+                ? t("mrAuthFailedNotice", { host: authPayload.host, err: result.error })
+                : t("mrAuthCancelledNotice", { host: authPayload.host }),
+            );
           }
-          setLoadError(
-            result.error
-              ? t("mrAuthFailedNotice", { host: authPayload.host, err: result.error })
-              : t("mrAuthCancelledNotice", { host: authPayload.host }),
-          );
           setPatInput("");
           setPatError(null);
           setAuthDialog({ auth: authPayload, retry: retryFn });
@@ -321,7 +345,10 @@ export function MrWorkspace({
         [file.path]: {
           reviewing: true,
           engineStates,
-          synthesis: nextItem.force ? null : (existing?.synthesis ?? null),
+          synthesis:
+            nextItem.force || nextItem.forceSynthesis
+              ? null
+              : (existing?.synthesis ?? null),
           synthesizing: null,
           synthesisError: null,
           streamError: null,
@@ -468,25 +495,28 @@ export function MrWorkspace({
           const curr = prev[file.path];
           if (!curr) return prev;
           const byId = new Map(ev.engines.map((r) => [r.engineId, r]));
-          const engineStates = curr.engineStates.map((e) => {
-            const res = byId.get(e.engineId);
-            if (!res) return e;
-            return {
-              ...e,
-              engineName: res.engineName || e.engineName,
-              model: res.model || e.model,
-              status: res.error ? ("error" as const) : ("done" as const),
-              result: res,
-              error: res.error,
-            };
-          });
+          const isLoadBalance = configDataRef.current?.config.mode === "load_balance";
+          const engineStates = curr.engineStates
+            .filter((e) => !isLoadBalance || byId.has(e.engineId) || e.status !== "pending")
+            .map((e) => {
+              const res = byId.get(e.engineId);
+              if (!res) return e;
+              return {
+                ...e,
+                engineName: res.engineName || e.engineName,
+                model: res.model || e.model,
+                status: res.error ? ("error" as const) : ("done" as const),
+                result: res,
+                error: res.error,
+              };
+            });
           return {
             ...prev,
             [file.path]: {
               ...curr,
               reviewing: false,
               synthesizing: null,
-              synthesis: ev.synthesis ?? curr.synthesis,
+              synthesis: ev.synthesis ?? (curr.synthesisError ? null : curr.synthesis),
               engineStates,
             },
           };
@@ -631,17 +661,23 @@ export function MrWorkspace({
         ? [selectedFirst, ...ordered.filter((p) => p !== selectedFirst)]
         : ordered;
 
+      const isLoadBalance = cfg.config.mode === "load_balance";
       for (const filePath of sortedPaths) {
         const file = snap.files.find((f) => f.path === filePath);
         if (!file || isPureMoveFile(file)) continue;
         if (parseUnifiedDiffHunks(file.patch).length === 0) continue;
         const existing = hydrated[filePath];
-        const allCovered =
-          existing &&
-          enabledIds.every((id) =>
-            existing.engineStates.some((es) => es.engineId === id && es.result && !es.result.error),
-          ) &&
-          (!cfg.config.synthesizer_enabled || Boolean(existing.synthesis));
+        const hasEngineSuccess = (id: string) =>
+          existing?.engineStates.some(
+            (es) => es.engineId === id && es.result && !es.result.error,
+          ) ?? false;
+        const allCovered = isLoadBalance
+          ? Boolean(existing && enabledIds.some((id) => hasEngineSuccess(id)))
+          : Boolean(
+              existing &&
+                enabledIds.every((id) => hasEngineSuccess(id)) &&
+                (!cfg.config.synthesizer_enabled || Boolean(existing.synthesis)),
+            );
         if (!allCovered) {
           candidates.push({ path: filePath });
         }
@@ -652,7 +688,7 @@ export function MrWorkspace({
   );
 
   const executeLoadMr = useCallback(
-    async (rawUrl: string, refresh: boolean) => {
+    async (rawUrl: string, refresh: boolean, allowNativePrompt = true) => {
       const trimmed = rawUrl.trim();
       if (!trimmed) return;
 
@@ -711,7 +747,11 @@ export function MrWorkspace({
       } catch (err) {
         const authPayload = extractMrAuthRequiredPayload(err);
         if (authPayload) {
-          await handleAuthRequired(authPayload, () => executeLoadMr(trimmed, refresh));
+          await handleAuthRequired(
+            authPayload,
+            () => executeLoadMr(trimmed, refresh, false),
+            allowNativePrompt,
+          );
           return;
         }
         setLoadError(err instanceof Error ? err.message : String(err));
@@ -745,7 +785,7 @@ export function MrWorkspace({
   }, [refreshConfig, initialMrUrl, executeLoadMr]);
 
   const expandLfs = useCallback(
-    async (filePath: string) => {
+    async (filePath: string, allowNativePrompt = true) => {
       const snap = snapshotRef.current;
       if (!snap) return;
       const target = snap.files.find((f) => f.path === filePath);
@@ -779,30 +819,40 @@ export function MrWorkspace({
             engineNameMap.set(eng.id, eng.name);
           }
           const matchedEngines = loadedState.engineReviews.filter(
-            (r) => r.path === filePath && r.fingerprint === res.fingerprint,
+            (r) => r.path === filePath && r.fingerprint === res.fingerprint && r.isLfs,
           );
           const matchedSyn = loadedState.syntheses.find(
-            (s) => s.path === filePath && s.fingerprint === res.fingerprint,
+            (s) => s.path === filePath && s.fingerprint === res.fingerprint && s.isLfs,
           );
           if (matchedEngines.length > 0 || matchedSyn) {
-            setReviewsByPath((prev) => ({
-              ...prev,
-              [filePath]: {
-                reviewing: false,
-                engineStates: matchedEngines.map((r) => ({
-                  engineId: r.engineId,
-                  engineName: r.result.engineName || engineNameMap.get(r.engineId) || r.engineId,
-                  model: r.result.model || r.model,
-                  status: r.result.error ? "error" : "cached",
-                  result: r.result,
-                  error: r.result.error,
-                })),
-                synthesis: matchedSyn?.result ?? null,
-                synthesizing: null,
-                synthesisError: null,
-                streamError: null,
-              },
-            }));
+            setReviewsByPath((prev) => {
+              const curr = prev[filePath];
+              if (
+                curr &&
+                (curr.reviewing ||
+                  curr.engineStates.some((e) => e.status === "done" || e.status === "running"))
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                [filePath]: {
+                  reviewing: false,
+                  engineStates: matchedEngines.map((r) => ({
+                    engineId: r.engineId,
+                    engineName: r.result.engineName || engineNameMap.get(r.engineId) || r.engineId,
+                    model: r.result.model || r.model,
+                    status: r.result.error ? "error" : "cached",
+                    result: r.result,
+                    error: r.result.error,
+                  })),
+                  synthesis: matchedSyn?.result ?? null,
+                  synthesizing: null,
+                  synthesisError: null,
+                  streamError: null,
+                },
+              };
+            });
           }
         }
       } catch (err) {
@@ -812,7 +862,11 @@ export function MrWorkspace({
             ...prev,
             [filePath]: { expanding: false, error: authPayload.message },
           }));
-          await handleAuthRequired(authPayload, () => expandLfs(filePath));
+          await handleAuthRequired(
+            authPayload,
+            () => expandLfs(filePath, false),
+            allowNativePrompt,
+          );
           return;
         }
         setLfsStates((prev) => ({
@@ -1199,6 +1253,7 @@ export function MrWorkspace({
             setConfigData(next);
             configDataRef.current = next;
           }}
+          onConfigSaved={onConfigInitialized}
         />
       ) : (
         <div class="mr-review-shell">
@@ -1469,7 +1524,7 @@ export function MrWorkspace({
                     onClick={() => {
                       const pending = authDialog;
                       setAuthDialog(null);
-                      void handleAuthRequired(pending.auth, pending.retry);
+                      void handleAuthRequired(pending.auth, pending.retry, true);
                     }}
                   >
                     {t("mrAuthRetryNativeBtn")}

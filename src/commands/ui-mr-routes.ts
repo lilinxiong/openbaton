@@ -23,6 +23,7 @@ import {
   expandMrLfs,
   fetchFileBlob,
   getCachedMrSnapshot,
+  invalidateMrCacheForHost,
   loadMrSnapshot,
 } from "../lib/mr/export.js";
 import { computeFileFingerprint } from "../lib/mr/fingerprint.js";
@@ -227,6 +228,7 @@ function parseFallbackFile(raw: unknown): MrFileDiff | null {
 /** Creates the HTTP route handler for all `/api/mr/*` endpoints. */
 export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
   const { cwd, env, activeAbortControllers, isClosing } = options;
+  let roundRobinCounter = 0;
 
   return async function handleMrApiRoute(
     pathname: string,
@@ -344,6 +346,7 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       }
       try {
         setHostCookies(host, body.cookies as BrowserCookieEntry[], { platform, env });
+        invalidateMrCacheForHost(host);
       } catch (error) {
         throw new HttpError(400, error instanceof Error ? error.message : String(error));
       }
@@ -361,6 +364,7 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       const tokenValue = requireNonEmptyString(body.token, "token");
       try {
         setHostToken(host, tokenValue, { env });
+        invalidateMrCacheForHost(host);
       } catch (error) {
         throw new HttpError(400, error instanceof Error ? error.message : String(error));
       }
@@ -385,6 +389,7 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       }
       try {
         clearHostAuth(host, { env });
+        invalidateMrCacheForHost(host);
       } catch (error) {
         throw new HttpError(400, error instanceof Error ? error.message : String(error));
       }
@@ -484,11 +489,14 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       const parsed = safeParseMrUrl(canonicalUrl);
 
       try {
+        const cached = getCachedMrSnapshot(parsed.canonicalUrl);
+        const pointerFile = cached?.snapshot.files.find((f) => f.path === filePath);
         const expanded = await expandMrLfs(parsed.canonicalUrl, baseSha, headSha, filePath, {
           env,
           fetchImpl: options.fetchImpl,
         });
-        const fingerprint = computeFileFingerprint(parsed.canonicalUrl, expanded);
+        // Keep the stable pointer fingerprint so read flags & LFS review cache survive reload/refresh
+        const fingerprint = computeFileFingerprint(parsed.canonicalUrl, pointerFile ?? expanded);
         sendJson(res, 200, { file: expanded, fingerprint });
         return true;
       } catch (error) {
@@ -553,6 +561,7 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       const store: MrStore = await openMrStore({ env });
 
       let targetFile: MrFileDiff | undefined;
+      let pointerFingerprint = "";
       let repoDir: string | null = null;
       let snapshotMeta = {
         canonicalUrl: parsed.canonicalUrl,
@@ -600,6 +609,8 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           throw new HttpError(404, `File "${filePath}" not found in MR "${parsed.canonicalUrl}"`);
         }
 
+        pointerFingerprint = computeFileFingerprint(parsed.canonicalUrl, targetFile);
+
         if (body.isLfs === true && targetFile.lfs !== "expanded") {
           const fallback = parseFallbackFile(body.file);
           if (fallback && fallback.path === filePath && fallback.lfs === "expanded") {
@@ -640,8 +651,10 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
         throw error;
       }
 
-      const fingerprint = computeFileFingerprint(parsed.canonicalUrl, targetFile);
       const effectiveIsLfs = Boolean(targetFile.isLfsPointer || targetFile.lfs === "expanded" || body.isLfs === true);
+      const fingerprint = effectiveIsLfs
+        ? pointerFingerprint
+        : computeFileFingerprint(parsed.canonicalUrl, targetFile);
 
       if (body.forceSynthesis === true && body.force !== true) {
         store.deleteSyntheses({
@@ -696,6 +709,9 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
         res.write(`${JSON.stringify(payload)}\n`);
       };
 
+      const roundRobinOffset = roundRobinCounter;
+      roundRobinCounter = (roundRobinCounter + 1) % Number.MAX_SAFE_INTEGER;
+
       try {
         await reviewMrFile({
           canonicalUrl: parsed.canonicalUrl,
@@ -716,6 +732,7 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
             }),
           engineIds,
           forceRefresh: body.force === true,
+          roundRobinOffset,
           signal: controller.signal,
           cliRunnerOverride: options.cliRunnerOverride,
           fetchOverride: options.reviewFetchOverride,

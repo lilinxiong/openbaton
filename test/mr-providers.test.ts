@@ -16,6 +16,7 @@ import {
   expandMrLfs,
   fetchFileBlob,
   getCachedMrSnapshot,
+  invalidateMrCacheForHost,
   loadMrSnapshot,
 } from "../src/lib/mr/export.js";
 import {
@@ -1017,5 +1018,166 @@ describe("export service: LRU cache, incremental refresh, LFS & blob fetching", 
     assert.equal(parsed[1].status, "M");
     assert.equal(parsed[1].plus, 1);
     assert.equal(parsed[1].minus, 1);
+  });
+
+  it("scopes extraHeaders strictly to origin via temp bare config and invalidates cache per host", async () => {
+    const { root, home, env } = isolated();
+    const repo = path.join(root, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    runGitChecked(["init"], repo);
+    fs.writeFileSync(path.join(repo, "a.txt"), "hello\n");
+    runGitChecked(["add", "."], repo);
+    runGitChecked(["commit", "-m", "init"], repo);
+    const baseSha = runGitChecked(["rev-parse", "HEAD"], repo);
+    const missingHeadSha = "c".repeat(40);
+
+    // Run mock HTTP server in a separate child process + wrap git to inspect argv & config mode without event-loop deadlock
+    const { spawn } = await import("node:child_process");
+    const logFile = path.join(root, "http-headers.jsonl");
+    const argvFile = path.join(root, "git-argv.jsonl");
+    const savedConfigFile = path.join(root, "captured-bare-config");
+    const serverScript = `
+      const fs = require("node:fs");
+      const http = require("node:http");
+      const logFile = process.argv[1];
+      const srv = http.createServer((req, res) => {
+        fs.appendFileSync(logFile, JSON.stringify({ headers: req.headers }) + "\\n");
+        res.writeHead(401);
+        res.end();
+      });
+      srv.listen(0, "127.0.0.1", () => {
+        console.log(JSON.stringify({ port: srv.address().port }));
+      });
+    `;
+    const srvProc = spawn(process.execPath, ["-e", serverScript, logFile], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const { port } = await new Promise<{ port: number }>((resolve, reject) => {
+      let buf = "";
+      srvProc.stdout.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        const line = buf.split("\n").find((l) => l.trim().startsWith("{"));
+        if (line) {
+          resolve(JSON.parse(line) as { port: number });
+        }
+      });
+      srvProc.once("error", reject);
+      srvProc.once("exit", (code) => reject(new Error(`Server exited early with ${code}`)));
+    });
+
+    const realGitPath = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim() || "/usr/bin/git";
+    const shimDir = path.join(root, "shim-bin");
+    fs.mkdirSync(shimDir, { recursive: true });
+    const shimGit = path.join(shimDir, "git");
+    fs.writeFileSync(
+      shimGit,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args) + "\\n");
+if (args.includes("fetch")) {
+  const cIdx = args.indexOf("-C");
+  if (cIdx >= 0 && args[cIdx + 1]) {
+    const cfgPath = path.join(args[cIdx + 1], "config");
+    if (fs.existsSync(cfgPath)) {
+      const mode = fs.statSync(cfgPath).mode & 0o777;
+      fs.writeFileSync(${JSON.stringify(savedConfigFile)}, JSON.stringify({ mode, text: fs.readFileSync(cfgPath, "utf8") }));
+    }
+  }
+}
+const res = spawnSync(${JSON.stringify(realGitPath)}, args, { stdio: "inherit" });
+process.exit(res.status ?? 1);
+`,
+      { mode: 0o755 },
+    );
+
+    const shimEnv = {
+      ...env,
+      PATH: `${shimDir}${path.delimiter}${env.PATH ?? process.env.PATH ?? ""}`,
+    };
+
+    try {
+      assert.throws(() =>
+        collectLocalGitDiff(repo, "127.0.0.1", "org/repo", baseSha, missingHeadSha, {
+          remoteUrl: `http://127.0.0.1:${port}/org/repo.git`,
+          extraHeaders: ["PRIVATE-TOKEN: secret-pat-123"],
+          env: shimEnv,
+        }),
+      );
+      const argvLines = fs
+        .readFileSync(argvFile, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean);
+      for (const line of argvLines) {
+        assert.equal(line.includes("secret-pat-123"), false, "secret token must never appear in git argv");
+        assert.equal(line.includes("extraHeader"), false, "http.extraHeader must never appear in git argv");
+      }
+
+      const capturedCfg = JSON.parse(fs.readFileSync(savedConfigFile, "utf8")) as {
+        mode: number;
+        text: string;
+      };
+      if (process.platform !== "win32") {
+        assert.equal(capturedCfg.mode, 0o600);
+      }
+      assert.ok(capturedCfg.text.includes(`[http "http://127.0.0.1:${port}"]`));
+      assert.ok(capturedCfg.text.includes('extraHeader = "PRIVATE-TOKEN: secret-pat-123"'));
+
+      const entries = fs
+        .readFileSync(logFile, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { headers: Record<string, unknown> });
+      assert.ok(entries.length >= 1, "expected git fetch to contact origin");
+      assert.equal(entries[0].headers["private-token"], "secret-pat-123");
+    } finally {
+      srvProc.kill("SIGKILL");
+    }
+
+    // Verify invalidateMrCacheForHost only evicts entries for the target host
+    const makeFetch = (host: string): typeof fetch => async (input) => {
+      const s = String(input);
+      if (s.includes("/pulls/")) {
+        return new Response(
+          JSON.stringify({ title: "PR", base: { sha: "b1" }, head: { sha: "h1" } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+    await loadMrSnapshot("https://github.com/org/a/pull/1", {
+      homeDir: home,
+      env,
+      workspaceDirs: [],
+      skipCliAuth: true,
+      persist: false,
+      fetchImpl: makeFetch("github.com"),
+      nowMs: 1000,
+    });
+    await loadMrSnapshot("https://gitlab.example.com/org/b/-/merge_requests/2", {
+      homeDir: home,
+      env,
+      workspaceDirs: [],
+      skipCliAuth: true,
+      persist: false,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            title: "MR",
+            web_url: "https://gitlab.example.com/org/b/-/merge_requests/2",
+            diff_refs: { base_sha: "b1", head_sha: "h1" },
+            changes: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      nowMs: 1000,
+    });
+    invalidateMrCacheForHost("github.com");
+    assert.equal(getCachedMrSnapshot("https://github.com/org/a/pull/1", 1500), null);
+    assert.ok(getCachedMrSnapshot("https://gitlab.example.com/org/b/-/merge_requests/2", 1500));
   });
 });

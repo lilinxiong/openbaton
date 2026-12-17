@@ -1425,7 +1425,6 @@ private final class AuthLoginWindowController: NSObject, NSWindowDelegate, WKUID
     self.doneButton = NSButton(title: "完成并同步登录态 / Done & Sync Login", target: nil, action: nil)
     self.doneButton.bezelStyle = .rounded
     self.doneButton.bezelColor = .controlAccentColor
-    self.doneButton.keyEquivalent = "\r"
     self.doneButton.setContentHuggingPriority(.required, for: .horizontal)
 
     self.cancelButton = NSButton(title: "取消 / Cancel", target: nil, action: nil)
