@@ -966,18 +966,6 @@ export function MrWorkspace({
     if (!snapshot) {
       return { filtered: [], orderedPaths: [], changedFiles: [], movedFiles: [] };
     }
-    const activeUnread = snapshot.files.filter((f) => !readPaths.has(f.path));
-    if (activeUnread.length > 0) {
-      return filterAndSortMrFiles({
-        files: activeUnread,
-        readPaths,
-        searchQuery,
-        unreadOnly: false,
-        hidePureMove,
-        sortByChurn,
-        viewMode,
-      });
-    }
     return filterAndSortMrFiles({
       files: snapshot.files,
       readPaths,

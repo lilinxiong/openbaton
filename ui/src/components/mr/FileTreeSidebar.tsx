@@ -157,45 +157,21 @@ export function FileTreeSidebar({
 }: FileTreeSidebarProps) {
   const [width, setWidth] = useState<number>(() => readStoredSidebarWidth());
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
-  const [archiveExpanded, setArchiveExpanded] = useState<boolean>(false);
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
-
-  const unreadSource = useMemo(
-    () => files.filter((f) => !readPaths.has(f.path)),
-    [files, readPaths],
-  );
-  const archivedSource = useMemo(
-    () => files.filter((f) => readPaths.has(f.path)),
-    [files, readPaths],
-  );
 
   const { filtered, changedFiles, movedFiles } = useMemo(
     () =>
       filterAndSortMrFiles({
-        files: unreadSource,
+        files,
         readPaths,
         searchQuery,
-        unreadOnly: false,
+        unreadOnly,
         hidePureMove,
         sortByChurn,
         viewMode,
       }),
-    [unreadSource, readPaths, searchQuery, hidePureMove, sortByChurn, viewMode],
+    [files, readPaths, searchQuery, unreadOnly, hidePureMove, sortByChurn, viewMode],
   );
-
-  const archivedFiles = useMemo(() => {
-    if (unreadOnly || archivedSource.length === 0) return [];
-    const { changedFiles: archChanged, movedFiles: archMoved } = filterAndSortMrFiles({
-      files: archivedSource,
-      readPaths,
-      searchQuery,
-      unreadOnly: false,
-      hidePureMove,
-      sortByChurn,
-      viewMode: "flat",
-    });
-    return [...archChanged, ...archMoved];
-  }, [unreadOnly, archivedSource, readPaths, searchQuery, hidePureMove, sortByChurn]);
 
   const treeNodes = useMemo(
     () => buildCompressedFileTree(filtered, sortByChurn ? churnComparator : undefined),
@@ -431,7 +407,10 @@ export function FileTreeSidebar({
           <div class="mr-file-active-area">
             {filtered.length === 0 ? (
               <div class="mr-file-empty">
-                {archivedSource.length > 0 && unreadSource.length === 0 && !searchQuery.trim()
+                {unreadOnly &&
+                files.length > 0 &&
+                files.every((f) => readPaths.has(f.path)) &&
+                !searchQuery.trim()
                   ? t("mrAllFilesRead")
                   : t("mrFilesEmpty")}
               </div>
@@ -464,28 +443,6 @@ export function FileTreeSidebar({
               </>
             )}
           </div>
-
-          {!unreadOnly && archivedFiles.length > 0 && (
-            <div class="mr-archive-section">
-              <button
-                type="button"
-                class="mr-archive-toggle"
-                aria-expanded={archiveExpanded}
-                onClick={() => setArchiveExpanded((prev) => !prev)}
-              >
-                <span class="mr-tree-caret">{archiveExpanded ? "▾" : "▸"}</span>
-                <span>{t("mrArchivedReadGroup", { count: archivedFiles.length })}</span>
-              </button>
-              {archiveExpanded && (
-                <div class="mr-archive-list">
-                  {archivedFiles.map((f) => {
-                    const name = f.path.split("/").pop() || f.path;
-                    return renderFileRow(f, name, 0, true);
-                  })}
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </div>
 
