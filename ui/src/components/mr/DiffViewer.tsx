@@ -4,10 +4,12 @@ import type {
   EngineReviewResult,
   MrFileDiff,
   MrReviewComment,
+  MrShortcutsConfig,
   SaveMrCommentRequest,
   SynthesizedReviewResult,
   TranslateFn,
 } from "../../types";
+import { DEFAULT_MR_SHORTCUTS, formatShortcutLabel, matchesShortcut } from "./shortcuts";
 import {
   buildSplitDiffRows,
   computeUnifiedIntralineMap,
@@ -68,6 +70,8 @@ export interface DiffViewerProps {
   diffMode: DiffViewMode;
   wrapLines: boolean;
   diffFontSize: number;
+  shortcuts?: MrShortcutsConfig;
+  fileCommentSignal?: number;
   t: TranslateFn;
   onDiffModeChange: (mode: DiffViewMode) => void;
   onWrapLinesChange: (wrap: boolean) => void;
@@ -178,6 +182,8 @@ export function DiffViewer({
   diffMode,
   wrapLines,
   diffFontSize,
+  shortcuts,
+  fileCommentSignal,
   t,
   onDiffModeChange,
   onWrapLinesChange,
@@ -195,6 +201,9 @@ export function DiffViewer({
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
   const diffBodyRef = useRef<HTMLDivElement>(null);
+  const commentTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const prevFileCommentSignalRef = useRef<number>(fileCommentSignal ?? 0);
+  const activeShortcuts = shortcuts ?? DEFAULT_MR_SHORTCUTS;
 
   useEffect(() => {
     setPage(1);
@@ -202,6 +211,30 @@ export function DiffViewer({
     setComposer(null);
     setCommentError(null);
   }, [file?.path, file?.lfs, file?.patch]);
+
+  useEffect(() => {
+    const sig = fileCommentSignal ?? 0;
+    if (sig <= prevFileCommentSignalRef.current) {
+      prevFileCommentSignalRef.current = sig;
+      return;
+    }
+    prevFileCommentSignalRef.current = sig;
+    if (!file) return;
+    setCommentError(null);
+    setComposer((prev) =>
+      prev && prev.target.kind === "file" && !prev.editingId
+        ? prev
+        : { target: { kind: "file" }, body: "" },
+    );
+    const timer = window.setTimeout(() => {
+      const ta = commentTextareaRef.current;
+      if (ta) {
+        ta.focus();
+        ta.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [fileCommentSignal, file]);
 
   const effectiveFile = useMemo(() => {
     if (!file) return null;
@@ -431,22 +464,30 @@ export function DiffViewer({
 
   const renderComposerBox = () => {
     if (!composer) return null;
+    const saveShortcutLabel = formatShortcutLabel(activeShortcuts.save_comment);
+    const placeholderText = saveShortcutLabel
+      ? t("mrCommentPlaceholderWithShortcut", { shortcut: saveShortcutLabel })
+      : t("mrCommentPlaceholder");
+    const saveBtnLabel = saveShortcutLabel
+      ? `${t("mrSaveCommentBtn")} (${saveShortcutLabel})`
+      : t("mrSaveCommentBtn");
     return (
       <div class="mr-comment-composer">
         {commentError && <div class="notice error mr-comment-error">{commentError}</div>}
         <textarea
+          ref={commentTextareaRef}
           class="textarea mr-comment-textarea"
           rows={3}
           autoFocus
           value={composer.body}
-          placeholder={t("mrCommentPlaceholder")}
+          placeholder={placeholderText}
           onInput={(e) =>
             setComposer((prev) =>
               prev ? { ...prev, body: (e.currentTarget as HTMLTextAreaElement).value } : prev,
             )
           }
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            if (matchesShortcut(e, activeShortcuts.save_comment)) {
               e.preventDefault();
               void handleSubmitComposer();
             } else if (e.key === "Escape" && !savingComment) {
@@ -473,7 +514,7 @@ export function DiffViewer({
             disabled={savingComment || !composer.body.trim()}
             onClick={() => void handleSubmitComposer()}
           >
-            {savingComment ? t("mrSavingCommentBtn") : t("mrSaveCommentBtn")}
+            {savingComment ? t("mrSavingCommentBtn") : saveBtnLabel}
           </button>
         </div>
       </div>
@@ -540,6 +581,11 @@ export function DiffViewer({
     "--mr-diff-font-size": `${diffFontSize}px`,
   } as Record<string, string>;
 
+  const withShortcut = (label: string, binding: string): string => {
+    const formatted = formatShortcutLabel(binding);
+    return formatted ? `${label} (${formatted})` : label;
+  };
+
   return (
     <div
       class={`mr-diff-viewer ${wrapLines ? "is-wrapped" : "is-nowrap"}`}
@@ -585,7 +631,7 @@ export function DiffViewer({
               type="button"
               class="theme-seg-btn"
               disabled={diffFontSize <= MIN_DIFF_FONT_SIZE}
-              title={t("mrDiffFontSmallerTitle")}
+              title={withShortcut(t("mrDiffFontSmallerTitle"), activeShortcuts.font_decrease)}
               onClick={() =>
                 onDiffFontSizeChange(Math.max(MIN_DIFF_FONT_SIZE, diffFontSize - 1))
               }
@@ -595,7 +641,7 @@ export function DiffViewer({
             <button
               type="button"
               class="theme-seg-btn mono mr-diff-font-readout"
-              title={t("mrDiffFontResetTitle")}
+              title={withShortcut(t("mrDiffFontResetTitle"), activeShortcuts.font_reset)}
               onClick={() => onDiffFontSizeChange(DEFAULT_DIFF_FONT_SIZE)}
             >
               {diffFontSize}px
@@ -604,7 +650,7 @@ export function DiffViewer({
               type="button"
               class="theme-seg-btn"
               disabled={diffFontSize >= MAX_DIFF_FONT_SIZE}
-              title={t("mrDiffFontLargerTitle")}
+              title={withShortcut(t("mrDiffFontLargerTitle"), activeShortcuts.font_increase)}
               onClick={() =>
                 onDiffFontSizeChange(Math.min(MAX_DIFF_FONT_SIZE, diffFontSize + 1))
               }
@@ -618,7 +664,7 @@ export function DiffViewer({
             class={`btn btn-sm ${wrapLines ? "btn-primary" : ""}`}
             onClick={() => onWrapLinesChange(!wrapLines)}
           >
-            {t("mrDiffWrap")}
+            {withShortcut(t("mrDiffWrap"), activeShortcuts.toggle_wrap)}
           </button>
 
           <button
@@ -626,7 +672,7 @@ export function DiffViewer({
             class="btn btn-sm"
             onClick={openFileComposer}
           >
-            {t("mrAddFileComment")}
+            {withShortcut(t("mrAddFileComment"), activeShortcuts.file_comment)}
           </button>
 
           <button
@@ -634,7 +680,7 @@ export function DiffViewer({
             class={`btn btn-sm ${isRead ? "mr-btn-read-active" : ""}`}
             onClick={() => onToggleRead(file.path)}
           >
-            {isRead ? `✓ ${t("mrMarkUnread")}` : t("mrMarkRead")}
+            {withShortcut(isRead ? `✓ ${t("mrMarkUnread")}` : t("mrMarkRead"), activeShortcuts.toggle_read)}
           </button>
 
           {!pureMove && hunks.length > 0 && (
@@ -860,8 +906,12 @@ export function DiffViewer({
                 </div>
 
                 {diffMode === "unified" ? (
-                  <div class="mr-diff-table-scroll">
-                    <table class="mr-diff-table mr-diff-unified mono">
+                  <div class="mr-diff-table-scroll mr-diff-scroll">
+                    <table
+                      class={`mr-diff-table mr-diff-unified mono ${
+                        wrapLines ? "mr-diff-wrap" : "mr-diff-nowrap"
+                      }`}
+                    >
                       <tbody>
                         {slice.lines.map((line: ParsedDiffLine, idx: number) => {
                           const prefix =
@@ -947,8 +997,12 @@ export function DiffViewer({
                     </table>
                   </div>
                 ) : (
-                  <div class="mr-diff-table-scroll">
-                    <table class="mr-diff-table mr-diff-split mono">
+                  <div class="mr-diff-table-scroll mr-diff-scroll">
+                    <table
+                      class={`mr-diff-table mr-diff-split mono ${
+                        wrapLines ? "mr-diff-wrap" : "mr-diff-nowrap"
+                      }`}
+                    >
                       <colgroup>
                         <col class="mr-col-ln" />
                         <col class="mr-col-code" />

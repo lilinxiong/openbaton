@@ -6,11 +6,18 @@ import { spawnSync } from "node:child_process";
 import { afterEach, describe, it } from "bun:test";
 import { initProject } from "../src/commands/init.js";
 import {
+  DEFAULT_MR_SHORTCUTS,
   loadConfig,
   normalizeConfig,
   normalizeMrConfig,
   saveConfig,
 } from "../src/lib/config.js";
+import {
+  eventToShortcutString,
+  formatShortcutLabel,
+  matchesShortcut,
+  normalizeShortcutString,
+} from "../ui/src/components/mr/shortcuts.js";
 import {
   clearHostAuth,
   deleteEngineApiKey,
@@ -122,6 +129,7 @@ describe("MR config schema support", () => {
       max_concurrency: 2,
       timeout_sec: 90,
       diff_font_size: 13,
+      shortcuts: { ...DEFAULT_MR_SHORTCUTS },
       workspace_dirs: [],
       engines: [],
     });
@@ -201,6 +209,7 @@ describe("MR config schema support", () => {
       max_concurrency: 3,
       timeout_sec: 120,
       diff_font_size: 13,
+      shortcuts: { ...DEFAULT_MR_SHORTCUTS },
       workspace_dirs: ["/tmp/repo-a", "/tmp/repo-b"],
       engines: [
         {
@@ -287,6 +296,123 @@ describe("MR config schema support", () => {
     saveConfig(cwd, { cli: {}, mr: { enabled: true, diff_font_size: 18 } }, { env });
     assert.equal(loadConfig(cwd, { env }).mr?.diff_font_size, 18);
     assert.match(fs.readFileSync(configPath(cwd, { env }), "utf8"), /diff_font_size = 18/);
+  });
+
+  it("normalizes, serializes, and validates [mr.shortcuts] including disabled bindings", () => {
+    const { cwd, env } = isolated();
+    const partial = normalizeMrConfig({
+      shortcuts: {
+        file_comment: "m",
+        toggle_wrap: "",
+        save_comment: "Ctrl+Enter",
+      },
+    });
+    assert.deepEqual(partial.shortcuts, {
+      ...DEFAULT_MR_SHORTCUTS,
+      file_comment: "m",
+      toggle_wrap: "",
+      save_comment: "Ctrl+Enter",
+    });
+
+    assert.throws(
+      () => normalizeConfig({ cli: {}, mr: { shortcuts: "not-a-table" } }),
+      /mr\.shortcuts/,
+    );
+    assert.throws(
+      () => normalizeConfig({ cli: {}, mr: { shortcuts: { search: 123 } } }),
+      /mr\.shortcuts\.search/,
+    );
+
+    saveConfig(
+      cwd,
+      {
+        cli: {},
+        mr: {
+          enabled: true,
+          shortcuts: {
+            search: "Mod+k",
+            file_comment: "m",
+            toggle_wrap: "",
+            save_comment: "Mod+Shift+Enter",
+          },
+        },
+      },
+      { env },
+    );
+
+    const tomlText = fs.readFileSync(configPath(cwd, { env }), "utf8");
+    assert.match(tomlText, /\[mr\.shortcuts\]/);
+    assert.match(tomlText, /file_comment = "m"/);
+    assert.match(tomlText, /toggle_wrap = ""/);
+
+    const reloaded = loadConfig(cwd, { env });
+    assert.deepEqual(reloaded.mr?.shortcuts, {
+      ...DEFAULT_MR_SHORTCUTS,
+      search: "Mod+k",
+      file_comment: "m",
+      toggle_wrap: "",
+      save_comment: "Mod+Shift+Enter",
+    });
+  });
+
+  it("matches, normalizes, captures, and formats MR review shortcuts across platforms", () => {
+    const mkEvent = (init: Partial<KeyboardEvent>): KeyboardEvent =>
+      ({
+        key: "",
+        code: "",
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        isComposing: false,
+        ...init,
+      }) as KeyboardEvent;
+
+    // Bare modifier presses must be ignored
+    assert.equal(eventToShortcutString(mkEvent({ key: "Meta", metaKey: true }), true), null);
+    assert.equal(eventToShortcutString(mkEvent({ key: "Control", ctrlKey: true }), false), null);
+    assert.equal(eventToShortcutString(mkEvent({ key: "Shift", shiftKey: true }), true), null);
+    assert.equal(eventToShortcutString(mkEvent({ key: "Alt", altKey: true }), true), null);
+
+    // Capturing shortcuts on macOS vs non-macOS
+    assert.equal(eventToShortcutString(mkEvent({ key: "=", metaKey: true }), true), "Mod+=");
+    assert.equal(
+      eventToShortcutString(mkEvent({ key: "+", metaKey: true, shiftKey: true }), true),
+      "Mod+=",
+    );
+    assert.equal(eventToShortcutString(mkEvent({ key: "Enter", metaKey: true }), true), "Mod+Enter");
+    assert.equal(eventToShortcutString(mkEvent({ key: "Enter", ctrlKey: true }), false), "Mod+Enter");
+    assert.equal(eventToShortcutString(mkEvent({ key: "C" }), true), "c");
+    assert.equal(eventToShortcutString(mkEvent({ key: "/" }), true), "/");
+
+    // Normalization
+    assert.equal(normalizeShortcutString("Mod++"), "Mod+=");
+    assert.equal(normalizeShortcutString("cmd+enter"), "Mod+Enter");
+    assert.equal(normalizeShortcutString("  "), "");
+
+    // Matching (including Mod+= / Mod++ equivalence and Enter)
+    assert.equal(matchesShortcut(mkEvent({ key: "=", metaKey: true }), "Mod+=", true), true);
+    assert.equal(
+      matchesShortcut(mkEvent({ key: "+", metaKey: true, shiftKey: true }), "Mod+=", true),
+      true,
+    );
+    assert.equal(matchesShortcut(mkEvent({ key: "=", ctrlKey: true }), "Mod+=", false), true);
+    assert.equal(matchesShortcut(mkEvent({ key: "Enter", metaKey: true }), "Mod+Enter", true), true);
+    assert.equal(matchesShortcut(mkEvent({ key: "Enter", ctrlKey: true }), "Mod+Enter", false), true);
+    assert.equal(matchesShortcut(mkEvent({ key: "Enter" }), "Mod+Enter", true), false);
+    assert.equal(matchesShortcut(mkEvent({ key: "c" }), "c", true), true);
+    assert.equal(matchesShortcut(mkEvent({ key: "c" }), "", true), false);
+
+    // Formatting
+    assert.equal(formatShortcutLabel("Mod+=", true), "⌘=");
+    assert.equal(formatShortcutLabel("Mod+-", true), "⌘-");
+    assert.equal(formatShortcutLabel("Mod+0", true), "⌘0");
+    assert.equal(formatShortcutLabel("Mod+Enter", true), "⌘↵");
+    assert.equal(formatShortcutLabel("Mod+=", false), "Ctrl+=");
+    assert.equal(formatShortcutLabel("Mod+Enter", false), "Ctrl+Enter");
+    assert.equal(formatShortcutLabel("c", true), "C");
+    assert.equal(formatShortcutLabel("/", true), "/");
+    assert.equal(formatShortcutLabel("", true), "");
   });
 });
 

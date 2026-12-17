@@ -446,6 +446,20 @@ export interface MrReviewEngineConfig {
 
 export type MrCollaborationMode = "cross_review" | "load_balance";
 
+export type MrShortcutAction =
+  | "search"
+  | "next_file"
+  | "prev_file"
+  | "toggle_read"
+  | "file_comment"
+  | "toggle_wrap"
+  | "font_increase"
+  | "font_decrease"
+  | "font_reset"
+  | "save_comment";
+
+export type MrShortcutsConfig = Record<MrShortcutAction, string>;
+
 export interface MrConfig {
   enabled: boolean;
   auto_review: boolean;
@@ -455,6 +469,7 @@ export interface MrConfig {
   max_concurrency: number;
   timeout_sec: number;
   diff_font_size?: number;
+  shortcuts?: MrShortcutsConfig;
   workspace_dirs: string[];
   engines: MrReviewEngineConfig[];
 }

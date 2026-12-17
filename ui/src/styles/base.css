@@ -1297,19 +1297,26 @@
       border-bottom: 1px solid var(--border);
       flex-shrink: 0;
       flex-wrap: wrap;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
     }
     .mr-diff-file-title-wrap {
       display: flex;
       align-items: center;
       gap: 8px;
       min-width: 0;
+      flex: 1 1 240px;
+      overflow: hidden;
       flex-wrap: wrap;
     }
     .mr-diff-file-path {
       font-size: 13px;
       font-weight: 600;
       color: var(--text-primary);
-      word-break: break-all;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      word-break: break-word;
     }
     .mr-diff-rename-info {
       font-size: 11.5px;
@@ -1320,6 +1327,8 @@
       align-items: center;
       gap: 6px;
       flex-wrap: wrap;
+      max-width: 100%;
+      min-width: 0;
     }
     .mr-btn-read-active {
       border-color: var(--success);
@@ -1391,6 +1400,7 @@
       background: var(--bg-surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
+      flex-shrink: 0;
     }
 
     .mr-hunk-block {
@@ -1398,6 +1408,7 @@
       border-radius: var(--radius-md);
       background: var(--bg-surface);
       overflow: hidden;
+      flex-shrink: 0;
       min-width: 0;
       max-width: 100%;
     }
@@ -1433,10 +1444,13 @@
       color: var(--accent);
     }
 
-    .mr-diff-table-scroll {
+    .mr-diff-table-scroll,
+    .mr-diff-scroll {
       overflow-x: auto;
+      overflow-y: hidden;
       max-width: 100%;
       min-width: 0;
+      padding-bottom: 2px;
     }
     .mr-diff-table {
       width: 100%;
@@ -1447,11 +1461,24 @@
     .mr-diff-split {
       table-layout: fixed;
     }
+    .mr-diff-table.mr-diff-wrap {
+      table-layout: fixed;
+      width: 100%;
+    }
+    .mr-diff-table.mr-diff-nowrap {
+      table-layout: auto;
+      width: max-content;
+      min-width: 100%;
+    }
     .mr-col-ln {
-      width: 56px;
+      width: 54px;
     }
     .mr-col-code {
-      width: calc(50% - 56px);
+      width: calc(50% - 54px);
+    }
+    .mr-diff-viewer.is-nowrap .mr-col-code,
+    .mr-diff-table.mr-diff-nowrap .mr-col-code {
+      width: auto;
     }
     .mr-diff-table td {
       padding: 1px 6px;
@@ -1460,8 +1487,8 @@
     .mr-ln,
     .mr-diff-ln {
       position: relative;
-      width: 56px;
-      min-width: 52px;
+      width: 54px;
+      min-width: 54px;
       text-align: right;
       color: var(--text-muted);
       user-select: none;
@@ -1469,8 +1496,15 @@
       background: var(--bg-subtle);
       font-size: var(--mr-diff-font-size, 13px);
     }
+    .mr-diff-split .mr-split-row > td.mr-diff-ln:nth-child(3) {
+      border-left: 1px solid var(--border);
+    }
     .mr-diff-code {
       font-size: var(--mr-diff-font-size, 13px);
+    }
+    .mr-diff-split.mr-diff-wrap td.mr-diff-code,
+    .mr-diff-viewer.is-wrapped .mr-diff-split td.mr-diff-code {
+      overflow: hidden;
     }
     .mr-line-add-comment-btn {
       position: absolute;
@@ -1516,12 +1550,19 @@
       user-select: none;
       color: var(--text-muted);
     }
-    .mr-diff-viewer.is-nowrap .mr-code {
+    .mr-diff-viewer.is-nowrap .mr-code,
+    .mr-diff-table.mr-diff-nowrap td.mr-diff-code {
       white-space: pre;
     }
-    .mr-diff-viewer.is-wrapped .mr-code {
+    .mr-diff-split.mr-diff-nowrap td.mr-diff-code {
+      min-width: 360px;
+    }
+    .mr-diff-viewer.is-wrapped .mr-code,
+    .mr-diff-table.mr-diff-wrap td.mr-diff-code {
       white-space: pre-wrap;
+      overflow-wrap: anywhere;
       word-break: break-word;
+      overflow: hidden;
     }
 
     .mr-line-add {
@@ -1682,6 +1723,9 @@
       min-width: 44px;
     }
 
+    .mr-file-comments-section {
+      flex-shrink: 0;
+    }
     .mr-file-comments-section,
     .mr-hunk-comments-wrap {
       display: flex;
@@ -2428,4 +2472,76 @@
     .mr-settings-bottom-save {
       display: flex;
       justify-content: flex-end;
+    }
+
+    /* Keyboard Shortcuts Settings */
+    .mr-shortcuts-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mr-shortcut-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      flex-wrap: wrap;
+    }
+    .mr-shortcut-row.has-conflict {
+      border-color: var(--warn);
+      background: var(--warn-bg);
+    }
+    .mr-shortcut-info {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1 1 200px;
+    }
+    .mr-shortcut-label {
+      font-size: 13px;
+      font-weight: 550;
+      color: var(--text-primary);
+    }
+    .mr-shortcut-conflict {
+      font-size: 11px;
+      color: var(--warn);
+      font-weight: 550;
+    }
+    .mr-shortcut-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .mr-shortcut-record-btn {
+      min-width: 110px;
+      justify-content: center;
+      font-family: var(--font-mono);
+      font-weight: 600;
+    }
+    .mr-shortcut-record-btn.is-unassigned {
+      font-family: inherit;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+    .mr-shortcut-record-btn.is-recording {
+      min-width: 190px;
+      font-family: inherit;
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft, rgba(59, 130, 246, 0.1));
+      animation: mr-shortcut-pulse 1.2s ease-in-out infinite;
+    }
+    @keyframes mr-shortcut-pulse {
+      0%, 100% {
+        box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.35);
+      }
+      50% {
+        box-shadow: 0 0 0 4px rgba(59, 130, 246, 0);
+      }
     }

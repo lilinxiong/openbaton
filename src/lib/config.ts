@@ -10,6 +10,8 @@ import {
   type MrLocalCliPreset,
   type MrReviewEngineConfig,
   type MrReviewEngineKind,
+  type MrShortcutAction,
+  type MrShortcutsConfig,
 } from "./mr/types.js";
 import { configPath } from "./paths.js";
 import {
@@ -35,6 +37,8 @@ export type {
   MrLocalCliPreset,
   MrReviewEngineConfig,
   MrReviewEngineKind,
+  MrShortcutAction,
+  MrShortcutsConfig,
   ProxySettings,
 };
 
@@ -111,6 +115,53 @@ export const MIN_MR_DIFF_FONT_SIZE = 11;
 export const MAX_MR_DIFF_FONT_SIZE = 22;
 export const DEFAULT_MR_DIFF_FONT_SIZE = 13;
 
+export const MR_SHORTCUT_ACTIONS = [
+  "search",
+  "next_file",
+  "prev_file",
+  "toggle_read",
+  "file_comment",
+  "toggle_wrap",
+  "font_increase",
+  "font_decrease",
+  "font_reset",
+  "save_comment",
+] as const satisfies readonly MrShortcutAction[];
+
+export const DEFAULT_MR_SHORTCUTS: MrShortcutsConfig = {
+  search: "/",
+  next_file: "j",
+  prev_file: "k",
+  toggle_read: "r",
+  file_comment: "c",
+  toggle_wrap: "w",
+  font_increase: "Mod+=",
+  font_decrease: "Mod+-",
+  font_reset: "Mod+0",
+  save_comment: "Mod+Enter",
+};
+
+export function normalizeMrShortcuts(raw: unknown): MrShortcutsConfig {
+  if (raw === undefined || raw === null) {
+    return { ...DEFAULT_MR_SHORTCUTS };
+  }
+  if (!isRecord(raw)) {
+    throw new Error("Invalid mr.shortcuts: expected table");
+  }
+  const out = {} as MrShortcutsConfig;
+  for (const action of MR_SHORTCUT_ACTIONS) {
+    const val = raw[action];
+    if (val === undefined || val === null) {
+      out[action] = DEFAULT_MR_SHORTCUTS[action];
+    } else if (typeof val !== "string") {
+      throw new Error(`mr.shortcuts.${action} must be a string`);
+    } else {
+      out[action] = val.trim();
+    }
+  }
+  return out;
+}
+
 export function normalizeMrDiffFontSize(value: unknown): number {
   if (value === undefined || value === null) {
     return DEFAULT_MR_DIFF_FONT_SIZE;
@@ -131,6 +182,7 @@ export function defaultMrConfig(): MrConfig {
     max_concurrency: DEFAULT_MR_MAX_CONCURRENCY,
     timeout_sec: DEFAULT_MR_TIMEOUT_SEC,
     diff_font_size: DEFAULT_MR_DIFF_FONT_SIZE,
+    shortcuts: { ...DEFAULT_MR_SHORTCUTS },
     workspace_dirs: [],
     engines: [],
   };
@@ -325,6 +377,7 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
       ? DEFAULT_MR_TIMEOUT_SEC
       : validatePositiveInt(raw.timeout_sec, "mr.timeout_sec");
   const diff_font_size = normalizeMrDiffFontSize(raw.diff_font_size);
+  const shortcuts = normalizeMrShortcuts(raw.shortcuts);
   const workspace_dirs = stringList(raw.workspace_dirs);
   if (raw.engines !== undefined && !Array.isArray(raw.engines)) {
     throw new Error("Invalid mr.engines: expected array");
@@ -350,6 +403,7 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
     max_concurrency,
     timeout_sec,
     diff_font_size,
+    shortcuts,
     workspace_dirs,
     engines,
   };
@@ -405,6 +459,7 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
     max_concurrency: mr.max_concurrency,
     timeout_sec: mr.timeout_sec,
     diff_font_size: normalizeMrDiffFontSize(mr.diff_font_size),
+    shortcuts: { ...normalizeMrShortcuts(mr.shortcuts) },
     workspace_dirs: mr.workspace_dirs,
     engines: mr.engines.map((engine) => ({
       id: engine.id,

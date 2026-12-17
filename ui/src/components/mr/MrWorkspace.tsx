@@ -44,6 +44,7 @@ import {
   type FileTreeViewMode,
 } from "./FileTreeSidebar";
 import { MrSettingsPanel } from "./MrSettingsPanel";
+import { matchesShortcut, resolveShortcuts } from "./shortcuts";
 
 export type MrSubView = "review" | "settings";
 
@@ -228,7 +229,10 @@ export function MrWorkspace({
   const [diffMode, setDiffMode] = useState<DiffViewMode>("split");
   const [wrapLines, setWrapLines] = useState<boolean>(false);
   const [diffFontSize, setDiffFontSize] = useState<number>(DEFAULT_DIFF_FONT_SIZE);
+  const diffFontSizeRef = useRef<number>(diffFontSize);
+  diffFontSizeRef.current = diffFontSize;
   const fontSizeSaveSeqRef = useRef<number>(0);
+  const [fileCommentSignal, setFileCommentSignal] = useState<number>(0);
 
   // Comments & synced Markdown doc state
   const [markdownPath, setMarkdownPath] = useState<string>("");
@@ -1100,48 +1104,6 @@ export function MrWorkspace({
     return set;
   }, [reviewsByPath]);
 
-  // Keyboard shortcuts: / search, J next file, K prev file, R toggle read
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (subView !== "review" || authDialog !== null) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (isEditableEventTarget(e.target)) {
-        if (e.key === "Escape") {
-          (e.target as HTMLElement).blur();
-        }
-        return;
-      }
-
-      if (e.key === "/") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-        return;
-      }
-
-      const lower = e.key.toLowerCase();
-      if (lower === "j" && orderedPaths.length > 0) {
-        e.preventDefault();
-        const idx = selectedPathRef.current ? orderedPaths.indexOf(selectedPathRef.current) : -1;
-        const nextIdx = idx < 0 ? 0 : Math.min(orderedPaths.length - 1, idx + 1);
-        setSelectedPath(orderedPaths[nextIdx]);
-        return;
-      }
-      if (lower === "k" && orderedPaths.length > 0) {
-        e.preventDefault();
-        const idx = selectedPathRef.current ? orderedPaths.indexOf(selectedPathRef.current) : 0;
-        const prevIdx = idx <= 0 ? 0 : idx - 1;
-        setSelectedPath(orderedPaths[prevIdx]);
-        return;
-      }
-      if (lower === "r" && selectedPathRef.current) {
-        e.preventDefault();
-        void handleToggleRead(selectedPathRef.current);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [subView, authDialog, orderedPaths, handleToggleRead]);
-
   const handleNextRiskJump = () => {
     if (!orderedPaths.length) return;
     const isRisky = (p: string): boolean => {
@@ -1236,9 +1198,15 @@ export function MrWorkspace({
     return map;
   }, [configData]);
 
+  const activeShortcuts = useMemo(
+    () => resolveShortcuts(configData?.config.shortcuts),
+    [configData?.config.shortcuts],
+  );
+
   const handleDiffFontSizeChange = useCallback(
     (nextSize: number) => {
       const clamped = clampDiffFontSize(nextSize);
+      diffFontSizeRef.current = clamped;
       setDiffFontSize(clamped);
       setConfigData((prev) =>
         prev
@@ -1262,6 +1230,94 @@ export function MrWorkspace({
     },
     [token],
   );
+
+  // Configurable MR Review keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (subView !== "review" || authDialog !== null) return;
+      if (e.defaultPrevented) return;
+
+      const inEditable = isEditableEventTarget(e.target);
+      if (inEditable) {
+        if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          (e.target as HTMLElement).blur();
+          return;
+        }
+        if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+          return;
+        }
+      }
+
+      if (matchesShortcut(e, activeShortcuts.font_increase)) {
+        e.preventDefault();
+        handleDiffFontSizeChange(diffFontSizeRef.current + 1);
+        return;
+      }
+      if (matchesShortcut(e, activeShortcuts.font_decrease)) {
+        e.preventDefault();
+        handleDiffFontSizeChange(diffFontSizeRef.current - 1);
+        return;
+      }
+      if (matchesShortcut(e, activeShortcuts.font_reset)) {
+        e.preventDefault();
+        handleDiffFontSizeChange(DEFAULT_DIFF_FONT_SIZE);
+        return;
+      }
+
+      if (matchesShortcut(e, activeShortcuts.search)) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if (matchesShortcut(e, activeShortcuts.next_file)) {
+        if (orderedPaths.length > 0) {
+          e.preventDefault();
+          const idx = selectedPathRef.current ? orderedPaths.indexOf(selectedPathRef.current) : -1;
+          const nextIdx = idx < 0 ? 0 : Math.min(orderedPaths.length - 1, idx + 1);
+          setSelectedPath(orderedPaths[nextIdx]);
+          setFocusedCommentId(null);
+        }
+        return;
+      }
+
+      if (matchesShortcut(e, activeShortcuts.prev_file)) {
+        if (orderedPaths.length > 0) {
+          e.preventDefault();
+          const idx = selectedPathRef.current ? orderedPaths.indexOf(selectedPathRef.current) : 0;
+          const prevIdx = idx <= 0 ? 0 : idx - 1;
+          setSelectedPath(orderedPaths[prevIdx]);
+          setFocusedCommentId(null);
+        }
+        return;
+      }
+
+      if (matchesShortcut(e, activeShortcuts.toggle_read)) {
+        if (selectedPathRef.current) {
+          e.preventDefault();
+          void handleToggleRead(selectedPathRef.current);
+        }
+        return;
+      }
+
+      if (matchesShortcut(e, activeShortcuts.file_comment)) {
+        if (selectedPathRef.current) {
+          e.preventDefault();
+          setFileCommentSignal((n) => n + 1);
+        }
+        return;
+      }
+
+      if (matchesShortcut(e, activeShortcuts.toggle_wrap)) {
+        if (selectedPathRef.current) {
+          e.preventDefault();
+          setWrapLines((v) => !v);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [subView, authDialog, activeShortcuts, orderedPaths, handleToggleRead, handleDiffFontSizeChange]);
 
   const handleSaveComment = useCallback(
     async (input: Omit<SaveMrCommentRequest, "canonicalUrl">) => {
@@ -1776,6 +1832,8 @@ export function MrWorkspace({
                   diffMode={diffMode}
                   wrapLines={wrapLines}
                   diffFontSize={diffFontSize}
+                  shortcuts={activeShortcuts}
+                  fileCommentSignal={fileCommentSignal}
                   t={t}
                   onDiffModeChange={setDiffMode}
                   onWrapLinesChange={setWrapLines}

@@ -21,9 +21,19 @@ import type {
   MrLocalCliPreset,
   MrPlatform,
   MrReviewEngineConfig,
+  MrShortcutAction,
+  MrShortcutsConfig,
   ResolvedEngineSummary,
   TranslateFn,
 } from "../../types";
+import {
+  DEFAULT_MR_SHORTCUTS,
+  eventToShortcutString,
+  formatShortcutLabel,
+  MR_SHORTCUT_ACTIONS,
+  normalizeShortcutString,
+  resolveShortcuts,
+} from "./shortcuts";
 
 export interface MrSettingsPanelProps {
   token: string;
@@ -246,6 +256,10 @@ export function MrSettingsPanel({
   const [maxConcurrency, setMaxConcurrency] = useState<string>("2");
   const [timeoutSec, setTimeoutSec] = useState<string>("90");
   const [diffFontSize, setDiffFontSize] = useState<number>(DEFAULT_DIFF_FONT_SIZE);
+  const [shortcuts, setShortcuts] = useState<MrShortcutsConfig>(() => ({
+    ...DEFAULT_MR_SHORTCUTS,
+  }));
+  const [recordingAction, setRecordingAction] = useState<MrShortcutAction | null>(null);
   const [workspaceDirs, setWorkspaceDirs] = useState<string[]>([]);
   const [newWorkspaceDir, setNewWorkspaceDir] = useState<string>("");
   const [engines, setEngines] = useState<DraftEngineRow[]>([]);
@@ -296,6 +310,8 @@ export function MrSettingsPanel({
     setMaxConcurrency(String(cfg.max_concurrency ?? 2));
     setTimeoutSec(String(cfg.timeout_sec ?? 90));
     setDiffFontSize(clampDiffFontSize(cfg.diff_font_size));
+    setShortcuts(resolveShortcuts(cfg.shortcuts));
+    setRecordingAction(null);
     setWorkspaceDirs([...(cfg.workspace_dirs ?? [])]);
     setEngines(
       configData.engines.map((e: ResolvedEngineSummary) => ({
@@ -328,6 +344,59 @@ export function MrSettingsPanel({
   const builtinEngines = useMemo(
     () => engines.filter((e) => e.kind === "builtin-cli"),
     [engines],
+  );
+
+  useEffect(() => {
+    if (!recordingAction) return;
+    const onRecordKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        setRecordingAction(null);
+        return;
+      }
+      const captured = eventToShortcutString(e);
+      if (!captured) return;
+      setShortcuts((prev) => ({
+        ...prev,
+        [recordingAction]: captured,
+      }));
+      setRecordingAction(null);
+    };
+    window.addEventListener("keydown", onRecordKeyDown, true);
+    return () => window.removeEventListener("keydown", onRecordKeyDown, true);
+  }, [recordingAction]);
+
+  const shortcutConflicts = useMemo(() => {
+    const byBinding = new Map<string, MrShortcutAction[]>();
+    for (const action of MR_SHORTCUT_ACTIONS) {
+      const norm = normalizeShortcutString(shortcuts[action]);
+      if (!norm) continue;
+      const list = byBinding.get(norm) ?? [];
+      list.push(action);
+      byBinding.set(norm, list);
+    }
+    const conflicts = new Map<MrShortcutAction, MrShortcutAction[]>();
+    for (const actions of byBinding.values()) {
+      if (actions.length < 2) continue;
+      for (const action of actions) {
+        conflicts.set(
+          action,
+          actions.filter((a) => a !== action),
+        );
+      }
+    }
+    return conflicts;
+  }, [shortcuts]);
+
+  const allShortcutsDefault = useMemo(
+    () =>
+      MR_SHORTCUT_ACTIONS.every(
+        (action) =>
+          normalizeShortcutString(shortcuts[action]) ===
+          normalizeShortcutString(DEFAULT_MR_SHORTCUTS[action]),
+      ),
+    [shortcuts],
   );
   const localCliEngines = useMemo(
     () => engines.filter((e) => e.kind === "local-cli"),
@@ -671,6 +740,7 @@ export function MrSettingsPanel({
         max_concurrency: parsedConcurrency,
         timeout_sec: parsedTimeout,
         diff_font_size: clampDiffFontSize(diffFontSize),
+        shortcuts: resolveShortcuts(shortcuts),
         workspace_dirs: workspaceDirs,
         engines: serializedEngines,
       };
@@ -927,6 +997,107 @@ export function MrSettingsPanel({
                 <span class="mr-font-preview-code">{"+ return fetchWithRetry(url, Math.max(timeoutMs, 5000));"}</span>
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* Keyboard Shortcuts */}
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("mrShortcutsSection")}</h3>
+              <div class="card-subtitle">{t("mrShortcutsHint")}</div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={allShortcutsDefault}
+              onClick={() => {
+                setShortcuts({ ...DEFAULT_MR_SHORTCUTS });
+                setRecordingAction(null);
+              }}
+            >
+              {t("mrShortcutsResetAll")}
+            </button>
+          </div>
+
+          <div class="mr-shortcuts-list">
+            {MR_SHORTCUT_ACTIONS.map((action) => {
+              const currentBinding = shortcuts[action];
+              const isRecording = recordingAction === action;
+              const isModified =
+                normalizeShortcutString(currentBinding) !==
+                normalizeShortcutString(DEFAULT_MR_SHORTCUTS[action]);
+              const conflicts = shortcutConflicts.get(action);
+              const displayLabel = formatShortcutLabel(currentBinding);
+
+              return (
+                <div
+                  key={action}
+                  class={`mr-shortcut-row ${conflicts ? "has-conflict" : ""}`}
+                >
+                  <div class="mr-shortcut-info">
+                    <span class="mr-shortcut-label">{t(`mrShortcutAction_${action}`)}</span>
+                    {conflicts && (
+                      <span class="mr-shortcut-conflict">
+                        ⚠{" "}
+                        {t("mrShortcutsConflict", {
+                          actions: conflicts
+                            .map((a) => t(`mrShortcutAction_${a}`))
+                            .join(", "),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <div class="mr-shortcut-controls">
+                    <button
+                      type="button"
+                      class={`btn btn-sm mr-shortcut-record-btn ${
+                        isRecording ? "is-recording" : !displayLabel ? "is-unassigned" : ""
+                      }`}
+                      onClick={() =>
+                        setRecordingAction((curr) => (curr === action ? null : action))
+                      }
+                      onBlur={() =>
+                        setRecordingAction((curr) => (curr === action ? null : curr))
+                      }
+                    >
+                      {isRecording
+                        ? t("mrShortcutsRecording")
+                        : displayLabel || t("mrShortcutsUnassigned")}
+                    </button>
+                    {currentBinding !== "" && !isRecording && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() =>
+                          setShortcuts((prev) => ({
+                            ...prev,
+                            [action]: "",
+                          }))
+                        }
+                      >
+                        {t("mrShortcutsClearRow")}
+                      </button>
+                    )}
+                    {isModified && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() => {
+                          setShortcuts((prev) => ({
+                            ...prev,
+                            [action]: DEFAULT_MR_SHORTCUTS[action],
+                          }));
+                          if (isRecording) setRecordingAction(null);
+                        }}
+                      >
+                        {t("mrShortcutsResetRow")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 

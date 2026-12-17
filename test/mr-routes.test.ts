@@ -6,7 +6,7 @@ import { afterEach, describe, it } from "bun:test";
 import { run } from "../src/cli.js";
 import { parseMrArgs, runMr } from "../src/commands/mr.js";
 import { parseUiArgs, runUi, startUiServer, type UiServer } from "../src/commands/ui.js";
-import { loadConfig, saveConfig } from "../src/lib/config.js";
+import { DEFAULT_MR_SHORTCUTS, loadConfig, saveConfig } from "../src/lib/config.js";
 import { clearMrSnapshotCache, getCachedMrSnapshot } from "../src/lib/mr/export.js";
 import { SWIFT_APP_SOURCE } from "../src/lib/macos-app.js";
 import { mrReviewsDir, mrSecretsPath } from "../src/lib/paths.js";
@@ -265,6 +265,64 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     assert.equal(clampFontRes.status, 200);
     const clampJson = (await clampFontRes.json()) as { config: { diff_font_size?: number } };
     assert.equal(clampJson.config.diff_font_size, 22);
+
+    // PUT /api/mr/config persists custom [mr.shortcuts] and supports resetting back to defaults
+    const customShortcuts = {
+      ...DEFAULT_MR_SHORTCUTS,
+      search: "Mod+k",
+      file_comment: "m",
+      toggle_wrap: "",
+      save_comment: "Ctrl+Enter",
+    };
+    const customShortcutsRes = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: { shortcuts: customShortcuts },
+      }),
+    });
+    assert.equal(customShortcutsRes.status, 200);
+    const customShortcutsJson = (await customShortcutsRes.json()) as {
+      config: { shortcuts?: Record<string, string>; diff_font_size?: number };
+    };
+    assert.deepEqual(customShortcutsJson.config.shortcuts, customShortcuts);
+    assert.equal(customShortcutsJson.config.diff_font_size, 22);
+    assert.deepEqual(loadConfig(cwd, { env }).mr?.shortcuts, customShortcuts);
+
+    // Partial update of another field preserves custom shortcuts
+    const fontOnlyRes = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: { diff_font_size: 15 },
+      }),
+    });
+    assert.equal(fontOnlyRes.status, 200);
+    assert.deepEqual(loadConfig(cwd, { env }).mr?.shortcuts, customShortcuts);
+
+    // Reset shortcuts to defaults
+    const resetShortcutsRes = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: { shortcuts: { ...DEFAULT_MR_SHORTCUTS } },
+      }),
+    });
+    assert.equal(resetShortcutsRes.status, 200);
+    const resetShortcutsJson = (await resetShortcutsRes.json()) as {
+      config: { shortcuts?: Record<string, string> };
+    };
+    assert.deepEqual(resetShortcutsJson.config.shortcuts, DEFAULT_MR_SHORTCUTS);
+    assert.deepEqual(loadConfig(cwd, { env }).mr?.shortcuts, DEFAULT_MR_SHORTCUTS);
   });
 
   it("exposes localCliPresets and persists local-cli engines with cliAvailable checks via /api/mr/config", async () => {
