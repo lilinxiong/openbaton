@@ -7,7 +7,8 @@ import { run } from "../src/cli.js";
 import { parseMrArgs, runMr } from "../src/commands/mr.js";
 import { parseUiArgs, runUi, startUiServer, type UiServer } from "../src/commands/ui.js";
 import { DEFAULT_MR_SHORTCUTS, loadConfig, saveConfig } from "../src/lib/config.js";
-import { clearMrSnapshotCache, getCachedMrSnapshot } from "../src/lib/mr/export.js";
+import { clearMrSnapshotCache, getCachedMrSnapshot, loadMrSnapshot } from "../src/lib/mr/export.js";
+import { openMrStore } from "../src/lib/mr/store.js";
 import { SWIFT_APP_SOURCE } from "../src/lib/macos-app.js";
 import { mrReviewsDir, mrSecretsPath } from "../src/lib/paths.js";
 import { renderUiPage } from "../src/ui/page.js";
@@ -1684,6 +1685,221 @@ describe("baton mr CLI, --tab/--mr flags, bootstrap, and Swift auth bridge", () 
       for (const ac of activeAbortControllers) ac.abort();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("streams progressive NDJSON events on POST /api/mr/load, handles auth_required & abort, and preserves JSON mode", async () => {
+    const { cwd, env } = isolatedEnv();
+    const mrUrl = "https://gitlab.example.com/team/stream/-/merge_requests/88";
+    const baseSha = "1111111111111111111111111111111111111111";
+    const headSha = "2222222222222222222222222222222222222222";
+    let requireAuth = false;
+    let fetchedPages = 0;
+
+    // Seed an existing comment in SQLite so the early `meta` event surfaces it immediately
+    const seedStore = await openMrStore({ env });
+    seedStore.upsertMrComment({
+      canonicalUrl: mrUrl,
+      path: "src/page1.ts",
+      side: "file",
+      body: "Existing review comment",
+    });
+    seedStore.close();
+
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (init?.signal?.aborted) {
+        const err = new Error("Aborted");
+        err.name = "AbortError";
+        throw err;
+      }
+      if (requireAuth) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      if (url.includes("/api/v4/projects/") && url.endsWith("/merge_requests/88")) {
+        return new Response(
+          JSON.stringify({
+            iid: 88,
+            title: "feat: progressive ndjson load",
+            web_url: mrUrl,
+            diff_refs: { base_sha: baseSha, head_sha: headSha },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/merge_requests/88/diffs")) {
+        const parsed = new URL(url);
+        const page = Number(parsed.searchParams.get("page") || "1");
+        fetchedPages += 1;
+        if (page === 1) {
+          return new Response(
+            JSON.stringify([
+              {
+                old_path: "src/page1.ts",
+                new_path: "src/page1.ts",
+                diff: "@@ -1,1 +1,2 @@\n const p1 = 1;\n+const p1b = 2;",
+              },
+            ]),
+            {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json",
+                "x-next-page": "2",
+                "x-total": "2",
+              },
+            },
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              old_path: "src/page2.ts",
+              new_path: "src/page2.ts",
+              diff: "@@ -1,1 +1,2 @@\n const p2 = 1;\n+const p2b = 2;",
+            },
+          ]),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "x-total": "2",
+            },
+          },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+      mrFetchImpl: fakeFetch,
+    });
+    openServers.push(ui);
+
+    // 1) Raw NDJSON stream emits ping -> progress -> meta -> files_chunk -> done
+    const ndjsonRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(ndjsonRes.status, 200);
+    assert.match(ndjsonRes.headers.get("content-type") ?? "", /application\/x-ndjson/);
+    const events = parseNdjson(await ndjsonRes.text());
+    assert.equal(events[0]?.type, "ping");
+    const types = events.map((e) => e.type);
+    const metaIdx = types.indexOf("meta");
+    const firstChunkIdx = types.indexOf("files_chunk");
+    const doneIdx = types.indexOf("done");
+    assert.ok(types.includes("progress"));
+    assert.ok(metaIdx > 0);
+    assert.ok(firstChunkIdx > metaIdx);
+    assert.equal(doneIdx, types.length - 1);
+
+    const metaEvent = events[metaIdx] as {
+      meta: { title: string; canonicalUrl: string };
+      markdownPath: string;
+      state: { comments: Array<{ body: string }> };
+    };
+    assert.equal(metaEvent.meta.title, "feat: progressive ndjson load");
+    assert.equal(metaEvent.meta.canonicalUrl, mrUrl);
+    assert.ok(metaEvent.markdownPath.endsWith(".md"));
+    assert.equal(metaEvent.state.comments[0]?.body, "Existing review comment");
+
+    const chunkEvents = events.filter((e) => e.type === "files_chunk") as Array<{
+      files: Array<{ path: string }>;
+      loadedCount: number;
+      totalCount?: number;
+    }>;
+    assert.equal(chunkEvents.length, 2);
+    assert.equal(chunkEvents[0]?.files[0]?.path, "src/page1.ts");
+    assert.equal(chunkEvents[0]?.loadedCount, 1);
+    assert.equal(chunkEvents[0]?.totalCount, 2);
+    assert.equal(chunkEvents[1]?.files[0]?.path, "src/page2.ts");
+    assert.equal(chunkEvents[1]?.loadedCount, 2);
+
+    const doneEvent = events[doneIdx] as {
+      data: { snapshot: { files: Array<{ path: string }> }; fingerprints: Record<string, string> };
+    };
+    assert.equal(doneEvent.data.snapshot.files.length, 2);
+    assert.ok(doneEvent.data.fingerprints["src/page1.ts"]);
+    assert.ok(doneEvent.data.fingerprints["src/page2.ts"]);
+
+    // 2) streamLoadMr frontend client consumes NDJSON and ignores ping
+    const { streamLoadMr, extractMrAuthRequiredPayload } = await import("../ui/src/api.ts");
+    const originalFetch = globalThis.fetch;
+    const clientEvents: string[] = [];
+    try {
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const target = typeof input === "string" && input.startsWith("/") ? `${ui.origin}${input}` : input;
+        return await originalFetch(target, init);
+      }) as typeof fetch;
+
+      const res = await streamLoadMr(ui.token, mrUrl, {
+        refresh: true,
+        onEvent: (ev) => clientEvents.push(ev.type),
+      });
+      assert.equal(res.snapshot.files.length, 2);
+      assert.equal(clientEvents.includes("ping"), false);
+      assert.ok(clientEvents.includes("meta"));
+      assert.ok(clientEvents.includes("files_chunk"));
+      assert.equal(clientEvents.at(-1), "done");
+
+      // 3) auth_required over NDJSON throws ApiHttpError(401)
+      requireAuth = true;
+      let caughtAuth: unknown = null;
+      try {
+        await streamLoadMr(ui.token, mrUrl, { refresh: true });
+      } catch (err) {
+        caughtAuth = err;
+      }
+      const authPayload = extractMrAuthRequiredPayload(caughtAuth);
+      assert.ok(authPayload);
+      assert.equal(authPayload.host, "gitlab.example.com");
+      assert.equal(authPayload.canonicalUrl, mrUrl);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 4) Non-NDJSON POST /api/mr/load remains backwards-compatible plain JSON
+    requireAuth = false;
+    const jsonRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(jsonRes.status, 200);
+    assert.match(jsonRes.headers.get("content-type") ?? "", /application\/json/);
+    const jsonBody = (await jsonRes.json()) as { snapshot: { files: unknown[] } };
+    assert.equal(jsonBody.snapshot.files.length, 2);
+
+    // 5) AbortSignal aborts loadMrSnapshot promptly between pages
+    fetchedPages = 0;
+    const ac = new AbortController();
+    await assert.rejects(
+      () =>
+        loadMrSnapshot(mrUrl, {
+          refresh: true,
+          env,
+          skipCliAuth: true,
+          persist: false,
+          fetchImpl: fakeFetch,
+          signal: ac.signal,
+          onFilesChunk: () => {
+            ac.abort();
+          },
+        }),
+      (err: Error) => err.name === "AbortError" || ac.signal.aborted,
+    );
+    assert.equal(fetchedPages, 1);
   });
 
   it("includes openbatonAuth login window & cookie bridge in OpenBatonApp.swift", () => {

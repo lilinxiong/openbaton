@@ -960,6 +960,66 @@
       max-width: 560px;
       text-align: center;
     }
+    .mr-loading-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 28px 32px;
+      min-width: 340px;
+    }
+    .mr-loading-spinner {
+      width: 24px;
+      height: 24px;
+      border: 2.5px solid var(--border-strong);
+      border-top-color: var(--accent);
+      border-radius: 50%;
+      animation: mr-spin 0.8s linear infinite;
+    }
+    .mr-loading-stage {
+      font-size: 13px;
+      color: var(--text-secondary);
+      margin: 0;
+    }
+    .mr-load-progress-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 12px;
+      background: var(--info-bg);
+      border-bottom: 1px solid var(--info-border);
+      font-size: 12px;
+      color: var(--text-primary);
+      flex-shrink: 0;
+    }
+    .mr-load-progress-text {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mr-load-progress-track {
+      flex: 1;
+      max-width: 240px;
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+      margin-left: auto;
+    }
+    .mr-load-progress-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.18s ease;
+    }
+    .mr-load-progress-fill.indeterminate {
+      width: 35%;
+      animation: mr-indeterminate 1.2s ease-in-out infinite;
+    }
+    @keyframes mr-indeterminate {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
 
     /* Split Pane: FileTreeSidebar + DiffViewer */
     .mr-split-pane {
@@ -1033,6 +1093,11 @@
       border-color: var(--info-border);
       color: var(--accent);
       font-weight: 600;
+    }
+    .mr-filter-summary {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.3;
     }
     .mr-view-row {
       display: flex;
@@ -1223,6 +1288,19 @@
     .mr-mini-badge.lfs {
       color: var(--chart-purple);
       border-color: var(--chart-purple);
+    }
+    .mr-mini-badge.move {
+      color: var(--text-muted);
+      border-color: var(--border);
+    }
+    .mr-mini-badge.move-mech {
+      color: var(--warning);
+      border-color: var(--warning);
+      background: var(--warning-bg);
+    }
+    .mr-mech-move-banner {
+      margin: 8px 12px 4px;
+      font-size: 12.5px;
     }
     .mr-churn {
       font-size: 11px;

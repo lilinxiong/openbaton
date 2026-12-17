@@ -7,13 +7,13 @@ import {
   extractMrAuthRequiredPayload,
   fetchMrConfig,
   isNativeAuthBridgeAvailable,
-  loadMr,
   markMrFileRead,
   openNativeHostLogin,
   saveMrAuthCookies,
   saveMrAuthToken,
   saveMrComment,
   saveMrConfig,
+  streamLoadMr,
   streamMrReview,
 } from "../../api";
 import type {
@@ -22,6 +22,7 @@ import type {
   MrConfigResponse,
   MrFileDiff,
   MrLoadResponse,
+  MrLoadStage,
   MrRefreshStats,
   MrReviewComment,
   MrSnapshot,
@@ -34,7 +35,7 @@ import type {
 import { DiffViewer, type DiffViewMode, type FileReviewRuntimeState } from "./DiffViewer";
 import {
   getFileSummaryRisk,
-  isPureMoveFile,
+  isTrivialMoveFile,
   parseUnifiedDiffHunks,
   RISK_WEIGHT,
 } from "./diffUtils";
@@ -146,6 +147,79 @@ function clampDiffFontSize(value: unknown): number {
   return Math.min(MAX_DIFF_FONT_SIZE, Math.max(MIN_DIFF_FONT_SIZE, Math.round(value)));
 }
 
+function normalizeMrComparisonUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const origin = `${parsed.protocol}//${parsed.host.toLowerCase()}`;
+    const pathname = parsed.pathname.replace(/\/+$/, "");
+    const gitlabMatch = /^\/(.+?)\/-\/merge_requests\/([1-9]\d*)(?:\/.*)?$/.exec(pathname);
+    if (gitlabMatch) {
+      return `${origin}/${gitlabMatch[1].replace(/^\/+|\/+$/g, "")}/-/merge_requests/${gitlabMatch[2]}`;
+    }
+    const githubMatch = /^\/([^/]+)\/([^/]+)\/pull\/([1-9]\d*)(?:\/.*)?$/.exec(pathname);
+    if (githubMatch) {
+      return `${origin}/${githubMatch[1]}/${githubMatch[2]}/pull/${githubMatch[3]}`;
+    }
+    return `${origin}${pathname}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "");
+  }
+}
+
+function isSameMrUrl(
+  currentCanonicalUrl: string | null | undefined,
+  inputUrl: string,
+): boolean {
+  if (!currentCanonicalUrl) return false;
+  const a = normalizeMrComparisonUrl(currentCanonicalUrl);
+  const b = normalizeMrComparisonUrl(inputUrl);
+  return Boolean(a && b && a === b);
+}
+
+interface MrLoadProgressState {
+  stage: MrLoadStage;
+  message: string;
+  loadedCount?: number;
+  totalCount?: number;
+}
+
+function formatLoadStageLabel(progress: MrLoadProgressState | null, t: TranslateFn): string {
+  if (!progress) return t("mrLoadingStageMetadata");
+  if (
+    progress.loadedCount !== undefined &&
+    progress.loadedCount > 0 &&
+    (progress.stage === "fetching_remote_diffs" || progress.stage === "computing_diff")
+  ) {
+    if (progress.totalCount !== undefined && progress.totalCount > 0) {
+      return t("mrLoadFilesProgress", {
+        loaded: progress.loadedCount,
+        total: progress.totalCount,
+      });
+    }
+    return t("mrLoadFilesProgressPartial", { loaded: progress.loadedCount });
+  }
+  switch (progress.stage) {
+    case "auth":
+      return t("mrLoadingStageAuth");
+    case "metadata":
+      return t("mrLoadingStageMetadata");
+    case "local_repo":
+      return t("mrLoadingStageLocalRepo");
+    case "fetching_refs":
+      return t("mrLoadingStageFetchingRefs");
+    case "computing_diff":
+      return t("mrLoadingStageComputingDiff");
+    case "fetching_remote_diffs":
+      return t("mrLoadingStageFetchingRemoteDiffs");
+    case "hydrating":
+      return t("mrLoadingStageHydrating");
+    default:
+      return progress.message || t("mrLoadingStageMetadata");
+  }
+}
+
 function copyTextFallback(text: string): boolean {
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -186,8 +260,12 @@ export function MrWorkspace({
   const [urlInput, setUrlInput] = useState<string>(() => initialMrUrl?.trim() || "");
   const [loadingMr, setLoadingMr] = useState<boolean>(false);
   const [refreshingMr, setRefreshingMr] = useState<boolean>(false);
+  const [loadingProgress, setLoadingProgress] = useState<MrLoadProgressState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadRequestSeqRef = useRef<number>(0);
+  const activeLoadTargetUrlRef = useRef<string | null>(null);
 
   const [snapshot, setSnapshot] = useState<MrSnapshot | null>(null);
   const snapshotRef = useRef<MrSnapshot | null>(null);
@@ -286,6 +364,10 @@ export function MrWorkspace({
 
   useEffect(() => {
     return () => {
+      if (loadAbortRef.current) {
+        loadAbortRef.current.abort();
+        loadAbortRef.current = null;
+      }
       stopReviewQueue();
       if (copyFeedbackTimerRef.current !== null) {
         window.clearTimeout(copyFeedbackTimerRef.current);
@@ -726,7 +808,7 @@ export function MrWorkspace({
       const isLoadBalance = cfg.config.mode === "load_balance";
       for (const filePath of sortedPaths) {
         const file = snap.files.find((f) => f.path === filePath);
-        if (!file || isPureMoveFile(file)) continue;
+        if (!file || isTrivialMoveFile(file)) continue;
         if (parseUnifiedDiffHunks(file.patch).length === 0) continue;
         const existing = hydrated[filePath];
         const hasEngineSuccess = (id: string) =>
@@ -754,20 +836,171 @@ export function MrWorkspace({
       const trimmed = rawUrl.trim();
       if (!trimmed) return;
 
+      const isSameMr = isSameMrUrl(snapshotRef.current?.canonicalUrl, trimmed);
+      const isDifferentMr = !refresh && !isSameMr;
+
+      const seq = ++loadRequestSeqRef.current;
+      if (loadAbortRef.current) {
+        loadAbortRef.current.abort();
+        loadAbortRef.current = null;
+      }
+      const controller = new AbortController();
+      loadAbortRef.current = controller;
+      activeLoadTargetUrlRef.current = trimmed;
+
       stopReviewQueue();
       consecutiveFailuresRef.current = 0;
       setAutoPaused(false);
       setPaused(false);
       pausedRef.current = false;
-
-      if (refresh) setRefreshingMr(true);
-      else setLoadingMr(true);
+      setAuthDialog(null);
       setLoadError(null);
       setInfoNotice(null);
 
+      if (isDifferentMr) {
+        lastLoadedStateRef.current = null;
+        setSnapshot(null);
+        snapshotRef.current = null;
+        setFingerprints({});
+        fingerprintsRef.current = {};
+        setRepoFound(false);
+        setRefreshSummary(null);
+        const emptyRead = new Set<string>();
+        setReadPaths(emptyRead);
+        readPathsRef.current = emptyRead;
+        setPointerFilesByPath({});
+        setLfsStates({});
+        setReviewsByPath({});
+        reviewsByPathRef.current = {};
+        setSelectedPath(null);
+        selectedPathRef.current = null;
+        setMarkdownPath("");
+        setComments([]);
+        setCommentsPopoverOpen(false);
+        setFocusedCommentId(null);
+        setSearchQuery("");
+        setRefreshingMr(false);
+        setLoadingMr(true);
+      } else {
+        setLoadingMr(!refresh);
+        setRefreshingMr(refresh);
+      }
+
+      setLoadingProgress({ stage: "auth", message: "" });
+
+      let metaCanonicalUrl = "";
+      const metaReadFingerprints = new Map<string, string>();
+
       try {
-        const res = await loadMr(token, { url: trimmed, refresh });
+        const res = await streamLoadMr(token, trimmed, {
+          refresh,
+          signal: controller.signal,
+          onEvent: (ev) => {
+            if (loadRequestSeqRef.current !== seq || controller.signal.aborted) return;
+
+            if (ev.type === "progress") {
+              setLoadingProgress({
+                stage: ev.stage,
+                message: ev.message,
+                loadedCount: ev.loadedCount,
+                totalCount: ev.totalCount,
+              });
+              return;
+            }
+
+            if (ev.type === "meta") {
+              metaCanonicalUrl = ev.meta.canonicalUrl;
+              metaReadFingerprints.clear();
+              for (const entry of ev.state.readFiles) {
+                metaReadFingerprints.set(entry.path, entry.fingerprint);
+              }
+              if (isDifferentMr) {
+                const initialSnap: MrSnapshot = {
+                  url: ev.meta.url,
+                  canonicalUrl: ev.meta.canonicalUrl,
+                  platform: ev.meta.platform,
+                  host: ev.meta.host,
+                  projectPath: ev.meta.projectPath,
+                  iid: ev.meta.iid,
+                  title: ev.meta.title,
+                  webUrl: ev.meta.webUrl,
+                  base: ev.meta.base,
+                  head: ev.meta.head,
+                  files: [],
+                  fetchedAt: Date.now(),
+                  source: ev.meta.source,
+                };
+                setSnapshot(initialSnap);
+                snapshotRef.current = initialSnap;
+                setRepoFound(ev.meta.repoFound);
+                setMarkdownPath(ev.markdownPath ?? "");
+                setComments(ev.state.comments ?? []);
+                setUrlInput(ev.meta.url || ev.meta.canonicalUrl);
+                setSubView("review");
+              }
+              return;
+            }
+
+            if (ev.type === "files_chunk") {
+              setLoadingProgress((prev) => ({
+                stage: prev?.stage ?? "fetching_remote_diffs",
+                message: prev?.message ?? "",
+                loadedCount: ev.loadedCount,
+                totalCount: ev.totalCount,
+              }));
+
+              if (!isDifferentMr) {
+                return;
+              }
+
+              setSnapshot((prev) => {
+                if (!prev || (metaCanonicalUrl && prev.canonicalUrl !== metaCanonicalUrl)) {
+                  return prev;
+                }
+                const existing = new Set(prev.files.map((f) => f.path));
+                const appended = ev.files.filter((f) => !existing.has(f.path));
+                if (appended.length === 0) return prev;
+                const nextSnap = { ...prev, files: [...prev.files, ...appended] };
+                snapshotRef.current = nextSnap;
+                return nextSnap;
+              });
+
+              setFingerprints((prev) => {
+                const next = { ...prev, ...ev.fingerprints };
+                fingerprintsRef.current = next;
+                return next;
+              });
+
+              const chunkReadPaths: string[] = [];
+              for (const f of ev.files) {
+                const expectedFp = metaReadFingerprints.get(f.path);
+                if (expectedFp && ev.fingerprints[f.path] === expectedFp) {
+                  chunkReadPaths.push(f.path);
+                }
+              }
+              if (chunkReadPaths.length > 0) {
+                setReadPaths((prev) => {
+                  const next = new Set(prev);
+                  for (const p of chunkReadPaths) next.add(p);
+                  readPathsRef.current = next;
+                  return next;
+                });
+              }
+
+              if (!selectedPathRef.current && ev.files.length > 0) {
+                const chunkReadSet = new Set(chunkReadPaths);
+                const firstChoice =
+                  ev.files.find((f) => !chunkReadSet.has(f.path))?.path ?? ev.files[0].path;
+                setSelectedPath(firstChoice);
+                selectedPathRef.current = firstChoice;
+              }
+            }
+          },
+        });
+
+        if (loadRequestSeqRef.current !== seq || controller.signal.aborted) return;
         const latestConfig = (await refreshConfig()) ?? configDataRef.current;
+        if (loadRequestSeqRef.current !== seq || controller.signal.aborted) return;
 
         lastLoadedStateRef.current = res.state;
         setSnapshot(res.snapshot);
@@ -813,6 +1046,13 @@ export function MrWorkspace({
           enqueueRemainingUncachedFiles(res.snapshot, hydrated, latestConfig);
         }
       } catch (err) {
+        if (
+          loadRequestSeqRef.current !== seq ||
+          controller.signal.aborted ||
+          (err instanceof Error && err.name === "AbortError")
+        ) {
+          return;
+        }
         const authPayload = extractMrAuthRequiredPayload(err);
         if (authPayload) {
           await handleAuthRequired(
@@ -824,8 +1064,15 @@ export function MrWorkspace({
         }
         setLoadError(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoadingMr(false);
-        setRefreshingMr(false);
+        if (loadRequestSeqRef.current === seq) {
+          if (loadAbortRef.current === controller) {
+            loadAbortRef.current = null;
+          }
+          activeLoadTargetUrlRef.current = null;
+          setLoadingMr(false);
+          setRefreshingMr(false);
+          setLoadingProgress(null);
+        }
       }
     },
     [
@@ -1385,7 +1632,7 @@ export function MrWorkspace({
   const reviewableCount = useMemo(() => {
     if (!snapshot) return 0;
     return snapshot.files.filter(
-      (f) => !isPureMoveFile(f) && parseUnifiedDiffHunks(f.patch).length > 0,
+      (f) => !isTrivialMoveFile(f) && parseUnifiedDiffHunks(f.patch).length > 0,
     ).length;
   }, [snapshot]);
 
@@ -1393,7 +1640,7 @@ export function MrWorkspace({
     if (!snapshot) return 0;
     let count = 0;
     for (const file of snapshot.files) {
-      if (isPureMoveFile(file) || parseUnifiedDiffHunks(file.patch).length === 0) continue;
+      if (isTrivialMoveFile(file) || parseUnifiedDiffHunks(file.patch).length === 0) continue;
       const state = reviewsByPath[file.path];
       if (
         state &&
@@ -1477,7 +1724,14 @@ export function MrWorkspace({
             <button
               type="submit"
               class="btn btn-primary"
-              disabled={loadingMr || refreshingMr || !urlInput.trim()}
+              disabled={
+                !urlInput.trim() ||
+                ((loadingMr || refreshingMr) &&
+                  isSameMrUrl(
+                    activeLoadTargetUrlRef.current ?? snapshot?.canonicalUrl,
+                    urlInput,
+                  ))
+              }
             >
               {loadingMr ? t("mrLoadingBtn") : t("mrLoadBtn")}
             </button>
@@ -1718,6 +1972,42 @@ export function MrWorkspace({
             </div>
           )}
 
+          {snapshot && (loadingMr || refreshingMr) && loadingProgress && (
+            <div class="mr-load-progress-bar" role="status" aria-live="polite">
+              <span class="mr-mini-spinner" aria-hidden="true" />
+              <span class="mr-load-progress-text">
+                {refreshingMr
+                  ? t("mrRefreshingProgress", {
+                      stage: formatLoadStageLabel(loadingProgress, t),
+                    })
+                  : formatLoadStageLabel(loadingProgress, t)}
+              </span>
+              <div class="mr-load-progress-track" aria-hidden="true">
+                <div
+                  class={`mr-load-progress-fill ${
+                    loadingProgress.totalCount && loadingProgress.totalCount > 0
+                      ? ""
+                      : "indeterminate"
+                  }`}
+                  style={
+                    loadingProgress.totalCount && loadingProgress.totalCount > 0
+                      ? {
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              ((loadingProgress.loadedCount ?? 0) /
+                                loadingProgress.totalCount) *
+                                100,
+                            ),
+                          )}%`,
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            </div>
+          )}
+
           {configData?.config.enabled && enabledEngines.length === 0 && (
             <div class="notice warning mr-top-banner">
               <span>{t("mrNoEngineEnabledWarn")}</span>
@@ -1764,12 +2054,20 @@ export function MrWorkspace({
 
           {!snapshot ? (
             <div class="mr-empty-workspace">
-              <div class="card mr-empty-card">
-                <h2 class="card-title">{t("mrLoadPromptTitle")}</h2>
-                <p class="card-subtitle" style={{ marginTop: "6px" }}>
-                  {t("mrLoadPromptDesc")}
-                </p>
-              </div>
+              {loadingMr ? (
+                <div class="card mr-empty-card mr-loading-card" role="status" aria-live="polite">
+                  <span class="mr-loading-spinner" aria-hidden="true" />
+                  <h2 class="card-title">{t("mrLoadingCardTitle")}</h2>
+                  <p class="mr-loading-stage">{formatLoadStageLabel(loadingProgress, t)}</p>
+                </div>
+              ) : (
+                <div class="card mr-empty-card">
+                  <h2 class="card-title">{t("mrLoadPromptTitle")}</h2>
+                  <p class="card-subtitle" style={{ marginTop: "6px" }}>
+                    {t("mrLoadPromptDesc")}
+                  </p>
+                </div>
+              )}
             </div>
           ) : (
             <div class="mr-split-pane">

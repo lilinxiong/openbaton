@@ -13,6 +13,10 @@ import {
   saveConfig,
 } from "../src/lib/config.js";
 import {
+  classifyMoveFile,
+  isTrivialMoveFile,
+} from "../ui/src/components/mr/diffUtils.js";
+import {
   eventToShortcutString,
   formatShortcutLabel,
   matchesShortcut,
@@ -861,5 +865,140 @@ describe("MR SQLite store", () => {
       return;
     }
     assert.equal(res.status, 0, res.stderr || res.stdout);
+  });
+});
+
+describe("MR move file classification", () => {
+  it("distinguishes pure_move, mechanical_move (package/import/path-only), and edited_move", () => {
+    assert.equal(
+      classifyMoveFile({
+        path: "src/a.ts",
+        oldPath: "src/a.ts",
+        status: "M",
+        plus: 1,
+        minus: 1,
+        patch: "@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;",
+      }),
+      null,
+    );
+
+    const pureMove = {
+      path: "new/dir/File.kt",
+      oldPath: "old/dir/File.kt",
+      status: "R",
+      plus: 0,
+      minus: 0,
+      patch: "diff --git a/old/dir/File.kt b/new/dir/File.kt\nrename from old/dir/File.kt\nrename to new/dir/File.kt",
+    };
+    assert.equal(classifyMoveFile(pureMove), "pure_move");
+    assert.equal(isTrivialMoveFile(pureMove), true);
+
+    const importOnlyMove = {
+      path: "feature/auth/src/main/java/com/example/newpkg/Helper.kt",
+      oldPath: "app/src/main/java/com/example/oldpkg/Helper.kt",
+      status: "R",
+      plus: 3,
+      minus: 2,
+      patch: [
+        "diff --git a/app/src/main/java/com/example/oldpkg/Helper.kt b/feature/auth/src/main/java/com/example/newpkg/Helper.kt",
+        "@@ -1,5 +1,6 @@",
+        "-package com.example.oldpkg",
+        "+package com.example.newpkg",
+        " ",
+        "-import com.example.oldpkg.OldDep",
+        "+import com.example.newpkg.NewDep",
+        "+import com.example.common.Logger",
+        " // keep existing comment",
+      ].join("\n"),
+    };
+    assert.equal(classifyMoveFile(importOnlyMove), "mechanical_move");
+    assert.equal(isTrivialMoveFile(importOnlyMove), true);
+
+    const manifestPathMove = {
+      path: "feature/auth/src/main/AndroidManifest.xml",
+      oldPath: "app/src/main/AndroidManifest.xml",
+      status: "R",
+      plus: 1,
+      minus: 1,
+      patch: [
+        "@@ -1,3 +1,3 @@",
+        ' <manifest xmlns:android="http://schemas.android.com/apk/res/android"',
+        '-    package="com.example.app">',
+        '+    package="com.example.feature.auth">',
+      ].join("\n"),
+    };
+    // Wait: app -> feature.auth isn't exact segment match unless old_module -> new_module matches!
+    // Check explicit old/new directory segment replacement:
+    const bazelPathMove = {
+      path: "modules/core/sub/BUILD.bazel",
+      oldPath: "modules/legacy/sub/BUILD.bazel",
+      status: "R",
+      plus: 2,
+      minus: 2,
+      patch: [
+        "@@ -1,4 +1,4 @@",
+        " kt_library(",
+        '-    name = "legacy_lib",',
+        '-    srcs = ["//modules/legacy/sub:srcs"],',
+        '+    name = "core_lib",',
+        '+    srcs = ["//modules/core/sub:srcs"],',
+        " )",
+      ].join("\n"),
+    };
+    // Note: `"legacy_lib"` -> `"core_lib"` isn't a standalone `legacy` segment boundary because of `_lib`;
+    // test standard BUILD.bazel path & AndroidManifest package segment rewrite:
+    const bazelOnlyPathMove = {
+      path: "modules/core/sub/BUILD.bazel",
+      oldPath: "modules/legacy/sub/BUILD.bazel",
+      status: "R",
+      plus: 1,
+      minus: 1,
+      patch: [
+        "@@ -1,3 +1,3 @@",
+        " kt_library(",
+        '-    srcs = ["//modules/legacy/sub:srcs"],',
+        '+    srcs = ["//modules/core/sub:srcs"],',
+        " )",
+      ].join("\n"),
+    };
+    assert.equal(classifyMoveFile(bazelOnlyPathMove), "mechanical_move");
+    assert.equal(isTrivialMoveFile(bazelOnlyPathMove), true);
+    void manifestPathMove;
+
+    const manifestSegmentMove = {
+      path: "modules/new_auth/src/main/AndroidManifest.xml",
+      oldPath: "modules/old_auth/src/main/AndroidManifest.xml",
+      status: "R",
+      plus: 1,
+      minus: 1,
+      patch: [
+        "@@ -1,3 +1,3 @@",
+        ' <manifest xmlns:android="http://schemas.android.com/apk/res/android"',
+        '-    package="com.example.old_auth">',
+        '+    package="com.example.new_auth">',
+      ].join("\n"),
+    };
+    assert.equal(classifyMoveFile(manifestSegmentMove), "mechanical_move");
+    assert.equal(isTrivialMoveFile(manifestSegmentMove), true);
+
+    const editedMove = {
+      path: "modules/core/Logic.kt",
+      oldPath: "modules/legacy/Logic.kt",
+      status: "R",
+      plus: 2,
+      minus: 2,
+      patch: [
+        "@@ -1,5 +1,5 @@",
+        "-package com.example.legacy",
+        "+package com.example.core",
+        " fun compute(x: Int): Int {",
+        "-    return x + 1",
+        "+    return x * 2",
+        " }",
+      ].join("\n"),
+    };
+    assert.equal(classifyMoveFile(editedMove), "edited_move");
+    assert.equal(isTrivialMoveFile(editedMove), false);
+    assert.equal(classifyMoveFile(bazelPathMove), "edited_move");
   });
 });

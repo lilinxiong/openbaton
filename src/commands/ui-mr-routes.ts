@@ -29,6 +29,10 @@ import {
   getCachedMrSnapshot,
   invalidateMrCacheForHost,
   loadMrSnapshot,
+  type LoadMrSnapshotResult,
+  type MrLoadFilesChunkInfo,
+  type MrLoadMetaInfo,
+  type MrLoadProgressInfo,
 } from "../lib/mr/export.js";
 import { computeFileFingerprint } from "../lib/mr/fingerprint.js";
 import { findLocalRepo } from "../lib/mr/git-diff.js";
@@ -119,6 +123,7 @@ export interface CreateMrRouteHandlerOptions {
   cliRunnerOverride?: CliRunnerOverride;
   reviewFetchOverride?: ReviewFetchLike;
   reviewPingIntervalMs?: number;
+  loadPingIntervalMs?: number;
 }
 
 function assertMethod(method: string, expected: string): void {
@@ -322,6 +327,46 @@ function parseFallbackFile(raw: unknown): MrFileDiff | null {
   };
 }
 
+function buildMrLoadResponsePayload(
+  result: LoadMrSnapshotResult,
+  store: MrStore,
+  env: NodeJS.ProcessEnv,
+) {
+  const fingerprints: Record<string, string> = {};
+  for (const file of result.snapshot.files) {
+    fingerprints[file.path] = computeFileFingerprint(result.snapshot.canonicalUrl, file);
+  }
+  const mrState = store.getMrStateSnapshot(result.snapshot.canonicalUrl);
+  const markdownMeta: MrReviewMarkdownMeta = {
+    canonicalUrl: result.snapshot.canonicalUrl,
+    platform: result.snapshot.platform,
+    host: result.snapshot.host,
+    projectPath: result.snapshot.projectPath,
+    iid: result.snapshot.iid,
+    title: result.snapshot.title,
+    webUrl: result.snapshot.webUrl,
+    baseSha: result.snapshot.base.sha,
+    headSha: result.snapshot.head.sha,
+  };
+  const markdownPath =
+    mrState.comments.length > 0
+      ? syncMrReviewMarkdown(markdownMeta, mrState.comments, { env })
+      : getMrReviewMarkdownPath(markdownMeta, { env });
+  return {
+    snapshot: result.snapshot,
+    fingerprints,
+    markdownPath,
+    state: {
+      readFiles: mrState.readFiles,
+      engineReviews: mrState.engineReviews,
+      syntheses: mrState.syntheses,
+      comments: mrState.comments,
+    },
+    refreshSummary: result.refreshStats,
+    repoFound: Boolean(result.repoDir),
+  };
+}
+
 /** Creates the HTTP route handler for all `/api/mr/*` endpoints. */
 export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
   const { cwd, env, activeAbortControllers, isClosing } = options;
@@ -496,9 +541,15 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
 
     if (pathname === "/api/mr/load") {
       assertMethod(method, "POST");
+      if (isClosing?.()) {
+        throw new HttpError(503, "Server is shutting down");
+      }
       const body = await readOptionalJsonBody(req);
       if (!body) {
         throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      if (isClosing?.()) {
+        throw new HttpError(503, "Server is shutting down");
       }
       const rawUrl = requireNonEmptyString(body.url, "url");
       if (body.refresh !== undefined && typeof body.refresh !== "boolean") {
@@ -506,7 +557,98 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       }
       const parsed = safeParseMrUrl(rawUrl);
       const savedConfig = loadSavedConfigOptional(cwd, env);
+      const wantsNdjson =
+        typeof req.headers.accept === "string" &&
+        req.headers.accept.toLowerCase().includes("application/x-ndjson");
       const store = await openMrStore({ env });
+
+      if (!wantsNdjson) {
+        try {
+          const result = await loadMrSnapshot(rawUrl, {
+            refresh: body.refresh === true,
+            workspaceDirs: savedConfig?.mr?.workspace_dirs ?? [],
+            cwd,
+            env,
+            store,
+            fetchImpl: options.fetchImpl,
+          });
+          sendJson(res, 200, buildMrLoadResponsePayload(result, store, env));
+          return true;
+        } catch (error) {
+          if (error instanceof MrAuthRequiredError) {
+            sendAuthRequired(res, error, parsed.canonicalUrl);
+            return true;
+          }
+          const message = redactProxyCredentials(
+            error instanceof Error ? error.message : String(error),
+          );
+          throw new HttpError(502, message);
+        } finally {
+          store.close();
+        }
+      }
+
+      const controller = new AbortController();
+      activeAbortControllers.add(controller);
+      let pingTimer: ReturnType<typeof setInterval> | undefined;
+
+      const abortLoad = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = undefined;
+        }
+        if (!res.writableEnded && !res.writableFinished) {
+          controller.abort(new Error("Client disconnected"));
+        }
+      };
+
+      const onResClose = () => {
+        if (!res.writableFinished) {
+          abortLoad();
+        }
+      };
+      const onReqAborted = () => {
+        abortLoad();
+      };
+      const onSocketClose = () => {
+        if (!res.writableEnded) {
+          abortLoad();
+        }
+      };
+
+      res.on("close", onResClose);
+      req.on("aborted", onReqAborted);
+      req.socket?.on("close", onSocketClose);
+
+      if (res.destroyed || req.socket?.destroyed) {
+        abortLoad();
+      }
+
+      res.writeHead(200, {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      req.setTimeout?.(0);
+      res.setTimeout?.(0);
+      res.flushHeaders?.();
+
+      const writeNdjson = (payload: Record<string, unknown>) => {
+        if (res.writableEnded || res.destroyed || controller.signal.aborted) {
+          return;
+        }
+        res.write(`${JSON.stringify(payload)}\n`);
+      };
+
+      writeNdjson({ type: "ping" });
+      const pingIntervalMs = options.loadPingIntervalMs ?? options.reviewPingIntervalMs ?? 15_000;
+      if (pingIntervalMs > 0) {
+        pingTimer = setInterval(() => {
+          writeNdjson({ type: "ping" });
+        }, pingIntervalMs);
+        pingTimer.unref?.();
+      }
+
       try {
         const result = await loadMrSnapshot(rawUrl, {
           refresh: body.refresh === true,
@@ -515,53 +657,83 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           env,
           store,
           fetchImpl: options.fetchImpl,
-        });
-        const fingerprints: Record<string, string> = {};
-        for (const file of result.snapshot.files) {
-          fingerprints[file.path] = computeFileFingerprint(result.snapshot.canonicalUrl, file);
-        }
-        const mrState = store.getMrStateSnapshot(result.snapshot.canonicalUrl);
-        const markdownMeta: MrReviewMarkdownMeta = {
-          canonicalUrl: result.snapshot.canonicalUrl,
-          platform: result.snapshot.platform,
-          host: result.snapshot.host,
-          projectPath: result.snapshot.projectPath,
-          iid: result.snapshot.iid,
-          title: result.snapshot.title,
-          webUrl: result.snapshot.webUrl,
-          baseSha: result.snapshot.base.sha,
-          headSha: result.snapshot.head.sha,
-        };
-        const markdownPath =
-          mrState.comments.length > 0
-            ? syncMrReviewMarkdown(markdownMeta, mrState.comments, { env })
-            : getMrReviewMarkdownPath(markdownMeta, { env });
-        sendJson(res, 200, {
-          snapshot: result.snapshot,
-          fingerprints,
-          markdownPath,
-          state: {
-            readFiles: mrState.readFiles,
-            engineReviews: mrState.engineReviews,
-            syntheses: mrState.syntheses,
-            comments: mrState.comments,
+          signal: controller.signal,
+          onProgress: (info: MrLoadProgressInfo) => {
+            writeNdjson({ type: "progress", ...info });
           },
-          refreshSummary: result.refreshStats,
-          repoFound: Boolean(result.repoDir),
+          onMeta: (meta: MrLoadMetaInfo) => {
+            const readFiles = store.getReadFiles(meta.canonicalUrl);
+            const comments = store.listMrComments(meta.canonicalUrl);
+            const markdownMeta: MrReviewMarkdownMeta = {
+              canonicalUrl: meta.canonicalUrl,
+              platform: meta.platform,
+              host: meta.host,
+              projectPath: meta.projectPath,
+              iid: meta.iid,
+              title: meta.title,
+              webUrl: meta.webUrl,
+              baseSha: meta.base.sha,
+              headSha: meta.head.sha,
+            };
+            const markdownPath =
+              comments.length > 0
+                ? syncMrReviewMarkdown(markdownMeta, comments, { env })
+                : getMrReviewMarkdownPath(markdownMeta, { env });
+            writeNdjson({
+              type: "meta",
+              meta,
+              markdownPath,
+              state: {
+                readFiles,
+                comments,
+              },
+            });
+          },
+          onFilesChunk: (chunk: MrLoadFilesChunkInfo) => {
+            writeNdjson({ type: "files_chunk", ...chunk });
+          },
         });
-        return true;
+        writeNdjson({
+          type: "done",
+          data: buildMrLoadResponsePayload(result, store, env),
+        });
       } catch (error) {
-        if (error instanceof MrAuthRequiredError) {
-          sendAuthRequired(res, error, parsed.canonicalUrl);
-          return true;
+        const isAborted =
+          controller.signal.aborted ||
+          (error instanceof Error && error.name === "AbortError");
+        if (!isAborted) {
+          if (error instanceof MrAuthRequiredError) {
+            writeNdjson({
+              type: "auth_required",
+              error: "AUTH_REQUIRED",
+              host: error.host,
+              platform: error.platform,
+              loginUrl: error.loginUrl,
+              canonicalUrl: error.canonicalUrl ?? parsed.canonicalUrl ?? "",
+              message: redactProxyCredentials(error.message),
+            });
+          } else {
+            const message = redactProxyCredentials(
+              error instanceof Error ? error.message : String(error),
+            );
+            writeNdjson({ type: "error", error: message });
+          }
         }
-        const message = redactProxyCredentials(
-          error instanceof Error ? error.message : String(error),
-        );
-        throw new HttpError(502, message);
       } finally {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = undefined;
+        }
+        activeAbortControllers.delete(controller);
+        res.off("close", onResClose);
+        req.off("aborted", onReqAborted);
+        req.socket?.off("close", onSocketClose);
         store.close();
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
       }
+      return true;
     }
 
     if (pathname === "/api/mr/comments") {

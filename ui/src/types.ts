@@ -621,6 +621,30 @@ export interface MrAuthRequiredErrorPayload {
   message: string;
 }
 
+export type MrLoadStage =
+  | "auth"
+  | "metadata"
+  | "local_repo"
+  | "fetching_refs"
+  | "computing_diff"
+  | "fetching_remote_diffs"
+  | "hydrating";
+
+export interface MrLoadMeta {
+  url: string;
+  canonicalUrl: string;
+  platform: MrPlatform;
+  host: string;
+  projectPath: string;
+  iid: number | string;
+  title: string;
+  webUrl: string;
+  base: MrCommitRef;
+  head: MrCommitRef;
+  repoFound: boolean;
+  source: MrSnapshot["source"];
+}
+
 export interface MrLoadResponse {
   snapshot: MrSnapshot;
   fingerprints: Record<string, string>;
@@ -634,6 +658,38 @@ export interface MrLoadResponse {
   refreshSummary: MrRefreshStats | null;
   repoFound: boolean;
 }
+
+export type MrLoadStreamEvent =
+  | { type: "ping" }
+  | {
+      type: "progress";
+      stage: MrLoadStage;
+      message: string;
+      loadedCount?: number;
+      totalCount?: number;
+    }
+  | {
+      type: "meta";
+      meta: MrLoadMeta;
+      markdownPath?: string;
+      state: {
+        readFiles: MrReadFileEntry[];
+        comments?: MrReviewComment[];
+      };
+    }
+  | {
+      type: "files_chunk";
+      files: MrFileDiff[];
+      fingerprints: Record<string, string>;
+      loadedCount: number;
+      totalCount?: number;
+    }
+  | {
+      type: "done";
+      data: MrLoadResponse;
+    }
+  | ({ type: "auth_required" } & MrAuthRequiredErrorPayload)
+  | { type: "error"; error: string };
 
 export interface SaveMrCommentRequest {
   id?: string;

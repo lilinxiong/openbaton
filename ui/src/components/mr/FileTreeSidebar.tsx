@@ -4,9 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import type { MrFileDiff, ReviewRisk, TranslateFn } from "../../types";
 import {
   buildCompressedFileTree,
+  classifyMoveFile,
   collectAllDirPaths,
   getRiskBadgeClass,
-  isPureMoveFile,
+  isTrivialMoveFile,
   riskLabel,
   type FileTreeNode,
 } from "./diffUtils";
@@ -86,7 +87,7 @@ export function filterAndSortMrFiles(params: {
   const q = params.searchQuery.trim().toLowerCase();
   const filtered = params.files.filter((file) => {
     if (params.unreadOnly && params.readPaths.has(file.path)) return false;
-    if (params.hidePureMove && isPureMoveFile(file)) return false;
+    if (params.hidePureMove && isTrivialMoveFile(file)) return false;
     if (
       q &&
       !file.path.toLowerCase().includes(q) &&
@@ -97,8 +98,8 @@ export function filterAndSortMrFiles(params: {
     return true;
   });
 
-  const changedFiles = filtered.filter((f) => !isPureMoveFile(f));
-  const movedFiles = filtered.filter((f) => isPureMoveFile(f));
+  const changedFiles = filtered.filter((f) => !isTrivialMoveFile(f));
+  const movedFiles = filtered.filter((f) => isTrivialMoveFile(f));
   if (params.sortByChurn) {
     changedFiles.sort(churnComparator);
     movedFiles.sort(churnComparator);
@@ -178,6 +179,14 @@ export function FileTreeSidebar({
     [filtered, sortByChurn],
   );
   const allDirPaths = useMemo(() => collectAllDirPaths(treeNodes), [treeNodes]);
+  const unreadCount = useMemo(
+    () => files.filter((f) => !readPaths.has(f.path)).length,
+    [files, readPaths],
+  );
+  const trivialMoveCount = useMemo(
+    () => files.filter((f) => isTrivialMoveFile(f)).length,
+    [files],
+  );
 
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
@@ -253,7 +262,7 @@ export function FileTreeSidebar({
     const commentCount = commentCountsByPath?.get(file.path) ?? 0;
     const isReviewing = reviewingPaths.has(file.path);
     const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
-    const pureMove = isPureMoveFile(file);
+    const moveKind = classifyMoveFile(file);
     const lastSlash = file.path.lastIndexOf("/");
     const dirHint = showDirHint && lastSlash > 0 ? file.path.slice(0, lastSlash) : "";
 
@@ -286,7 +295,12 @@ export function FileTreeSidebar({
           <div class="mr-tree-file-name-row">
             <span class="mr-tree-file-name mono">{label}</span>
             {isLfs && <span class="mr-mini-badge lfs">LFS</span>}
-            {pureMove && <span class="mr-mini-badge move">MV</span>}
+            {moveKind === "pure_move" && (
+              <span class="mr-mini-badge move">{t("mrBadgePureMove")}</span>
+            )}
+            {moveKind === "mechanical_move" && (
+              <span class="mr-mini-badge move-mech">{t("mrBadgeMechMove")}</span>
+            )}
             {isReviewing && <span class="mr-mini-spinner" aria-hidden="true" />}
           </div>
           {dirHint && <div class="mr-tree-file-dir mono">{dirHint}</div>}
@@ -356,14 +370,14 @@ export function FileTreeSidebar({
               class={`mr-chip ${unreadOnly ? "active" : ""}`}
               onClick={() => onUnreadOnlyChange(!unreadOnly)}
             >
-              {t("mrFilterUnreadOnly")}
+              {t("mrFilterUnreadOnlyCount", { count: unreadCount })}
             </button>
             <button
               type="button"
               class={`mr-chip ${hidePureMove ? "active" : ""}`}
               onClick={() => onHidePureMoveChange(!hidePureMove)}
             >
-              {t("mrFilterHidePureMove")}
+              {t("mrFilterHidePureMoveCount", { count: trivialMoveCount })}
             </button>
             <button
               type="button"
@@ -372,6 +386,9 @@ export function FileTreeSidebar({
             >
               {t("mrFilterSortByChurn")}
             </button>
+          </div>
+          <div class="mr-filter-summary mono">
+            {t("mrFilterSummary", { shown: filtered.length, total: files.length })}
           </div>
           <div class="mr-view-row">
             <div class="theme-segmented mr-view-seg" role="group">

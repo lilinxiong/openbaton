@@ -12,6 +12,7 @@ import type {
 import { DEFAULT_MR_SHORTCUTS, formatShortcutLabel, matchesShortcut } from "./shortcuts";
 import {
   buildSplitDiffRows,
+  classifyMoveFile,
   computeUnifiedIntralineMap,
   DEFAULT_DIFF_PAGE_LINES,
   getRiskBadgeClass,
@@ -297,6 +298,7 @@ export function DiffViewer({
   }
 
   const pureMove = isPureMoveFile(effectiveFile);
+  const moveKind = classifyMoveFile(effectiveFile);
   const isLfsFile = Boolean(file.isLfsPointer || file.lfs === "expanded");
   const isLfsExpanded = file.lfs === "expanded";
   const hasAnyFindings = Boolean(
@@ -803,6 +805,10 @@ export function DiffViewer({
             {fileLevelComments.map(renderCommentCard)}
             {composer?.target.kind === "file" && !composer.editingId && renderComposerBox()}
           </div>
+        )}
+
+        {moveKind === "mechanical_move" && (
+          <div class="notice info mr-mech-move-banner">{t("mrMechMoveNotice")}</div>
         )}
 
         {pureMove ? (

@@ -15,6 +15,7 @@ import type {
   MrFileDiff,
   MrLfsResponse,
   MrLoadResponse,
+  MrLoadStreamEvent,
   MrPlatform,
   MrReadResponse,
   OpenNativeHostLoginResult,
@@ -356,6 +357,142 @@ export function loadMr(
   });
 }
 
+async function readHttpErrorResponse(response: Response, fallbackPrefix: string): Promise<ApiHttpError> {
+  const text = await response.text();
+  let rec: Record<string, unknown> = {};
+  if (text) {
+    try {
+      const parsed = JSON.parse(text);
+      if (typeof parsed === "object" && parsed !== null) {
+        rec = parsed as Record<string, unknown>;
+      }
+    } catch {
+      rec = { error: text };
+    }
+  }
+  const msg =
+    typeof rec.message === "string"
+      ? rec.message
+      : typeof rec.error === "string"
+        ? rec.error
+        : `${fallbackPrefix} (${response.status})`;
+  return new ApiHttpError(response.status, msg, rec);
+}
+
+async function readNdjsonStream<T extends { type: string }>(
+  body: ReadableStream<Uint8Array>,
+  onLine: (event: T) => void,
+): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx = buffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx).trim();
+        buffer = buffer.slice(newlineIdx + 1);
+        if (line) {
+          let parsed: T | null = null;
+          try {
+            parsed = JSON.parse(line) as T;
+          } catch {
+            // ignore malformed NDJSON line
+          }
+          if (parsed && parsed.type !== "ping") {
+            onLine(parsed);
+          }
+        }
+        newlineIdx = buffer.indexOf("\n");
+      }
+    }
+    const tail = (buffer + decoder.decode()).trim();
+    if (tail) {
+      let parsed: T | null = null;
+      try {
+        parsed = JSON.parse(tail) as T;
+      } catch {
+        // ignore trailing incomplete line
+      }
+      if (parsed && parsed.type !== "ping") {
+        onLine(parsed);
+      }
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore release errors
+    }
+  }
+}
+
+export async function streamLoadMr(
+  token: string,
+  url: string,
+  options: {
+    refresh?: boolean;
+    signal?: AbortSignal;
+    onEvent?: (event: MrLoadStreamEvent) => void;
+  } = {},
+): Promise<MrLoadResponse> {
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    Accept: "application/x-ndjson",
+  });
+  if (token) headers.set("X-Baton-Token", token);
+
+  const response = await fetch("/api/mr/load", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ url, ...(options.refresh !== undefined ? { refresh: options.refresh } : {}) }),
+    signal: options.signal,
+  });
+
+  if (!response.ok) {
+    throw await readHttpErrorResponse(response, "MR load failed");
+  }
+
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (!response.body || !contentType.includes("application/x-ndjson")) {
+    const data = (await response.json()) as MrLoadResponse;
+    options.onEvent?.({ type: "done", data });
+    return data;
+  }
+
+  let doneData: MrLoadResponse | null = null;
+  await readNdjsonStream<MrLoadStreamEvent>(response.body, (parsed) => {
+    if (parsed.type === "auth_required") {
+      throw new ApiHttpError(
+        401,
+        parsed.message || "Authentication required",
+        parsed as unknown as Record<string, unknown>,
+      );
+    }
+    if (parsed.type === "error") {
+      throw new Error(parsed.error || "Failed to load MR");
+    }
+    if (parsed.type === "done") {
+      doneData = parsed.data;
+    }
+    options.onEvent?.(parsed);
+  });
+
+  if (!doneData) {
+    throw new Error("MR load stream ended before completion");
+  }
+  return doneData;
+}
+
 export function markMrFileRead(
   token: string,
   body: { canonicalUrl: string; path: string; fingerprint: string; read: boolean },
@@ -444,75 +581,16 @@ export async function streamMrReview(
   });
 
   if (!response.ok) {
-    const text = await response.text();
-    let rec: Record<string, unknown> = {};
-    if (text) {
-      try {
-        const parsed = JSON.parse(text);
-        if (typeof parsed === "object" && parsed !== null) {
-          rec = parsed as Record<string, unknown>;
-        }
-      } catch {
-        rec = { error: text };
-      }
-    }
-    const msg =
-      typeof rec.message === "string"
-        ? rec.message
-        : typeof rec.error === "string"
-          ? rec.error
-          : `Review request failed (${response.status})`;
-    throw new ApiHttpError(response.status, msg, rec);
+    throw await readHttpErrorResponse(response, "Review request failed");
   }
 
   if (!response.body) {
     return;
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8");
-  let buffer = "";
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let newlineIdx = buffer.indexOf("\n");
-      while (newlineIdx !== -1) {
-        const line = buffer.slice(0, newlineIdx).trim();
-        buffer = buffer.slice(newlineIdx + 1);
-        if (line) {
-          try {
-            const parsed = JSON.parse(line) as ReviewStreamEvent;
-            if (parsed.type !== "ping") {
-              handlers.onEvent(parsed);
-            }
-          } catch {
-            // ignore malformed NDJSON line
-          }
-        }
-        newlineIdx = buffer.indexOf("\n");
-      }
-    }
-    const tail = (buffer + decoder.decode()).trim();
-    if (tail) {
-      try {
-        const parsed = JSON.parse(tail) as ReviewStreamEvent;
-        if (parsed.type !== "ping") {
-          handlers.onEvent(parsed);
-        }
-      } catch {
-        // ignore trailing incomplete line
-      }
-    }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // ignore release errors
-    }
-  }
+  await readNdjsonStream<ReviewStreamEvent>(response.body, (parsed) => {
+    handlers.onEvent(parsed);
+  });
 }
 
 export function isNativeAuthBridgeAvailable(): boolean {

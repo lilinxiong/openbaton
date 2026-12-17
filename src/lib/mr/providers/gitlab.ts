@@ -18,6 +18,24 @@ export interface GitLabMrMetadata {
 
 export interface GitLabProviderOptions {
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}
+
+export interface GitLabRemoteDiffsOptions extends GitLabProviderOptions {
+  onFilesPage?: (
+    files: MrFileDiff[],
+    info: { loadedCount: number; totalCount?: number },
+  ) => void;
+}
+
+function checkAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) {
+    throw signal.reason;
+  }
+  const err = new Error(typeof signal.reason === "string" ? signal.reason : "Aborted");
+  err.name = "AbortError";
+  throw err;
 }
 
 interface GitLabApiDiffItem {
@@ -75,8 +93,14 @@ async function fetchGitLabWithAuth(
   url: string,
   parsed: Pick<ParsedMrUrl, "host" | "canonicalUrl" | "loginUrl">,
   auth: ResolvedHostAuth,
-  options?: { fetchImpl?: typeof fetch; accept?: string; forceCookie?: boolean },
+  options?: {
+    fetchImpl?: typeof fetch;
+    accept?: string;
+    forceCookie?: boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<Response> {
+  checkAborted(options?.signal);
   const pathname = new URL(url).pathname;
   const useCookieFirst =
     options?.forceCookie === true ||
@@ -110,6 +134,7 @@ async function fetchGitLabWithAuth(
       loginUrl: parsed.loginUrl,
       headers,
       fetchImpl: options?.fetchImpl,
+      signal: options?.signal,
     });
   };
 
@@ -251,6 +276,7 @@ export async function fetchGitLabMrMetadata(
   const mrApiUrl = `${parsed.origin}/api/v4/projects/${encProject}/merge_requests/${parsed.iid}`;
   const res = await fetchGitLabWithAuth(mrApiUrl, parsed, auth, {
     fetchImpl: options?.fetchImpl,
+    signal: options?.signal,
   });
 
   if (!res.ok) {
@@ -293,6 +319,7 @@ export async function fetchGitLabMrMetadata(
     const versionsUrl = `${parsed.origin}/api/v4/projects/${encProject}/merge_requests/${parsed.iid}/versions`;
     const verRes = await fetchGitLabWithAuth(versionsUrl, parsed, auth, {
       fetchImpl: options?.fetchImpl,
+      signal: options?.signal,
     });
     if (verRes.ok) {
       const versions = (await verRes.json()) as Array<{
@@ -330,7 +357,7 @@ export async function fetchGitLabMrMetadata(
 export async function fetchGitLabRemoteDiffs(
   parsed: ParsedMrUrl,
   auth: ResolvedHostAuth,
-  options?: GitLabProviderOptions,
+  options?: GitLabRemoteDiffsOptions,
 ): Promise<MrFileDiff[]> {
   const encProject = encodeURIComponent(parsed.projectPath);
   const perPage = 100;
@@ -342,9 +369,11 @@ export async function fetchGitLabRemoteDiffs(
   let diffsEndpointFailed = false;
 
   while (page <= maxPages) {
+    checkAborted(options?.signal);
     const url = `${parsed.origin}/api/v4/projects/${encProject}/merge_requests/${parsed.iid}/diffs?per_page=${perPage}&page=${page}`;
     const res = await fetchGitLabWithAuth(url, parsed, auth, {
       fetchImpl: options?.fetchImpl,
+      signal: options?.signal,
     });
     if (!res.ok) {
       if (page === 1) {
@@ -364,9 +393,23 @@ export async function fetchGitLabRemoteDiffs(
       break;
     }
 
+    const pageFiles: MrFileDiff[] = [];
     for (const item of items) {
       const mapped = mapGitLabApiDiffItem(item);
-      if (mapped) diffFiles.push(mapped);
+      if (mapped) {
+        diffFiles.push(mapped);
+        pageFiles.push(mapped);
+      }
+    }
+
+    const rawTotal = res.headers.get("x-total")?.trim();
+    const parsedTotal = rawTotal ? Number.parseInt(rawTotal, 10) : Number.NaN;
+    const totalCount = Number.isFinite(parsedTotal) && parsedTotal > 0 ? parsedTotal : undefined;
+    if (pageFiles.length > 0) {
+      options?.onFilesPage?.(pageFiles, {
+        loadedCount: diffFiles.length,
+        ...(totalCount !== undefined ? { totalCount } : {}),
+      });
     }
 
     const nextPageHeader = res.headers.get("x-next-page")?.trim() ?? "";
@@ -389,25 +432,36 @@ export async function fetchGitLabRemoteDiffs(
   }
 
   // 2) Fallback /changes
+  checkAborted(options?.signal);
   const changesUrl = `${parsed.origin}/api/v4/projects/${encProject}/merge_requests/${parsed.iid}/changes`;
   const changesRes = await fetchGitLabWithAuth(changesUrl, parsed, auth, {
     fetchImpl: options?.fetchImpl,
+    signal: options?.signal,
   });
   if (changesRes.ok) {
     const data = (await changesRes.json()) as { changes?: GitLabApiDiffItem[] };
     if (Array.isArray(data.changes)) {
-      return data.changes
+      const mappedFiles = data.changes
         .map(mapGitLabApiDiffItem)
         .filter((f): f is MrFileDiff => f !== null);
+      if (mappedFiles.length > 0) {
+        options?.onFilesPage?.(mappedFiles, {
+          loadedCount: mappedFiles.length,
+          totalCount: mappedFiles.length,
+        });
+      }
+      return mappedFiles;
     }
   }
 
   // 3) Fallback web diffs_metadata.json / diffs_batch.json when using browser cookies
   if (auth.cookies?.length) {
+    checkAborted(options?.signal);
     const metaUrl = `${parsed.canonicalUrl}/diffs_metadata.json`;
     const metaRes = await fetchGitLabWithAuth(metaUrl, parsed, auth, {
       fetchImpl: options?.fetchImpl,
       forceCookie: true,
+      signal: options?.signal,
     });
 
     const webFiles: MrFileDiff[] = [];
@@ -423,10 +477,12 @@ export async function fetchGitLabRemoteDiffs(
     let batchPage = 0;
     const maxBatchPages = 100;
     while (batchPage < maxBatchPages) {
+      checkAborted(options?.signal);
       const batchUrl = `${parsed.canonicalUrl}/diffs_batch.json?page=${batchPage}&per_page=20`;
       const batchRes = await fetchGitLabWithAuth(batchUrl, parsed, auth, {
         fetchImpl: options?.fetchImpl,
         forceCookie: true,
+        signal: options?.signal,
       });
       if (!batchRes.ok) {
         if (batchPage === 0) break;
@@ -441,12 +497,19 @@ export async function fetchGitLabRemoteDiffs(
       const items = Array.isArray(batchData.diff_files) ? batchData.diff_files : [];
       if (items.length === 0) break;
 
+      const pageFiles: MrFileDiff[] = [];
       for (const item of items) {
         const mapped = mapGitLabWebDiffFile(item);
         if (mapped && !seenPaths.has(mapped.path)) {
           seenPaths.add(mapped.path);
           webFiles.push(mapped);
+          pageFiles.push(mapped);
         }
+      }
+      if (pageFiles.length > 0) {
+        options?.onFilesPage?.(pageFiles, {
+          loadedCount: webFiles.length,
+        });
       }
 
       batchPage += 1;

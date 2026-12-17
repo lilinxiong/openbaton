@@ -26,13 +26,57 @@ import {
   type MrStore,
   type MrStoreTarget,
 } from "./store.js";
-import type { MrFileDiff, MrSnapshot } from "./types.js";
+import type { MrCommitRef, MrFileDiff, MrPlatform, MrSnapshot } from "./types.js";
 import { parseMrUrl } from "./url.js";
 
 export const MR_SNAPSHOT_CACHE_MAX = 4;
 export const MR_SNAPSHOT_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 export const MR_LFS_CACHE_MAX = 8;
 export const DEFAULT_FILE_BLOB_MAX_BYTES = 4 * 1024 * 1024; // 4 MiB
+export const MR_FILES_CHUNK_SIZE = 40;
+
+export type MrLoadStage =
+  | "auth"
+  | "metadata"
+  | "local_repo"
+  | "fetching_refs"
+  | "computing_diff"
+  | "fetching_remote_diffs"
+  | "hydrating";
+
+export interface MrLoadProgressInfo {
+  stage: MrLoadStage;
+  message: string;
+  loadedCount?: number;
+  totalCount?: number;
+}
+
+export interface MrLoadMetaInfo {
+  url: string;
+  canonicalUrl: string;
+  platform: MrPlatform;
+  host: string;
+  projectPath: string;
+  iid: number | string;
+  title: string;
+  webUrl: string;
+  base: MrCommitRef;
+  head: MrCommitRef;
+  repoFound: boolean;
+  source: MrSnapshot["source"];
+}
+
+export interface MrLoadFilesChunkInfo {
+  files: MrFileDiff[];
+  fingerprints: Record<string, string>;
+  loadedCount: number;
+  totalCount?: number;
+}
+
+export type MrLoadProgressEvent =
+  | ({ type: "progress" } & MrLoadProgressInfo)
+  | { type: "meta"; meta: MrLoadMetaInfo }
+  | ({ type: "files_chunk" } & MrLoadFilesChunkInfo);
 
 export interface MrRefreshStats {
   retainedRead: number;
@@ -58,6 +102,10 @@ export interface LoadMrSnapshotOptions {
   persist?: boolean;
   nowMs?: number;
   ttlMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (info: MrLoadProgressInfo) => void;
+  onMeta?: (meta: MrLoadMetaInfo) => void;
+  onFilesChunk?: (chunk: MrLoadFilesChunkInfo) => void;
 }
 
 export interface LoadMrSnapshotResult {
@@ -187,6 +235,53 @@ function buildGitFetchExtraHeaders(
   return [`Authorization: Bearer ${auth.token}`];
 }
 
+function checkAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) {
+    throw signal.reason;
+  }
+  const err = new Error(typeof signal.reason === "string" ? signal.reason : "Aborted");
+  err.name = "AbortError";
+  throw err;
+}
+
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || (error instanceof Error && error.name === "AbortError");
+}
+
+function buildChunkFingerprints(
+  canonicalUrl: string,
+  files: readonly MrFileDiff[],
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const file of files) {
+    out[file.path] = computeFileFingerprint(canonicalUrl, file);
+  }
+  return out;
+}
+
+async function emitFilesInChunks(
+  canonicalUrl: string,
+  files: readonly MrFileDiff[],
+  options?: Pick<LoadMrSnapshotOptions, "signal" | "onFilesChunk">,
+): Promise<void> {
+  if (!options?.onFilesChunk || files.length === 0) return;
+  const totalCount = files.length;
+  for (let i = 0; i < files.length; i += MR_FILES_CHUNK_SIZE) {
+    checkAborted(options.signal);
+    const slice = files.slice(i, i + MR_FILES_CHUNK_SIZE);
+    options.onFilesChunk({
+      files: slice,
+      fingerprints: buildChunkFingerprints(canonicalUrl, slice),
+      loadedCount: Math.min(i + slice.length, totalCount),
+      totalCount,
+    });
+    if (i + MR_FILES_CHUNK_SIZE < files.length) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+}
+
 /**
  * Load an MR/PR snapshot: check LRU cache, resolve host auth, fetch metadata,
  * prefer local Git exact diff (with temp bare-repo fetch fallback) when local repo exists,
@@ -197,6 +292,7 @@ export async function loadMrSnapshot(
   url: string,
   options?: LoadMrSnapshotOptions,
 ): Promise<LoadMrSnapshotResult> {
+  checkAborted(options?.signal);
   const parsed = parseMrUrl(url);
   const nowMs = options?.nowMs ?? Date.now();
   const ttlMs = options?.ttlMs ?? MR_SNAPSHOT_CACHE_TTL_MS;
@@ -204,6 +300,28 @@ export async function loadMrSnapshot(
   if (!options?.refresh) {
     const cached = getCachedMrSnapshot(parsed.canonicalUrl, nowMs, ttlMs);
     if (cached) {
+      options?.onProgress?.({
+        stage: "hydrating",
+        message: "Loading cached MR snapshot...",
+        loadedCount: cached.snapshot.files.length,
+        totalCount: cached.snapshot.files.length,
+      });
+      options?.onMeta?.({
+        url: cached.snapshot.url,
+        canonicalUrl: cached.snapshot.canonicalUrl,
+        platform: cached.snapshot.platform,
+        host: cached.snapshot.host,
+        projectPath: cached.snapshot.projectPath,
+        iid: cached.snapshot.iid,
+        title: cached.snapshot.title,
+        webUrl: cached.snapshot.webUrl,
+        base: cached.snapshot.base,
+        head: cached.snapshot.head,
+        repoFound: Boolean(cached.repoDir),
+        source: cached.snapshot.source,
+      });
+      await emitFilesInChunks(cached.snapshot.canonicalUrl, cached.snapshot.files, options);
+      checkAborted(options?.signal);
       return {
         snapshot: cached.snapshot,
         repoDir: cached.repoDir,
@@ -213,6 +331,12 @@ export async function loadMrSnapshot(
       };
     }
   }
+
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "auth",
+    message: `Resolving authentication for ${parsed.host}...`,
+  });
 
   const secretsTarget = resolveSecretsTarget(options);
   const auth =
@@ -226,15 +350,30 @@ export async function loadMrSnapshot(
       nowMs,
     });
 
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "metadata",
+    message: `Fetching metadata for ${parsed.projectPath} !${parsed.iid}...`,
+  });
+
   const gitlabMeta =
     parsed.platform === "gitlab"
-      ? await fetchGitLabMrMetadata(parsed, auth, { fetchImpl: options?.fetchImpl })
+      ? await fetchGitLabMrMetadata(parsed, auth, {
+          fetchImpl: options?.fetchImpl,
+          signal: options?.signal,
+        })
       : null;
   const githubMeta =
     parsed.platform === "github"
       ? await fetchGitHubPrMetadata(parsed, auth, { fetchImpl: options?.fetchImpl })
       : null;
   const meta = (gitlabMeta ?? githubMeta)!;
+
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "local_repo",
+    message: `Checking local repository for ${parsed.projectPath}...`,
+  });
 
   const workspaceDirs = resolveConfiguredWorkspaceDirs(options);
   const repoDir = findLocalRepo(
@@ -245,10 +384,33 @@ export async function loadMrSnapshot(
     { env: options?.env },
   );
 
+  checkAborted(options?.signal);
+  const initialSource: MrSnapshot["source"] =
+    repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api";
+  options?.onMeta?.({
+    url: url.trim(),
+    canonicalUrl: parsed.canonicalUrl,
+    platform: parsed.platform,
+    host: parsed.host,
+    projectPath: parsed.projectPath,
+    iid: parsed.iid,
+    title: meta.title,
+    webUrl: meta.webUrl,
+    base: meta.base,
+    head: meta.head,
+    repoFound: Boolean(repoDir),
+    source: initialSource,
+  });
+
   let files: MrFileDiff[] | null = null;
   let source: MrSnapshot["source"] = "remote-api";
 
   if (repoDir && meta.base.sha && meta.head.sha) {
+    checkAborted(options?.signal);
+    options?.onProgress?.({
+      stage: "fetching_refs",
+      message: "Preparing local Git commits and diff...",
+    });
     try {
       const fallbackRefs =
         parsed.platform === "gitlab"
@@ -268,23 +430,74 @@ export async function loadMrSnapshot(
       );
       files = localResult.files;
       source = "hybrid";
-    } catch {
+      checkAborted(options?.signal);
+      options?.onProgress?.({
+        stage: "computing_diff",
+        message: `Parsed ${files.length} changed files`,
+        loadedCount: files.length,
+        totalCount: files.length,
+      });
+      await emitFilesInChunks(parsed.canonicalUrl, files, options);
+    } catch (error) {
+      if (isAbortError(error, options?.signal)) {
+        throw error;
+      }
       files = null;
     }
   }
 
   if (!files) {
-    files =
-      parsed.platform === "gitlab"
-        ? await fetchGitLabRemoteDiffs(parsed, auth, {
-            fetchImpl: options?.fetchImpl,
-          })
-        : await fetchGitHubRemoteDiffs(parsed, auth, {
-            fetchImpl: options?.fetchImpl,
-            preferWebDiff: githubMeta?.usedWebCookies,
+    checkAborted(options?.signal);
+    options?.onProgress?.({
+      stage: "fetching_remote_diffs",
+      message: "Fetching file diffs from remote API...",
+    });
+    if (parsed.platform === "gitlab") {
+      files = await fetchGitLabRemoteDiffs(parsed, auth, {
+        fetchImpl: options?.fetchImpl,
+        signal: options?.signal,
+        onFilesPage: (pageFiles, info) => {
+          checkAborted(options?.signal);
+          options?.onProgress?.({
+            stage: "fetching_remote_diffs",
+            message: info.totalCount
+              ? `Fetched ${info.loadedCount} / ${info.totalCount} files...`
+              : `Fetched ${info.loadedCount} files...`,
+            loadedCount: info.loadedCount,
+            ...(info.totalCount !== undefined ? { totalCount: info.totalCount } : {}),
           });
+          if (options?.onFilesChunk && pageFiles.length > 0) {
+            const pageStart = info.loadedCount - pageFiles.length;
+            for (let i = 0; i < pageFiles.length; i += MR_FILES_CHUNK_SIZE) {
+              const slice = pageFiles.slice(i, i + MR_FILES_CHUNK_SIZE);
+              options.onFilesChunk({
+                files: slice,
+                fingerprints: buildChunkFingerprints(parsed.canonicalUrl, slice),
+                loadedCount: pageStart + i + slice.length,
+                ...(info.totalCount !== undefined ? { totalCount: info.totalCount } : {}),
+              });
+            }
+          }
+        },
+      });
+    } else {
+      files = await fetchGitHubRemoteDiffs(parsed, auth, {
+        fetchImpl: options?.fetchImpl,
+        preferWebDiff: githubMeta?.usedWebCookies,
+      });
+      checkAborted(options?.signal);
+      await emitFilesInChunks(parsed.canonicalUrl, files, options);
+    }
     source = "remote-api";
   }
+
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "hydrating",
+    message: "Hydrating review state & file index...",
+    loadedCount: files.length,
+    totalCount: files.length,
+  });
 
   const snapshot: MrSnapshot = {
     url: url.trim(),
