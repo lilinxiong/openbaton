@@ -1284,6 +1284,9 @@
       background: var(--bg-subtle);
       border: 1px solid var(--border);
       color: var(--text-secondary);
+      white-space: nowrap;
+      flex-shrink: 0;
+      line-height: 1.5;
     }
     .mr-mini-badge.lfs {
       color: var(--chart-purple);
