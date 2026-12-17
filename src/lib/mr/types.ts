@@ -1,0 +1,134 @@
+export type MrPlatform = "gitlab" | "github";
+
+export type MrFileStatus = "A" | "M" | "D" | "R" | "T" | (string & {});
+
+export interface MrFileDiff {
+  path: string;
+  oldPath: string;
+  status: MrFileStatus;
+  plus: number;
+  minus: number;
+  patch: string;
+  isLfsPointer?: boolean;
+  lfs?: "expanded";
+}
+
+export interface MrCommitRef {
+  sha: string;
+  ref?: string;
+}
+
+export interface MrSnapshot {
+  url: string;
+  canonicalUrl: string;
+  platform: MrPlatform;
+  host: string;
+  projectPath: string;
+  iid: number | string;
+  title: string;
+  webUrl: string;
+  base: MrCommitRef;
+  head: MrCommitRef;
+  files: MrFileDiff[];
+  fetchedAt: number;
+  source: "local-git" | "remote-api" | "hybrid";
+}
+
+export type ReviewRisk = "none" | "unknown" | "low" | "medium" | "high";
+
+export interface ReviewHunkItem {
+  hunk: number;
+  risk: ReviewRisk;
+  reason: string;
+  suggestion: string;
+}
+
+export type MrReviewEngineKind = "builtin-cli" | "api-key";
+
+export type MrApiEngineProtocol = "openai-compatible" | "gemini" | "anthropic";
+
+export type MrApiEnginePreset =
+  | "deepseek"
+  | "kimi"
+  | "gemini"
+  | "openai"
+  | "anthropic"
+  | "custom";
+
+export interface EngineReviewContextMeta {
+  mode: string;
+  complete: boolean;
+  truncated?: boolean;
+}
+
+export interface EngineReviewResult {
+  engineId: string;
+  engineName: string;
+  engineKind: MrReviewEngineKind;
+  model: string;
+  items: ReviewHunkItem[];
+  context?: EngineReviewContextMeta;
+  durationMs?: number;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface SynthesizedReviewResult {
+  synthesizerEngineId: string;
+  synthesizerName: string;
+  model: string;
+  items: ReviewHunkItem[];
+  inputsHash: string;
+  updatedAt: number;
+}
+
+export interface MrReviewEngineConfig {
+  id: string;
+  name: string;
+  kind: MrReviewEngineKind;
+  enabled: boolean;
+  /** Built-in CLI identifier (e.g. "agy" | "codex") when kind is "builtin-cli". */
+  cli?: string;
+  /** API wire protocol when kind is "api-key". */
+  protocol?: MrApiEngineProtocol;
+  /** Preset hint for API-key engines (e.g. "deepseek", "kimi", "gemini", "openai", "anthropic", "custom"). */
+  preset?: MrApiEnginePreset;
+  baseUrl?: string;
+  model?: string;
+  useProxy?: boolean;
+}
+
+export type MrCollaborationMode = "cross_review" | "load_balance";
+
+export interface MrConfig {
+  enabled: boolean;
+  auto_review: boolean;
+  mode: MrCollaborationMode;
+  synthesizer_enabled: boolean;
+  synthesizer_engine_id: string;
+  max_concurrency: number;
+  timeout_sec: number;
+  workspace_dirs: string[];
+  engines: MrReviewEngineConfig[];
+}
+
+export interface BrowserCookieEntry {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires?: number;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: "Strict" | "Lax" | "None" | string;
+}
+
+export interface HostAuthSessionSummary {
+  host: string;
+  platform?: MrPlatform;
+  hasCookies: boolean;
+  cookieCount: number;
+  hasToken: boolean;
+  updatedAt?: number;
+  source?: "browser" | "token" | "cli";
+}

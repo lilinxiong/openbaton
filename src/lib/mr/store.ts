@@ -1,0 +1,836 @@
+import fs from "node:fs";
+import path from "node:path";
+import { mrDbPath } from "../paths.js";
+import type {
+  EngineReviewResult,
+  MrFileDiff,
+  MrPlatform,
+  SynthesizedReviewResult,
+} from "./types.js";
+
+export interface MrStoreOptions {
+  dbPath?: string;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export type MrStoreTarget = string | MrStoreOptions;
+
+export interface MrHistoryEntry {
+  canonicalUrl: string;
+  platform: MrPlatform;
+  host: string;
+  projectPath: string;
+  iid: string;
+  title: string;
+  baseSha: string;
+  headSha: string;
+  lastOpenedAt: number;
+}
+
+export interface MrHistoryUpsertInput {
+  canonicalUrl: string;
+  platform: MrPlatform;
+  host: string;
+  projectPath: string;
+  iid: number | string;
+  title: string;
+  baseSha: string;
+  headSha: string;
+  lastOpenedAt?: number;
+}
+
+export interface MrReadFileEntry {
+  canonicalUrl: string;
+  path: string;
+  fingerprint: string;
+  readAt: number;
+}
+
+export interface MrFileIndexEntry extends MrFileDiff {
+  fingerprint?: string;
+}
+
+export interface MrFileIndexRecord {
+  canonicalUrl: string;
+  baseSha: string;
+  headSha: string;
+  files: MrFileIndexEntry[];
+  updatedAt: number;
+}
+
+export interface SaveMrFileIndexInput {
+  canonicalUrl: string;
+  baseSha: string;
+  headSha: string;
+  files: MrFileIndexEntry[];
+  updatedAt?: number;
+}
+
+export interface StoredEngineReview {
+  canonicalUrl: string;
+  path: string;
+  fingerprint: string;
+  isLfs: boolean;
+  engineId: string;
+  model: string;
+  result: EngineReviewResult;
+  updatedAt: number;
+}
+
+export interface SaveEngineReviewInput {
+  canonicalUrl: string;
+  path: string;
+  fingerprint: string;
+  isLfs?: boolean;
+  result: EngineReviewResult;
+}
+
+export interface StoredSynthesis {
+  canonicalUrl: string;
+  path: string;
+  fingerprint: string;
+  isLfs: boolean;
+  synthesizerId: string;
+  inputsHash: string;
+  result: SynthesizedReviewResult;
+  updatedAt: number;
+}
+
+export interface SaveSynthesisInput {
+  canonicalUrl: string;
+  path: string;
+  fingerprint: string;
+  isLfs?: boolean;
+  result: SynthesizedReviewResult;
+}
+
+export interface MrStateSnapshot {
+  history: MrHistoryEntry | null;
+  fileIndex: MrFileIndexRecord | null;
+  readFiles: MrReadFileEntry[];
+  engineReviews: StoredEngineReview[];
+  syntheses: StoredSynthesis[];
+}
+
+interface SqliteStatement {
+  all(...params: unknown[]): unknown[];
+  get(...params: unknown[]): unknown;
+  run(...params: unknown[]): unknown;
+}
+
+interface SqliteBackend {
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatement;
+  close(): void;
+}
+
+interface BunSqliteDb {
+  exec(sql: string): void;
+  query(sql: string): SqliteStatement;
+  close(): void;
+}
+
+interface NodeSqliteDb {
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatement;
+  close(): void;
+}
+
+export function resolveMrStoreDbPath(target?: MrStoreTarget): string {
+  if (typeof target === "string") {
+    return mrDbPath(target);
+  }
+  if (target?.dbPath) {
+    return target.dbPath;
+  }
+  if (target?.homeDir) {
+    return mrDbPath(target.homeDir);
+  }
+  return mrDbPath({ env: target?.env });
+}
+
+async function openReadWriteSqlite(dbFile: string): Promise<SqliteBackend> {
+  fs.mkdirSync(path.dirname(dbFile), { recursive: true, mode: 0o700 });
+
+  const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined";
+  const candidates = isBun ? ["bun:sqlite", "node:sqlite"] : ["node:sqlite", "bun:sqlite"];
+  let lastError: unknown;
+
+  for (const modName of candidates) {
+    try {
+      const mod = (await import(modName)) as Record<string, unknown>;
+      if (modName === "bun:sqlite" && typeof mod.Database === "function") {
+        const DatabaseCtor = mod.Database as new (
+          file: string,
+          opts?: { create?: boolean },
+        ) => BunSqliteDb;
+        const bunDb = new DatabaseCtor(dbFile, { create: true });
+        return {
+          exec(sql: string): void {
+            bunDb.exec(sql);
+          },
+          prepare(sql: string): SqliteStatement {
+            return bunDb.query(sql);
+          },
+          close(): void {
+            bunDb.close();
+          },
+        };
+      }
+      if (modName === "node:sqlite" && typeof mod.DatabaseSync === "function") {
+        const DatabaseSyncCtor = mod.DatabaseSync as new (file: string) => NodeSqliteDb;
+        const nodeDb = new DatabaseSyncCtor(dbFile);
+        return {
+          exec(sql: string): void {
+            nodeDb.exec(sql);
+          },
+          prepare(sql: string): SqliteStatement {
+            return nodeDb.prepare(sql);
+          },
+          close(): void {
+            nodeDb.close();
+          },
+        };
+      }
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw new Error(
+    `No supported SQLite runtime (bun:sqlite or node:sqlite) available: ${
+      lastError instanceof Error ? lastError.message : String(lastError)
+    }`,
+  );
+}
+
+const MR_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS mr_history (
+  canonical_url TEXT PRIMARY KEY,
+  platform TEXT NOT NULL,
+  host TEXT NOT NULL,
+  project_path TEXT NOT NULL,
+  iid TEXT NOT NULL,
+  title TEXT NOT NULL,
+  base_sha TEXT NOT NULL,
+  head_sha TEXT NOT NULL,
+  last_opened_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_mr_history_last_opened
+  ON mr_history (last_opened_at DESC);
+
+CREATE TABLE IF NOT EXISTS mr_read_files (
+  canonical_url TEXT NOT NULL,
+  path TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  read_at INTEGER NOT NULL,
+  PRIMARY KEY (canonical_url, path)
+);
+
+CREATE TABLE IF NOT EXISTS mr_file_index (
+  canonical_url TEXT PRIMARY KEY,
+  base_sha TEXT NOT NULL,
+  head_sha TEXT NOT NULL,
+  files_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mr_engine_reviews (
+  canonical_url TEXT NOT NULL,
+  path TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  is_lfs INTEGER NOT NULL DEFAULT 0,
+  engine_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (canonical_url, path, fingerprint, is_lfs, engine_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mr_engine_reviews_url
+  ON mr_engine_reviews (canonical_url);
+
+CREATE TABLE IF NOT EXISTS mr_syntheses (
+  canonical_url TEXT NOT NULL,
+  path TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  is_lfs INTEGER NOT NULL DEFAULT 0,
+  synthesizer_id TEXT NOT NULL,
+  inputs_hash TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (canonical_url, path, fingerprint, is_lfs)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mr_syntheses_url
+  ON mr_syntheses (canonical_url);
+`;
+
+function mapHistoryRow(row: Record<string, unknown>): MrHistoryEntry {
+  return {
+    canonicalUrl: String(row.canonical_url),
+    platform: row.platform === "github" ? "github" : "gitlab",
+    host: String(row.host),
+    projectPath: String(row.project_path),
+    iid: String(row.iid),
+    title: String(row.title),
+    baseSha: String(row.base_sha),
+    headSha: String(row.head_sha),
+    lastOpenedAt: Number(row.last_opened_at),
+  };
+}
+
+function mapReadFileRow(row: Record<string, unknown>): MrReadFileEntry {
+  return {
+    canonicalUrl: String(row.canonical_url),
+    path: String(row.path),
+    fingerprint: String(row.fingerprint),
+    readAt: Number(row.read_at),
+  };
+}
+
+function mapEngineReviewRow(row: Record<string, unknown>): StoredEngineReview {
+  return {
+    canonicalUrl: String(row.canonical_url),
+    path: String(row.path),
+    fingerprint: String(row.fingerprint),
+    isLfs: Number(row.is_lfs) !== 0,
+    engineId: String(row.engine_id),
+    model: String(row.model),
+    result: JSON.parse(String(row.result_json)) as EngineReviewResult,
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+function mapSynthesisRow(row: Record<string, unknown>): StoredSynthesis {
+  return {
+    canonicalUrl: String(row.canonical_url),
+    path: String(row.path),
+    fingerprint: String(row.fingerprint),
+    isLfs: Number(row.is_lfs) !== 0,
+    synthesizerId: String(row.synthesizer_id),
+    inputsHash: String(row.inputs_hash),
+    result: JSON.parse(String(row.result_json)) as SynthesizedReviewResult,
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export class MrStore {
+  readonly dbPath: string;
+  private readonly db: SqliteBackend;
+  private closed = false;
+
+  constructor(dbPath: string, db: SqliteBackend) {
+    this.dbPath = dbPath;
+    this.db = db;
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.db.close();
+  }
+
+  upsertHistory(input: MrHistoryUpsertInput): MrHistoryEntry {
+    const lastOpenedAt = input.lastOpenedAt ?? Date.now();
+    const iid = String(input.iid);
+    this.db
+      .prepare(
+        `INSERT INTO mr_history (
+          canonical_url, platform, host, project_path, iid, title, base_sha, head_sha, last_opened_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(canonical_url) DO UPDATE SET
+          platform = excluded.platform,
+          host = excluded.host,
+          project_path = excluded.project_path,
+          iid = excluded.iid,
+          title = excluded.title,
+          base_sha = excluded.base_sha,
+          head_sha = excluded.head_sha,
+          last_opened_at = excluded.last_opened_at`,
+      )
+      .run(
+        input.canonicalUrl,
+        input.platform,
+        input.host,
+        input.projectPath,
+        iid,
+        input.title,
+        input.baseSha,
+        input.headSha,
+        lastOpenedAt,
+      );
+    return {
+      canonicalUrl: input.canonicalUrl,
+      platform: input.platform,
+      host: input.host,
+      projectPath: input.projectPath,
+      iid,
+      title: input.title,
+      baseSha: input.baseSha,
+      headSha: input.headSha,
+      lastOpenedAt,
+    };
+  }
+
+  getHistory(canonicalUrl: string): MrHistoryEntry | null {
+    const row = this.db
+      .prepare(
+        `SELECT canonical_url, platform, host, project_path, iid, title, base_sha, head_sha, last_opened_at
+         FROM mr_history WHERE canonical_url = ?`,
+      )
+      .get(canonicalUrl) as Record<string, unknown> | undefined;
+    return row ? mapHistoryRow(row) : null;
+  }
+
+  listHistory(limit = 50): MrHistoryEntry[] {
+    const safeLimit = Math.max(1, Math.floor(limit));
+    const rows = this.db
+      .prepare(
+        `SELECT canonical_url, platform, host, project_path, iid, title, base_sha, head_sha, last_opened_at
+         FROM mr_history ORDER BY last_opened_at DESC LIMIT ?`,
+      )
+      .all(safeLimit) as Record<string, unknown>[];
+    return rows.map(mapHistoryRow);
+  }
+
+  deleteHistory(canonicalUrl: string): void {
+    this.db.prepare("DELETE FROM mr_history WHERE canonical_url = ?").run(canonicalUrl);
+  }
+
+  markFileRead(
+    canonicalUrl: string,
+    filePath: string,
+    fingerprint: string,
+    readAt = Date.now(),
+  ): MrReadFileEntry {
+    this.db
+      .prepare(
+        `INSERT INTO mr_read_files (canonical_url, path, fingerprint, read_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(canonical_url, path) DO UPDATE SET
+           fingerprint = excluded.fingerprint,
+           read_at = excluded.read_at`,
+      )
+      .run(canonicalUrl, filePath, fingerprint, readAt);
+    return {
+      canonicalUrl,
+      path: filePath,
+      fingerprint,
+      readAt,
+    };
+  }
+
+  unmarkFileRead(canonicalUrl: string, filePath: string): void {
+    this.db
+      .prepare("DELETE FROM mr_read_files WHERE canonical_url = ? AND path = ?")
+      .run(canonicalUrl, filePath);
+  }
+
+  setFileRead(
+    canonicalUrl: string,
+    filePath: string,
+    fingerprint: string,
+    read: boolean,
+    readAt = Date.now(),
+  ): void {
+    if (read) {
+      this.markFileRead(canonicalUrl, filePath, fingerprint, readAt);
+    } else {
+      this.unmarkFileRead(canonicalUrl, filePath);
+    }
+  }
+
+  getReadFiles(canonicalUrl: string): MrReadFileEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT canonical_url, path, fingerprint, read_at
+         FROM mr_read_files WHERE canonical_url = ? ORDER BY path ASC`,
+      )
+      .all(canonicalUrl) as Record<string, unknown>[];
+    return rows.map(mapReadFileRow);
+  }
+
+  isFileRead(
+    canonicalUrl: string,
+    filePath: string,
+    expectedFingerprint?: string,
+  ): boolean {
+    const row = this.db
+      .prepare(
+        "SELECT fingerprint FROM mr_read_files WHERE canonical_url = ? AND path = ?",
+      )
+      .get(canonicalUrl, filePath) as { fingerprint?: unknown } | undefined;
+    if (!row) return false;
+    if (expectedFingerprint !== undefined) {
+      return String(row.fingerprint) === expectedFingerprint;
+    }
+    return true;
+  }
+
+  /**
+   * Retain read flags across an MR refresh when a file's diff fingerprint is unchanged,
+   * dropping entries whose path disappeared or whose fingerprint changed.
+   */
+  retainReadFilesByFingerprint(
+    canonicalUrl: string,
+    currentFiles: ReadonlyArray<{ path: string; fingerprint: string }>,
+  ): MrReadFileEntry[] {
+    const currentByPath = new Map<string, string>();
+    for (const file of currentFiles) {
+      currentByPath.set(file.path, file.fingerprint);
+    }
+
+    const existing = this.getReadFiles(canonicalUrl);
+    const retained: MrReadFileEntry[] = [];
+    const deleteStmt = this.db.prepare(
+      "DELETE FROM mr_read_files WHERE canonical_url = ? AND path = ?",
+    );
+
+    this.db.exec("BEGIN");
+    try {
+      for (const entry of existing) {
+        const currentFp = currentByPath.get(entry.path);
+        if (currentFp !== undefined && currentFp === entry.fingerprint) {
+          retained.push(entry);
+        } else {
+          deleteStmt.run(canonicalUrl, entry.path);
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return retained;
+  }
+
+  saveFileIndex(input: SaveMrFileIndexInput): MrFileIndexRecord {
+    const updatedAt = input.updatedAt ?? Date.now();
+    const filesJson = JSON.stringify(input.files);
+    this.db
+      .prepare(
+        `INSERT INTO mr_file_index (canonical_url, base_sha, head_sha, files_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(canonical_url) DO UPDATE SET
+           base_sha = excluded.base_sha,
+           head_sha = excluded.head_sha,
+           files_json = excluded.files_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(input.canonicalUrl, input.baseSha, input.headSha, filesJson, updatedAt);
+    return {
+      canonicalUrl: input.canonicalUrl,
+      baseSha: input.baseSha,
+      headSha: input.headSha,
+      files: input.files,
+      updatedAt,
+    };
+  }
+
+  getFileIndex(canonicalUrl: string): MrFileIndexRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT canonical_url, base_sha, head_sha, files_json, updated_at
+         FROM mr_file_index WHERE canonical_url = ?`,
+      )
+      .get(canonicalUrl) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      canonicalUrl: String(row.canonical_url),
+      baseSha: String(row.base_sha),
+      headSha: String(row.head_sha),
+      files: JSON.parse(String(row.files_json)) as MrFileIndexEntry[],
+      updatedAt: Number(row.updated_at),
+    };
+  }
+
+  saveEngineReview(input: SaveEngineReviewInput): StoredEngineReview {
+    const isLfs = input.isLfs === true;
+    const updatedAt = input.result.updatedAt ?? Date.now();
+    const payload: EngineReviewResult = {
+      ...input.result,
+      updatedAt,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO mr_engine_reviews (
+          canonical_url, path, fingerprint, is_lfs, engine_id, model, result_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(canonical_url, path, fingerprint, is_lfs, engine_id) DO UPDATE SET
+          model = excluded.model,
+          result_json = excluded.result_json,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.canonicalUrl,
+        input.path,
+        input.fingerprint,
+        isLfs ? 1 : 0,
+        payload.engineId,
+        payload.model,
+        JSON.stringify(payload),
+        updatedAt,
+      );
+    return {
+      canonicalUrl: input.canonicalUrl,
+      path: input.path,
+      fingerprint: input.fingerprint,
+      isLfs,
+      engineId: payload.engineId,
+      model: payload.model,
+      result: payload,
+      updatedAt,
+    };
+  }
+
+  getEngineReview(query: {
+    canonicalUrl: string;
+    path: string;
+    fingerprint: string;
+    isLfs?: boolean;
+    engineId: string;
+  }): EngineReviewResult | null {
+    const row = this.db
+      .prepare(
+        `SELECT result_json FROM mr_engine_reviews
+         WHERE canonical_url = ? AND path = ? AND fingerprint = ? AND is_lfs = ? AND engine_id = ?`,
+      )
+      .get(
+        query.canonicalUrl,
+        query.path,
+        query.fingerprint,
+        query.isLfs === true ? 1 : 0,
+        query.engineId,
+      ) as { result_json?: unknown } | undefined;
+    if (!row) return null;
+    return JSON.parse(String(row.result_json)) as EngineReviewResult;
+  }
+
+  listEngineReviews(query: {
+    canonicalUrl: string;
+    path?: string;
+    fingerprint?: string;
+    isLfs?: boolean;
+  }): StoredEngineReview[] {
+    const clauses = ["canonical_url = ?"];
+    const params: unknown[] = [query.canonicalUrl];
+    if (query.path !== undefined) {
+      clauses.push("path = ?");
+      params.push(query.path);
+    }
+    if (query.fingerprint !== undefined) {
+      clauses.push("fingerprint = ?");
+      params.push(query.fingerprint);
+    }
+    if (query.isLfs !== undefined) {
+      clauses.push("is_lfs = ?");
+      params.push(query.isLfs ? 1 : 0);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT canonical_url, path, fingerprint, is_lfs, engine_id, model, result_json, updated_at
+         FROM mr_engine_reviews
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY updated_at DESC, engine_id ASC`,
+      )
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapEngineReviewRow);
+  }
+
+  deleteEngineReviews(query: {
+    canonicalUrl: string;
+    path?: string;
+    fingerprint?: string;
+    isLfs?: boolean;
+    engineId?: string;
+  }): void {
+    const clauses = ["canonical_url = ?"];
+    const params: unknown[] = [query.canonicalUrl];
+    if (query.path !== undefined) {
+      clauses.push("path = ?");
+      params.push(query.path);
+    }
+    if (query.fingerprint !== undefined) {
+      clauses.push("fingerprint = ?");
+      params.push(query.fingerprint);
+    }
+    if (query.isLfs !== undefined) {
+      clauses.push("is_lfs = ?");
+      params.push(query.isLfs ? 1 : 0);
+    }
+    if (query.engineId !== undefined) {
+      clauses.push("engine_id = ?");
+      params.push(query.engineId);
+    }
+    this.db
+      .prepare(`DELETE FROM mr_engine_reviews WHERE ${clauses.join(" AND ")}`)
+      .run(...params);
+  }
+
+  saveSynthesis(input: SaveSynthesisInput): StoredSynthesis {
+    const isLfs = input.isLfs === true;
+    const updatedAt = input.result.updatedAt ?? Date.now();
+    const payload: SynthesizedReviewResult = {
+      ...input.result,
+      updatedAt,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO mr_syntheses (
+          canonical_url, path, fingerprint, is_lfs, synthesizer_id, inputs_hash, result_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(canonical_url, path, fingerprint, is_lfs) DO UPDATE SET
+          synthesizer_id = excluded.synthesizer_id,
+          inputs_hash = excluded.inputs_hash,
+          result_json = excluded.result_json,
+          updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.canonicalUrl,
+        input.path,
+        input.fingerprint,
+        isLfs ? 1 : 0,
+        payload.synthesizerEngineId,
+        payload.inputsHash,
+        JSON.stringify(payload),
+        updatedAt,
+      );
+    return {
+      canonicalUrl: input.canonicalUrl,
+      path: input.path,
+      fingerprint: input.fingerprint,
+      isLfs,
+      synthesizerId: payload.synthesizerEngineId,
+      inputsHash: payload.inputsHash,
+      result: payload,
+      updatedAt,
+    };
+  }
+
+  getSynthesis(query: {
+    canonicalUrl: string;
+    path: string;
+    fingerprint: string;
+    isLfs?: boolean;
+    inputsHash?: string;
+  }): SynthesizedReviewResult | null {
+    const row = this.db
+      .prepare(
+        `SELECT inputs_hash, result_json FROM mr_syntheses
+         WHERE canonical_url = ? AND path = ? AND fingerprint = ? AND is_lfs = ?`,
+      )
+      .get(
+        query.canonicalUrl,
+        query.path,
+        query.fingerprint,
+        query.isLfs === true ? 1 : 0,
+      ) as { inputs_hash?: unknown; result_json?: unknown } | undefined;
+    if (!row) return null;
+    if (query.inputsHash !== undefined && String(row.inputs_hash) !== query.inputsHash) {
+      return null;
+    }
+    return JSON.parse(String(row.result_json)) as SynthesizedReviewResult;
+  }
+
+  listSyntheses(query: {
+    canonicalUrl: string;
+    path?: string;
+    fingerprint?: string;
+    isLfs?: boolean;
+  }): StoredSynthesis[] {
+    const clauses = ["canonical_url = ?"];
+    const params: unknown[] = [query.canonicalUrl];
+    if (query.path !== undefined) {
+      clauses.push("path = ?");
+      params.push(query.path);
+    }
+    if (query.fingerprint !== undefined) {
+      clauses.push("fingerprint = ?");
+      params.push(query.fingerprint);
+    }
+    if (query.isLfs !== undefined) {
+      clauses.push("is_lfs = ?");
+      params.push(query.isLfs ? 1 : 0);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT canonical_url, path, fingerprint, is_lfs, synthesizer_id, inputs_hash, result_json, updated_at
+         FROM mr_syntheses
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY updated_at DESC`,
+      )
+      .all(...params) as Record<string, unknown>[];
+    return rows.map(mapSynthesisRow);
+  }
+
+  deleteSyntheses(query: {
+    canonicalUrl: string;
+    path?: string;
+    fingerprint?: string;
+    isLfs?: boolean;
+  }): void {
+    const clauses = ["canonical_url = ?"];
+    const params: unknown[] = [query.canonicalUrl];
+    if (query.path !== undefined) {
+      clauses.push("path = ?");
+      params.push(query.path);
+    }
+    if (query.fingerprint !== undefined) {
+      clauses.push("fingerprint = ?");
+      params.push(query.fingerprint);
+    }
+    if (query.isLfs !== undefined) {
+      clauses.push("is_lfs = ?");
+      params.push(query.isLfs ? 1 : 0);
+    }
+    this.db
+      .prepare(`DELETE FROM mr_syntheses WHERE ${clauses.join(" AND ")}`)
+      .run(...params);
+  }
+
+  getMrStateSnapshot(canonicalUrl: string): MrStateSnapshot {
+    return {
+      history: this.getHistory(canonicalUrl),
+      fileIndex: this.getFileIndex(canonicalUrl),
+      readFiles: this.getReadFiles(canonicalUrl),
+      engineReviews: this.listEngineReviews({ canonicalUrl }),
+      syntheses: this.listSyntheses({ canonicalUrl }),
+    };
+  }
+
+  deleteMrData(canonicalUrl: string): void {
+    this.db.exec("BEGIN");
+    try {
+      this.db.prepare("DELETE FROM mr_history WHERE canonical_url = ?").run(canonicalUrl);
+      this.db.prepare("DELETE FROM mr_read_files WHERE canonical_url = ?").run(canonicalUrl);
+      this.db.prepare("DELETE FROM mr_file_index WHERE canonical_url = ?").run(canonicalUrl);
+      this.db.prepare("DELETE FROM mr_engine_reviews WHERE canonical_url = ?").run(canonicalUrl);
+      this.db.prepare("DELETE FROM mr_syntheses WHERE canonical_url = ?").run(canonicalUrl);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
+
+export async function openMrStore(target?: MrStoreTarget): Promise<MrStore> {
+  const dbFile = resolveMrStoreDbPath(target);
+  const db = await openReadWriteSqlite(dbFile);
+  try {
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA busy_timeout = 5000;");
+    db.exec(MR_SCHEMA_SQL);
+    return new MrStore(dbFile, db);
+  } catch (error) {
+    try {
+      db.close();
+    } catch {
+      // ignore close error on failed init
+    }
+    throw error;
+  }
+}
