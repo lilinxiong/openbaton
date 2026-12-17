@@ -26,8 +26,12 @@ export interface BootstrapConfig {
   insightsRefreshSec?: number;
   insightsPageSize?: number;
   activeTab?: string;
+  initialTab?: string;
   webInspector?: boolean;
+  initialMrUrl?: string;
 }
+
+export type UiBootstrap = BootstrapConfig;
 
 export interface UiPrefs {
   lang?: UiLang;
@@ -338,6 +342,301 @@ export interface AboutInfo {
   adapters: AboutAdapterInfo[];
 }
 
+export type MrPlatform = "gitlab" | "github";
+
+export type MrFileStatus = "A" | "M" | "D" | "R" | "T" | (string & {});
+
+export interface MrFileDiff {
+  path: string;
+  oldPath: string;
+  status: MrFileStatus;
+  plus: number;
+  minus: number;
+  patch: string;
+  isLfsPointer?: boolean;
+  lfs?: "expanded";
+}
+
+export interface MrCommitRef {
+  sha: string;
+  ref?: string;
+}
+
+export interface MrSnapshot {
+  url: string;
+  canonicalUrl: string;
+  platform: MrPlatform;
+  host: string;
+  projectPath: string;
+  iid: number | string;
+  title: string;
+  webUrl: string;
+  base: MrCommitRef;
+  head: MrCommitRef;
+  files: MrFileDiff[];
+  fetchedAt: number;
+  source: "local-git" | "remote-api" | "hybrid";
+}
+
+export type ReviewRisk = "none" | "unknown" | "low" | "medium" | "high";
+
+export interface ReviewHunkItem {
+  hunk: number;
+  risk: ReviewRisk;
+  reason: string;
+  suggestion: string;
+}
+
+export type MrReviewEngineKind = "builtin-cli" | "api-key";
+
+export type MrApiEngineProtocol = "openai-compatible" | "gemini" | "anthropic";
+
+export type MrApiEnginePreset =
+  | "deepseek"
+  | "kimi"
+  | "gemini"
+  | "openai"
+  | "anthropic"
+  | "custom";
+
+export interface EngineReviewContextMeta {
+  mode: string;
+  complete: boolean;
+  truncated?: boolean;
+}
+
+export interface EngineReviewResult {
+  engineId: string;
+  engineName: string;
+  engineKind: MrReviewEngineKind;
+  model: string;
+  items: ReviewHunkItem[];
+  context?: EngineReviewContextMeta;
+  durationMs?: number;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface SynthesizedReviewResult {
+  synthesizerEngineId: string;
+  synthesizerName: string;
+  model: string;
+  items: ReviewHunkItem[];
+  inputsHash: string;
+  updatedAt: number;
+}
+
+export interface MrReviewEngineConfig {
+  id: string;
+  name: string;
+  kind: MrReviewEngineKind;
+  enabled: boolean;
+  cli?: string;
+  protocol?: MrApiEngineProtocol;
+  preset?: MrApiEnginePreset;
+  baseUrl?: string;
+  model?: string;
+  useProxy?: boolean;
+}
+
+export type MrCollaborationMode = "cross_review" | "load_balance";
+
+export interface MrConfig {
+  enabled: boolean;
+  auto_review: boolean;
+  mode: MrCollaborationMode;
+  synthesizer_enabled: boolean;
+  synthesizer_engine_id: string;
+  max_concurrency: number;
+  timeout_sec: number;
+  workspace_dirs: string[];
+  engines: MrReviewEngineConfig[];
+}
+
+export interface BrowserCookieEntry {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires?: number;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: "Strict" | "Lax" | "None" | string;
+}
+
+export interface HostAuthSessionSummary {
+  host: string;
+  platform?: MrPlatform;
+  hasCookies: boolean;
+  cookieCount: number;
+  hasToken: boolean;
+  updatedAt?: number;
+  source?: "browser" | "token" | "cli";
+}
+
+export interface ApiEnginePresetMeta {
+  preset: MrApiEnginePreset;
+  label: string;
+  protocol: MrApiEngineProtocol;
+  baseUrl: string;
+  defaultModel: string;
+}
+
+export interface ResolvedEngineSummary {
+  id: string;
+  name: string;
+  kind: MrReviewEngineKind;
+  enabled: boolean;
+  cli?: string;
+  protocol?: MrApiEngineProtocol;
+  preset?: MrApiEnginePreset;
+  baseUrl?: string;
+  model?: string;
+  useProxy?: boolean;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  batonReviewModels: string[];
+  fallbackModels: string[];
+  cliAvailable: boolean;
+  available: boolean;
+  unavailableReason?: string;
+}
+
+export interface MrHistoryEntry {
+  canonicalUrl: string;
+  platform: MrPlatform;
+  host: string;
+  projectPath: string;
+  iid: string;
+  title: string;
+  baseSha: string;
+  headSha: string;
+  lastOpenedAt: number;
+}
+
+export interface MrReadFileEntry {
+  canonicalUrl: string;
+  path: string;
+  fingerprint: string;
+  readAt: number;
+}
+
+export interface StoredEngineReview {
+  canonicalUrl: string;
+  path: string;
+  fingerprint: string;
+  isLfs: boolean;
+  engineId: string;
+  model: string;
+  result: EngineReviewResult;
+  updatedAt: number;
+}
+
+export interface StoredSynthesis {
+  canonicalUrl: string;
+  path: string;
+  fingerprint: string;
+  isLfs: boolean;
+  synthesizerId: string;
+  inputsHash: string;
+  result: SynthesizedReviewResult;
+  updatedAt: number;
+}
+
+export interface MrRefreshStats {
+  retainedRead: number;
+  unchangedCount: number;
+  modifiedCount: number;
+  addedCount: number;
+  removedCount: number;
+}
+
+export interface MrConfigResponse {
+  config: MrConfig;
+  engines: ResolvedEngineSummary[];
+  presets: Record<MrApiEnginePreset, ApiEnginePresetMeta>;
+  authSessions: HostAuthSessionSummary[];
+  history: MrHistoryEntry[];
+}
+
+export interface MrAuthRequiredErrorPayload {
+  error: "AUTH_REQUIRED";
+  host: string;
+  platform: MrPlatform;
+  loginUrl: string;
+  canonicalUrl: string;
+  message: string;
+}
+
+export interface MrLoadResponse {
+  snapshot: MrSnapshot;
+  fingerprints: Record<string, string>;
+  state: {
+    readFiles: MrReadFileEntry[];
+    engineReviews: StoredEngineReview[];
+    syntheses: StoredSynthesis[];
+  };
+  refreshSummary: MrRefreshStats | null;
+  repoFound: boolean;
+}
+
+export interface MrReadResponse {
+  ok: boolean;
+  readFiles: MrReadFileEntry[];
+}
+
+export interface MrLfsResponse {
+  file: MrFileDiff;
+  fingerprint: string;
+}
+
+export type ReviewStreamEvent =
+  | { type: "engine_cached"; engineId: string; result: EngineReviewResult }
+  | {
+      type: "engine_batch";
+      engineId: string;
+      engineName: string;
+      model: string;
+      items: ReviewHunkItem[];
+      done: number;
+      total: number;
+      context?: EngineReviewContextMeta;
+    }
+  | { type: "engine_done"; engineId: string; result: EngineReviewResult }
+  | { type: "engine_error"; engineId: string; engineName: string; error: string }
+  | { type: "synthesis_cached"; result: SynthesizedReviewResult }
+  | {
+      type: "synthesis_start";
+      synthesizerEngineId: string;
+      synthesizerName: string;
+    }
+  | { type: "synthesis_done"; result: SynthesizedReviewResult }
+  | { type: "synthesis_error"; error: string }
+  | {
+      type: "done";
+      engines: EngineReviewResult[];
+      synthesis: SynthesizedReviewResult | null;
+    }
+  | { type: "error"; error: string };
+
+export interface OpenNativeHostLoginResult {
+  requestId: string;
+  host: string;
+  platform?: string;
+  cookies?: BrowserCookieEntry[];
+  cancelled?: boolean;
+  error?: string;
+}
+
+export interface ClearNativeHostCookiesResult {
+  action: "clearCookies";
+  requestId?: string;
+  host: string;
+  cleared?: number;
+  ok: boolean;
+  error?: string;
+}
+
 declare global {
   interface Window {
     __BATON_BOOTSTRAP__?: Partial<BootstrapConfig>;
@@ -351,6 +650,15 @@ declare global {
         };
         openbatonHost?: {
           postMessage: (message: { action: "restartServer" | "retry" }) => void;
+        };
+        openbatonAuth?: {
+          postMessage: (message: {
+            action: "login" | "clearCookies";
+            requestId?: string;
+            url?: string;
+            host: string;
+            platform?: MrPlatform | string;
+          }) => void;
         };
       };
     };

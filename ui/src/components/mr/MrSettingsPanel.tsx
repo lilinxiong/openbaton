@@ -1,0 +1,1139 @@
+/** @jsxImportSource preact */
+import { useEffect, useMemo, useState } from "preact/hooks";
+import {
+  clearMrAuth,
+  clearNativeHostCookies,
+  isNativeAuthBridgeAvailable,
+  openNativeHostLogin,
+  saveMrAuthCookies,
+  saveMrAuthToken,
+  saveMrConfig,
+} from "../../api";
+import type {
+  ApiEnginePresetMeta,
+  HostAuthSessionSummary,
+  MrApiEnginePreset,
+  MrApiEngineProtocol,
+  MrCollaborationMode,
+  MrConfig,
+  MrConfigResponse,
+  MrPlatform,
+  MrReviewEngineConfig,
+  ResolvedEngineSummary,
+  TranslateFn,
+} from "../../types";
+
+export interface MrSettingsPanelProps {
+  token: string;
+  configData: MrConfigResponse | null;
+  t: TranslateFn;
+  onConfigUpdated: (next: MrConfigResponse) => void;
+}
+
+interface DraftEngineRow {
+  id: string;
+  name: string;
+  kind: "builtin-cli" | "api-key";
+  enabled: boolean;
+  cli?: string;
+  protocol?: MrApiEngineProtocol;
+  preset?: MrApiEnginePreset;
+  baseUrl?: string;
+  model?: string;
+  useProxy?: boolean;
+  // Read-only metadata from ResolvedEngineSummary
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  batonReviewModels: string[];
+  fallbackModels: string[];
+  cliAvailable: boolean;
+  available: boolean;
+  unavailableReason?: string;
+}
+
+interface ApiEngineFormState {
+  editingId: string | null;
+  id: string;
+  name: string;
+  preset: MrApiEnginePreset;
+  protocol: MrApiEngineProtocol;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  useProxy: boolean;
+}
+
+const PRESET_ORDER: readonly MrApiEnginePreset[] = [
+  "deepseek",
+  "kimi",
+  "gemini",
+  "openai",
+  "anthropic",
+  "custom",
+];
+
+function makeInitialForm(
+  presets: Record<MrApiEnginePreset, ApiEnginePresetMeta> | undefined,
+  preset: MrApiEnginePreset = "deepseek",
+): ApiEngineFormState {
+  const meta = presets?.[preset];
+  return {
+    editingId: null,
+    id: preset === "custom" ? "" : preset,
+    name: meta?.label ?? "DeepSeek",
+    preset,
+    protocol: meta?.protocol ?? "openai-compatible",
+    baseUrl: meta?.baseUrl ?? "https://api.deepseek.com/v1",
+    model: meta?.defaultModel ?? "deepseek-chat",
+    apiKey: "",
+    useProxy: false,
+  };
+}
+
+function deriveLoginInfo(
+  rawUrlOrHost: string,
+  platformChoice: MrPlatform,
+): { host: string; url: string; platform: MrPlatform } | null {
+  const trimmed = rawUrlOrHost.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.host.toLowerCase();
+      if (!host) return null;
+      const detectedPlatform: MrPlatform =
+        host === "github.com" || host.endsWith(".github.com")
+          ? "github"
+          : trimmed.includes("/pull/")
+            ? "github"
+            : platformChoice;
+      const loginPath = detectedPlatform === "gitlab" ? "/users/sign_in" : "/login";
+      const url =
+        parsed.pathname && parsed.pathname !== "/" ? trimmed : `${parsed.origin}${loginPath}`;
+      return { host, url, platform: detectedPlatform };
+    } catch {
+      return null;
+    }
+  }
+  const cleanHost = trimmed.replace(/\/+$/, "").toLowerCase();
+  if (!cleanHost) return null;
+  const detectedPlatform: MrPlatform =
+    cleanHost === "github.com" || cleanHost.endsWith(".github.com") ? "github" : platformChoice;
+  const loginPath = detectedPlatform === "gitlab" ? "/users/sign_in" : "/login";
+  return {
+    host: cleanHost,
+    url: `https://${cleanHost}${loginPath}`,
+    platform: detectedPlatform,
+  };
+}
+
+export function MrSettingsPanel({
+  token,
+  configData,
+  t,
+  onConfigUpdated,
+}: MrSettingsPanelProps) {
+  const [enabled, setEnabled] = useState<boolean>(false);
+  const [autoReview, setAutoReview] = useState<boolean>(true);
+  const [mode, setMode] = useState<MrCollaborationMode>("cross_review");
+  const [synthesizerEnabled, setSynthesizerEnabled] = useState<boolean>(true);
+  const [synthesizerEngineId, setSynthesizerEngineId] = useState<string>("codex");
+  const [maxConcurrency, setMaxConcurrency] = useState<string>("2");
+  const [timeoutSec, setTimeoutSec] = useState<string>("90");
+  const [workspaceDirs, setWorkspaceDirs] = useState<string[]>([]);
+  const [newWorkspaceDir, setNewWorkspaceDir] = useState<string>("");
+  const [engines, setEngines] = useState<DraftEngineRow[]>([]);
+
+  // In-memory only API key mutations; never stored in localStorage.
+  const [pendingApiKeys, setPendingApiKeys] = useState<Record<string, string | null>>({});
+
+  // Add/Edit API engine form
+  const [showApiForm, setShowApiForm] = useState<boolean>(false);
+  const [apiForm, setApiForm] = useState<ApiEngineFormState>(() =>
+    makeInitialForm(configData?.presets),
+  );
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Auth sessions & login inputs
+  const [sessions, setSessions] = useState<HostAuthSessionSummary[]>([]);
+  const [authInput, setAuthInput] = useState<string>("");
+  const [authPlatform, setAuthPlatform] = useState<MrPlatform>("gitlab");
+  const [authTokenValue, setAuthTokenValue] = useState<string>("");
+  const [authBusy, setAuthBusy] = useState<boolean>(false);
+  const [authNotice, setAuthNotice] = useState<{ type: "success" | "error"; text: string } | null>(
+    null,
+  );
+
+  // Save state
+  const [saving, setSaving] = useState<boolean>(false);
+  const [saveNotice, setSaveNotice] = useState<{ type: "success" | "error"; text: string } | null>(
+    null,
+  );
+
+  const hasNativeBridge = useMemo(() => isNativeAuthBridgeAvailable(), []);
+
+  useEffect(() => {
+    if (!configData) return;
+    const cfg = configData.config;
+    setEnabled(cfg.enabled);
+    setAutoReview(cfg.auto_review);
+    setMode(cfg.mode);
+    setSynthesizerEnabled(cfg.synthesizer_enabled);
+    setSynthesizerEngineId(cfg.synthesizer_engine_id || "codex");
+    setMaxConcurrency(String(cfg.max_concurrency ?? 2));
+    setTimeoutSec(String(cfg.timeout_sec ?? 90));
+    setWorkspaceDirs([...(cfg.workspace_dirs ?? [])]);
+    setEngines(
+      configData.engines.map((e: ResolvedEngineSummary) => ({
+        id: e.id,
+        name: e.name,
+        kind: e.kind,
+        enabled: e.enabled,
+        cli: e.cli,
+        protocol: e.protocol,
+        preset: e.preset,
+        baseUrl: e.baseUrl,
+        model: e.model,
+        useProxy: Boolean(e.useProxy),
+        hasApiKey: e.hasApiKey,
+        maskedApiKey: e.maskedApiKey,
+        batonReviewModels: [...(e.batonReviewModels ?? [])],
+        fallbackModels: [...(e.fallbackModels ?? [])],
+        cliAvailable: e.cliAvailable,
+        available: e.available,
+        unavailableReason: e.unavailableReason,
+      })),
+    );
+    setSessions([...(configData.authSessions ?? [])]);
+    setPendingApiKeys({});
+  }, [configData]);
+
+  const builtinEngines = useMemo(
+    () => engines.filter((e) => e.kind === "builtin-cli"),
+    [engines],
+  );
+  const apiEngines = useMemo(() => engines.filter((e) => e.kind === "api-key"), [engines]);
+
+  const toggleEngineEnabled = (engineId: string, nextVal: boolean) => {
+    setEngines((prev) =>
+      prev.map((e) => (e.id === engineId ? { ...e, enabled: nextVal } : e)),
+    );
+  };
+
+  const toggleApiEngineProxy = (engineId: string, nextVal: boolean) => {
+    setEngines((prev) =>
+      prev.map((e) => (e.id === engineId ? { ...e, useProxy: nextVal } : e)),
+    );
+  };
+
+  const handleOpenAddForm = () => {
+    setFormError(null);
+    const base = makeInitialForm(configData?.presets, "deepseek");
+    // Ensure unique id if deepseek already exists
+    if (engines.some((e) => e.id === base.id)) {
+      base.id = `${base.preset}-${engines.filter((e) => e.kind === "api-key").length + 1}`;
+    }
+    setApiForm(base);
+    setShowApiForm(true);
+  };
+
+  const handleSelectPreset = (preset: MrApiEnginePreset) => {
+    const meta = configData?.presets?.[preset];
+    setFormError(null);
+    setApiForm((prev) => {
+      const nextId =
+        prev.editingId !== null
+          ? prev.id
+          : preset === "custom"
+            ? prev.id.startsWith("custom")
+              ? prev.id
+              : `custom-${apiEngines.length + 1}`
+            : engines.some((e) => e.id === preset)
+              ? `${preset}-${apiEngines.length + 1}`
+              : preset;
+      return {
+        ...prev,
+        id: nextId,
+        name: meta?.label ?? preset,
+        preset,
+        protocol: meta?.protocol ?? "openai-compatible",
+        baseUrl: meta?.baseUrl ?? "",
+        model: meta?.defaultModel ?? "",
+      };
+    });
+  };
+
+  const handleEditApiEngine = (engine: DraftEngineRow) => {
+    setFormError(null);
+    setApiForm({
+      editingId: engine.id,
+      id: engine.id,
+      name: engine.name,
+      preset: engine.preset ?? "custom",
+      protocol: engine.protocol ?? "openai-compatible",
+      baseUrl: engine.baseUrl ?? "",
+      model: engine.model ?? "",
+      apiKey: pendingApiKeys[engine.id] ?? "",
+      useProxy: Boolean(engine.useProxy),
+    });
+    setShowApiForm(true);
+  };
+
+  const handleDeleteApiEngine = (engineId: string) => {
+    setEngines((prev) => prev.filter((e) => e.id !== engineId));
+    setPendingApiKeys((prev) => ({ ...prev, [engineId]: null }));
+    if (synthesizerEngineId === engineId) {
+      setSynthesizerEngineId("codex");
+    }
+  };
+
+  const handleSubmitApiForm = () => {
+    const cleanId = apiForm.id.trim();
+    const cleanName = apiForm.name.trim() || cleanId;
+    const cleanUrl = apiForm.baseUrl.trim();
+    const cleanModel = apiForm.model.trim();
+    const cleanKey = apiForm.apiKey.trim();
+
+    if (!cleanId || !cleanUrl || !cleanModel) {
+      setFormError(t("mrSettingsInvalidEngine"));
+      return;
+    }
+
+    if (apiForm.editingId === null && engines.some((e) => e.id === cleanId)) {
+      setFormError(`Duplicate engine ID "${cleanId}"`);
+      return;
+    }
+
+    if (apiForm.editingId !== null) {
+      setEngines((prev) =>
+        prev.map((e) =>
+          e.id === apiForm.editingId
+            ? {
+                ...e,
+                name: cleanName,
+                preset: apiForm.preset,
+                protocol: apiForm.protocol,
+                baseUrl: cleanUrl,
+                model: cleanModel,
+                useProxy: apiForm.useProxy,
+                hasApiKey: Boolean(cleanKey) || e.hasApiKey,
+              }
+            : e,
+        ),
+      );
+      if (cleanKey) {
+        setPendingApiKeys((prev) => ({ ...prev, [apiForm.editingId!]: cleanKey }));
+      }
+    } else {
+      const nextEngine: DraftEngineRow = {
+        id: cleanId,
+        name: cleanName,
+        kind: "api-key",
+        enabled: true,
+        protocol: apiForm.protocol,
+        preset: apiForm.preset,
+        baseUrl: cleanUrl,
+        model: cleanModel,
+        useProxy: apiForm.useProxy,
+        hasApiKey: Boolean(cleanKey),
+        maskedApiKey: cleanKey ? "••••" : "",
+        batonReviewModels: [],
+        fallbackModels: [],
+        cliAvailable: false,
+        available: Boolean(cleanKey),
+      };
+      setEngines((prev) => [...prev, nextEngine]);
+      if (cleanKey) {
+        setPendingApiKeys((prev) => ({ ...prev, [cleanId]: cleanKey }));
+      }
+    }
+
+    setShowApiForm(false);
+    setFormError(null);
+  };
+
+  const handleAddWorkspaceDir = () => {
+    const trimmed = newWorkspaceDir.trim();
+    if (!trimmed) return;
+    if (!workspaceDirs.includes(trimmed)) {
+      setWorkspaceDirs((prev) => [...prev, trimmed]);
+    }
+    setNewWorkspaceDir("");
+  };
+
+  const handleSaveSettings = async () => {
+    const parsedConcurrency = Number(maxConcurrency);
+    const parsedTimeout = Number(timeoutSec);
+    if (
+      !Number.isInteger(parsedConcurrency) ||
+      parsedConcurrency < 1 ||
+      !Number.isInteger(parsedTimeout) ||
+      parsedTimeout < 1
+    ) {
+      setSaveNotice({ type: "error", text: t("mrSettingsInvalidNumber") });
+      return;
+    }
+
+    setSaving(true);
+    setSaveNotice(null);
+    try {
+      const serializedEngines: MrReviewEngineConfig[] = engines.map((e) =>
+        e.kind === "builtin-cli"
+          ? {
+              id: e.id,
+              name: e.name,
+              kind: "builtin-cli",
+              enabled: e.enabled,
+              ...(e.cli ? { cli: e.cli } : {}),
+            }
+          : {
+              id: e.id,
+              name: e.name,
+              kind: "api-key",
+              enabled: e.enabled,
+              ...(e.protocol ? { protocol: e.protocol } : {}),
+              ...(e.preset ? { preset: e.preset } : {}),
+              ...(e.baseUrl ? { baseUrl: e.baseUrl } : {}),
+              ...(e.model ? { model: e.model } : {}),
+              ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
+            },
+      );
+
+      const mrPayload: MrConfig = {
+        enabled,
+        auto_review: autoReview,
+        mode,
+        synthesizer_enabled: synthesizerEnabled,
+        synthesizer_engine_id: synthesizerEngineId || "codex",
+        max_concurrency: parsedConcurrency,
+        timeout_sec: parsedTimeout,
+        workspace_dirs: workspaceDirs,
+        engines: serializedEngines,
+      };
+
+      const hasKeyMutations = Object.keys(pendingApiKeys).length > 0;
+      const updated = await saveMrConfig(token, {
+        mr: mrPayload,
+        ...(hasKeyMutations ? { engineApiKeys: pendingApiKeys } : {}),
+      });
+      onConfigUpdated(updated);
+      setPendingApiKeys({});
+      setSaveNotice({ type: "success", text: t("mrSettingsSaved") });
+    } catch (err) {
+      setSaveNotice({
+        type: "error",
+        text: t("mrSettingsSaveFailed", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpenNativeLogin = async () => {
+    const info = deriveLoginInfo(authInput, authPlatform);
+    if (!info) return;
+    setAuthBusy(true);
+    setAuthNotice(null);
+    try {
+      const result = await openNativeHostLogin({
+        url: info.url,
+        host: info.host,
+        platform: info.platform,
+      });
+      if (result.cancelled) {
+        setAuthNotice({
+          type: "error",
+          text: t("mrAuthCancelledNotice", { host: info.host }),
+        });
+        return;
+      }
+      if (result.error) {
+        setAuthNotice({
+          type: "error",
+          text: t("mrAuthFailedNotice", { host: info.host, err: result.error }),
+        });
+        return;
+      }
+      const res = await saveMrAuthCookies(token, {
+        host: result.host || info.host,
+        platform: info.platform,
+        cookies: result.cookies ?? [],
+      });
+      setSessions(res.sessions);
+      if (configData) {
+        onConfigUpdated({ ...configData, authSessions: res.sessions });
+      }
+      setAuthInput("");
+      setAuthNotice({ type: "success", text: `${info.host} ✓` });
+    } catch (err) {
+      setAuthNotice({
+        type: "error",
+        text: t("mrAuthFailedNotice", {
+          host: info.host,
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSaveManualToken = async () => {
+    const info = deriveLoginInfo(authInput, authPlatform);
+    const tok = authTokenValue.trim();
+    if (!info || !tok) return;
+    setAuthBusy(true);
+    setAuthNotice(null);
+    try {
+      const res = await saveMrAuthToken(token, { host: info.host, token: tok });
+      setSessions(res.sessions);
+      if (configData) {
+        onConfigUpdated({ ...configData, authSessions: res.sessions });
+      }
+      setAuthTokenValue("");
+      setAuthNotice({ type: "success", text: `${info.host} ✓` });
+    } catch (err) {
+      setAuthNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleClearSession = async (host: string) => {
+    setAuthBusy(true);
+    setAuthNotice(null);
+    try {
+      const res = await clearMrAuth(token, host);
+      await clearNativeHostCookies(host);
+      setSessions(res.sessions);
+      if (configData) {
+        onConfigUpdated({ ...configData, authSessions: res.sessions });
+      }
+    } catch (err) {
+      setAuthNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  return (
+    <div class="mr-settings-scroll">
+      <div class="content-container mr-settings-container">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">{t("mrSettingsTitle")}</h2>
+              <div class="card-subtitle">{t("mrSettingsSubtitle")}</div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={saving || !configData}
+              onClick={() => void handleSaveSettings()}
+            >
+              {saving ? t("mrSavingSettingsBtn") : t("mrSaveSettingsBtn")}
+            </button>
+          </div>
+
+          {saveNotice && (
+            <div class={`notice ${saveNotice.type}`} style={{ marginBottom: "14px" }}>
+              <span>{saveNotice.text}</span>
+              <button type="button" class="btn btn-sm" onClick={() => setSaveNotice(null)}>
+                {t("dismiss")}
+              </button>
+            </div>
+          )}
+
+          <div class="pref-rows">
+            <div class="pref-row">
+              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <div class="pref-row-label">{t("mrMasterEnabledLabel")}</div>
+                <div class="field-hint">{t("mrMasterEnabledHint")}</div>
+              </div>
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={enabled}
+                  onChange={(e) => setEnabled((e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span class="toggle-track"><span class="toggle-thumb" /></span>
+                <span>{enabled ? t("enabled") : t("disabled")}</span>
+              </label>
+            </div>
+
+            <div class="pref-row">
+              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <div class="pref-row-label">{t("mrAutoReviewLabel")}</div>
+                <div class="field-hint">{t("mrAutoReviewHint")}</div>
+              </div>
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={autoReview}
+                  onChange={(e) => setAutoReview((e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span class="toggle-track"><span class="toggle-thumb" /></span>
+                <span>{autoReview ? t("enabled") : t("disabled")}</span>
+              </label>
+            </div>
+
+            <div class="pref-row">
+              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <div class="pref-row-label">{t("mrModeLabel")}</div>
+                <div class="field-hint">{t("mrModeHint")}</div>
+              </div>
+              <select
+                class="select mr-settings-select"
+                value={mode}
+                onChange={(e) =>
+                  setMode((e.currentTarget as HTMLSelectElement).value as MrCollaborationMode)
+                }
+              >
+                <option value="cross_review">{t("mrModeCrossReview")}</option>
+                <option value="load_balance">{t("mrModeLoadBalance")}</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Final Synthesizer */}
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("mrSynthesizerSection")}</h3>
+              <div class="card-subtitle">{t("mrSynthesizerHint")}</div>
+            </div>
+          </div>
+          <div class="pref-rows">
+            <div class="pref-row">
+              <span class="pref-row-label">{t("mrSynthesizerEnabledLabel")}</span>
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={synthesizerEnabled}
+                  onChange={(e) =>
+                    setSynthesizerEnabled((e.currentTarget as HTMLInputElement).checked)
+                  }
+                />
+                <span class="toggle-track"><span class="toggle-thumb" /></span>
+                <span>{synthesizerEnabled ? t("enabled") : t("disabled")}</span>
+              </label>
+            </div>
+            <div class="pref-row">
+              <label class="pref-row-label" for="mr-synthesizer-select">
+                {t("mrSynthesizerEngineLabel")}
+              </label>
+              <select
+                id="mr-synthesizer-select"
+                class="select mr-settings-select"
+                value={synthesizerEngineId}
+                disabled={!synthesizerEnabled}
+                onChange={(e) =>
+                  setSynthesizerEngineId((e.currentTarget as HTMLSelectElement).value)
+                }
+              >
+                {engines.map((eng) => (
+                  <option key={eng.id} value={eng.id}>
+                    {eng.name} ({eng.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Multi-Engine Pool */}
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("mrEnginesSection")}</h3>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" onClick={handleOpenAddForm}>
+              {t("mrAddApiEngineBtn")}
+            </button>
+          </div>
+
+          <div class="mr-engine-group-title">{t("mrBuiltinClisTitle")}</div>
+          <div class="mr-engine-cards">
+            {builtinEngines.map((eng) => {
+              const models =
+                eng.batonReviewModels.length > 0 ? eng.batonReviewModels : eng.fallbackModels;
+              return (
+                <div key={eng.id} class="mr-engine-card">
+                  <div class="mr-engine-card-top">
+                    <div class="mr-engine-card-info">
+                      <strong>{eng.name}</strong>
+                      <span class="badge mono">{eng.cli || eng.id}</span>
+                      <span class={`badge ${eng.cliAvailable ? "enabled" : "warn"}`}>
+                        {eng.cliAvailable ? t("mrCliAvailable") : t("mrCliUnavailable")}
+                      </span>
+                    </div>
+                    <label class="toggle">
+                      <input
+                        type="checkbox"
+                        checked={eng.enabled}
+                        onChange={(e) =>
+                          toggleEngineEnabled(eng.id, (e.currentTarget as HTMLInputElement).checked)
+                        }
+                      />
+                      <span class="toggle-track"><span class="toggle-thumb" /></span>
+                    </label>
+                  </div>
+                  <div class="mr-engine-card-meta">
+                    {models.length > 0 ? (
+                      <span class="field-hint">
+                        {t("mrBatonReviewModels", { models: models.join(", ") })}
+                      </span>
+                    ) : (
+                      <span class="field-hint">{t("mrBatonNoModels")}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div class="mr-engine-group-title" style={{ marginTop: "16px" }}>
+            {t("mrApiEnginesTitle")}
+          </div>
+
+          {apiEngines.length === 0 && !showApiForm && (
+            <div class="field-hint" style={{ padding: "6px 0" }}>
+              {t("mrNoApiEngines")}
+            </div>
+          )}
+
+          <div class="mr-engine-cards">
+            {apiEngines.map((eng) => {
+              const hasPendingKey = typeof pendingApiKeys[eng.id] === "string";
+              const keyConfigured = hasPendingKey || eng.hasApiKey;
+              return (
+                <div key={eng.id} class="mr-engine-card">
+                  <div class="mr-engine-card-top">
+                    <div class="mr-engine-card-info">
+                      <strong>{eng.name}</strong>
+                      <span class="badge mono">{eng.id}</span>
+                      {eng.protocol && <span class="badge">{eng.protocol}</span>}
+                      {eng.model && <span class="badge mono">{eng.model}</span>}
+                      <span class={`badge ${keyConfigured ? "enabled" : "warn"}`}>
+                        {keyConfigured
+                          ? t("mrEngineMaskedKey", {
+                              masked: hasPendingKey ? "•••• (pending save)" : eng.maskedApiKey,
+                            })
+                          : t("mrEngineMissingKey")}
+                      </span>
+                    </div>
+                    <div class="mr-engine-card-actions">
+                      <label class="toggle" title={t("mrEngineUseProxyLabel")}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(eng.useProxy)}
+                          onChange={(e) =>
+                            toggleApiEngineProxy(
+                              eng.id,
+                              (e.currentTarget as HTMLInputElement).checked,
+                            )
+                          }
+                        />
+                        <span class="toggle-track"><span class="toggle-thumb" /></span>
+                        <span class="field-hint">Proxy</span>
+                      </label>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() => handleEditApiEngine(eng)}
+                      >
+                        {t("mrEditEngineBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        onClick={() => handleDeleteApiEngine(eng.id)}
+                      >
+                        {t("mrDeleteEngineBtn")}
+                      </button>
+                      <label class="toggle">
+                        <input
+                          type="checkbox"
+                          checked={eng.enabled}
+                          onChange={(e) =>
+                            toggleEngineEnabled(
+                              eng.id,
+                              (e.currentTarget as HTMLInputElement).checked,
+                            )
+                          }
+                        />
+                        <span class="toggle-track"><span class="toggle-thumb" /></span>
+                      </label>
+                    </div>
+                  </div>
+                  {eng.baseUrl && (
+                    <div class="mr-engine-card-meta mono field-hint">{eng.baseUrl}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {showApiForm && (
+            <div class="mr-api-form-box">
+              <div class="field-label" style={{ marginBottom: "8px" }}>
+                {t("mrPresetLabel")}
+              </div>
+              <div class="mr-preset-pills">
+                {PRESET_ORDER.map((presetKey) => {
+                  const meta = configData?.presets?.[presetKey];
+                  return (
+                    <button
+                      key={presetKey}
+                      type="button"
+                      class={`mr-chip ${apiForm.preset === presetKey ? "active" : ""}`}
+                      onClick={() => handleSelectPreset(presetKey)}
+                    >
+                      {meta?.label ?? presetKey}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {formError && (
+                <div class="notice error" style={{ margin: "10px 0" }}>
+                  {formError}
+                </div>
+              )}
+
+              <div class="form-grid" style={{ marginTop: "12px" }}>
+                <div class="field">
+                  <label class="field-label">{t("mrEngineIdLabel")}</label>
+                  <input
+                    type="text"
+                    class="input mono"
+                    value={apiForm.id}
+                    disabled={apiForm.editingId !== null}
+                    onInput={(e) =>
+                      setApiForm((p) => ({ ...p, id: (e.currentTarget as HTMLInputElement).value }))
+                    }
+                  />
+                </div>
+                <div class="field">
+                  <label class="field-label">{t("mrEngineNameLabel")}</label>
+                  <input
+                    type="text"
+                    class="input"
+                    value={apiForm.name}
+                    onInput={(e) =>
+                      setApiForm((p) => ({
+                        ...p,
+                        name: (e.currentTarget as HTMLInputElement).value,
+                      }))
+                    }
+                  />
+                </div>
+                <div class="field">
+                  <label class="field-label">{t("mrEngineProtocolLabel")}</label>
+                  <select
+                    class="select"
+                    value={apiForm.protocol}
+                    onChange={(e) =>
+                      setApiForm((p) => ({
+                        ...p,
+                        protocol: (e.currentTarget as HTMLSelectElement)
+                          .value as MrApiEngineProtocol,
+                      }))
+                    }
+                  >
+                    <option value="openai-compatible">openai-compatible</option>
+                    <option value="gemini">gemini</option>
+                    <option value="anthropic">anthropic</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label">{t("mrEngineModelLabel")}</label>
+                  <input
+                    type="text"
+                    class="input mono"
+                    value={apiForm.model}
+                    onInput={(e) =>
+                      setApiForm((p) => ({
+                        ...p,
+                        model: (e.currentTarget as HTMLInputElement).value,
+                      }))
+                    }
+                  />
+                </div>
+                <div class="field full">
+                  <label class="field-label">{t("mrEngineBaseUrlLabel")}</label>
+                  <input
+                    type="url"
+                    class="input mono"
+                    value={apiForm.baseUrl}
+                    onInput={(e) =>
+                      setApiForm((p) => ({
+                        ...p,
+                        baseUrl: (e.currentTarget as HTMLInputElement).value,
+                      }))
+                    }
+                  />
+                </div>
+                <div class="field full">
+                  <label class="field-label">{t("mrEngineApiKeyLabel")}</label>
+                  <input
+                    type="password"
+                    autocomplete="off"
+                    class="input mono"
+                    value={apiForm.apiKey}
+                    placeholder={
+                      apiForm.editingId !== null
+                        ? t("mrEngineApiKeyKeepPlaceholder")
+                        : t("mrEngineApiKeyPlaceholder")
+                    }
+                    onInput={(e) =>
+                      setApiForm((p) => ({
+                        ...p,
+                        apiKey: (e.currentTarget as HTMLInputElement).value,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div class="mr-api-form-footer">
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    checked={apiForm.useProxy}
+                    onChange={(e) =>
+                      setApiForm((p) => ({
+                        ...p,
+                        useProxy: (e.currentTarget as HTMLInputElement).checked,
+                      }))
+                    }
+                  />
+                  <span class="toggle-track"><span class="toggle-thumb" /></span>
+                  <span>{t("mrEngineUseProxyLabel")}</span>
+                </label>
+
+                <div class="mr-api-form-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => {
+                      setShowApiForm(false);
+                      setFormError(null);
+                    }}
+                  >
+                    {t("mrCancelBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    onClick={handleSubmitApiForm}
+                  >
+                    {apiForm.editingId !== null
+                      ? t("mrUpdateEngineBtn")
+                      : t("mrConfirmAddEngineBtn")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Concurrency & Workspace Dirs */}
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">{t("mrExecutionSection")}</h3>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field-label">{t("mrMaxConcurrencyLabel")}</label>
+              <input
+                type="number"
+                min="1"
+                max="16"
+                class="input"
+                value={maxConcurrency}
+                onInput={(e) => setMaxConcurrency((e.currentTarget as HTMLInputElement).value)}
+              />
+            </div>
+            <div class="field">
+              <label class="field-label">{t("mrTimeoutSecLabel")}</label>
+              <input
+                type="number"
+                min="5"
+                max="600"
+                class="input"
+                value={timeoutSec}
+                onInput={(e) => setTimeoutSec((e.currentTarget as HTMLInputElement).value)}
+              />
+            </div>
+            <div class="field full">
+              <label class="field-label">{t("mrWorkspaceDirsLabel")}</label>
+              <div class="field-hint">{t("mrWorkspaceDirsHint")}</div>
+              <div class="mr-inline-add-row">
+                <input
+                  type="text"
+                  class="input mono"
+                  value={newWorkspaceDir}
+                  placeholder={t("mrWorkspaceDirPlaceholder")}
+                  onInput={(e) => setNewWorkspaceDir((e.currentTarget as HTMLInputElement).value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddWorkspaceDir();
+                    }
+                  }}
+                />
+                <button type="button" class="btn" onClick={handleAddWorkspaceDir}>
+                  {t("mrAddDirBtn")}
+                </button>
+              </div>
+              {workspaceDirs.length > 0 && (
+                <div class="mr-dir-list">
+                  {workspaceDirs.map((dir) => (
+                    <div key={dir} class="mr-dir-item">
+                      <span class="mono">{dir}</span>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() =>
+                          setWorkspaceDirs((prev) => prev.filter((d) => d !== dir))
+                        }
+                      >
+                        {t("mrRemoveDirBtn")}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Browser Login Sessions */}
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("mrAuthSessionsSection")}</h3>
+              <div class="card-subtitle">{t("mrAuthSessionsHint")}</div>
+            </div>
+          </div>
+
+          {authNotice && (
+            <div class={`notice ${authNotice.type}`} style={{ marginBottom: "12px" }}>
+              <span>{authNotice.text}</span>
+              <button type="button" class="btn btn-sm" onClick={() => setAuthNotice(null)}>
+                {t("dismiss")}
+              </button>
+            </div>
+          )}
+
+          {sessions.length === 0 ? (
+            <div class="field-hint" style={{ marginBottom: "12px" }}>
+              {t("mrAuthNone")}
+            </div>
+          ) : (
+            <div class="mr-session-list">
+              {sessions.map((s) => (
+                <div key={s.host} class="mr-session-row">
+                  <div class="mr-session-info">
+                    <strong class="mono">{s.host}</strong>
+                    {s.platform && <span class="badge">{s.platform}</span>}
+                    {s.hasCookies && (
+                      <span class="badge enabled">
+                        {t("mrAuthCookiesBadge", { count: s.cookieCount })}
+                      </span>
+                    )}
+                    {s.hasToken && <span class="badge custom">{t("mrAuthTokenBadge")}</span>}
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    disabled={authBusy}
+                    onClick={() => void handleClearSession(s.host)}
+                  >
+                    {t("mrClearAuthBtn")}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div class="mr-auth-connect-box">
+            <div class="mr-inline-add-row">
+              <select
+                class="select mr-auth-platform-select"
+                value={authPlatform}
+                onChange={(e) =>
+                  setAuthPlatform((e.currentTarget as HTMLSelectElement).value as MrPlatform)
+                }
+              >
+                <option value="gitlab">GitLab</option>
+                <option value="github">GitHub</option>
+              </select>
+              <input
+                type="text"
+                class="input mono"
+                value={authInput}
+                placeholder={
+                  hasNativeBridge ? t("mrAuthUrlPlaceholder") : t("mrAuthHostPlaceholder")
+                }
+                onInput={(e) => setAuthInput((e.currentTarget as HTMLInputElement).value)}
+              />
+              {hasNativeBridge && (
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  disabled={authBusy || !authInput.trim()}
+                  onClick={() => void handleOpenNativeLogin()}
+                >
+                  {t("mrOpenNativeLoginBtn")}
+                </button>
+              )}
+            </div>
+
+            {!hasNativeBridge && (
+              <div class="mr-inline-add-row" style={{ marginTop: "8px" }}>
+                <input
+                  type="password"
+                  autocomplete="off"
+                  class="input mono"
+                  value={authTokenValue}
+                  placeholder={t("mrAuthTokenInputPlaceholder")}
+                  onInput={(e) => setAuthTokenValue((e.currentTarget as HTMLInputElement).value)}
+                />
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  disabled={authBusy || !authInput.trim() || !authTokenValue.trim()}
+                  onClick={() => void handleSaveManualToken()}
+                >
+                  {t("mrSaveTokenBtn")}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div class="mr-settings-bottom-save">
+          <button
+            type="button"
+            class="btn btn-primary"
+            disabled={saving || !configData}
+            onClick={() => void handleSaveSettings()}
+          >
+            {saving ? t("mrSavingSettingsBtn") : t("mrSaveSettingsBtn")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

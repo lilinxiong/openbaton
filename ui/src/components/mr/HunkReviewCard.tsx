@@ -1,0 +1,248 @@
+/** @jsxImportSource preact */
+import { useMemo, useState } from "preact/hooks";
+import type {
+  ReviewHunkItem,
+  SynthesizedReviewResult,
+  TranslateFn,
+} from "../../types";
+import { getRiskBadgeClass, riskLabel } from "./diffUtils";
+
+export interface HunkEngineFindingState {
+  engineId: string;
+  engineName: string;
+  model?: string;
+  status: "pending" | "running" | "cached" | "done" | "error";
+  batchDone?: number;
+  batchTotal?: number;
+  item?: ReviewHunkItem;
+  error?: string;
+}
+
+export interface HunkReviewCardProps {
+  hunkIndex: number;
+  synthesis: SynthesizedReviewResult | null;
+  synthesizing: { engineId: string; engineName: string } | null;
+  synthesisError: string | null;
+  engineStates: readonly HunkEngineFindingState[];
+  t: TranslateFn;
+}
+
+export function HunkReviewCard({
+  hunkIndex,
+  synthesis,
+  synthesizing,
+  synthesisError,
+  engineStates,
+  t,
+}: HunkReviewCardProps) {
+  const [selectedEngineFilter, setSelectedEngineFilter] = useState<string>("all");
+  const [showLowAndNone, setShowLowAndNone] = useState<boolean>(false);
+
+  const synthesisItem = useMemo(
+    () => synthesis?.items.find((item) => item.hunk === hunkIndex) ?? null,
+    [synthesis, hunkIndex],
+  );
+
+  const hasAnyContent =
+    Boolean(synthesisItem) ||
+    Boolean(synthesizing) ||
+    Boolean(synthesisError) ||
+    engineStates.some(
+      (e) =>
+        Boolean(e.item) ||
+        e.status === "running" ||
+        e.status === "error" ||
+        e.status === "pending",
+    );
+
+  if (!hasAnyContent) {
+    return null;
+  }
+
+  const lowOrNoneCount = engineStates.filter(
+    (e) => e.item && (e.item.risk === "none" || e.item.risk === "low"),
+  ).length;
+  const hasHighOrMedOrUnknown = engineStates.some(
+    (e) =>
+      e.item &&
+      (e.item.risk === "high" || e.item.risk === "medium" || e.item.risk === "unknown"),
+  );
+  // If there are ONLY low/none findings and user hasn't toggled, keep low/none collapsed if >= 2 or if synthesis already summarizes it
+  const shouldCollapseLowNone =
+    !showLowAndNone &&
+    lowOrNoneCount > 0 &&
+    (hasHighOrMedOrUnknown || Boolean(synthesisItem) || lowOrNoneCount >= 2);
+
+  const filteredEngines = engineStates.filter((entry) => {
+    if (selectedEngineFilter !== "all" && entry.engineId !== selectedEngineFilter) {
+      return false;
+    }
+    if (
+      selectedEngineFilter === "all" &&
+      shouldCollapseLowNone &&
+      entry.item &&
+      (entry.item.risk === "none" || entry.item.risk === "low")
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  return (
+    <div class="mr-hunk-review-card" data-hunk={hunkIndex}>
+      {(synthesisItem || synthesizing || synthesisError) && (
+        <div
+          class={`mr-synthesis-box ${
+            synthesisItem ? `risk-${synthesisItem.risk}` : synthesizing ? "is-loading" : "is-error"
+          }`}
+        >
+          <div class="mr-synthesis-header">
+            <div class="mr-synthesis-title-row">
+              <span class="mr-synthesis-badge">
+                {t("mrSynthesisTitle", {
+                  name: synthesis?.synthesizerName || synthesizing?.engineName || "Codex",
+                })}
+              </span>
+              {synthesis?.model && (
+                <span class="mr-engine-model mono">{synthesis.model}</span>
+              )}
+            </div>
+            {synthesisItem && (
+              <span class={getRiskBadgeClass(synthesisItem.risk)}>
+                {riskLabel(synthesisItem.risk, t)}
+              </span>
+            )}
+          </div>
+
+          {synthesizing && !synthesisItem && (
+            <div class="mr-synthesis-loading">
+              <span class="mr-mini-spinner" aria-hidden="true" />
+              <span>{t("mrSynthesizing", { name: synthesizing.engineName })}</span>
+            </div>
+          )}
+
+          {synthesisError && !synthesisItem && (
+            <div class="mr-synthesis-error">{t("mrSynthesisError", { err: synthesisError })}</div>
+          )}
+
+          {synthesisItem && (
+            <div class="mr-finding-body">
+              <div class="mr-finding-row">
+                <span class="mr-finding-label">{t("mrReasonLabel")}</span>
+                <span class="mr-finding-text">{synthesisItem.reason}</span>
+              </div>
+              <div class="mr-finding-row">
+                <span class="mr-finding-label">{t("mrSuggestionLabel")}</span>
+                <span class="mr-finding-text">{synthesisItem.suggestion}</span>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {engineStates.length > 0 && (
+        <div class="mr-per-model-section">
+          <div class="mr-per-model-toolbar">
+            <span class="mr-per-model-heading">
+              {t("mrPerModelTitle", { count: engineStates.length })}
+            </span>
+
+            <div class="mr-per-model-controls">
+              {engineStates.length > 1 && (
+                <div class="mr-engine-filter-pills">
+                  <button
+                    type="button"
+                    class={`mr-chip ${selectedEngineFilter === "all" ? "active" : ""}`}
+                    onClick={() => setSelectedEngineFilter("all")}
+                  >
+                    {t("mrFilterAllEngines")}
+                  </button>
+                  {engineStates.map((e) => (
+                    <button
+                      key={e.engineId}
+                      type="button"
+                      class={`mr-chip ${selectedEngineFilter === e.engineId ? "active" : ""}`}
+                      onClick={() => setSelectedEngineFilter(e.engineId)}
+                    >
+                      {e.engineName}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {selectedEngineFilter === "all" && lowOrNoneCount > 0 && (
+                <button
+                  type="button"
+                  class="mr-chip"
+                  onClick={() => setShowLowAndNone((v) => !v)}
+                >
+                  {shouldCollapseLowNone
+                    ? t("mrShowLowNone", { count: lowOrNoneCount })
+                    : t("mrHideLowNone", { count: lowOrNoneCount })}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {filteredEngines.length > 0 && (
+            <div class="mr-per-model-list">
+              {filteredEngines.map((entry) => (
+                <div
+                  key={entry.engineId}
+                  class={`mr-model-finding-item ${
+                    entry.item ? `risk-${entry.item.risk}` : `status-${entry.status}`
+                  }`}
+                >
+                  <div class="mr-model-finding-header">
+                    <div class="mr-model-finding-identity">
+                      <strong class="mr-engine-name">{entry.engineName}</strong>
+                      {entry.model && (
+                        <span class="mr-engine-model mono">· {entry.model}</span>
+                      )}
+                    </div>
+                    <div class="mr-model-finding-status">
+                      {entry.item ? (
+                        <span class={getRiskBadgeClass(entry.item.risk)}>
+                          {riskLabel(entry.item.risk, t)}
+                        </span>
+                      ) : entry.status === "running" ? (
+                        <span class="badge custom">
+                          <span class="mr-mini-spinner" aria-hidden="true" />{" "}
+                          {t("mrEngineStatusRunning", {
+                            done: entry.batchDone ?? 0,
+                            total: entry.batchTotal ?? 1,
+                          })}
+                        </span>
+                      ) : entry.status === "pending" ? (
+                        <span class="badge">{t("mrEngineStatusPending")}</span>
+                      ) : entry.status === "error" ? (
+                        <span class="mr-risk-pill mr-risk-high">{t("mrEngineStatusError")}</span>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {entry.error && !entry.item && (
+                    <div class="mr-model-finding-error">{entry.error}</div>
+                  )}
+
+                  {entry.item && (
+                    <div class="mr-finding-body">
+                      <div class="mr-finding-row">
+                        <span class="mr-finding-label">{t("mrReasonLabel")}</span>
+                        <span class="mr-finding-text">{entry.item.reason}</span>
+                      </div>
+                      <div class="mr-finding-row">
+                        <span class="mr-finding-label">{t("mrSuggestionLabel")}</span>
+                        <span class="mr-finding-text">{entry.item.suggestion}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { AboutView } from "./components/AboutView";
 import InsightsView from "./components/InsightsView";
+import { MrWorkspace } from "./components/mr/MrWorkspace";
 import { resolveTabSwitchAction, UnsavedChangesModal } from "./components/UnsavedChangesModal";
 import WorkspaceView, {
   isDraftDirty,
@@ -60,6 +61,12 @@ function writeStorage(key: string, value: string): void {
 
 function readBootstrap(): BootstrapConfig {
   const raw = window.__BATON_BOOTSTRAP__ || {};
+  const initialTab =
+    typeof raw.initialTab === "string" && raw.initialTab
+      ? raw.initialTab
+      : typeof raw.activeTab === "string"
+        ? raw.activeTab
+        : "";
   return {
     token: typeof raw.token === "string" ? raw.token : "",
     version: typeof raw.version === "string" ? raw.version : "",
@@ -67,8 +74,10 @@ function readBootstrap(): BootstrapConfig {
     theme: raw.theme === "light" || raw.theme === "dark" || raw.theme === "system" ? raw.theme : "system",
     insightsRefreshSec: typeof raw.insightsRefreshSec === "number" ? raw.insightsRefreshSec : 0,
     insightsPageSize: typeof raw.insightsPageSize === "number" ? raw.insightsPageSize : 10,
-    activeTab: typeof raw.activeTab === "string" ? raw.activeTab : "",
+    activeTab: initialTab,
+    initialTab,
     webInspector: Boolean(raw.webInspector),
+    initialMrUrl: typeof raw.initialMrUrl === "string" ? raw.initialMrUrl.trim() : "",
   };
 }
 
@@ -141,7 +150,7 @@ export default function App() {
   const bootstrap = useMemo(() => readBootstrap(), []);
   const token = bootstrap.token;
   const initialStoredTab = useMemo(
-    () => (bootstrap.activeTab || readStorage(ACTIVE_TAB_STORAGE_KEY)).trim(),
+    () => (bootstrap.initialTab || bootstrap.activeTab || readStorage(ACTIVE_TAB_STORAGE_KEY)).trim(),
     [bootstrap],
   );
 
@@ -161,6 +170,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<string>(() =>
     initialStoredTab === "__global_proxy__" ? "__settings__" : initialStoredTab,
   );
+  const [mrSidebarCollapsed, setMrSidebarCollapsed] = useState<boolean>(false);
   const [pendingTab, setPendingTab] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -380,6 +390,7 @@ export default function App() {
       const candidate = rawTab === "__global_proxy__" ? "__settings__" : rawTab;
       const resolvedTab =
         candidate === "__insights__" ||
+        candidate === "__mr__" ||
         candidate === "__settings__" ||
         candidate === "__about__" ||
         nextAdapters.some((a) => a.id === candidate)
@@ -387,7 +398,13 @@ export default function App() {
           : nextAdapters[0]?.id || "__settings__";
       setActiveTab(resolvedTab);
 
-      if (payload.initialized && resolvedTab !== "__insights__" && resolvedTab !== "__settings__" && resolvedTab !== "__about__") {
+      if (
+        payload.initialized &&
+        resolvedTab !== "__insights__" &&
+        resolvedTab !== "__mr__" &&
+        resolvedTab !== "__settings__" &&
+        resolvedTab !== "__about__"
+      ) {
         loadCliModels(resolvedTab, { nextDraft: normalized, nextSaved: normalized, nextAdapters });
       }
     },
@@ -510,7 +527,7 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        if (!initialized) return;
+        if (!initialized || activeTabRef.current === "__mr__") return;
         e.preventDefault();
         if (saving) return;
         const errors = validateDraftConfig(draftRef.current, t);
@@ -542,7 +559,12 @@ export default function App() {
     (tab: string) => {
       setActiveTab(tab);
       persistTab(tab);
-      if (tab !== "__insights__" && tab !== "__settings__" && tab !== "__about__") {
+      if (
+        tab !== "__insights__" &&
+        tab !== "__mr__" &&
+        tab !== "__settings__" &&
+        tab !== "__about__"
+      ) {
         loadCliModels(tab);
       }
     },
@@ -662,7 +684,7 @@ export default function App() {
     );
   }
 
-  if (!initialized || !savedConfig || !draftConfig) {
+  if ((!initialized || !savedConfig || !draftConfig) && activeTab !== "__mr__") {
     return (
       <div class="center-screen">
         <div class="welcome-card">
@@ -714,9 +736,11 @@ export default function App() {
     updateJob?.status === "completed" && updateJob.result?.status === "updated";
   const hasUpdateAvailable = Boolean(updateInfo?.updateAvailable && !restartPending);
 
+  const isMainSidebarCollapsed = activeTab === "__mr__" && mrSidebarCollapsed;
+
   return (
-    <div class="app-shell">
-      <aside class="sidebar" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>
+    <div class={`app-shell ${isMainSidebarCollapsed ? "sidebar-collapsed" : ""}`}>
+      <aside class="sidebar" inert={pendingTab !== null || isMainSidebarCollapsed} aria-hidden={pendingTab !== null || isMainSidebarCollapsed ? "true" : undefined}>
         <div class="sidebar-brand">
           <div class="brand-row">
             <div class="brand-title">
@@ -766,11 +790,28 @@ export default function App() {
               <span class="nav-item-label">{t("navInsights")}</span>
             </span>
           </button>
+          <button
+            type="button"
+            class={`nav-item ${activeTab === "__mr__" ? "active" : ""}`}
+            data-nav="__mr__"
+            onClick={() => handleSelectTab("__mr__")}
+          >
+            <span class="nav-item-main">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+                <circle cx="4" cy="4" r="1.75" stroke="currentColor" stroke-width="1.3" />
+                <circle cx="4" cy="12" r="1.75" stroke="currentColor" stroke-width="1.3" />
+                <circle cx="12" cy="12" r="1.75" stroke="currentColor" stroke-width="1.3" />
+                <path d="M4 5.8V10.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+                <path d="M7.5 4H10C11.1 4 12 4.9 12 6V10.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+              <span class="nav-item-label">{t("navCodeReview")}</span>
+            </span>
+          </button>
 
           <div class="nav-section-label" style={{ marginTop: "12px" }}>{t("navCliSection")}</div>
           {adapters.length > 0 ? (
             adapters.map((adapter) => {
-              const profile = draftConfig.cli[adapter.id] || normalizeCliProfile({});
+              const profile = draftConfig?.cli[adapter.id] || normalizeCliProfile({});
               const isActive = activeTab === adapter.id;
               const proxyMode = profile.proxy?.mode || "inherit";
               const label = adapter.display_name || adapter.id;
@@ -823,7 +864,7 @@ export default function App() {
               <span class="nav-item-label">{t("navSettings")}</span>
             </span>
             <span class="nav-badges">
-              {draftConfig.proxy?.enabled && <span class="badge enabled">Proxy</span>}
+              {draftConfig?.proxy?.enabled && <span class="badge enabled">Proxy</span>}
             </span>
           </button>
           <button
@@ -856,7 +897,7 @@ export default function App() {
       </aside>
 
       <div class="workspace" inert={pendingTab !== null} aria-hidden={pendingTab !== null ? "true" : undefined}>
-        <main class="workspace-scroll" ref={workspaceScrollRef}>
+        <main class={`workspace-scroll ${activeTab === "__mr__" ? "workspace-scroll-mr" : ""}`} ref={workspaceScrollRef}>
           {(hasUpdateAvailable || restartPending) && !updateBannerDismissed && activeTab !== "__about__" && (
             <div class="content-container" id="update-banner" style={{ marginBottom: "14px" }}>
               <div class={`notice ${restartPending ? "success" : "info"} update-top-banner`}>
@@ -939,6 +980,14 @@ export default function App() {
               }}
               onBanner={showBanner}
             />
+          ) : activeTab === "__mr__" ? (
+            <MrWorkspace
+              token={token}
+              initialMrUrl={bootstrap.initialMrUrl}
+              mainSidebarCollapsed={mrSidebarCollapsed}
+              t={t}
+              onToggleMainSidebar={() => setMrSidebarCollapsed((prev) => !prev)}
+            />
           ) : activeTab === "__about__" ? (
             <AboutView
               token={token}
@@ -957,7 +1006,7 @@ export default function App() {
               onApplyUpdate={handleApplyUpdate}
               onRestartToApply={handleRestartToApply}
             />
-          ) : (
+          ) : savedConfig && draftConfig ? (
             <WorkspaceView
               token={token}
               lang={lang}
@@ -977,10 +1026,10 @@ export default function App() {
               onRefreshModels={(cliId) => loadCliModels(cliId, { force: true })}
               onProbeChange={(cliId, next) => setProbeByCli((prev) => ({ ...prev, [cliId]: next }))}
             />
-          )}
+          ) : null}
         </main>
 
-        {activeTab !== "__about__" && (
+        {activeTab !== "__about__" && activeTab !== "__mr__" && (
         <footer class="sticky-footer">
           <div class="footer-status">
             {dirty ? (

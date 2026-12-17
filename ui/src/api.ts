@@ -1,10 +1,23 @@
 import type {
   AboutInfo,
   BatonConfig,
+  BrowserCookieEntry,
   CancelProbeResponse,
+  ClearNativeHostCookiesResult,
   DiscoverModelsRequest,
   DiscoverModelsResponse,
+  HostAuthSessionSummary,
+  MrAuthRequiredErrorPayload,
+  MrConfig,
+  MrConfigResponse,
+  MrFileDiff,
+  MrLfsResponse,
+  MrLoadResponse,
+  MrPlatform,
+  MrReadResponse,
+  OpenNativeHostLoginResult,
   RestartServerResponse,
+  ReviewStreamEvent,
   SaveConfigResponse,
   SaveUiPrefsResponse,
   SseStatus,
@@ -39,6 +52,37 @@ export function shouldRefreshOnReturn(input: ShouldRefreshOnReturnInput): boolea
   return true;
 }
 
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly payload: Record<string, unknown>;
+
+  constructor(status: number, message: string, payload: Record<string, unknown> = {}) {
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+    this.payload = payload;
+  }
+}
+
+export function extractMrAuthRequiredPayload(error: unknown): MrAuthRequiredErrorPayload | null {
+  if (!(error instanceof ApiHttpError)) return null;
+  if (error.status !== 401 || error.payload.error !== "AUTH_REQUIRED") return null;
+  const host = typeof error.payload.host === "string" ? error.payload.host : "";
+  const platform = error.payload.platform === "github" ? "github" : "gitlab";
+  const loginUrl = typeof error.payload.loginUrl === "string" ? error.payload.loginUrl : "";
+  const canonicalUrl = typeof error.payload.canonicalUrl === "string" ? error.payload.canonicalUrl : "";
+  const message = typeof error.payload.message === "string" ? error.payload.message : error.message;
+  if (!host || !loginUrl) return null;
+  return {
+    error: "AUTH_REQUIRED",
+    host,
+    platform,
+    loginUrl,
+    canonicalUrl,
+    message,
+  };
+}
+
 export async function apiFetch<T>(
   token: string,
   path: string,
@@ -70,10 +114,10 @@ export async function apiFetch<T>(
         : null;
     const message =
       errObj?.message ??
-      (typeof errField === "string" ? errField : undefined) ??
       rec.message ??
+      (typeof errField === "string" ? errField : undefined) ??
       `Request failed (${response.status})`;
-    throw new Error(String(message));
+    throw new ApiHttpError(response.status, String(message), rec);
   }
 
   return data as T;
@@ -240,4 +284,282 @@ export function connectBatonEvents(token: string, handlers: BatonEventHandlers):
   });
 
   return closeStream;
+}
+
+/* ---------- MR Code Review API & Native Auth Bridge ---------- */
+
+export function fetchMrConfig(token: string): Promise<MrConfigResponse> {
+  return apiFetch<MrConfigResponse>(token, "/api/mr/config");
+}
+
+export function saveMrConfig(
+  token: string,
+  body: {
+    mr?: Partial<MrConfig>;
+    engineApiKeys?: Record<string, string | null>;
+  },
+): Promise<MrConfigResponse> {
+  return apiFetch<MrConfigResponse>(token, "/api/mr/config", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function fetchMrAuth(token: string): Promise<{ sessions: HostAuthSessionSummary[] }> {
+  return apiFetch<{ sessions: HostAuthSessionSummary[] }>(token, "/api/mr/auth");
+}
+
+export function saveMrAuthCookies(
+  token: string,
+  body: { host: string; platform?: MrPlatform; cookies: BrowserCookieEntry[] },
+): Promise<{ ok: boolean; sessions: HostAuthSessionSummary[] }> {
+  return apiFetch<{ ok: boolean; sessions: HostAuthSessionSummary[] }>(token, "/api/mr/auth/cookies", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function saveMrAuthToken(
+  token: string,
+  body: { host: string; token: string },
+): Promise<{ ok: boolean; sessions: HostAuthSessionSummary[] }> {
+  return apiFetch<{ ok: boolean; sessions: HostAuthSessionSummary[] }>(token, "/api/mr/auth/token", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function clearMrAuth(
+  token: string,
+  host: string,
+): Promise<{ ok: boolean; sessions: HostAuthSessionSummary[] }> {
+  return apiFetch<{ ok: boolean; sessions: HostAuthSessionSummary[] }>(
+    token,
+    `/api/mr/auth/${encodeURIComponent(host)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function loadMr(
+  token: string,
+  body: { url: string; refresh?: boolean },
+  signal?: AbortSignal,
+): Promise<MrLoadResponse> {
+  return apiFetch<MrLoadResponse>(token, "/api/mr/load", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function markMrFileRead(
+  token: string,
+  body: { canonicalUrl: string; path: string; fingerprint: string; read: boolean },
+): Promise<MrReadResponse> {
+  return apiFetch<MrReadResponse>(token, "/api/mr/read", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function expandMrLfsFile(
+  token: string,
+  body: { canonicalUrl: string; baseSha: string; headSha: string; path: string },
+  signal?: AbortSignal,
+): Promise<MrLfsResponse> {
+  return apiFetch<MrLfsResponse>(token, "/api/mr/lfs", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export interface StreamMrReviewRequest {
+  canonicalUrl: string;
+  baseSha: string;
+  headSha: string;
+  path: string;
+  isLfs?: boolean;
+  force?: boolean;
+  forceSynthesis?: boolean;
+  engineIds?: string[];
+  file?: MrFileDiff;
+}
+
+export async function streamMrReview(
+  token: string,
+  body: StreamMrReviewRequest,
+  handlers: {
+    onEvent: (event: ReviewStreamEvent) => void;
+    signal?: AbortSignal;
+  },
+): Promise<void> {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (token) headers.set("X-Baton-Token", token);
+
+  const response = await fetch("/api/mr/review", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: handlers.signal,
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    let rec: Record<string, unknown> = {};
+    if (text) {
+      try {
+        const parsed = JSON.parse(text);
+        if (typeof parsed === "object" && parsed !== null) {
+          rec = parsed as Record<string, unknown>;
+        }
+      } catch {
+        rec = { error: text };
+      }
+    }
+    const msg =
+      typeof rec.message === "string"
+        ? rec.message
+        : typeof rec.error === "string"
+          ? rec.error
+          : `Review request failed (${response.status})`;
+    throw new ApiHttpError(response.status, msg, rec);
+  }
+
+  if (!response.body) {
+    return;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIdx = buffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = buffer.slice(0, newlineIdx).trim();
+        buffer = buffer.slice(newlineIdx + 1);
+        if (line) {
+          try {
+            const parsed = JSON.parse(line) as ReviewStreamEvent;
+            handlers.onEvent(parsed);
+          } catch {
+            // ignore malformed NDJSON line
+          }
+        }
+        newlineIdx = buffer.indexOf("\n");
+      }
+    }
+    const tail = (buffer + decoder.decode()).trim();
+    if (tail) {
+      try {
+        const parsed = JSON.parse(tail) as ReviewStreamEvent;
+        handlers.onEvent(parsed);
+      } catch {
+        // ignore trailing incomplete line
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore release errors
+    }
+  }
+}
+
+export function isNativeAuthBridgeAvailable(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.webkit?.messageHandlers?.openbatonAuth?.postMessage === "function"
+  );
+}
+
+function makeAuthRequestId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `auth-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function openNativeHostLogin(params: {
+  url: string;
+  host: string;
+  platform?: MrPlatform | string;
+}): Promise<OpenNativeHostLoginResult> {
+  const bridge = window.webkit?.messageHandlers?.openbatonAuth;
+  if (!bridge) {
+    return Promise.reject(new Error("Native WKWebView auth bridge is unavailable"));
+  }
+  const requestId = makeAuthRequestId();
+
+  return new Promise<OpenNativeHostLoginResult>((resolve, reject) => {
+    const onAuthResult = (event: Event) => {
+      const detail = (event as CustomEvent<OpenNativeHostLoginResult & { action?: string }>).detail;
+      if (!detail || detail.requestId !== requestId) return;
+      if (detail.action === "clearCookies") return;
+      window.removeEventListener("openbaton:auth-result", onAuthResult);
+      resolve({
+        requestId,
+        host: detail.host || params.host,
+        platform: detail.platform ?? params.platform,
+        cookies: Array.isArray(detail.cookies) ? detail.cookies : undefined,
+        cancelled: Boolean(detail.cancelled),
+        error: typeof detail.error === "string" ? detail.error : undefined,
+      });
+    };
+
+    window.addEventListener("openbaton:auth-result", onAuthResult);
+    try {
+      bridge.postMessage({
+        action: "login",
+        requestId,
+        url: params.url,
+        host: params.host,
+        ...(params.platform ? { platform: params.platform } : {}),
+      });
+    } catch (error) {
+      window.removeEventListener("openbaton:auth-result", onAuthResult);
+      reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  });
+}
+
+export function clearNativeHostCookies(host: string): Promise<ClearNativeHostCookiesResult | null> {
+  const bridge = window.webkit?.messageHandlers?.openbatonAuth;
+  if (!bridge) return Promise.resolve(null);
+  const requestId = makeAuthRequestId();
+
+  return new Promise<ClearNativeHostCookiesResult | null>((resolve) => {
+    const timer = window.setTimeout(() => {
+      window.removeEventListener("openbaton:auth-result", onAuthResult);
+      resolve(null);
+    }, 3000);
+
+    const onAuthResult = (event: Event) => {
+      const detail = (event as CustomEvent<ClearNativeHostCookiesResult>).detail;
+      if (!detail || detail.action !== "clearCookies") return;
+      if (detail.requestId && detail.requestId !== requestId) return;
+      window.clearTimeout(timer);
+      window.removeEventListener("openbaton:auth-result", onAuthResult);
+      resolve(detail);
+    };
+
+    window.addEventListener("openbaton:auth-result", onAuthResult);
+    try {
+      bridge.postMessage({
+        action: "clearCookies",
+        requestId,
+        host,
+      });
+    } catch {
+      window.clearTimeout(timer);
+      window.removeEventListener("openbaton:auth-result", onAuthResult);
+      resolve(null);
+    }
+  });
 }
