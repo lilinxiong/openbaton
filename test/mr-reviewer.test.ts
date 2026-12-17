@@ -11,10 +11,16 @@ import {
 } from "../src/lib/mr/context.js";
 import {
   API_ENGINE_PRESETS,
+  LOCAL_CLI_PRESETS,
+  buildLocalCliEnv,
+  clearMacOsSystemProxyCache,
   invokeReviewEngine,
+  parseScutilProxyOutput,
   resolveAgyBinary,
   resolveAvailableEngines,
   resolveCodexBinary,
+  resolveGeminiApiBinary,
+  resolveLocalCliCommand,
   type CliRunRequest,
 } from "../src/lib/mr/engines.js";
 import {
@@ -1046,5 +1052,307 @@ describe("MR cross-review, synthesis, caching, load-balance, and abort", () => {
         return true;
       },
     );
+  });
+
+  it("resolves gemini-api binary, invokes per gemini-api-cli spec, and handles custom local-cli & proxy fallback", async () => {
+    assert.equal(LOCAL_CLI_PRESETS["gemini-api"].defaultModel, "gemini-4-hydrogen");
+    assert.deepEqual(LOCAL_CLI_PRESETS["gemini-api"].suggestedModels, [
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-3.5-flash-lite",
+    ]);
+
+    const homeDir = makeTempDir("baton-mr-local-home-");
+    const localBin = path.join(homeDir, ".local", "bin");
+    fs.mkdirSync(localBin, { recursive: true });
+    const homeGeminiBin = path.join(localBin, "gemini-api");
+    fs.writeFileSync(homeGeminiBin, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+
+    const overrideBinDir = makeTempDir("baton-mr-local-override-");
+    const overrideGeminiBin = path.join(overrideBinDir, "gemini-api");
+    fs.writeFileSync(overrideGeminiBin, "#!/bin/sh\necho override\n", { mode: 0o755 });
+
+    assert.equal(
+      resolveGeminiApiBinary({ HOME: homeDir, PATH: "/usr/bin:/bin" }),
+      homeGeminiBin,
+    );
+    assert.equal(
+      resolveGeminiApiBinary({
+        HOME: homeDir,
+        PATH: "/usr/bin:/bin",
+        BATON_GEMINI_API_PATH: overrideGeminiBin,
+      }),
+      overrideGeminiBin,
+    );
+    assert.equal(resolveLocalCliCommand("~/../" + path.basename(overrideBinDir) + "/gemini-api", { HOME: overrideBinDir }), overrideGeminiBin);
+
+    // Built-in engines remain strictly codex and agy
+    const resolvedEngines = resolveAvailableEngines(
+      normalizeConfig({
+        cli: {},
+        mr: {
+          enabled: true,
+          engines: [
+            { id: "gem-cli", name: "Gemini API CLI", kind: "local-cli", cliPreset: "gemini-api", enabled: true },
+            { id: "bad-custom", name: "Broken Custom", kind: "local-cli", cliPreset: "custom", enabled: true },
+          ],
+        },
+      }),
+    );
+    const builtinIds = resolvedEngines.filter((e) => e.kind === "builtin-cli").map((e) => e.id).sort();
+    assert.deepEqual(builtinIds, ["agy", "codex"]);
+    assert.equal(resolvedEngines.find((e) => e.id === "gem-cli")?.available, true);
+    assert.equal(resolvedEngines.find((e) => e.id === "gem-cli")?.model, "gemini-4-hydrogen");
+    assert.equal(resolvedEngines.find((e) => e.id === "bad-custom")?.available, false);
+
+    // macOS scutil --proxy parsing & local-cli proxy precedence
+    clearMacOsSystemProxyCache();
+    const scutilParsed = parseScutilProxyOutput([
+      "<dictionary> {",
+      "  ExceptionsList : <array> {",
+      "    0 : 127.0.0.1",
+      "    1 : localhost",
+      "    2 : <local>",
+      "  }",
+      "  HTTPEnable : 1",
+      "  HTTPPort : 7897",
+      "  HTTPProxy : 127.0.0.1",
+      "  HTTPSEnable : 1",
+      "  HTTPSPort : 7897",
+      "  HTTPSProxy : 127.0.0.1",
+      "  SOCKSEnable : 1",
+      "  SOCKSPort : 7898",
+      "  SOCKSProxy : 127.0.0.1",
+      "}",
+    ].join("\n"));
+    assert.deepEqual(scutilParsed, {
+      http_proxy: "http://127.0.0.1:7897",
+      https_proxy: "http://127.0.0.1:7897",
+      all_proxy: "socks5://127.0.0.1:7898",
+      no_proxy: "127.0.0.1,localhost",
+    });
+
+    const macFallbackEnv = buildLocalCliEnv(
+      { id: "gem-cli", name: "Gemini", kind: "local-cli", cliPreset: "gemini-api", enabled: true },
+      normalizeConfig({ cli: {} }),
+      { PATH: "/usr/bin", GITLAB_TOKEN: "glpat-secret" },
+      { macOsProxyResolver: () => scutilParsed },
+    );
+    assert.equal(macFallbackEnv.GITLAB_TOKEN, undefined);
+    assert.equal(macFallbackEnv.HTTPS_PROXY, "http://127.0.0.1:7897");
+    assert.equal(macFallbackEnv.ALL_PROXY, "socks5://127.0.0.1:7898");
+
+    const directEnv = buildLocalCliEnv(
+      { id: "gem-cli", name: "Gemini", kind: "local-cli", cliPreset: "gemini-api", enabled: true, useProxy: false },
+      normalizeConfig({ proxy: { enabled: true, https_proxy: "http://127.0.0.1:9999" }, cli: {} }),
+      { PATH: "/usr/bin", HTTPS_PROXY: "http://127.0.0.1:8888", GITLAB_TOKEN: "glpat-secret" },
+      { macOsProxyResolver: () => scutilParsed },
+    );
+    assert.equal(directEnv.HTTPS_PROXY, undefined);
+    assert.equal(directEnv.GITLAB_TOKEN, undefined);
+
+    // Invoke gemini-api preset with schema stripping and .steps[].model_output extraction
+    const configWithProxy = normalizeConfig({
+      proxy: { enabled: true, https_proxy: "http://127.0.0.1:7897" },
+      cli: {},
+    });
+    const geminiCalls: CliRunRequest[] = [];
+    const geminiResult = await invokeReviewEngine({
+      engine: {
+        id: "gem-cli",
+        name: "Gemini API CLI",
+        kind: "local-cli",
+        cliPreset: "gemini-api",
+        command: "gemini-api",
+        model: "gemini-4-neon",
+        enabled: true,
+        useProxy: true,
+      },
+      config: configWithProxy,
+      systemPrompt: "SYS_PROMPT",
+      userPrompt: "USER_DIFF",
+      jsonSchema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          items: {
+            type: "array",
+            items: { type: "object", additionalProperties: false, properties: { hunk: { type: "integer" } } },
+          },
+        },
+      },
+      env: {
+        HOME: homeDir,
+        PATH: "/usr/bin:/bin",
+        GITHUB_TOKEN: "ghp-leak",
+      },
+      cliRunnerOverride: async (req) => {
+        geminiCalls.push(req);
+        assert.equal(req.command, homeGeminiBin);
+        assert.equal(req.stdin, "USER_DIFF");
+        assert.equal(req.env.GITHUB_TOKEN, undefined);
+        assert.equal(req.env.HTTPS_PROXY, "http://127.0.0.1:7897");
+        assert.equal(req.args[0], "generate");
+        assert.ok(req.args.includes("--stdin"));
+        assert.ok(req.args.includes("--stream=false"));
+        assert.ok(req.args.includes("-o"));
+        assert.ok(req.args.includes("--no-interactive"));
+        assert.equal(req.args[req.args.indexOf("--model") + 1], "gemini-4-neon");
+        assert.equal(req.args[req.args.indexOf("--system") + 1], "SYS_PROMPT");
+        const bodyRaw = req.args[req.args.indexOf("--body") + 1];
+        const body = JSON.parse(bodyRaw) as Record<string, unknown>;
+        assert.equal(body.store, false);
+        assert.equal(JSON.stringify(body).includes("additionalProperties"), false);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            id: "v1_123",
+            status: "completed",
+            steps: [
+              { type: "thought", content: [{ type: "text", text: "thinking..." }] },
+              {
+                type: "model_output",
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      items: [{ hunk: 1, risk: "medium", reason: "cli issue", suggestion: "fix" }],
+                    }),
+                  },
+                ],
+              },
+            ],
+          }),
+          stderr: "",
+        };
+      },
+    });
+    assert.equal(geminiCalls.length, 1);
+    assert.equal(geminiResult.model, "gemini-4-neon");
+    assert.deepEqual((geminiResult.parsed as { items: unknown[] }).items.length, 1);
+
+    // Failed/incomplete status in gemini-api JSON must throw clearly
+    await assert.rejects(
+      () =>
+        invokeReviewEngine({
+          engine: {
+            id: "gem-cli",
+            name: "Gemini API CLI",
+            kind: "local-cli",
+            cliPreset: "gemini-api",
+            enabled: true,
+          },
+          config: configWithProxy,
+          systemPrompt: "sys",
+          userPrompt: "usr",
+          jsonSchema: { type: "object" },
+          env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
+          cliRunnerOverride: async () => ({
+            exitCode: 0,
+            stdout: JSON.stringify({ id: "v1_err", status: "incomplete", steps: [] }),
+            stderr: "",
+          }),
+        }),
+      /incomplete/,
+    );
+
+    // Custom local-cli with {{model}} placeholder + envelope parsing + synthesis compatibility
+    const customResult = await invokeReviewEngine({
+      engine: {
+        id: "my-skill",
+        name: "My Skill",
+        kind: "local-cli",
+        cliPreset: "custom",
+        command: "my-skill",
+        args: ["--model", "{{model}}", "--format", "json"],
+        model: "skill-v2",
+        enabled: true,
+        useProxy: false,
+      },
+      config: configWithProxy,
+      systemPrompt: "SYS",
+      userPrompt: "USR",
+      jsonSchema: { type: "object" },
+      env: { PATH: "/usr/bin", GITLAB_TOKEN: "glpat-secret", HTTPS_PROXY: "http://127.0.0.1:9999" },
+      cliRunnerOverride: async (req) => {
+        assert.deepEqual(req.args, ["--model", "skill-v2", "--format", "json"]);
+        assert.equal(req.stdin, "SYS\n\n---\n\nUSR");
+        assert.equal(req.env.GITLAB_TOKEN, undefined);
+        assert.equal(req.env.HTTPS_PROXY, undefined);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            response: "```json\n{\"items\":[{\"hunk\":1,\"risk\":\"low\",\"reason\":\"skill note\",\"suggestion\":\"check\"}]}\n```",
+          }),
+          stderr: "",
+        };
+      },
+    });
+    assert.equal(customResult.model, "skill-v2");
+    assert.equal((customResult.parsed as { items: Array<{ reason: string }> }).items[0].reason, "skill note");
+
+    // End-to-end review + synthesis via local-cli engine
+    const synthConfig = normalizeConfig({
+      cli: {},
+      mr: {
+        enabled: true,
+        synthesizer_enabled: true,
+        synthesizer_engine_id: "gem-cli",
+        engines: [
+          {
+            id: "gem-cli",
+            name: "Gemini API CLI",
+            kind: "local-cli",
+            cliPreset: "gemini-api",
+            enabled: true,
+          },
+        ],
+      },
+    });
+    let synthStageSeen = false;
+    const fileReview = await reviewMrFile({
+      canonicalUrl: "https://github.com/org/repo/pull/99",
+      baseSha: "aaa",
+      headSha: "bbb",
+      file: {
+        path: "src/demo.ts",
+        oldPath: "src/demo.ts",
+        status: "M",
+        plus: 1,
+        minus: 1,
+        patch: "@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;",
+      },
+      fingerprint: "fp-local-cli",
+      config: synthConfig,
+      env: { HOME: homeDir, PATH: "/usr/bin:/bin" },
+      cliRunnerOverride: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          id: "v1_ok",
+          status: "completed",
+          steps: [
+            {
+              type: "model_output",
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    items: [{ hunk: 1, risk: "none", reason: "safe change", suggestion: "none" }],
+                  }),
+                },
+              ],
+            },
+          ],
+        }),
+        stderr: "",
+      }),
+      onEvent: (ev) => {
+        if (ev.type === "synthesis_done") synthStageSeen = true;
+      },
+    });
+    assert.equal(fileReview.engines[0].engineKind, "local-cli");
+    assert.equal(synthStageSeen, true);
+    assert.equal(fileReview.synthesis?.synthesizerEngineId, "gem-cli");
   });
 });

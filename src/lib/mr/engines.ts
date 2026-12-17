@@ -12,6 +12,7 @@ import {
   resolveEffectiveProxy,
   resolveEffectiveProxyFromParts,
   type EffectiveProxy,
+  type ProxySettings,
 } from "../proxy.js";
 import {
   getEngineApiKey,
@@ -22,6 +23,7 @@ import {
 import type {
   MrApiEnginePreset,
   MrApiEngineProtocol,
+  MrLocalCliPreset,
   MrReviewEngineConfig,
 } from "./types.js";
 
@@ -91,6 +93,56 @@ export const API_ENGINE_PRESETS: Record<MrApiEnginePreset, ApiEnginePresetMeta> 
     defaultModel: "",
   },
 };
+
+export interface LocalCliPresetMeta {
+  preset: MrLocalCliPreset;
+  label: string;
+  command: string;
+  defaultModel: string;
+  suggestedModels: string[];
+  detectedAvailable: boolean;
+}
+
+export const LOCAL_CLI_PRESETS: Record<MrLocalCliPreset, LocalCliPresetMeta> = {
+  "gemini-api": {
+    preset: "gemini-api",
+    label: "Gemini API CLI",
+    command: "gemini-api",
+    defaultModel: "gemini-4-hydrogen",
+    suggestedModels: [
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-3.5-flash-lite",
+    ],
+    detectedAvailable: false,
+  },
+  custom: {
+    preset: "custom",
+    label: "Custom CLI / Skill",
+    command: "",
+    defaultModel: "",
+    suggestedModels: [],
+    detectedAvailable: false,
+  },
+};
+
+export function resolveLocalCliPresets(
+  env: NodeJS.ProcessEnv = process.env,
+): Record<MrLocalCliPreset, LocalCliPresetMeta> {
+  return {
+    "gemini-api": {
+      ...LOCAL_CLI_PRESETS["gemini-api"],
+      suggestedModels: [...LOCAL_CLI_PRESETS["gemini-api"].suggestedModels],
+      detectedAvailable: Boolean(resolveGeminiApiBinary(env)),
+    },
+    custom: {
+      ...LOCAL_CLI_PRESETS.custom,
+      suggestedModels: [],
+      detectedAvailable: false,
+    },
+  };
+}
 
 export interface ResolvedReviewEngine extends MrReviewEngineConfig {
   candidateModels: string[];
@@ -232,6 +284,13 @@ function resolveApiEngineFields(engine: MrReviewEngineConfig): {
   };
 }
 
+function resolveLocalCliPreset(engine: MrReviewEngineConfig): MrLocalCliPreset {
+  if (engine.cliPreset === "gemini-api" || engine.cliPreset === "custom") {
+    return engine.cliPreset;
+  }
+  return engine.command?.trim() === "gemini-api" ? "gemini-api" : "custom";
+}
+
 export function resolveAvailableEngines(
   config: Config,
   secrets?: MrSecretsData | MrSecretsTarget,
@@ -262,6 +321,33 @@ export function resolveAvailableEngines(
         candidateModels,
         available,
         ...(unavailableReason ? { unavailableReason } : {}),
+      });
+      continue;
+    }
+
+    if (engine.kind === "local-cli") {
+      const cliPreset = resolveLocalCliPreset(engine);
+      const command = (
+        engine.command ??
+        (cliPreset === "gemini-api" ? LOCAL_CLI_PRESETS["gemini-api"].command : "")
+      ).trim();
+      const model = (
+        engine.model ??
+        (cliPreset === "gemini-api" ? LOCAL_CLI_PRESETS["gemini-api"].defaultModel : "")
+      ).trim();
+      const candidateModels = model ? [model] : [];
+      const missingParts: string[] = [];
+      if (!engine.enabled) missingParts.push("Engine is disabled");
+      if (cliPreset !== "gemini-api" && !command) missingParts.push("Missing command");
+
+      results.push({
+        ...engine,
+        cliPreset,
+        ...(command ? { command } : {}),
+        ...(model ? { model } : {}),
+        candidateModels,
+        available: engine.enabled && (cliPreset === "gemini-api" || Boolean(command)),
+        ...(missingParts.length ? { unavailableReason: missingParts.join("; ") } : {}),
       });
       continue;
     }
@@ -482,6 +568,242 @@ export function resolveAgyBinary(env: NodeJS.ProcessEnv = process.env): string |
     }
   }
   return null;
+}
+
+function expandHomePrefix(rawPath: string, env: NodeJS.ProcessEnv): string {
+  const home = (env.HOME || env.USERPROFILE || os.homedir() || "").trim();
+  if (!home) return rawPath;
+  if (rawPath === "~") return home;
+  if (rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
+    return path.join(home, rawPath.slice(2));
+  }
+  return rawPath;
+}
+
+export function resolveLocalCliCommand(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  const trimmed = command.trim();
+  if (!trimmed) return null;
+  const expanded = expandHomePrefix(trimmed, env);
+  if (
+    path.isAbsolute(expanded) ||
+    expanded.includes("/") ||
+    expanded.includes("\\")
+  ) {
+    const resolved = path.resolve(expanded);
+    return isExecutableFile(resolved) ? resolved : null;
+  }
+
+  const names =
+    process.platform === "win32" && !path.extname(expanded)
+      ? [expanded, `${expanded}.exe`, `${expanded}.cmd`, `${expanded}.bat`]
+      : [expanded];
+  for (const candidate of pathExecutableCandidates(env, names)) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+
+  const home = (env.HOME || env.USERPROFILE || "").trim();
+  const fallbackDirs = [
+    ...(home ? [path.join(home, ".local", "bin")] : []),
+    ...(process.platform !== "win32" ? ["/opt/homebrew/bin", "/usr/local/bin"] : []),
+  ];
+  for (const dir of fallbackDirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+export function resolveGeminiApiBinary(
+  env: NodeJS.ProcessEnv = process.env,
+  explicitCommand?: string,
+): string | null {
+  const customCmd = explicitCommand?.trim();
+  if (
+    customCmd &&
+    customCmd !== "gemini-api" &&
+    customCmd !== "gemini-api.exe" &&
+    customCmd !== "gemini-api.cmd"
+  ) {
+    return resolveLocalCliCommand(customCmd, env);
+  }
+
+  const override = (env.BATON_GEMINI_API_PATH || "").trim();
+  if (override) {
+    const resolved = path.resolve(expandHomePrefix(override, env));
+    return isExecutableFile(resolved) ? resolved : null;
+  }
+
+  const names =
+    process.platform === "win32"
+      ? ["gemini-api.exe", "gemini-api.cmd", "gemini-api"]
+      : ["gemini-api"];
+  for (const candidate of pathExecutableCandidates(env, names)) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+
+  const home = (env.HOME || env.USERPROFILE || "").trim();
+  const fallbackDirs = [
+    ...(home ? [path.join(home, ".local", "bin")] : []),
+    ...(process.platform !== "win32" ? ["/opt/homebrew/bin", "/usr/local/bin"] : []),
+  ];
+  for (const dir of fallbackDirs) {
+    for (const name of names) {
+      const candidate = path.join(dir, name);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+const MACOS_PROXY_CACHE_TTL_MS = 30_000;
+let macOsProxyCache: { expiresAt: number; value: ProxySettings | null } | null = null;
+
+export function clearMacOsSystemProxyCache(): void {
+  macOsProxyCache = null;
+}
+
+function formatProxyHostPort(
+  host: string,
+  port: string,
+  scheme: "http" | "socks5",
+): string | undefined {
+  const cleanHost = host.trim();
+  const portNum = Number.parseInt(port.trim(), 10);
+  if (!cleanHost || !Number.isSafeInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return undefined;
+  }
+  const formattedHost =
+    cleanHost.includes(":") && !cleanHost.startsWith("[") ? `[${cleanHost}]` : cleanHost;
+  return `${scheme}://${formattedHost}:${portNum}`;
+}
+
+export function parseScutilProxyOutput(stdout: string): ProxySettings | null {
+  if (!stdout.trim()) return null;
+  const scalar = (key: string): string | undefined => {
+    const match = stdout.match(new RegExp(`^\\s*${key}\\s*:\\s*(\\S+)\\s*$`, "m"));
+    return match?.[1]?.trim();
+  };
+
+  const settings: ProxySettings = {};
+  if (scalar("HTTPEnable") === "1") {
+    const host = scalar("HTTPProxy");
+    const port = scalar("HTTPPort");
+    if (host && port) {
+      const url = formatProxyHostPort(host, port, "http");
+      if (url) settings.http_proxy = url;
+    }
+  }
+  if (scalar("HTTPSEnable") === "1") {
+    const host = scalar("HTTPSProxy");
+    const port = scalar("HTTPSPort");
+    if (host && port) {
+      const url = formatProxyHostPort(host, port, "http");
+      if (url) settings.https_proxy = url;
+    }
+  }
+  if (scalar("SOCKSEnable") === "1") {
+    const host = scalar("SOCKSProxy");
+    const port = scalar("SOCKSPort");
+    if (host && port) {
+      const url = formatProxyHostPort(host, port, "socks5");
+      if (url) settings.all_proxy = url;
+    }
+  }
+
+  if (!hasProxyUrlFields(settings)) return null;
+
+  const exceptionsMatch = stdout.match(/ExceptionsList\s*:\s*<array>\s*\{([\s\S]*?)\}/m);
+  if (exceptionsMatch?.[1]) {
+    const entries: string[] = [];
+    for (const line of exceptionsMatch[1].split(/\r?\n/)) {
+      const itemMatch = line.match(/^\s*\d+\s*:\s*(\S+)\s*$/);
+      const item = itemMatch?.[1]?.trim();
+      if (item && item !== "<local>") {
+        entries.push(item);
+      }
+    }
+    if (entries.length > 0) {
+      settings.no_proxy = entries.join(",");
+    }
+  }
+
+  return settings;
+}
+
+export function resolveMacOsSystemProxy(options?: {
+  now?: number;
+  scutilRunner?: () => string | null;
+}): ProxySettings | null {
+  if (options?.scutilRunner) {
+    const raw = options.scutilRunner();
+    return raw ? parseScutilProxyOutput(raw) : null;
+  }
+  if (process.platform !== "darwin") return null;
+
+  const now = options?.now ?? Date.now();
+  if (macOsProxyCache && now < macOsProxyCache.expiresAt) {
+    return macOsProxyCache.value;
+  }
+
+  let parsed: ProxySettings | null = null;
+  try {
+    const res = spawnSync("/usr/sbin/scutil", ["--proxy"], {
+      encoding: "utf8",
+      timeout: 1_500,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (!res.error && res.status === 0 && typeof res.stdout === "string") {
+      parsed = parseScutilProxyOutput(res.stdout);
+    }
+  } catch {
+    parsed = null;
+  }
+
+  macOsProxyCache = {
+    expiresAt: now + MACOS_PROXY_CACHE_TTL_MS,
+    value: parsed,
+  };
+  return parsed;
+}
+
+function hasEnvProxyConfigured(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(
+    env.HTTP_PROXY?.trim() ||
+      env.http_proxy?.trim() ||
+      env.HTTPS_PROXY?.trim() ||
+      env.https_proxy?.trim() ||
+      env.ALL_PROXY?.trim() ||
+      env.all_proxy?.trim(),
+  );
+}
+
+export function buildLocalCliEnv(
+  engine: MrReviewEngineConfig,
+  config: Config,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  options?: { macOsProxyResolver?: () => ProxySettings | null },
+): NodeJS.ProcessEnv {
+  const stripped = stripMrAuthEnv(baseEnv);
+  if (engine.useProxy === false) {
+    return applyProxyEnv(stripped, { source: "direct" });
+  }
+  const globalProxy = resolveEffectiveProxyFromParts(config.proxy, undefined);
+  if (globalProxy && hasProxyUrlFields(globalProxy)) {
+    return applyProxyEnv(stripped, globalProxy);
+  }
+  if (hasEnvProxyConfigured(stripped)) {
+    return stripped;
+  }
+  const sysProxy = (options?.macOsProxyResolver ?? resolveMacOsSystemProxy)();
+  if (sysProxy && hasProxyUrlFields(sysProxy)) {
+    return applyProxyEnv(stripped, sysProxy);
+  }
+  return stripped;
 }
 
 export function stripMrAuthEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -1449,6 +1771,222 @@ async function invokeApiKeyEngine(
   return { model, rawText, parsed };
 }
 
+function extractGeminiApiCliOutput(stdout: string): string {
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    throw new Error("gemini-api CLI returned empty output");
+  }
+  const payload = parseAgyJsonEnvelope(trimmed);
+  if (!payload) {
+    throw new Error("gemini-api CLI returned non-JSON output");
+  }
+
+  const status = typeof payload.status === "string" ? payload.status.trim() : "";
+  const statusLower = status.toLowerCase();
+  if (
+    statusLower === "failed" ||
+    statusLower === "incomplete" ||
+    statusLower === "error" ||
+    statusLower === "cancelled" ||
+    statusLower === "budget_exceeded"
+  ) {
+    const errDetail =
+      typeof payload.error === "string" && payload.error.trim()
+        ? `: ${redactProxyCredentials(payload.error.trim())}`
+        : isRecord(payload.error) && typeof payload.error.message === "string"
+          ? `: ${redactProxyCredentials(payload.error.message)}`
+          : "";
+    throw new Error(`gemini-api CLI run ${status}${errDetail}`);
+  }
+
+  const steps = Array.isArray(payload.steps) ? payload.steps : [];
+  const chunks: string[] = [];
+  for (const step of steps) {
+    if (!isRecord(step) || step.type !== "model_output") continue;
+    const content = Array.isArray(step.content) ? step.content : [];
+    for (const part of content) {
+      if (isRecord(part) && part.type === "text" && typeof part.text === "string") {
+        chunks.push(part.text);
+      }
+    }
+  }
+  const extracted = chunks.join("").trim();
+  if (!extracted) {
+    throw new Error(
+      `gemini-api CLI response missing .steps[].model_output text (status=${status || "unknown"})`,
+    );
+  }
+  return extracted;
+}
+
+function unwrapCustomCliOutput(stdout: string): string {
+  const trimmed = stdout.trim();
+  if (!trimmed) return trimmed;
+  const parsed = parseAgyJsonEnvelope(trimmed);
+  if (parsed) {
+    if (Array.isArray(parsed.items)) {
+      return JSON.stringify(parsed);
+    }
+    for (const key of [
+      "structured_output",
+      "response",
+      "text",
+      "result",
+      "content",
+      "message",
+    ]) {
+      const val = parsed[key];
+      if (typeof val === "string" && val.trim()) {
+        return val;
+      }
+      if (isRecord(val)) {
+        if (Array.isArray(val.items)) {
+          return JSON.stringify(val);
+        }
+        for (const innerKey of ["text", "content", "response", "result"]) {
+          const inner = val[innerKey];
+          if (typeof inner === "string" && inner.trim()) {
+            return inner;
+          }
+        }
+      }
+    }
+    if (typeof parsed.error === "string" && parsed.error.trim()) {
+      throw new Error(`Local CLI error: ${redactProxyCredentials(parsed.error.trim())}`);
+    }
+  }
+  return trimmed;
+}
+
+async function invokeGeminiApiCli(
+  options: InvokeReviewEngineOptions,
+): Promise<InvokeReviewEngineResult> {
+  const { engine, config } = options;
+  const baseEnv = options.env ?? process.env;
+  const childEnv = buildLocalCliEnv(engine, config, baseEnv);
+  const runCli = options.cliRunnerOverride ?? defaultCliRunner;
+
+  let command = resolveGeminiApiBinary(baseEnv, engine.command);
+  if (!options.cliRunnerOverride && !command) {
+    throw new Error(
+      "GEMINI_API_CLI_NOT_AVAILABLE: install gemini-api or set BATON_GEMINI_API_PATH",
+    );
+  }
+  if (!command) {
+    command = engine.command?.trim() || "gemini-api";
+  }
+
+  const model =
+    (engine.model ?? LOCAL_CLI_PRESETS["gemini-api"].defaultModel).trim() ||
+    "gemini-4-hydrogen";
+  const timeoutMs =
+    options.timeoutMs ??
+    (config.mr?.timeout_sec ? config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
+
+  const jsonBody = JSON.stringify({
+    store: false,
+    response_format: {
+      type: "text",
+      mime_type: "application/json",
+      schema: stripAdditionalPropertiesForGemini(options.jsonSchema),
+    },
+  });
+
+  const args = [
+    "generate",
+    "--stdin",
+    "--stream=false",
+    "-o",
+    "json",
+    "--no-interactive",
+    "--model",
+    model,
+    "--system",
+    options.systemPrompt,
+    "--body",
+    jsonBody,
+  ];
+
+  const runResult = await runCli({
+    cli: engine.id,
+    command,
+    args,
+    stdin: options.userPrompt,
+    env: childEnv,
+    timeoutMs,
+    signal: options.signal,
+    model,
+  });
+
+  if (runResult.exitCode !== 0) {
+    const detail = redactProxyCredentials(
+      runResult.stderr.trim() || runResult.stdout.trim(),
+    );
+    throw new Error(
+      `gemini-api CLI exited with code ${runResult.exitCode ?? "unknown"}${detail ? `: ${detail}` : ""}`,
+    );
+  }
+
+  const rawText = extractGeminiApiCliOutput(runResult.stdout);
+  const parsed = parseJsonResponseText(rawText);
+  return { model, rawText, parsed };
+}
+
+async function invokeCustomLocalCli(
+  options: InvokeReviewEngineOptions,
+): Promise<InvokeReviewEngineResult> {
+  const { engine, config } = options;
+  const rawCommand = (engine.command ?? "").trim();
+  if (!rawCommand) {
+    throw new Error(`Missing command for local CLI engine "${engine.id}"`);
+  }
+
+  const baseEnv = options.env ?? process.env;
+  const childEnv = buildLocalCliEnv(engine, config, baseEnv);
+  const runCli = options.cliRunnerOverride ?? defaultCliRunner;
+
+  let command = resolveLocalCliCommand(rawCommand, baseEnv);
+  if (!options.cliRunnerOverride && !command) {
+    throw new Error(
+      `LOCAL_CLI_NOT_AVAILABLE: command "${rawCommand}" not found for engine "${engine.id}"`,
+    );
+  }
+  if (!command) {
+    command = rawCommand;
+  }
+
+  const model = (engine.model ?? "").trim();
+  const args = (engine.args ?? []).map((arg) => arg.replaceAll("{{model}}", model));
+  const combinedPrompt = `${options.systemPrompt}\n\n---\n\n${options.userPrompt}`;
+  const timeoutMs =
+    options.timeoutMs ??
+    (config.mr?.timeout_sec ? config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
+
+  const runResult = await runCli({
+    cli: engine.id,
+    command,
+    args,
+    stdin: combinedPrompt,
+    env: childEnv,
+    timeoutMs,
+    signal: options.signal,
+    model,
+  });
+
+  if (runResult.exitCode !== 0) {
+    const detail = redactProxyCredentials(
+      runResult.stderr.trim() || runResult.stdout.trim(),
+    );
+    throw new Error(
+      `Local CLI "${engine.name || engine.id}" exited with code ${runResult.exitCode ?? "unknown"}${detail ? `: ${detail}` : ""}`,
+    );
+  }
+
+  const rawText = unwrapCustomCliOutput(runResult.stdout);
+  const parsed = parseJsonResponseText(rawText);
+  return { model, rawText, parsed };
+}
+
 export async function invokeReviewEngine(
   options: InvokeReviewEngineOptions,
 ): Promise<InvokeReviewEngineResult> {
@@ -1469,6 +2007,13 @@ export async function invokeReviewEngine(
       return invokeAgyCli(options, candidates);
     }
     throw new Error(`Unsupported built-in review CLI "${cliId}"`);
+  }
+
+  if (engine.kind === "local-cli") {
+    if (resolveLocalCliPreset(engine) === "gemini-api") {
+      return invokeGeminiApiCli(options);
+    }
+    return invokeCustomLocalCli(options);
   }
 
   return invokeApiKeyEngine(options);

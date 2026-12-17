@@ -209,11 +209,13 @@ baton ui --tab mr --mr <url>
   with fallback to `gh`, `glab`, or environment tokens.
 - **Multi-engine review & settings:** configure a master switch, select
   multiple engines simultaneously—built-in **Antigravity** and **Codex**
-  (reusing Baton's `review_models` without altering their Agent rules) plus
-  custom API key engines (presets for **DeepSeek**, **Kimi**, **Gemini**,
-  **OpenAI**, and **Anthropic**)—and choose between **cross-review** mode
-  (per-hunk suggestions from each model plus a configurable final synthesis,
-  defaulting to Codex) and **load-balance** mode.
+  (reusing Baton's `review_models` without altering their Agent rules),
+  on-demand local CLI / skill engines (including a 1-click **Gemini API CLI**
+  preset for `gemini-api` plus custom commands with automatic global/macOS
+  system proxy fallback), and custom API key engines (presets for **DeepSeek**,
+  **Kimi**, **Gemini**, **OpenAI**, and **Anthropic**)—and choose between
+  **cross-review** mode (per-hunk suggestions from each model plus a
+  configurable final synthesis, defaulting to Codex) and **load-balance** mode.
 
 ## Documentation
 

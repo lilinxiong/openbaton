@@ -43,7 +43,9 @@ export interface ReviewHunkItem {
   suggestion: string;
 }
 
-export type MrReviewEngineKind = "builtin-cli" | "api-key";
+export type MrReviewEngineKind = "builtin-cli" | "local-cli" | "api-key";
+
+export type MrLocalCliPreset = "gemini-api" | "custom";
 
 export type MrApiEngineProtocol = "openai-compatible" | "gemini" | "anthropic";
 
@@ -89,6 +91,12 @@ export interface MrReviewEngineConfig {
   enabled: boolean;
   /** Built-in CLI identifier (e.g. "agy" | "codex") when kind is "builtin-cli". */
   cli?: string;
+  /** Local CLI preset ("gemini-api" | "custom") when kind is "local-cli". */
+  cliPreset?: MrLocalCliPreset;
+  /** Executable or script command when kind is "local-cli". */
+  command?: string;
+  /** Argument list (supports {{model}} placeholder) when kind is "local-cli". */
+  args?: string[];
   /** API wire protocol when kind is "api-key". */
   protocol?: MrApiEngineProtocol;
   /** Preset hint for API-key engines (e.g. "deepseek", "kimi", "gemini", "openai", "anthropic", "custom"). */

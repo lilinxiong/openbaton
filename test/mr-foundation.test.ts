@@ -151,6 +151,27 @@ describe("MR config schema support", () => {
               useProxy: false,
               apiKey: "sk-must-not-be-written",
             },
+            {
+              id: "gemini-cli-1",
+              name: "Gemini API CLI",
+              kind: "local-cli",
+              enabled: true,
+              cliPreset: "gemini-api",
+              command: "gemini-api",
+              model: "gemini-4-neon",
+              useProxy: true,
+            },
+            {
+              id: "custom-skill-1",
+              name: "Custom Skill",
+              kind: "local-cli",
+              enabled: true,
+              cliPreset: "custom",
+              command: "/usr/local/bin/my-review",
+              args: ["--model", "{{model}}", "--json"],
+              model: "custom-v1",
+              useProxy: false,
+            },
           ],
         },
       },
@@ -191,6 +212,27 @@ describe("MR config schema support", () => {
           model: "deepseek-reasoner",
           useProxy: false,
         },
+        {
+          id: "gemini-cli-1",
+          name: "Gemini API CLI",
+          kind: "local-cli",
+          enabled: true,
+          cliPreset: "gemini-api",
+          command: "gemini-api",
+          model: "gemini-4-neon",
+          useProxy: true,
+        },
+        {
+          id: "custom-skill-1",
+          name: "Custom Skill",
+          kind: "local-cli",
+          enabled: true,
+          cliPreset: "custom",
+          command: "/usr/local/bin/my-review",
+          args: ["--model", "{{model}}", "--json"],
+          model: "custom-v1",
+          useProxy: false,
+        },
       ],
     });
   });
@@ -203,6 +245,26 @@ describe("MR config schema support", () => {
     assert.throws(
       () => normalizeConfig({ cli: {}, mr: { max_concurrency: 0 } }),
       /max_concurrency/,
+    );
+    assert.throws(
+      () =>
+        normalizeConfig({
+          cli: {},
+          mr: {
+            engines: [{ id: "bad", kind: "local-cli", cliPreset: "unknown", enabled: true }],
+          },
+        }),
+      /cliPreset/,
+    );
+    assert.throws(
+      () =>
+        normalizeConfig({
+          cli: {},
+          mr: {
+            engines: [{ id: "bad-args", kind: "local-cli", args: ["--ok", 123], enabled: true }],
+          },
+        }),
+      /args/,
     );
     assert.throws(
       () =>

@@ -232,6 +232,128 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     );
   });
 
+  it("exposes localCliPresets and persists local-cli engines with cliAvailable checks via /api/mr/config", async () => {
+    const { home, cwd, env } = isolatedEnv();
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-routes-bin-"));
+    tempDirs.push(binDir);
+    const fakeGemini = path.join(binDir, "gemini-api");
+    const fakeSkill = path.join(binDir, "my-skill");
+    fs.writeFileSync(fakeGemini, "#!/bin/sh\necho ok\n", { mode: 0o755 });
+    fs.writeFileSync(fakeSkill, "#!/bin/sh\necho skill\n", { mode: 0o755 });
+
+    const routeEnv = {
+      ...env,
+      BATON_GEMINI_API_PATH: fakeGemini,
+    };
+
+    const ui = await startUiServer({
+      cwd,
+      env: routeEnv,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+    });
+    openServers.push(ui);
+
+    const getRes = await fetch(`${ui.origin}/api/mr/config`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(getRes.status, 200);
+    const initialBody = (await getRes.json()) as {
+      engines: Array<{ id: string; kind: string; cliAvailable: boolean }>;
+      localCliPresets: Record<
+        string,
+        {
+          preset: string;
+          label: string;
+          command: string;
+          defaultModel: string;
+          suggestedModels: string[];
+          detectedAvailable: boolean;
+        }
+      >;
+    };
+    const builtinIds = initialBody.engines
+      .filter((e) => e.kind === "builtin-cli")
+      .map((e) => e.id)
+      .sort();
+    assert.deepEqual(builtinIds, ["agy", "codex"]);
+    assert.equal(initialBody.localCliPresets["gemini-api"].detectedAvailable, true);
+    assert.equal(initialBody.localCliPresets["gemini-api"].defaultModel, "gemini-4-hydrogen");
+
+    const putRes = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: {
+          enabled: true,
+          engines: [
+            {
+              id: "gemini-api-1",
+              name: "Gemini API CLI",
+              kind: "local-cli",
+              cliPreset: "gemini-api",
+              command: "gemini-api",
+              model: "gemini-4-neon",
+              useProxy: true,
+              enabled: true,
+            },
+            {
+              id: "skill-1",
+              name: "Custom Skill",
+              kind: "local-cli",
+              cliPreset: "custom",
+              command: fakeSkill,
+              args: ["--model", "{{model}}"],
+              model: "custom-m1",
+              useProxy: false,
+              enabled: true,
+            },
+            {
+              id: "missing-cli",
+              name: "Missing CLI",
+              kind: "local-cli",
+              cliPreset: "custom",
+              command: path.join(binDir, "nonexistent-cli"),
+              enabled: true,
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+    const updated = (await putRes.json()) as {
+      engines: Array<{
+        id: string;
+        kind: string;
+        cliPreset?: string;
+        command?: string;
+        args?: string[];
+        model?: string;
+        useProxy?: boolean;
+        cliAvailable: boolean;
+        available: boolean;
+      }>;
+    };
+    const gEngine = updated.engines.find((e) => e.id === "gemini-api-1");
+    const sEngine = updated.engines.find((e) => e.id === "skill-1");
+    const mEngine = updated.engines.find((e) => e.id === "missing-cli");
+    assert.equal(gEngine?.kind, "local-cli");
+    assert.equal(gEngine?.cliAvailable, true);
+    assert.equal(gEngine?.model, "gemini-4-neon");
+    assert.equal(sEngine?.cliAvailable, true);
+    assert.deepEqual(sEngine?.args, ["--model", "{{model}}"]);
+    assert.equal(sEngine?.useProxy, false);
+    assert.equal(mEngine?.cliAvailable, false);
+    assert.equal(updated.engines.filter((e) => e.kind === "builtin-cli").length, 2);
+
+    const saved = loadConfig(cwd, { env: routeEnv });
+    assert.equal(saved.mr?.engines.length, 3);
+    assert.equal(fs.existsSync(path.join(home, ".baton", "config.toml")), true);
+  });
+
   it("manages host cookies (>1 MiB allowed) and tokens without leaking raw secrets", async () => {
     const { cwd, env } = isolatedEnv();
     const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0, autoShutdown: false });

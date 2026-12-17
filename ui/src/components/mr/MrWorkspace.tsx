@@ -392,7 +392,10 @@ export function MrWorkspace({
             const partialResult: EngineReviewResult = {
               engineId: ev.engineId,
               engineName: ev.engineName,
-              engineKind: e.result?.engineKind ?? "builtin-cli",
+              engineKind:
+                e.result?.engineKind ??
+                configDataRef.current?.engines.find((cfg) => cfg.id === ev.engineId)?.kind ??
+                "builtin-cli",
               model: ev.model,
               items: Array.from(mergedMap.values()),
               context: ev.context,
@@ -737,7 +740,9 @@ export function MrWorkspace({
         const nextSelected =
           currentSelected && res.snapshot.files.some((f) => f.path === currentSelected)
             ? currentSelected
-            : (res.snapshot.files[0]?.path ?? null);
+            : (res.snapshot.files.find((f) => !nextRead.has(f.path))?.path ??
+              res.snapshot.files[0]?.path ??
+              null);
         setSelectedPath(nextSelected);
         selectedPathRef.current = nextSelected;
 
@@ -894,6 +899,33 @@ export function MrWorkspace({
     }
   }, [snapshot, selectedPath, expandLfs]);
 
+  const { orderedPaths } = useMemo(() => {
+    if (!snapshot) {
+      return { filtered: [], orderedPaths: [], changedFiles: [], movedFiles: [] };
+    }
+    const activeUnread = snapshot.files.filter((f) => !readPaths.has(f.path));
+    if (activeUnread.length > 0) {
+      return filterAndSortMrFiles({
+        files: activeUnread,
+        readPaths,
+        searchQuery,
+        unreadOnly: false,
+        hidePureMove,
+        sortByChurn,
+        viewMode,
+      });
+    }
+    return filterAndSortMrFiles({
+      files: snapshot.files,
+      readPaths,
+      searchQuery,
+      unreadOnly,
+      hidePureMove,
+      sortByChurn,
+      viewMode,
+    });
+  }, [snapshot, readPaths, searchQuery, unreadOnly, hidePureMove, sortByChurn, viewMode]);
+
   const handleToggleRead = useCallback(
     async (filePath: string) => {
       const snap = snapshotRef.current;
@@ -903,12 +935,43 @@ export function MrWorkspace({
       const nextRead = !currentlyRead;
 
       // Optimistic update
-      setReadPaths((prev) => {
-        const next = new Set(prev);
-        if (nextRead) next.add(filePath);
-        else next.delete(filePath);
-        return next;
-      });
+      const nextReadSet = new Set(readPathsRef.current);
+      if (nextRead) nextReadSet.add(filePath);
+      else nextReadSet.delete(filePath);
+      setReadPaths(nextReadSet);
+      readPathsRef.current = nextReadSet;
+
+      // Auto-advance to next unread file (wrapping around) whenever the active file is marked read.
+      if (nextRead && selectedPathRef.current === filePath) {
+        const idx = orderedPaths.indexOf(filePath);
+        let nextUnread: string | null = null;
+        if (idx >= 0) {
+          for (let i = idx + 1; i < orderedPaths.length; i += 1) {
+            if (!nextReadSet.has(orderedPaths[i])) {
+              nextUnread = orderedPaths[i];
+              break;
+            }
+          }
+          if (!nextUnread) {
+            for (let i = 0; i < idx; i += 1) {
+              if (!nextReadSet.has(orderedPaths[i])) {
+                nextUnread = orderedPaths[i];
+                break;
+              }
+            }
+          }
+        } else {
+          nextUnread = orderedPaths.find((p) => !nextReadSet.has(p)) ?? null;
+        }
+        if (!nextUnread) {
+          nextUnread = snap.files.find((f) => !nextReadSet.has(f.path))?.path ?? null;
+        }
+        if (nextUnread) {
+          setSelectedPath(nextUnread);
+          selectedPathRef.current = nextUnread;
+          setInfoNotice(null);
+        }
+      }
 
       try {
         const res = await markMrFileRead(token, {
@@ -935,7 +998,7 @@ export function MrWorkspace({
         setLoadError(err instanceof Error ? err.message : String(err));
       }
     },
-    [token],
+    [token, orderedPaths],
   );
 
   const handleReviewFile = useCallback(
@@ -957,21 +1020,6 @@ export function MrWorkspace({
     },
     [enqueueReviewFiles],
   );
-
-  const { orderedPaths } = useMemo(() => {
-    if (!snapshot) {
-      return { filtered: [], orderedPaths: [], changedFiles: [], movedFiles: [] };
-    }
-    return filterAndSortMrFiles({
-      files: snapshot.files,
-      readPaths,
-      searchQuery,
-      unreadOnly,
-      hidePureMove,
-      sortByChurn,
-      viewMode,
-    });
-  }, [snapshot, readPaths, searchQuery, unreadOnly, hidePureMove, sortByChurn, viewMode]);
 
   const riskByPath = useMemo(() => {
     const map = new Map<string, ReviewRisk>();

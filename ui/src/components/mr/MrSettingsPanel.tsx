@@ -12,11 +12,13 @@ import {
 import type {
   ApiEnginePresetMeta,
   HostAuthSessionSummary,
+  LocalCliPresetMeta,
   MrApiEnginePreset,
   MrApiEngineProtocol,
   MrCollaborationMode,
   MrConfig,
   MrConfigResponse,
+  MrLocalCliPreset,
   MrPlatform,
   MrReviewEngineConfig,
   ResolvedEngineSummary,
@@ -34,9 +36,12 @@ export interface MrSettingsPanelProps {
 interface DraftEngineRow {
   id: string;
   name: string;
-  kind: "builtin-cli" | "api-key";
+  kind: "builtin-cli" | "local-cli" | "api-key";
   enabled: boolean;
   cli?: string;
+  cliPreset?: MrLocalCliPreset;
+  command?: string;
+  args?: string[];
   protocol?: MrApiEngineProtocol;
   preset?: MrApiEnginePreset;
   baseUrl?: string;
@@ -50,6 +55,17 @@ interface DraftEngineRow {
   cliAvailable: boolean;
   available: boolean;
   unavailableReason?: string;
+}
+
+interface LocalCliFormState {
+  editingId: string | null;
+  id: string;
+  name: string;
+  cliPreset: MrLocalCliPreset;
+  command: string;
+  argsText: string;
+  model: string;
+  useProxy: boolean;
 }
 
 interface ApiEngineFormState {
@@ -72,6 +88,73 @@ const PRESET_ORDER: readonly MrApiEnginePreset[] = [
   "anthropic",
   "custom",
 ];
+
+const LOCAL_CLI_PRESET_ORDER: readonly MrLocalCliPreset[] = ["gemini-api", "custom"];
+
+const DEFAULT_GEMINI_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+  "gemini-4-carbon",
+  "gemini-3.5-flash-lite",
+] as const;
+
+function splitCliArgs(raw: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === "\\" && quote === '"' && i + 1 < raw.length) {
+        current += raw[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        out.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.length > 0) {
+    out.push(current);
+  }
+  return out;
+}
+
+function joinCliArgs(args?: readonly string[]): string {
+  if (!args || args.length === 0) return "";
+  return args
+    .map((arg) => (/\s/.test(arg) ? `"${arg.replaceAll('"', '\\"')}"` : arg))
+    .join(" ");
+}
+
+function makeInitialLocalCliForm(
+  presets: Record<MrLocalCliPreset, LocalCliPresetMeta> | undefined,
+  cliPreset: MrLocalCliPreset = "gemini-api",
+): LocalCliFormState {
+  const meta = presets?.[cliPreset];
+  return {
+    editingId: null,
+    id: cliPreset === "gemini-api" ? "gemini-api" : "local-cli",
+    name: meta?.label ?? (cliPreset === "gemini-api" ? "Gemini API CLI" : "Custom CLI / Skill"),
+    cliPreset,
+    command: meta?.command ?? (cliPreset === "gemini-api" ? "gemini-api" : ""),
+    argsText: "",
+    model: meta?.defaultModel ?? (cliPreset === "gemini-api" ? "gemini-4-hydrogen" : ""),
+    useProxy: true,
+  };
+}
 
 function makeInitialForm(
   presets: Record<MrApiEnginePreset, ApiEnginePresetMeta> | undefined,
@@ -158,6 +241,13 @@ export function MrSettingsPanel({
   // In-memory only API key mutations; never stored in localStorage.
   const [pendingApiKeys, setPendingApiKeys] = useState<Record<string, string | null>>({});
 
+  // Add/Edit Local CLI engine form
+  const [showLocalCliForm, setShowLocalCliForm] = useState<boolean>(false);
+  const [localCliForm, setLocalCliForm] = useState<LocalCliFormState>(() =>
+    makeInitialLocalCliForm(configData?.localCliPresets),
+  );
+  const [localCliFormError, setLocalCliFormError] = useState<string | null>(null);
+
   // Add/Edit API engine form
   const [showApiForm, setShowApiForm] = useState<boolean>(false);
   const [apiForm, setApiForm] = useState<ApiEngineFormState>(() =>
@@ -201,11 +291,14 @@ export function MrSettingsPanel({
         kind: e.kind,
         enabled: e.enabled,
         cli: e.cli,
+        cliPreset: e.cliPreset,
+        command: e.command,
+        args: e.args ? [...e.args] : undefined,
         protocol: e.protocol,
         preset: e.preset,
         baseUrl: e.baseUrl,
         model: e.model,
-        useProxy: Boolean(e.useProxy),
+        useProxy: e.kind === "local-cli" ? e.useProxy !== false : Boolean(e.useProxy),
         hasApiKey: e.hasApiKey,
         maskedApiKey: e.maskedApiKey,
         batonReviewModels: [...(e.batonReviewModels ?? [])],
@@ -223,6 +316,10 @@ export function MrSettingsPanel({
     () => engines.filter((e) => e.kind === "builtin-cli"),
     [engines],
   );
+  const localCliEngines = useMemo(
+    () => engines.filter((e) => e.kind === "local-cli"),
+    [engines],
+  );
   const apiEngines = useMemo(() => engines.filter((e) => e.kind === "api-key"), [engines]);
 
   const toggleEngineEnabled = (engineId: string, nextVal: boolean) => {
@@ -231,10 +328,138 @@ export function MrSettingsPanel({
     );
   };
 
-  const toggleApiEngineProxy = (engineId: string, nextVal: boolean) => {
+  const toggleEngineProxy = (engineId: string, nextVal: boolean) => {
     setEngines((prev) =>
       prev.map((e) => (e.id === engineId ? { ...e, useProxy: nextVal } : e)),
     );
+  };
+
+  const nextUniqueEngineId = (base: string, existingCount: number): string => {
+    if (!engines.some((e) => e.id === base)) return base;
+    let idx = existingCount + 1;
+    while (engines.some((e) => e.id === `${base}-${idx}`)) {
+      idx += 1;
+    }
+    return `${base}-${idx}`;
+  };
+
+  const handleOpenAddLocalCliForm = () => {
+    setLocalCliFormError(null);
+    const base = makeInitialLocalCliForm(configData?.localCliPresets, "gemini-api");
+    base.id = nextUniqueEngineId("gemini-api", localCliEngines.length);
+    setLocalCliForm(base);
+    setShowApiForm(false);
+    setShowLocalCliForm(true);
+  };
+
+  const handleSelectLocalCliPreset = (cliPreset: MrLocalCliPreset) => {
+    const meta = configData?.localCliPresets?.[cliPreset];
+    setLocalCliFormError(null);
+    setLocalCliForm((prev) => {
+      const baseId = cliPreset === "gemini-api" ? "gemini-api" : "local-cli";
+      const nextId =
+        prev.editingId !== null ? prev.id : nextUniqueEngineId(baseId, localCliEngines.length);
+      return {
+        ...prev,
+        id: nextId,
+        name:
+          meta?.label ?? (cliPreset === "gemini-api" ? "Gemini API CLI" : "Custom CLI / Skill"),
+        cliPreset,
+        command: meta?.command ?? (cliPreset === "gemini-api" ? "gemini-api" : ""),
+        argsText: cliPreset === "gemini-api" ? "" : prev.argsText,
+        model: meta?.defaultModel ?? (cliPreset === "gemini-api" ? "gemini-4-hydrogen" : ""),
+      };
+    });
+  };
+
+  const handleEditLocalCliEngine = (engine: DraftEngineRow) => {
+    setLocalCliFormError(null);
+    setLocalCliForm({
+      editingId: engine.id,
+      id: engine.id,
+      name: engine.name,
+      cliPreset: engine.cliPreset ?? (engine.command === "gemini-api" ? "gemini-api" : "custom"),
+      command: engine.command ?? "",
+      argsText: joinCliArgs(engine.args),
+      model: engine.model ?? "",
+      useProxy: engine.useProxy !== false,
+    });
+    setShowApiForm(false);
+    setShowLocalCliForm(true);
+  };
+
+  const handleDeleteLocalCliEngine = (engineId: string) => {
+    setEngines((prev) => prev.filter((e) => e.id !== engineId));
+    if (synthesizerEngineId === engineId) {
+      setSynthesizerEngineId("codex");
+    }
+  };
+
+  const handleSubmitLocalCliForm = () => {
+    const cleanId = localCliForm.id.trim();
+    const cleanName = localCliForm.name.trim() || cleanId;
+    const isGemini = localCliForm.cliPreset === "gemini-api";
+    const cleanCommand =
+      localCliForm.command.trim() || (isGemini ? "gemini-api" : "");
+    const cleanModel =
+      localCliForm.model.trim() || (isGemini ? "gemini-4-hydrogen" : "");
+    const parsedArgs = isGemini ? [] : splitCliArgs(localCliForm.argsText);
+
+    if (!cleanId || !cleanCommand) {
+      setLocalCliFormError(t("mrLocalCliInvalid"));
+      return;
+    }
+
+    if (localCliForm.editingId === null && engines.some((e) => e.id === cleanId)) {
+      setLocalCliFormError(`Duplicate engine ID "${cleanId}"`);
+      return;
+    }
+
+    const geminiDetected =
+      configData?.localCliPresets?.["gemini-api"]?.detectedAvailable ?? false;
+
+    if (localCliForm.editingId !== null) {
+      setEngines((prev) =>
+        prev.map((e) =>
+          e.id === localCliForm.editingId
+            ? {
+                ...e,
+                name: cleanName,
+                cliPreset: localCliForm.cliPreset,
+                command: cleanCommand,
+                args: parsedArgs.length > 0 ? parsedArgs : undefined,
+                model: cleanModel || undefined,
+                useProxy: localCliForm.useProxy,
+                cliAvailable:
+                  isGemini && cleanCommand === "gemini-api" ? geminiDetected : e.cliAvailable,
+                available: e.enabled,
+              }
+            : e,
+        ),
+      );
+    } else {
+      const nextEngine: DraftEngineRow = {
+        id: cleanId,
+        name: cleanName,
+        kind: "local-cli",
+        enabled: true,
+        cliPreset: localCliForm.cliPreset,
+        command: cleanCommand,
+        ...(parsedArgs.length > 0 ? { args: parsedArgs } : {}),
+        ...(cleanModel ? { model: cleanModel } : {}),
+        useProxy: localCliForm.useProxy,
+        hasApiKey: false,
+        maskedApiKey: "",
+        batonReviewModels: [],
+        fallbackModels: [],
+        cliAvailable: isGemini && cleanCommand === "gemini-api" ? geminiDetected : false,
+        available: true,
+      };
+      setEngines((prev) => [...prev, nextEngine]);
+    }
+
+    setShowLocalCliForm(false);
+    setLocalCliFormError(null);
   };
 
   const handleOpenAddForm = () => {
@@ -245,6 +470,7 @@ export function MrSettingsPanel({
       base.id = `${base.preset}-${engines.filter((e) => e.kind === "api-key").length + 1}`;
     }
     setApiForm(base);
+    setShowLocalCliForm(false);
     setShowApiForm(true);
   };
 
@@ -398,17 +624,29 @@ export function MrSettingsPanel({
               ...(e.cli ? { cli: e.cli } : {}),
               ...(e.model ? { model: e.model } : {}),
             }
-          : {
-              id: e.id,
-              name: e.name,
-              kind: "api-key",
-              enabled: e.enabled,
-              ...(e.protocol ? { protocol: e.protocol } : {}),
-              ...(e.preset ? { preset: e.preset } : {}),
-              ...(e.baseUrl ? { baseUrl: e.baseUrl } : {}),
-              ...(e.model ? { model: e.model } : {}),
-              ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
-            },
+          : e.kind === "local-cli"
+            ? {
+                id: e.id,
+                name: e.name,
+                kind: "local-cli",
+                enabled: e.enabled,
+                ...(e.cliPreset ? { cliPreset: e.cliPreset } : {}),
+                ...(e.command ? { command: e.command } : {}),
+                ...(e.args?.length ? { args: e.args } : {}),
+                ...(e.model ? { model: e.model } : {}),
+                ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
+              }
+            : {
+                id: e.id,
+                name: e.name,
+                kind: "api-key",
+                enabled: e.enabled,
+                ...(e.protocol ? { protocol: e.protocol } : {}),
+                ...(e.preset ? { preset: e.preset } : {}),
+                ...(e.baseUrl ? { baseUrl: e.baseUrl } : {}),
+                ...(e.model ? { model: e.model } : {}),
+                ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
+              },
       );
 
       const mrPayload: MrConfig = {
@@ -669,9 +907,6 @@ export function MrSettingsPanel({
             <div>
               <h3 class="card-title">{t("mrEnginesSection")}</h3>
             </div>
-            <button type="button" class="btn btn-sm btn-primary" onClick={handleOpenAddForm}>
-              {t("mrAddApiEngineBtn")}
-            </button>
           </div>
 
           <div class="mr-engine-group-title">{t("mrBuiltinClisTitle")}</div>
@@ -714,8 +949,292 @@ export function MrSettingsPanel({
             })}
           </div>
 
-          <div class="mr-engine-group-title" style={{ marginTop: "16px" }}>
-            {t("mrApiEnginesTitle")}
+          <div class="mr-engine-group-header">
+            <div class="mr-engine-group-title">{t("mrLocalClisTitle")}</div>
+            <button
+              type="button"
+              class="btn btn-sm btn-primary"
+              onClick={handleOpenAddLocalCliForm}
+            >
+              {t("mrAddLocalCliBtn")}
+            </button>
+          </div>
+
+          {localCliEngines.length === 0 && !showLocalCliForm && (
+            <div class="field-hint" style={{ padding: "6px 0" }}>
+              {t("mrNoLocalClis")}
+            </div>
+          )}
+
+          <div class="mr-engine-cards">
+            {localCliEngines.map((eng) => {
+              const presetTag =
+                eng.cliPreset === "gemini-api"
+                  ? "gemini-api"
+                  : eng.cliPreset === "custom"
+                    ? "custom"
+                    : undefined;
+              const cmdLine = [eng.command ?? "", ...(eng.args ?? [])].filter(Boolean).join(" ");
+              return (
+                <div key={eng.id} class="mr-engine-card">
+                  <div class="mr-engine-card-top">
+                    <div class="mr-engine-card-info">
+                      <strong>{eng.name}</strong>
+                      <span class="badge mono">{eng.id}</span>
+                      {presetTag && <span class="badge">{presetTag}</span>}
+                      {eng.model && <span class="badge mono">{eng.model}</span>}
+                      <span class={`badge ${eng.cliAvailable ? "enabled" : "warn"}`}>
+                        {eng.cliAvailable ? t("mrCliAvailable") : t("mrCliUnavailable")}
+                      </span>
+                    </div>
+                    <div class="mr-engine-card-actions">
+                      <label class="toggle" title={t("mrLocalCliUseProxyLabel")}>
+                        <input
+                          type="checkbox"
+                          checked={eng.useProxy !== false}
+                          onChange={(e) =>
+                            toggleEngineProxy(
+                              eng.id,
+                              (e.currentTarget as HTMLInputElement).checked,
+                            )
+                          }
+                        />
+                        <span class="toggle-track"><span class="toggle-thumb" /></span>
+                        <span class="field-hint">Proxy</span>
+                      </label>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() => handleEditLocalCliEngine(eng)}
+                      >
+                        {t("mrEditEngineBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-sm btn-danger"
+                        onClick={() => handleDeleteLocalCliEngine(eng.id)}
+                      >
+                        {t("mrDeleteEngineBtn")}
+                      </button>
+                      <label class="toggle">
+                        <input
+                          type="checkbox"
+                          checked={eng.enabled}
+                          onChange={(e) =>
+                            toggleEngineEnabled(
+                              eng.id,
+                              (e.currentTarget as HTMLInputElement).checked,
+                            )
+                          }
+                        />
+                        <span class="toggle-track"><span class="toggle-thumb" /></span>
+                      </label>
+                    </div>
+                  </div>
+                  {cmdLine && (
+                    <div class="mr-engine-card-meta mono field-hint">{cmdLine}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {showLocalCliForm && (
+            <div class="mr-api-form-box">
+              <div class="field-label" style={{ marginBottom: "8px" }}>
+                {t("mrPresetLabel")}
+              </div>
+              <div class="mr-preset-pills">
+                {LOCAL_CLI_PRESET_ORDER.map((presetKey) => (
+                  <button
+                    key={presetKey}
+                    type="button"
+                    class={`mr-chip ${localCliForm.cliPreset === presetKey ? "active" : ""}`}
+                    onClick={() => handleSelectLocalCliPreset(presetKey)}
+                  >
+                    {presetKey === "gemini-api"
+                      ? t("mrLocalCliPresetGemini")
+                      : t("mrLocalCliPresetCustom")}
+                  </button>
+                ))}
+              </div>
+
+              <div class="field-hint" style={{ marginTop: "8px" }}>
+                {localCliForm.cliPreset === "gemini-api"
+                  ? t("mrLocalCliPresetHintGemini")
+                  : t("mrLocalCliPresetHintCustom")}
+              </div>
+
+              {localCliForm.cliPreset === "gemini-api" && (
+                <div class="field-hint" style={{ marginTop: "4px" }}>
+                  <span
+                    class={`badge ${
+                      configData?.localCliPresets?.["gemini-api"]?.detectedAvailable
+                        ? "enabled"
+                        : "warn"
+                    }`}
+                  >
+                    {configData?.localCliPresets?.["gemini-api"]?.detectedAvailable
+                      ? t("mrLocalCliDetected")
+                      : t("mrLocalCliNotDetected")}
+                  </span>
+                </div>
+              )}
+
+              {localCliFormError && (
+                <div class="notice error" style={{ margin: "10px 0" }}>
+                  {localCliFormError}
+                </div>
+              )}
+
+              <div class="form-grid" style={{ marginTop: "12px" }}>
+                <div class="field">
+                  <label class="field-label">{t("mrEngineIdLabel")}</label>
+                  <input
+                    type="text"
+                    class="input mono"
+                    value={localCliForm.id}
+                    disabled={localCliForm.editingId !== null}
+                    onInput={(e) =>
+                      setLocalCliForm((p) => ({
+                        ...p,
+                        id: (e.currentTarget as HTMLInputElement).value,
+                      }))
+                    }
+                  />
+                </div>
+                <div class="field">
+                  <label class="field-label">{t("mrEngineNameLabel")}</label>
+                  <input
+                    type="text"
+                    class="input"
+                    value={localCliForm.name}
+                    onInput={(e) =>
+                      setLocalCliForm((p) => ({
+                        ...p,
+                        name: (e.currentTarget as HTMLInputElement).value,
+                      }))
+                    }
+                  />
+                </div>
+                <div class="field full">
+                  <label class="field-label">{t("mrLocalCliCommandLabel")}</label>
+                  <input
+                    type="text"
+                    class="input mono"
+                    value={localCliForm.command}
+                    placeholder={t("mrLocalCliCommandPlaceholder")}
+                    onInput={(e) =>
+                      setLocalCliForm((p) => ({
+                        ...p,
+                        command: (e.currentTarget as HTMLInputElement).value,
+                      }))
+                    }
+                  />
+                </div>
+                {localCliForm.cliPreset !== "gemini-api" && (
+                  <div class="field full">
+                    <label class="field-label">{t("mrLocalCliArgsLabel")}</label>
+                    <input
+                      type="text"
+                      class="input mono"
+                      value={localCliForm.argsText}
+                      placeholder={t("mrLocalCliArgsPlaceholder")}
+                      onInput={(e) =>
+                        setLocalCliForm((p) => ({
+                          ...p,
+                          argsText: (e.currentTarget as HTMLInputElement).value,
+                        }))
+                      }
+                    />
+                  </div>
+                )}
+                <div class="field full">
+                  <label class="field-label">
+                    {localCliForm.cliPreset === "gemini-api"
+                      ? t("mrEngineModelLabel")
+                      : t("mrLocalCliModelOptionalLabel")}
+                  </label>
+                  {localCliForm.cliPreset === "gemini-api" && (
+                    <div class="mr-preset-pills" style={{ marginBottom: "6px" }}>
+                      {(
+                        configData?.localCliPresets?.["gemini-api"]?.suggestedModels ??
+                        DEFAULT_GEMINI_MODELS
+                      ).map((modelOpt) => (
+                        <button
+                          key={modelOpt}
+                          type="button"
+                          class={`mr-chip ${localCliForm.model === modelOpt ? "active" : ""}`}
+                          onClick={() =>
+                            setLocalCliForm((p) => ({ ...p, model: modelOpt }))
+                          }
+                        >
+                          {modelOpt}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <input
+                    type="text"
+                    class="input mono"
+                    value={localCliForm.model}
+                    placeholder={t("mrLocalCliModelPlaceholder")}
+                    onInput={(e) =>
+                      setLocalCliForm((p) => ({
+                        ...p,
+                        model: (e.currentTarget as HTMLInputElement).value,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+
+              <div class="mr-api-form-footer">
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    checked={localCliForm.useProxy}
+                    onChange={(e) =>
+                      setLocalCliForm((p) => ({
+                        ...p,
+                        useProxy: (e.currentTarget as HTMLInputElement).checked,
+                      }))
+                    }
+                  />
+                  <span class="toggle-track"><span class="toggle-thumb" /></span>
+                  <span>{t("mrLocalCliUseProxyLabel")}</span>
+                </label>
+
+                <div class="mr-api-form-actions">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    onClick={() => {
+                      setShowLocalCliForm(false);
+                      setLocalCliFormError(null);
+                    }}
+                  >
+                    {t("mrCancelBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    onClick={handleSubmitLocalCliForm}
+                  >
+                    {localCliForm.editingId !== null
+                      ? t("mrUpdateEngineBtn")
+                      : t("mrConfirmAddEngineBtn")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div class="mr-engine-group-header">
+            <div class="mr-engine-group-title">{t("mrApiEnginesTitle")}</div>
+            <button type="button" class="btn btn-sm btn-primary" onClick={handleOpenAddForm}>
+              {t("mrAddApiEngineBtn")}
+            </button>
           </div>
 
           {apiEngines.length === 0 && !showApiForm && (
@@ -750,7 +1269,7 @@ export function MrSettingsPanel({
                           type="checkbox"
                           checked={Boolean(eng.useProxy)}
                           onChange={(e) =>
-                            toggleApiEngineProxy(
+                            toggleEngineProxy(
                               eng.id,
                               (e.currentTarget as HTMLInputElement).checked,
                             )

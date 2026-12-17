@@ -141,7 +141,7 @@ baton ui --tab mr --mr <url>
 
 - **支持 GitLab 与 GitHub**：兼容 GitLab MR（`gitlab.com` 与自建实例）及 GitHub PR（`github.com` 与 GitHub Enterprise），支持可选本地 git 工作区精确 diff 与 LFS 展开、压缩目录树、Split/Unified 双视图与行内高亮，以及持久化到 `~/.baton/mr-review.sqlite` 的 SHA-256 增量刷新。
 - **鉴权方式**：`OpenBaton.app` 提供内置浏览器登录窗口（`WKWebView` + `WKHTTPCookieStore`），按域名捕获 SSO/会话 Cookie 并以 `0o600` 权限保存在 `~/.baton/mr-secrets.json`（绝不写入 `config.toml`），同时支持回退到 `gh`、`glab` 或环境变量 token。
-- **多引擎审查与设置**：提供独立总开关，支持同时勾选多个审查引擎——包括内置 **Antigravity** 与 **Codex**（直接复用 Baton 的 `review_models`，不修改其 Agent 规则）以及自定义 API Key 引擎（内置 **DeepSeek**、**Kimi**、**Gemini**、**OpenAI**、**Anthropic** 预设），并可在**交叉审查**模式（在每个 hunk 下展示各模型意见并生成默认由 Codex 汇总、可自定义引擎的最终综合建议）与**负载均衡**模式之间切换。
+- **多引擎审查与设置**：提供独立总开关，支持同时勾选多个审查引擎——包括内置 **Antigravity** 与 **Codex**（直接复用 Baton 的 `review_models`，不修改其 Agent 规则）、按需添加的本地 CLI / Skill 引擎（内置一键 **Gemini API CLI** 预设以及自定义 CLI/Skill 命令，默认自动继承全局代理或 macOS 系统代理）以及自定义 API Key 引擎（内置 **DeepSeek**、**Kimi**、**Gemini**、**OpenAI**、**Anthropic** 预设），并可在**交叉审查**模式（在每个 hunk 下展示各模型意见并生成默认由 Codex 汇总、可自定义引擎的最终综合建议）与**负载均衡**模式之间切换。
 
 ## 文档
 

@@ -7,6 +7,7 @@ import {
   type MrApiEngineProtocol,
   type MrCollaborationMode,
   type MrConfig,
+  type MrLocalCliPreset,
   type MrReviewEngineConfig,
   type MrReviewEngineKind,
 } from "./mr/types.js";
@@ -31,6 +32,7 @@ export type {
   MrApiEngineProtocol,
   MrCollaborationMode,
   MrConfig,
+  MrLocalCliPreset,
   MrReviewEngineConfig,
   MrReviewEngineKind,
   ProxySettings,
@@ -91,7 +93,8 @@ export interface ConfigEnvOptions {
 }
 
 export const MR_COLLABORATION_MODES = ["cross_review", "load_balance"] as const;
-export const MR_ENGINE_KINDS = ["builtin-cli", "api-key"] as const;
+export const MR_ENGINE_KINDS = ["builtin-cli", "local-cli", "api-key"] as const;
+export const MR_LOCAL_CLI_PRESETS = ["gemini-api", "custom"] as const;
 export const MR_API_PROTOCOLS = ["openai-compatible", "gemini", "anthropic"] as const;
 export const MR_API_PRESETS = [
   "deepseek",
@@ -215,11 +218,29 @@ function normalizeMrEngine(raw: unknown, index: number): MrReviewEngineConfig {
   }
   const name = optionalTrimmedString(raw.name) ?? id;
   const cli = optionalTrimmedString(raw.cli);
+  const rawCliPreset = raw.cliPreset ?? raw.cli_preset;
+  const cliPreset =
+    rawCliPreset !== undefined && rawCliPreset !== null && rawCliPreset !== ""
+      ? validateEnum(rawCliPreset, MR_LOCAL_CLI_PRESETS, `mr.engines[${index}].cliPreset`)
+      : undefined;
+  const command = optionalTrimmedString(raw.command);
+  let args: string[] | undefined;
+  if (raw.args !== undefined && raw.args !== null) {
+    if (!Array.isArray(raw.args) || raw.args.some((item) => typeof item !== "string")) {
+      throw new Error(`Invalid mr.engines[${index}].args: expected array of strings`);
+    }
+    const cleaned = raw.args.map((item) => item.trim()).filter(Boolean);
+    if (cleaned.length > 0) {
+      args = cleaned;
+    }
+  }
   const kind: MrReviewEngineKind =
     raw.kind === undefined || raw.kind === null
       ? cli
         ? "builtin-cli"
-        : "api-key"
+        : cliPreset || command
+          ? "local-cli"
+          : "api-key"
       : validateEnum(raw.kind, MR_ENGINE_KINDS, `mr.engines[${index}].kind`);
   const enabled = raw.enabled === true;
   const protocol =
@@ -243,6 +264,9 @@ function normalizeMrEngine(raw: unknown, index: number): MrReviewEngineConfig {
     kind,
     enabled,
     ...(cli ? { cli } : {}),
+    ...(cliPreset ? { cliPreset } : {}),
+    ...(command ? { command } : {}),
+    ...(args?.length ? { args } : {}),
     ...(protocol ? { protocol } : {}),
     ...(preset ? { preset } : {}),
     ...(baseUrl ? { baseUrl } : {}),
@@ -371,6 +395,9 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
       kind: engine.kind,
       enabled: engine.enabled,
       ...(engine.cli ? { cli: engine.cli } : {}),
+      ...(engine.cliPreset ? { cliPreset: engine.cliPreset } : {}),
+      ...(engine.command ? { command: engine.command } : {}),
+      ...(engine.args?.length ? { args: engine.args } : {}),
       ...(engine.protocol ? { protocol: engine.protocol } : {}),
       ...(engine.preset ? { preset: engine.preset } : {}),
       ...(engine.baseUrl ? { baseUrl: engine.baseUrl } : {}),

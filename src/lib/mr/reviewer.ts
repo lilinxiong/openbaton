@@ -803,6 +803,9 @@ function isEngineUsableForSynthesis(engine: ResolvedReviewEngine): boolean {
   if (engine.kind === "builtin-cli") {
     return engine.candidateModels.length > 0;
   }
+  if (engine.kind === "local-cli") {
+    return engine.cliPreset === "gemini-api" || Boolean(engine.command?.trim());
+  }
   return Boolean(engine.hasApiKey && engine.baseUrl && engine.model);
 }
 

@@ -387,7 +387,9 @@ export interface ReviewHunkItem {
   suggestion: string;
 }
 
-export type MrReviewEngineKind = "builtin-cli" | "api-key";
+export type MrReviewEngineKind = "builtin-cli" | "local-cli" | "api-key";
+
+export type MrLocalCliPreset = "gemini-api" | "custom";
 
 export type MrApiEngineProtocol = "openai-compatible" | "gemini" | "anthropic";
 
@@ -432,6 +434,9 @@ export interface MrReviewEngineConfig {
   kind: MrReviewEngineKind;
   enabled: boolean;
   cli?: string;
+  cliPreset?: MrLocalCliPreset;
+  command?: string;
+  args?: string[];
   protocol?: MrApiEngineProtocol;
   preset?: MrApiEnginePreset;
   baseUrl?: string;
@@ -482,12 +487,24 @@ export interface ApiEnginePresetMeta {
   defaultModel: string;
 }
 
+export interface LocalCliPresetMeta {
+  preset: MrLocalCliPreset;
+  label: string;
+  command: string;
+  defaultModel: string;
+  suggestedModels: string[];
+  detectedAvailable: boolean;
+}
+
 export interface ResolvedEngineSummary {
   id: string;
   name: string;
   kind: MrReviewEngineKind;
   enabled: boolean;
   cli?: string;
+  cliPreset?: MrLocalCliPreset;
+  command?: string;
+  args?: string[];
   protocol?: MrApiEngineProtocol;
   preset?: MrApiEnginePreset;
   baseUrl?: string;
@@ -555,6 +572,7 @@ export interface MrConfigResponse {
   config: MrConfig;
   engines: ResolvedEngineSummary[];
   presets: Record<MrApiEnginePreset, ApiEnginePresetMeta>;
+  localCliPresets?: Record<MrLocalCliPreset, LocalCliPresetMeta>;
   authSessions: HostAuthSessionSummary[];
   history: MrHistoryEntry[];
 }

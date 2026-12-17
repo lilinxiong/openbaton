@@ -15,8 +15,12 @@ import {
   resolveAgyBinary,
   resolveAvailableEngines,
   resolveCodexBinary,
+  resolveGeminiApiBinary,
+  resolveLocalCliCommand,
+  resolveLocalCliPresets,
   type ApiEnginePresetMeta,
   type CliRunnerOverride,
+  type LocalCliPresetMeta,
   type ReviewFetchLike,
 } from "../lib/mr/engines.js";
 import {
@@ -51,6 +55,7 @@ import type {
   MrApiEnginePreset,
   MrApiEngineProtocol,
   MrFileDiff,
+  MrLocalCliPreset,
   MrPlatform,
   MrReviewEngineKind,
 } from "../lib/mr/types.js";
@@ -72,6 +77,9 @@ export interface ResolvedEngineSummary {
   kind: MrReviewEngineKind;
   enabled: boolean;
   cli?: string;
+  cliPreset?: MrLocalCliPreset;
+  command?: string;
+  args?: string[];
   protocol?: MrApiEngineProtocol;
   preset?: MrApiEnginePreset;
   baseUrl?: string;
@@ -90,6 +98,7 @@ export interface MrConfigResponse {
   config: MrConfig;
   engines: ResolvedEngineSummary[];
   presets: Record<MrApiEnginePreset, ApiEnginePresetMeta>;
+  localCliPresets: Record<MrLocalCliPreset, LocalCliPresetMeta>;
   authSessions: HostAuthSessionSummary[];
   history: MrHistoryEntry[];
 }
@@ -178,12 +187,23 @@ async function buildMrConfigPayload(
     const cliProfile = cliId ? effectiveConfig.cli?.[cliId] : undefined;
     const rawKey = engine.kind === "api-key" ? secrets.engineApiKeys[engine.id] : undefined;
     const hasApiKey = Boolean(rawKey && rawKey.trim());
+    const cliAvailable =
+      engine.kind === "builtin-cli"
+        ? isBuiltinCliAvailable(cliId, env)
+        : engine.kind === "local-cli"
+          ? engine.cliPreset === "gemini-api"
+            ? Boolean(resolveGeminiApiBinary(env, engine.command))
+            : Boolean(engine.command && resolveLocalCliCommand(engine.command, env))
+          : false;
     return {
       id: engine.id,
       name: engine.name,
       kind: engine.kind,
       enabled: engine.enabled,
       ...(cliId ? { cli: cliId } : {}),
+      ...(engine.cliPreset ? { cliPreset: engine.cliPreset } : {}),
+      ...(engine.command ? { command: engine.command } : {}),
+      ...(engine.args?.length ? { args: engine.args } : {}),
       ...(engine.protocol ? { protocol: engine.protocol } : {}),
       ...(engine.preset ? { preset: engine.preset } : {}),
       ...(engine.baseUrl ? { baseUrl: engine.baseUrl } : {}),
@@ -193,8 +213,7 @@ async function buildMrConfigPayload(
       maskedApiKey: hasApiKey ? maskSecret(rawKey) : "",
       batonReviewModels: cliProfile?.review_models ? [...cliProfile.review_models] : [],
       fallbackModels: cliProfile?.fallback_models ? [...cliProfile.fallback_models] : [],
-      cliAvailable:
-        engine.kind === "builtin-cli" ? isBuiltinCliAvailable(cliId, env) : false,
+      cliAvailable,
       available: engine.available,
       ...(engine.unavailableReason ? { unavailableReason: engine.unavailableReason } : {}),
     };
@@ -204,6 +223,7 @@ async function buildMrConfigPayload(
     config: mrConfig,
     engines,
     presets: API_ENGINE_PRESETS,
+    localCliPresets: resolveLocalCliPresets(env),
     authSessions: listHostAuthSummaries({ env }),
     history: await listHistoryOptional(env),
   };
