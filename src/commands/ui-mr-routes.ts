@@ -1,0 +1,752 @@
+import fs from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  CONFIG_SCHEMA_VERSION,
+  defaultMrConfig,
+  normalizeConfig,
+  normalizeMrConfig,
+  saveConfig,
+  type Config,
+  type MrConfig,
+} from "../lib/config.js";
+import { MrAuthRequiredError } from "../lib/mr/auth.js";
+import {
+  API_ENGINE_PRESETS,
+  resolveAgyBinary,
+  resolveAvailableEngines,
+  resolveCodexBinary,
+  type ApiEnginePresetMeta,
+  type CliRunnerOverride,
+  type ReviewFetchLike,
+} from "../lib/mr/engines.js";
+import {
+  expandMrLfs,
+  fetchFileBlob,
+  getCachedMrSnapshot,
+  loadMrSnapshot,
+} from "../lib/mr/export.js";
+import { computeFileFingerprint } from "../lib/mr/fingerprint.js";
+import { findLocalRepo } from "../lib/mr/git-diff.js";
+import { reviewMrFile, type ReviewStreamEvent } from "../lib/mr/reviewer.js";
+import {
+  clearHostAuth,
+  deleteEngineApiKey,
+  listHostAuthSummaries,
+  loadMrSecrets,
+  maskSecret,
+  setEngineApiKey,
+  setHostCookies,
+  setHostToken,
+} from "../lib/mr/secrets.js";
+import {
+  openMrStore,
+  resolveMrStoreDbPath,
+  type MrHistoryEntry,
+  type MrStore,
+} from "../lib/mr/store.js";
+import type {
+  BrowserCookieEntry,
+  HostAuthSessionSummary,
+  MrApiEnginePreset,
+  MrApiEngineProtocol,
+  MrFileDiff,
+  MrPlatform,
+  MrReviewEngineKind,
+} from "../lib/mr/types.js";
+import { parseMrUrl } from "../lib/mr/url.js";
+import { redactProxyCredentials } from "../lib/proxy.js";
+import {
+  HttpError,
+  isRecord,
+  loadSavedConfigOptional,
+  readOptionalJsonBody,
+  sendJson,
+} from "./ui-prefs.js";
+
+const MAX_COOKIES_BODY_BYTES = 2 * 1024 * 1024; // 2 MiB
+
+export interface ResolvedEngineSummary {
+  id: string;
+  name: string;
+  kind: MrReviewEngineKind;
+  enabled: boolean;
+  cli?: string;
+  protocol?: MrApiEngineProtocol;
+  preset?: MrApiEnginePreset;
+  baseUrl?: string;
+  model?: string;
+  useProxy?: boolean;
+  hasApiKey: boolean;
+  maskedApiKey: string;
+  batonReviewModels: string[];
+  fallbackModels: string[];
+  cliAvailable: boolean;
+  available: boolean;
+  unavailableReason?: string;
+}
+
+export interface MrConfigResponse {
+  config: MrConfig;
+  engines: ResolvedEngineSummary[];
+  presets: Record<MrApiEnginePreset, ApiEnginePresetMeta>;
+  authSessions: HostAuthSessionSummary[];
+  history: MrHistoryEntry[];
+}
+
+export interface CreateMrRouteHandlerOptions {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  activeAbortControllers: Set<AbortController>;
+  isClosing?: () => boolean;
+  fetchImpl?: typeof fetch;
+  cliRunnerOverride?: CliRunnerOverride;
+  reviewFetchOverride?: ReviewFetchLike;
+}
+
+function assertMethod(method: string, expected: string): void {
+  if (method !== expected) {
+    throw new HttpError(405, "Method not allowed");
+  }
+}
+
+function requireNonEmptyString(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new HttpError(400, `${field} must be a non-empty string`);
+  }
+  return value.trim();
+}
+
+function isBuiltinCliAvailable(cliId: string | undefined, env: NodeJS.ProcessEnv): boolean {
+  if (!cliId) return false;
+  if (cliId === "codex") return Boolean(resolveCodexBinary(env));
+  if (cliId === "agy") return Boolean(resolveAgyBinary(env));
+  return false;
+}
+
+function safeParseMrUrl(rawUrl: string): ReturnType<typeof parseMrUrl> {
+  try {
+    return parseMrUrl(rawUrl);
+  } catch (error) {
+    throw new HttpError(400, error instanceof Error ? error.message : String(error));
+  }
+}
+
+function sendAuthRequired(
+  res: ServerResponse,
+  error: MrAuthRequiredError,
+  fallbackCanonicalUrl?: string,
+): void {
+  sendJson(res, 401, {
+    error: "AUTH_REQUIRED",
+    host: error.host,
+    platform: error.platform,
+    loginUrl: error.loginUrl,
+    canonicalUrl: error.canonicalUrl ?? fallbackCanonicalUrl ?? "",
+    message: redactProxyCredentials(error.message),
+  });
+}
+
+async function listHistoryOptional(env: NodeJS.ProcessEnv): Promise<MrHistoryEntry[]> {
+  const dbFile = resolveMrStoreDbPath({ env });
+  if (!fs.existsSync(dbFile)) {
+    return [];
+  }
+  const store = await openMrStore({ env });
+  try {
+    return store.listHistory(50);
+  } finally {
+    store.close();
+  }
+}
+
+async function buildMrConfigPayload(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<MrConfigResponse> {
+  const savedConfig = loadSavedConfigOptional(cwd, env);
+  const effectiveConfig: Config = savedConfig ?? {
+    schema_version: CONFIG_SCHEMA_VERSION,
+    cli: {},
+  };
+  const mrConfig = effectiveConfig.mr ?? defaultMrConfig();
+  const secrets = loadMrSecrets({ env });
+  const resolvedEngines = resolveAvailableEngines(effectiveConfig, secrets);
+
+  const engines: ResolvedEngineSummary[] = resolvedEngines.map((engine) => {
+    const cliId = engine.kind === "builtin-cli" ? (engine.cli || engine.id) : undefined;
+    const cliProfile = cliId ? effectiveConfig.cli?.[cliId] : undefined;
+    const rawKey = engine.kind === "api-key" ? secrets.engineApiKeys[engine.id] : undefined;
+    const hasApiKey = Boolean(rawKey && rawKey.trim());
+    return {
+      id: engine.id,
+      name: engine.name,
+      kind: engine.kind,
+      enabled: engine.enabled,
+      ...(cliId ? { cli: cliId } : {}),
+      ...(engine.protocol ? { protocol: engine.protocol } : {}),
+      ...(engine.preset ? { preset: engine.preset } : {}),
+      ...(engine.baseUrl ? { baseUrl: engine.baseUrl } : {}),
+      ...(engine.model ? { model: engine.model } : {}),
+      ...(typeof engine.useProxy === "boolean" ? { useProxy: engine.useProxy } : {}),
+      hasApiKey,
+      maskedApiKey: hasApiKey ? maskSecret(rawKey) : "",
+      batonReviewModels: cliProfile?.review_models ? [...cliProfile.review_models] : [],
+      fallbackModels: cliProfile?.fallback_models ? [...cliProfile.fallback_models] : [],
+      cliAvailable:
+        engine.kind === "builtin-cli" ? isBuiltinCliAvailable(cliId, env) : false,
+      available: engine.available,
+      ...(engine.unavailableReason ? { unavailableReason: engine.unavailableReason } : {}),
+    };
+  });
+
+  return {
+    config: mrConfig,
+    engines,
+    presets: API_ENGINE_PRESETS,
+    authSessions: listHostAuthSummaries({ env }),
+    history: await listHistoryOptional(env),
+  };
+}
+
+function parseFallbackFile(raw: unknown): MrFileDiff | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.path !== "string" || !raw.path.trim()) return null;
+  if (typeof raw.patch !== "string") return null;
+  return {
+    path: raw.path,
+    oldPath: typeof raw.oldPath === "string" ? raw.oldPath : raw.path,
+    status: typeof raw.status === "string" && raw.status ? raw.status : "M",
+    plus: typeof raw.plus === "number" && Number.isFinite(raw.plus) ? raw.plus : 0,
+    minus: typeof raw.minus === "number" && Number.isFinite(raw.minus) ? raw.minus : 0,
+    patch: raw.patch,
+    ...(typeof raw.isLfsPointer === "boolean" ? { isLfsPointer: raw.isLfsPointer } : {}),
+    ...(raw.lfs === "expanded" ? { lfs: "expanded" as const } : {}),
+  };
+}
+
+/** Creates the HTTP route handler for all `/api/mr/*` endpoints. */
+export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
+  const { cwd, env, activeAbortControllers, isClosing } = options;
+
+  return async function handleMrApiRoute(
+    pathname: string,
+    method: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<boolean> {
+    if (!pathname.startsWith("/api/mr")) {
+      return false;
+    }
+
+    if (pathname === "/api/mr/config") {
+      if (method === "GET") {
+        sendJson(res, 200, await buildMrConfigPayload(cwd, env));
+        return true;
+      }
+
+      assertMethod(method, "PUT");
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+
+      if (body.mr !== undefined && !isRecord(body.mr)) {
+        throw new HttpError(400, "Invalid request body: expected mr object");
+      }
+      if (body.engineApiKeys !== undefined && !isRecord(body.engineApiKeys)) {
+        throw new HttpError(400, "Invalid request body: expected engineApiKeys object");
+      }
+      if (body.mr === undefined && body.engineApiKeys === undefined) {
+        throw new HttpError(400, "Invalid request body: expected mr or engineApiKeys");
+      }
+
+      const keyMutations: Array<{ id: string; value: string | null }> = [];
+      if (isRecord(body.engineApiKeys)) {
+        for (const [rawId, rawVal] of Object.entries(body.engineApiKeys)) {
+          const id = rawId.trim();
+          if (!id || id === "__proto__" || id === "constructor" || id === "prototype") {
+            throw new HttpError(400, `Invalid engineApiKeys id "${rawId}"`);
+          }
+          if (rawVal === null) {
+            keyMutations.push({ id, value: null });
+          } else if (typeof rawVal === "string") {
+            const trimmed = rawVal.trim();
+            keyMutations.push({ id, value: trimmed ? trimmed : null });
+          } else {
+            throw new HttpError(
+              400,
+              `Invalid API key value for engine "${id}": expected string or null`,
+            );
+          }
+        }
+      }
+
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      let normalizedMr: MrConfig | undefined;
+      if (isRecord(body.mr)) {
+        const baseMr = savedConfig?.mr ?? defaultMrConfig();
+        try {
+          normalizedMr = normalizeMrConfig({ ...baseMr, ...body.mr });
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : String(error));
+        }
+      }
+
+      if (normalizedMr) {
+        const nextConfig: Config = savedConfig
+          ? { ...savedConfig, mr: normalizedMr }
+          : { ...normalizeConfig({}), mr: normalizedMr };
+        try {
+          saveConfig(cwd, nextConfig, { env });
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : String(error));
+        }
+      }
+
+      for (const mutation of keyMutations) {
+        try {
+          if (mutation.value === null) {
+            deleteEngineApiKey(mutation.id, { env });
+          } else {
+            setEngineApiKey(mutation.id, mutation.value, { env });
+          }
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : String(error));
+        }
+      }
+
+      sendJson(res, 200, await buildMrConfigPayload(cwd, env));
+      return true;
+    }
+
+    if (pathname === "/api/mr/auth") {
+      assertMethod(method, "GET");
+      sendJson(res, 200, { sessions: listHostAuthSummaries({ env }) });
+      return true;
+    }
+
+    if (pathname === "/api/mr/auth/cookies") {
+      assertMethod(method, "POST");
+      const body = await readOptionalJsonBody(req, MAX_COOKIES_BODY_BYTES);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      const host = requireNonEmptyString(body.host, "host");
+      if (!Array.isArray(body.cookies)) {
+        throw new HttpError(400, "cookies must be an array");
+      }
+      let platform: MrPlatform | undefined;
+      if (body.platform !== undefined && body.platform !== null && body.platform !== "") {
+        if (body.platform !== "gitlab" && body.platform !== "github") {
+          throw new HttpError(400, "platform must be gitlab or github");
+        }
+        platform = body.platform;
+      }
+      try {
+        setHostCookies(host, body.cookies as BrowserCookieEntry[], { platform, env });
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+      sendJson(res, 200, { ok: true, sessions: listHostAuthSummaries({ env }) });
+      return true;
+    }
+
+    if (pathname === "/api/mr/auth/token") {
+      assertMethod(method, "POST");
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      const host = requireNonEmptyString(body.host, "host");
+      const tokenValue = requireNonEmptyString(body.token, "token");
+      try {
+        setHostToken(host, tokenValue, { env });
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+      sendJson(res, 200, { ok: true, sessions: listHostAuthSummaries({ env }) });
+      return true;
+    }
+
+    if (pathname.startsWith("/api/mr/auth/")) {
+      const rawHost = pathname.slice("/api/mr/auth/".length);
+      if (!rawHost || rawHost.includes("/")) {
+        throw new HttpError(404, "Not found");
+      }
+      assertMethod(method, "DELETE");
+      let host: string;
+      try {
+        host = decodeURIComponent(rawHost).trim();
+      } catch {
+        throw new HttpError(400, "Invalid host encoding");
+      }
+      if (!host || host.includes("/")) {
+        throw new HttpError(400, "Invalid host");
+      }
+      try {
+        clearHostAuth(host, { env });
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+      sendJson(res, 200, { ok: true, sessions: listHostAuthSummaries({ env }) });
+      return true;
+    }
+
+    if (pathname === "/api/mr/load") {
+      assertMethod(method, "POST");
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      const rawUrl = requireNonEmptyString(body.url, "url");
+      if (body.refresh !== undefined && typeof body.refresh !== "boolean") {
+        throw new HttpError(400, "refresh must be a boolean");
+      }
+      const parsed = safeParseMrUrl(rawUrl);
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const store = await openMrStore({ env });
+      try {
+        const result = await loadMrSnapshot(rawUrl, {
+          refresh: body.refresh === true,
+          workspaceDirs: savedConfig?.mr?.workspace_dirs ?? [],
+          cwd,
+          env,
+          store,
+          fetchImpl: options.fetchImpl,
+        });
+        const fingerprints: Record<string, string> = {};
+        for (const file of result.snapshot.files) {
+          fingerprints[file.path] = computeFileFingerprint(result.snapshot.canonicalUrl, file);
+        }
+        const mrState = store.getMrStateSnapshot(result.snapshot.canonicalUrl);
+        sendJson(res, 200, {
+          snapshot: result.snapshot,
+          fingerprints,
+          state: {
+            readFiles: mrState.readFiles,
+            engineReviews: mrState.engineReviews,
+            syntheses: mrState.syntheses,
+          },
+          refreshSummary: result.refreshStats,
+          repoFound: Boolean(result.repoDir),
+        });
+        return true;
+      } catch (error) {
+        if (error instanceof MrAuthRequiredError) {
+          sendAuthRequired(res, error, parsed.canonicalUrl);
+          return true;
+        }
+        const message = redactProxyCredentials(
+          error instanceof Error ? error.message : String(error),
+        );
+        throw new HttpError(502, message);
+      } finally {
+        store.close();
+      }
+    }
+
+    if (pathname === "/api/mr/read") {
+      assertMethod(method, "POST");
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      const canonicalUrl = requireNonEmptyString(body.canonicalUrl, "canonicalUrl");
+      const filePath = requireNonEmptyString(body.path, "path");
+      if (typeof body.read !== "boolean") {
+        throw new HttpError(400, "read must be a boolean");
+      }
+      if (typeof body.fingerprint !== "string" || (body.read && !body.fingerprint.trim())) {
+        throw new HttpError(400, "fingerprint must be a string");
+      }
+      const parsed = safeParseMrUrl(canonicalUrl);
+      const store = await openMrStore({ env });
+      try {
+        store.setFileRead(parsed.canonicalUrl, filePath, body.fingerprint, body.read);
+        const readFiles = store.getReadFiles(parsed.canonicalUrl);
+        sendJson(res, 200, { ok: true, readFiles });
+        return true;
+      } finally {
+        store.close();
+      }
+    }
+
+    if (pathname === "/api/mr/lfs") {
+      assertMethod(method, "POST");
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      const canonicalUrl = requireNonEmptyString(body.canonicalUrl, "canonicalUrl");
+      const baseSha = requireNonEmptyString(body.baseSha, "baseSha");
+      const headSha = requireNonEmptyString(body.headSha, "headSha");
+      const filePath = requireNonEmptyString(body.path, "path");
+      const parsed = safeParseMrUrl(canonicalUrl);
+
+      try {
+        const expanded = await expandMrLfs(parsed.canonicalUrl, baseSha, headSha, filePath, {
+          env,
+          fetchImpl: options.fetchImpl,
+        });
+        const fingerprint = computeFileFingerprint(parsed.canonicalUrl, expanded);
+        sendJson(res, 200, { file: expanded, fingerprint });
+        return true;
+      } catch (error) {
+        if (error instanceof MrAuthRequiredError) {
+          sendAuthRequired(res, error, parsed.canonicalUrl);
+          return true;
+        }
+        const message = redactProxyCredentials(
+          error instanceof Error ? error.message : String(error),
+        );
+        if (message.includes("not cached or has expired") || message.includes("not found in MR")) {
+          throw new HttpError(404, message);
+        }
+        if (message.includes("do not match")) {
+          throw new HttpError(400, message);
+        }
+        throw new HttpError(502, message);
+      }
+    }
+
+    if (pathname === "/api/mr/review") {
+      assertMethod(method, "POST");
+      if (isClosing?.()) {
+        throw new HttpError(503, "Server is shutting down");
+      }
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      if (isClosing?.()) {
+        throw new HttpError(503, "Server is shutting down");
+      }
+
+      const canonicalUrl = requireNonEmptyString(body.canonicalUrl, "canonicalUrl");
+      const baseSha = requireNonEmptyString(body.baseSha, "baseSha");
+      const headSha = requireNonEmptyString(body.headSha, "headSha");
+      const filePath = requireNonEmptyString(body.path, "path");
+      if (body.isLfs !== undefined && typeof body.isLfs !== "boolean") {
+        throw new HttpError(400, "isLfs must be a boolean");
+      }
+      if (body.force !== undefined && typeof body.force !== "boolean") {
+        throw new HttpError(400, "force must be a boolean");
+      }
+      if (body.forceSynthesis !== undefined && typeof body.forceSynthesis !== "boolean") {
+        throw new HttpError(400, "forceSynthesis must be a boolean");
+      }
+      let engineIds: string[] | undefined;
+      if (body.engineIds !== undefined) {
+        if (!Array.isArray(body.engineIds) || body.engineIds.some((id) => typeof id !== "string" || !id.trim())) {
+          throw new HttpError(400, "engineIds must be an array of non-empty strings");
+        }
+        engineIds = body.engineIds.map((id) => id.trim());
+      }
+
+      const parsed = safeParseMrUrl(canonicalUrl);
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const effectiveConfig: Config = savedConfig ?? {
+        schema_version: CONFIG_SCHEMA_VERSION,
+        cli: {},
+      };
+      const cached = getCachedMrSnapshot(parsed.canonicalUrl);
+      const store: MrStore = await openMrStore({ env });
+
+      let targetFile: MrFileDiff | undefined;
+      let repoDir: string | null = null;
+      let snapshotMeta = {
+        canonicalUrl: parsed.canonicalUrl,
+        platform: parsed.platform,
+        host: parsed.host,
+        projectPath: parsed.projectPath,
+      };
+
+      try {
+        if (cached && cached.snapshot.base.sha === baseSha && cached.snapshot.head.sha === headSha) {
+          targetFile = cached.snapshot.files.find((f) => f.path === filePath);
+          repoDir = cached.repoDir;
+          snapshotMeta = {
+            canonicalUrl: cached.snapshot.canonicalUrl,
+            platform: cached.snapshot.platform,
+            host: cached.snapshot.host,
+            projectPath: cached.snapshot.projectPath,
+          };
+        }
+
+        if (!targetFile) {
+          const index = store.getFileIndex(parsed.canonicalUrl);
+          if (index && index.baseSha === baseSha && index.headSha === headSha) {
+            targetFile = index.files.find((f) => f.path === filePath);
+          }
+          const history = store.getHistory(parsed.canonicalUrl);
+          if (history) {
+            snapshotMeta = {
+              canonicalUrl: history.canonicalUrl,
+              platform: history.platform,
+              host: history.host,
+              projectPath: history.projectPath,
+            };
+          }
+        }
+
+        if (!targetFile) {
+          const fallback = parseFallbackFile(body.file);
+          if (fallback && fallback.path === filePath) {
+            targetFile = fallback;
+          }
+        }
+
+        if (!targetFile) {
+          throw new HttpError(404, `File "${filePath}" not found in MR "${parsed.canonicalUrl}"`);
+        }
+
+        if (body.isLfs === true && targetFile.lfs !== "expanded") {
+          const fallback = parseFallbackFile(body.file);
+          if (fallback && fallback.path === filePath && fallback.lfs === "expanded") {
+            targetFile = fallback;
+          } else if (cached) {
+            try {
+              targetFile = await expandMrLfs(parsed.canonicalUrl, baseSha, headSha, filePath, {
+                snapshot: cached.snapshot,
+                repoDir: cached.repoDir,
+                auth: cached.auth,
+                env,
+                fetchImpl: options.fetchImpl,
+              });
+            } catch (error) {
+              if (error instanceof MrAuthRequiredError) {
+                sendAuthRequired(res, error, parsed.canonicalUrl);
+                return true;
+              }
+              throw new HttpError(
+                502,
+                redactProxyCredentials(error instanceof Error ? error.message : String(error)),
+              );
+            }
+          }
+        }
+
+        if (!repoDir) {
+          repoDir = findLocalRepo(
+            snapshotMeta.host,
+            snapshotMeta.projectPath,
+            effectiveConfig.mr?.workspace_dirs ?? [],
+            cwd,
+            { env },
+          );
+        }
+      } catch (error) {
+        store.close();
+        throw error;
+      }
+
+      const fingerprint = computeFileFingerprint(parsed.canonicalUrl, targetFile);
+      const effectiveIsLfs = Boolean(targetFile.isLfsPointer || targetFile.lfs === "expanded" || body.isLfs === true);
+
+      if (body.forceSynthesis === true && body.force !== true) {
+        store.deleteSyntheses({
+          canonicalUrl: parsed.canonicalUrl,
+          path: targetFile.path,
+          fingerprint,
+          isLfs: effectiveIsLfs,
+        });
+      }
+
+      const controller = new AbortController();
+      activeAbortControllers.add(controller);
+
+      const abortReview = () => {
+        if (!res.writableEnded && !res.writableFinished) {
+          controller.abort(new Error("Client disconnected"));
+        }
+      };
+
+      const onResClose = () => {
+        if (!res.writableFinished) {
+          abortReview();
+        }
+      };
+      const onReqAborted = () => {
+        abortReview();
+      };
+      const onSocketClose = () => {
+        if (!res.writableEnded) {
+          abortReview();
+        }
+      };
+
+      res.on("close", onResClose);
+      req.on("aborted", onReqAborted);
+      req.socket?.on("close", onSocketClose);
+
+      if (res.destroyed || req.socket?.destroyed) {
+        abortReview();
+      }
+
+      res.writeHead(200, {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+
+      const writeNdjson = (payload: ReviewStreamEvent | { type: "error"; error: string }) => {
+        if (res.writableEnded || res.destroyed || controller.signal.aborted) {
+          return;
+        }
+        res.write(`${JSON.stringify(payload)}\n`);
+      };
+
+      try {
+        await reviewMrFile({
+          canonicalUrl: parsed.canonicalUrl,
+          baseSha,
+          headSha,
+          file: targetFile,
+          fingerprint,
+          config: effectiveConfig,
+          secrets: { env },
+          store,
+          repoDir: repoDir ?? undefined,
+          fetchRemoteBlob: async (sha, sidePath) =>
+            await fetchFileBlob(snapshotMeta, sha, sidePath, {
+              repoDir,
+              auth: cached?.auth,
+              env,
+              fetchImpl: options.fetchImpl,
+            }),
+          engineIds,
+          forceRefresh: body.force === true,
+          signal: controller.signal,
+          cliRunnerOverride: options.cliRunnerOverride,
+          fetchOverride: options.reviewFetchOverride,
+          env,
+          onEvent: (event) => {
+            writeNdjson(event);
+          },
+        });
+      } catch (error) {
+        const isAborted =
+          controller.signal.aborted ||
+          (error instanceof Error && error.name === "AbortError");
+        if (!isAborted) {
+          const message = redactProxyCredentials(
+            error instanceof Error ? error.message : String(error),
+          );
+          writeNdjson({ type: "error", error: message });
+        }
+      } finally {
+        activeAbortControllers.delete(controller);
+        res.off("close", onResClose);
+        req.off("aborted", onReqAborted);
+        req.socket?.off("close", onSocketClose);
+        store.close();
+        if (!res.writableEnded && !res.destroyed) {
+          res.end();
+        }
+      }
+      return true;
+    }
+
+    return false;
+  };
+}

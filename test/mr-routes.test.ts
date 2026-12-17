@@ -1,0 +1,850 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, it } from "bun:test";
+import { run } from "../src/cli.js";
+import { parseMrArgs, runMr } from "../src/commands/mr.js";
+import { parseUiArgs, runUi, startUiServer, type UiServer } from "../src/commands/ui.js";
+import { loadConfig, saveConfig } from "../src/lib/config.js";
+import { clearMrSnapshotCache } from "../src/lib/mr/export.js";
+import { SWIFT_APP_SOURCE } from "../src/lib/macos-app.js";
+import { mrSecretsPath } from "../src/lib/paths.js";
+import { renderUiPage } from "../src/ui/page.js";
+import { fixtureAdapterEnv } from "./home.js";
+
+const tempDirs: string[] = [];
+const openServers: UiServer[] = [];
+
+afterEach(async () => {
+  clearMrSnapshotCache();
+  while (openServers.length) {
+    const srv = openServers.pop()!;
+    await srv.close();
+  }
+  while (tempDirs.length) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function isolatedEnv() {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-routes-home-"));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-routes-cwd-"));
+  tempDirs.push(home, cwd);
+  const env = fixtureAdapterEnv({ HOME: home });
+  return { home, cwd, env };
+}
+
+function parseNdjson(raw: string): Array<Record<string, unknown>> {
+  return raw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+describe("MR HTTP API routes (/api/mr/*)", () => {
+  it("enforces Host, Origin, and X-Baton-Token security on /api/mr/* routes", async () => {
+    const { cwd, env } = isolatedEnv();
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0, autoShutdown: false });
+    openServers.push(ui);
+
+    // Missing token -> 401
+    const unauth = await fetch(`${ui.origin}/api/mr/config`);
+    assert.equal(unauth.status, 401);
+
+    // Wrong Origin -> 403
+    const badOrigin = await fetch(`${ui.origin}/api/mr/config`, {
+      headers: {
+        Origin: "https://evil.example.com",
+        "X-Baton-Token": ui.token,
+      },
+    });
+    assert.equal(badOrigin.status, 403);
+
+    // Wrong method -> 405
+    const badMethod = await fetch(`${ui.origin}/api/mr/auth`, {
+      method: "POST",
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(badMethod.status, 405);
+  });
+
+  it("reads/updates [mr] config & secrets without altering cli.* or proxy and never leaks raw secrets", async () => {
+    const { home, cwd, env } = isolatedEnv();
+    // Seed existing baton config with proxy + cli.codex + cli.agy
+    saveConfig(
+      cwd,
+      {
+        schema_version: 4,
+        proxy: { enabled: true, https_proxy: "http://127.0.0.1:7897" },
+        cli: {
+          codex: {
+            enabled: true,
+            auto_trigger: true,
+            execution_models: ["gpt-5"],
+            review_models: ["gpt-5", "gpt-5-codex"],
+            fallback_models: ["gpt-5-mini"],
+          },
+          agy: {
+            enabled: false,
+            review_models: ["gemini-2.5-pro"],
+          },
+        },
+      },
+      { env },
+    );
+
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0, autoShutdown: false });
+    openServers.push(ui);
+
+    const initialRes = await fetch(`${ui.origin}/api/mr/config`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(initialRes.status, 200);
+    const initialBody = (await initialRes.json()) as {
+      config: { enabled: boolean; mode: string; max_concurrency: number };
+      engines: Array<{
+        id: string;
+        kind: string;
+        batonReviewModels: string[];
+        fallbackModels: string[];
+        hasApiKey: boolean;
+        maskedApiKey: string;
+      }>;
+      presets: Record<string, unknown>;
+      authSessions: unknown[];
+      history: unknown[];
+    };
+    assert.equal(initialBody.config.enabled, false);
+    assert.equal(initialBody.config.mode, "cross_review");
+    assert.ok(initialBody.presets.deepseek);
+    const codexEngine = initialBody.engines.find((e) => e.id === "codex");
+    assert.ok(codexEngine);
+    assert.deepEqual(codexEngine.batonReviewModels, ["gpt-5", "gpt-5-codex"]);
+    assert.deepEqual(codexEngine.fallbackModels, ["gpt-5-mini"]);
+
+    // Update [mr] config + add an api-key engine with secret
+    const rawApiKey = "sk-super-secret-deepseek-12345678";
+    const putRes = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          workspace_dirs: [cwd],
+          engines: [
+            {
+              id: "deepseek-main",
+              name: "DeepSeek",
+              kind: "api-key",
+              enabled: true,
+              preset: "deepseek",
+              model: "deepseek-chat",
+            },
+          ],
+        },
+        engineApiKeys: {
+          "deepseek-main": rawApiKey,
+        },
+      }),
+    });
+    assert.equal(putRes.status, 200);
+    const putText = await putRes.text();
+    assert.ok(!putText.includes(rawApiKey), "raw API key must never appear in HTTP response");
+
+    const updated = JSON.parse(putText) as typeof initialBody;
+    assert.equal(updated.config.enabled, true);
+    const ds = updated.engines.find((e) => e.id === "deepseek-main");
+    assert.ok(ds);
+    assert.equal(ds.hasApiKey, true);
+    assert.equal(ds.maskedApiKey, "sk-s...5678");
+
+    // Verify existing proxy & cli.* settings were preserved untouched
+    const savedConfig = loadConfig(cwd, { env });
+    assert.deepEqual(savedConfig.proxy, { enabled: true, https_proxy: "http://127.0.0.1:7897" });
+    assert.deepEqual(savedConfig.cli.codex?.execution_models, ["gpt-5"]);
+    assert.deepEqual(savedConfig.cli.codex?.review_models, ["gpt-5", "gpt-5-codex"]);
+    assert.equal(savedConfig.cli.codex?.auto_trigger, true);
+    assert.equal(savedConfig.cli.agy?.enabled, false);
+    assert.equal(savedConfig.mr?.enabled, true);
+
+    // Verify mr-secrets.json permissions 0o600 on Unix
+    const secretsFile = mrSecretsPath(home);
+    assert.equal(fs.existsSync(secretsFile), true);
+    if (process.platform !== "win32") {
+      const mode = fs.statSync(secretsFile).mode & 0o777;
+      assert.equal(mode, 0o600);
+    }
+
+    // Delete API key via null
+    const delKeyRes = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        engineApiKeys: { "deepseek-main": null },
+      }),
+    });
+    assert.equal(delKeyRes.status, 200);
+    const afterDel = (await delKeyRes.json()) as typeof initialBody;
+    const dsAfter = afterDel.engines.find((e) => e.id === "deepseek-main");
+    assert.equal(dsAfter?.hasApiKey, false);
+    assert.equal(dsAfter?.maskedApiKey, "");
+  });
+
+  it("manages host cookies (>1 MiB allowed) and tokens without leaking raw secrets", async () => {
+    const { cwd, env } = isolatedEnv();
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0, autoShutdown: false });
+    openServers.push(ui);
+
+    // Standard route still enforces 1 MiB limit
+    const largeConfigPayload = JSON.stringify({
+      mr: { workspace_dirs: ["x".repeat(1_200_000)] },
+    });
+    const tooLargeConfig = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: largeConfigPayload,
+    });
+    assert.equal(tooLargeConfig.status, 413);
+
+    // /api/mr/auth/cookies allows >1 MiB (up to 2 MiB)
+    const bigCookieValue = "c".repeat(1_200_000);
+    const cookieRes = await fetch(`${ui.origin}/api/mr/auth/cookies`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        host: "git.example.com:8443",
+        platform: "gitlab",
+        cookies: [
+          {
+            name: "_gitlab_session",
+            value: bigCookieValue,
+            domain: "git.example.com",
+            path: "/",
+            httpOnly: true,
+            secure: true,
+          },
+        ],
+      }),
+    });
+    assert.equal(cookieRes.status, 200);
+    const cookieText = await cookieRes.text();
+    assert.ok(!cookieText.includes(bigCookieValue), "raw cookies must not be returned");
+    const cookieJson = JSON.parse(cookieText) as {
+      ok: boolean;
+      sessions: Array<{ host: string; hasCookies: boolean; cookieCount: number }>;
+    };
+    assert.equal(cookieJson.ok, true);
+    assert.equal(cookieJson.sessions[0]?.host, "git.example.com:8443");
+    assert.equal(cookieJson.sessions[0]?.hasCookies, true);
+    assert.equal(cookieJson.sessions[0]?.cookieCount, 1);
+
+    // Save token
+    const rawToken = "glpat-secret-token-xyz";
+    const tokenRes = await fetch(`${ui.origin}/api/mr/auth/token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({ host: "git.example.com:8443", token: rawToken }),
+    });
+    assert.equal(tokenRes.status, 200);
+    const tokenText = await tokenRes.text();
+    assert.ok(!tokenText.includes(rawToken), "raw host token must not be returned");
+
+    // GET /api/mr/auth
+    const listRes = await fetch(`${ui.origin}/api/mr/auth`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(listRes.status, 200);
+    const listText = await listRes.text();
+    assert.ok(!listText.includes(rawToken));
+    assert.ok(!listText.includes(bigCookieValue));
+
+    // DELETE /api/mr/auth/:host (URL-encoded)
+    const delRes = await fetch(`${ui.origin}/api/mr/auth/${encodeURIComponent("git.example.com:8443")}`, {
+      method: "DELETE",
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(delRes.status, 200);
+    const delJson = (await delRes.json()) as { ok: boolean; sessions: unknown[] };
+    assert.equal(delJson.ok, true);
+    assert.equal(delJson.sessions.length, 0);
+  });
+
+  it("loads MR, handles 401 AUTH_REQUIRED, tracks read files, and expands LFS", async () => {
+    const { cwd, env } = isolatedEnv();
+    let requireAuth = true;
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (requireAuth) {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      if (url.includes("/api/v4/projects/") && url.endsWith("/merge_requests/42")) {
+        return new Response(
+          JSON.stringify({
+            iid: 42,
+            title: "feat: test mr",
+            web_url: "https://gitlab.example.com/team/app/-/merge_requests/42",
+            diff_refs: {
+              base_sha: "1111111111111111111111111111111111111111",
+              head_sha: "2222222222222222222222222222222222222222",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/merge_requests/42/diffs")) {
+        return new Response(
+          JSON.stringify([
+            {
+              old_path: "src/index.ts",
+              new_path: "src/index.ts",
+              new_file: false,
+              renamed_file: false,
+              deleted_file: false,
+              diff: "@@ -1,2 +1,3 @@\n const a = 1;\n+const b = 2;\n export { a };",
+            },
+            {
+              old_path: "assets/data.txt",
+              new_path: "assets/data.txt",
+              new_file: false,
+              renamed_file: false,
+              deleted_file: false,
+              diff: [
+                "@@ -1,3 +1,3 @@",
+                "-version https://git-lfs.github.com/spec/v1",
+                "-oid sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "-size 0",
+                "+version https://git-lfs.github.com/spec/v1",
+                "+oid sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+                "+size 11",
+              ].join("\n"),
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repository/files/assets%2Fdata.txt/raw?ref=1111111111111111111111111111111111111111")) {
+        return new Response("", { status: 200 });
+      }
+      if (url.includes("/repository/files/assets%2Fdata.txt/raw?ref=2222222222222222222222222222222222222222")) {
+        return new Response("hello world", { status: 200 });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+      mrFetchImpl: fakeFetch,
+    });
+    openServers.push(ui);
+
+    const mrUrl = "https://gitlab.example.com/team/app/-/merge_requests/42";
+    const authFailRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(authFailRes.status, 401);
+    const authFailJson = (await authFailRes.json()) as {
+      error: string;
+      host: string;
+      platform: string;
+      loginUrl: string;
+      canonicalUrl: string;
+    };
+    assert.equal(authFailJson.error, "AUTH_REQUIRED");
+    assert.equal(authFailJson.host, "gitlab.example.com");
+    assert.equal(authFailJson.platform, "gitlab");
+    assert.equal(authFailJson.loginUrl, "https://gitlab.example.com/users/sign_in");
+    assert.equal(authFailJson.canonicalUrl, mrUrl);
+
+    // Unlock auth and load MR
+    requireAuth = false;
+    const loadRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(loadRes.status, 200);
+    const loaded = (await loadRes.json()) as {
+      snapshot: { title: string; base: { sha: string }; head: { sha: string }; files: Array<{ path: string }> };
+      fingerprints: Record<string, string>;
+      state: { readFiles: Array<{ path: string }>; engineReviews: unknown[]; syntheses: unknown[] };
+      refreshSummary: unknown;
+      repoFound: boolean;
+    };
+    assert.equal(loaded.snapshot.title, "feat: test mr");
+    assert.equal(loaded.snapshot.files.length, 2);
+    assert.ok(loaded.fingerprints["src/index.ts"]);
+    assert.equal(loaded.repoFound, false);
+
+    // Mark file read
+    const readRes = await fetch(`${ui.origin}/api/mr/read`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        path: "src/index.ts",
+        fingerprint: loaded.fingerprints["src/index.ts"],
+        read: true,
+      }),
+    });
+    assert.equal(readRes.status, 200);
+    const readJson = (await readRes.json()) as { ok: boolean; readFiles: Array<{ path: string }> };
+    assert.equal(readJson.ok, true);
+    assert.equal(readJson.readFiles.length, 1);
+    assert.equal(readJson.readFiles[0]?.path, "src/index.ts");
+
+    // Expand LFS file
+    const lfsRes = await fetch(`${ui.origin}/api/mr/lfs`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        baseSha: loaded.snapshot.base.sha,
+        headSha: loaded.snapshot.head.sha,
+        path: "assets/data.txt",
+      }),
+    });
+    assert.equal(lfsRes.status, 200);
+    const lfsJson = (await lfsRes.json()) as {
+      file: { path: string; lfs?: string; patch: string };
+      fingerprint: string;
+    };
+    assert.equal(lfsJson.file.lfs, "expanded");
+    assert.match(lfsJson.file.patch, /\+hello world/);
+    assert.ok(lfsJson.fingerprint.length === 64);
+
+    // History now visible in GET /api/mr/config
+    const cfgRes = await fetch(`${ui.origin}/api/mr/config`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    const cfgJson = (await cfgRes.json()) as { history: Array<{ canonicalUrl: string }> };
+    assert.equal(cfgJson.history.length, 1);
+    assert.equal(cfgJson.history[0]?.canonicalUrl, mrUrl);
+  });
+
+  it("streams NDJSON events from POST /api/mr/review and aborts on disconnect & server shutdown", async () => {
+    const { cwd, env } = isolatedEnv();
+    const baseSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const mrUrl = "https://github.com/octocat/hello/pull/9";
+
+    const fakeGitHubFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/repos/octocat/hello/pulls/9")) {
+        return new Response(
+          JSON.stringify({
+            number: 9,
+            title: "fix: null check",
+            html_url: mrUrl,
+            base: { sha: baseSha, ref: "main" },
+            head: { sha: headSha, ref: "fix" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos/octocat/hello/pulls/9/files")) {
+        return new Response(
+          JSON.stringify([
+            {
+              filename: "src/app.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              patch: "@@ -1,2 +1,3 @@\n export function hi(name?: string) {\n+  if (!name) return '';\n   return name;\n }",
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/repos/octocat/hello/contents/`)) {
+        return new Response("export function hi(name?: string) {\n  return name;\n}\n", {
+          status: 200,
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    let reviewCalls = 0;
+    let holdAbortSignal: AbortSignal | undefined;
+    let holdMode = false;
+
+    const fakeReviewFetch = async (url: string, init?: RequestInit) => {
+      reviewCalls += 1;
+      if (holdMode) {
+        holdAbortSignal = init?.signal ?? undefined;
+        return await new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+            },
+            { once: true },
+          );
+        });
+      }
+      const isSynth = String(init?.body || "").includes("Final Review Synthesizer");
+      const content = JSON.stringify({
+        items: [
+          {
+            hunk: 1,
+            risk: isSynth ? "low" : "low",
+            reason: isSynth ? "综合结论：空值已拦截" : "空值边界检查",
+            suggestion: "可补充单元测试",
+          },
+        ],
+      });
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+      mrFetchImpl: fakeGitHubFetch,
+      mrReviewFetchOverride: fakeReviewFetch,
+    });
+    openServers.push(ui);
+
+    // Configure an api-key engine + synthesizer
+    await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: true,
+          synthesizer_engine_id: "ds-synth",
+          engines: [
+            {
+              id: "ds-synth",
+              name: "DeepSeek",
+              kind: "api-key",
+              enabled: true,
+              preset: "deepseek",
+              model: "deepseek-chat",
+            },
+          ],
+        },
+        engineApiKeys: {
+          "ds-synth": "sk-test-1234567890",
+        },
+      }),
+    });
+
+    // Load PR first
+    const loadRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(loadRes.status, 200);
+
+    // Stream review NDJSON
+    const reviewRes = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        baseSha,
+        headSha,
+        path: "src/app.ts",
+      }),
+    });
+    assert.equal(reviewRes.status, 200);
+    assert.match(reviewRes.headers.get("content-type") || "", /application\/x-ndjson/);
+    assert.equal(reviewRes.headers.get("cache-control"), "no-store");
+
+    const events = parseNdjson(await reviewRes.text());
+    const types = events.map((e) => e.type);
+    assert.ok(types.includes("engine_batch"));
+    assert.ok(types.includes("engine_done"));
+    assert.ok(types.includes("synthesis_start"));
+    assert.ok(types.includes("synthesis_done"));
+    assert.ok(types.includes("done"));
+    assert.equal(reviewCalls, 2);
+
+    // forceSynthesis reuses cached engine review and re-runs synthesis only
+    const synthOnlyRes = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        baseSha,
+        headSha,
+        path: "src/app.ts",
+        forceSynthesis: true,
+      }),
+    });
+    assert.equal(synthOnlyRes.status, 200);
+    const synthOnlyTypes = parseNdjson(await synthOnlyRes.text()).map((e) => e.type);
+    assert.ok(synthOnlyTypes.includes("engine_cached"));
+    assert.ok(synthOnlyTypes.includes("synthesis_start"));
+    assert.ok(synthOnlyTypes.includes("synthesis_done"));
+    assert.equal(reviewCalls, 3);
+
+    // Test client disconnect aborts in-flight review cleanly
+    holdMode = true;
+    const disconnectController = new AbortController();
+    const disconnectPromise = fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        baseSha,
+        headSha,
+        path: "src/app.ts",
+        force: true,
+      }),
+      signal: disconnectController.signal,
+    }).catch(() => null);
+
+    for (let i = 0; i < 40 && !holdAbortSignal; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(holdAbortSignal, "expected in-flight review fetch to start for disconnect test");
+    assert.equal(holdAbortSignal.aborted, false);
+    const firstHoldSignal = holdAbortSignal;
+    disconnectController.abort();
+    await disconnectPromise;
+    for (let i = 0; i < 40 && !firstHoldSignal.aborted; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(firstHoldSignal.aborted, true);
+
+    // Test server shutdown aborts in-flight review
+    holdAbortSignal = undefined;
+    const inflightController = new AbortController();
+    const inflightPromise = fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        baseSha,
+        headSha,
+        path: "src/app.ts",
+        force: true,
+      }),
+      signal: inflightController.signal,
+    }).catch(() => null);
+
+    // Wait briefly until fakeReviewFetch receives the signal
+    for (let i = 0; i < 40 && !holdAbortSignal; i += 1) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.ok(holdAbortSignal, "expected in-flight review fetch to start");
+    assert.equal(holdAbortSignal.aborted, false);
+
+    await ui.close();
+    assert.equal(holdAbortSignal.aborted, true);
+    inflightController.abort();
+    await inflightPromise;
+  });
+});
+
+describe("baton mr CLI, --tab/--mr flags, bootstrap, and Swift auth bridge", () => {
+  it("parses baton ui --tab/--mr and baton mr [url] arguments", () => {
+    assert.deepEqual(
+      parseUiArgs(["--tab", "__mr__", "--mr", "https://gitlab.example.com/a/b/-/merge_requests/1"]),
+      {
+        tab: "__mr__",
+        mr: "https://gitlab.example.com/a/b/-/merge_requests/1",
+      },
+    );
+    assert.throws(() => parseUiArgs(["--tab", "  "]), /--tab must not be empty/);
+    assert.throws(() => parseUiArgs(["--mr", "  "]), /--mr must not be empty/);
+
+    assert.deepEqual(parseMrArgs([]), { uiArgs: [] });
+    assert.deepEqual(
+      parseMrArgs([
+        "https://github.com/owner/repo/pull/12",
+        "--port",
+        "4567",
+        "--foreground",
+      ]),
+      {
+        url: "https://github.com/owner/repo/pull/12",
+        uiArgs: ["--port", "4567", "--foreground"],
+      },
+    );
+    assert.throws(() => parseMrArgs(["not-a-mr-url"]), /Invalid MR\/PR URL/);
+    assert.throws(
+      () =>
+        parseMrArgs([
+          "https://github.com/a/b/pull/1",
+          "https://github.com/a/b/pull/2",
+        ]),
+      /unknown argument/,
+    );
+  });
+
+  it("injects initialMrUrl and activeTab into renderUiPage and serves them via baton mr / baton ui", async () => {
+    const html = renderUiPage({
+      token: "tok",
+      version: "2.8.3",
+      initialActiveTab: "__mr__",
+      initialMrUrl: "https://gitlab.example.com/g/p/-/merge_requests/7",
+    });
+    assert.ok(html.includes(`"activeTab":"__mr__"`));
+    assert.ok(html.includes(`"initialMrUrl":"https://gitlab.example.com/g/p/-/merge_requests/7"`));
+
+    const { cwd, env } = isolatedEnv();
+    let launchedUrl = "";
+    let fetchPromise: Promise<string> | null = null;
+    const stdoutLines: string[] = [];
+
+    const code = await runMr(
+      ["https://github.com/octocat/hello/pull/9", "--foreground"],
+      {
+        cwd,
+        env,
+        stdout: { write: (s) => stdoutLines.push(s) },
+        idleGraceMs: 50,
+        startupGraceMs: 2000,
+        heartbeatIntervalMs: 0,
+        launchAppWindow: (url) => {
+          launchedUrl = url;
+          fetchPromise = fetch(url).then(async (res) => {
+            assert.equal(res.status, 200);
+            const text = await res.text();
+            const parsed = new URL(url);
+            const esUrl = `${parsed.origin}/api/events?token=${encodeURIComponent(
+              parsed.searchParams.get("token") || "",
+            )}`;
+            const ac = new AbortController();
+            const sseRes = await fetch(esUrl, { signal: ac.signal });
+            assert.equal(sseRes.status, 200);
+            ac.abort();
+            return text;
+          });
+          return {
+            browser: "fake-browser",
+            source: "option",
+            args: [],
+            userDataDir: cwd,
+            child: { on: () => {}, removeListener: () => {}, unref: () => {} } as never,
+          };
+        },
+      },
+    );
+
+    assert.equal(code, 0);
+    assert.ok(launchedUrl.startsWith("http://127.0.0.1:"));
+    const servedHtml = await fetchPromise!;
+    assert.ok(servedHtml.includes(`"activeTab":"__mr__"`));
+    assert.ok(servedHtml.includes(`"initialMrUrl":"https://github.com/octocat/hello/pull/9"`));
+    assert.match(stdoutLines.join(""), /OpenBaton UI listening/);
+
+    // Verify help output mentions baton mr and baton ui --tab/--mr
+    const helpOut: string[] = [];
+    const helpCode = await run(["help"], { stdout: { write: (s) => helpOut.push(s) } });
+    assert.equal(helpCode, 0);
+    assert.match(helpOut.join(""), /baton mr \[URL\]/);
+    assert.match(helpOut.join(""), /--tab TAB.*--mr URL/);
+
+    // Also verify runUi with --tab/--mr works
+    let uiLaunchedHtml = "";
+    const uiCode = await runUi(
+      ["--tab", "__mr__", "--mr", "https://gitlab.example.com/a/b/-/merge_requests/3", "--foreground"],
+      {
+        cwd,
+        env,
+        stdout: { write: () => {} },
+        idleGraceMs: 50,
+        startupGraceMs: 2000,
+        heartbeatIntervalMs: 0,
+        launchAppWindow: (url) => {
+          void fetch(url).then(async (r) => {
+            uiLaunchedHtml = await r.text();
+            const parsed = new URL(url);
+            const ac = new AbortController();
+            await fetch(`${parsed.origin}/api/events?token=${encodeURIComponent(parsed.searchParams.get("token") || "")}`, {
+              signal: ac.signal,
+            }).catch(() => {});
+            ac.abort();
+          });
+          return {
+            browser: "fake-browser",
+            source: "option",
+            args: [],
+            userDataDir: cwd,
+            child: { on: () => {}, removeListener: () => {}, unref: () => {} } as never,
+          };
+        },
+      },
+    );
+    assert.equal(uiCode, 0);
+    assert.ok(uiLaunchedHtml.includes(`"activeTab":"__mr__"`));
+    assert.ok(uiLaunchedHtml.includes(`"initialMrUrl":"https://gitlab.example.com/a/b/-/merge_requests/3"`));
+  });
+
+  it("includes openbatonAuth login window & cookie bridge in OpenBatonApp.swift", () => {
+    assert.ok(SWIFT_APP_SOURCE.includes('name: "openbatonAuth"'));
+    assert.ok(SWIFT_APP_SOURCE.includes('message.frameInfo.securityOrigin.host == "127.0.0.1"'));
+    assert.ok(SWIFT_APP_SOURCE.includes("WKWebsiteDataStore.default().httpCookieStore"));
+    assert.ok(SWIFT_APP_SOURCE.includes("openbaton:auth-result"));
+    assert.ok(SWIFT_APP_SOURCE.includes("createWebViewWith"));
+    assert.ok(SWIFT_APP_SOURCE.includes("width: 1240, height: 800"));
+    assert.ok(SWIFT_APP_SOURCE.includes("width: 900, height: 620"));
+  });
+});

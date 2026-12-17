@@ -11,6 +11,7 @@ export interface RenderUiPageOptions {
   initialInsightsPageSize?: number;
   initialActiveTab?: string;
   initialWebInspector?: boolean;
+  initialMrUrl?: string;
 }
 
 function safeJsonForScript(value: unknown): string {
@@ -48,6 +49,7 @@ export function renderUiPage(options: RenderUiPageOptions): string {
       typeof options.initialInsightsPageSize === "number" ? options.initialInsightsPageSize : 10,
     activeTab: typeof options.initialActiveTab === "string" ? options.initialActiveTab : "",
     webInspector: Boolean(options.initialWebInspector),
+    initialMrUrl: typeof options.initialMrUrl === "string" ? options.initialMrUrl.trim() : "",
   });
 
   const template = fs.readFileSync(indexPath, "utf8");

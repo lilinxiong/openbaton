@@ -6,6 +6,7 @@ import { runApp, type AppCommandOptions } from "./commands/app.js";
 import { runConfig } from "./commands/config.js";
 import { runHost } from "./commands/host.js";
 import { initProject } from "./commands/init.js";
+import { runMr } from "./commands/mr.js";
 import { runUi, type UiCommandOptions } from "./commands/ui.js";
 import { runUninstall } from "./commands/uninstall.js";
 import { runUpdate, type UpdateCommandOptions } from "./commands/update.js";
@@ -66,7 +67,8 @@ Usage:
                [--fallback-model ID ...] [--fallback-to-root | --no-fallback-to-root]
                [--watchdog-interval <0|60|90|120|180|300>]
   baton config --ui [--browser PATH] [--port PORT]
-  baton ui [--browser PATH] [--port PORT] [--foreground] [--server-only] [--auto-shutdown]
+  baton ui [--browser PATH] [--port PORT] [--tab TAB] [--mr URL] [--foreground] [--server-only] [--auto-shutdown]
+  baton mr [URL] [--browser PATH] [--port PORT] [--foreground]
   baton app install [--dir PATH] [--open] [--json]
   baton app uninstall [--dir PATH] [--json]
   baton app open [--dir PATH] [--json]
@@ -249,6 +251,20 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
     }
     if (command === "ui") {
       return await runUi(args, {
+        cwd,
+        stdout,
+        stderr,
+        stdin,
+        env,
+        version: VERSION,
+        adapterProvider: options.adapterProvider,
+        launchAppWindow: options.launchAppWindow,
+        idleGraceMs: options.idleGraceMs,
+        startupGraceMs: options.startupGraceMs,
+      });
+    }
+    if (command === "mr") {
+      return await runMr(args, {
         cwd,
         stdout,
         stderr,

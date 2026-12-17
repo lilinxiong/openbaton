@@ -30,6 +30,8 @@ interface ParsedUiArgs {
   foreground?: boolean;
   serverOnly?: boolean;
   autoShutdown?: boolean;
+  tab?: string;
+  mr?: string;
 }
 
 export interface UiCommandOptions {
@@ -43,6 +45,8 @@ export interface UiCommandOptions {
   idleGraceMs?: number;
   startupGraceMs?: number;
   heartbeatIntervalMs?: number;
+  initialTab?: string;
+  initialMrUrl?: string;
   launchAppWindow?: (url: string, options?: LaunchAppWindowOptions) => LaunchAppWindowResult;
   spawnBackgroundImpl?: typeof spawn;
 }
@@ -54,7 +58,7 @@ type UiDaemonIpcMessage =
 export function parseUiArgs(args: string[]): ParsedUiArgs {
   const flags = parseFlags(
     args,
-    ["browser", "port"],
+    ["browser", "port", "tab", "mr"],
     ["foreground", "server-only", "auto-shutdown"],
   );
   const rawBrowser = one(flags, "browser");
@@ -81,12 +85,26 @@ export function parseUiArgs(args: string[]): ParsedUiArgs {
     }
     port = parsed;
   }
+  const rawTab = one(flags, "tab");
+  let tab: string | undefined;
+  if (rawTab !== undefined) {
+    tab = rawTab.trim();
+    if (!tab) throw new Error("--tab must not be empty");
+  }
+  const rawMr = one(flags, "mr");
+  let mr: string | undefined;
+  if (rawMr !== undefined) {
+    mr = rawMr.trim();
+    if (!mr) throw new Error("--mr must not be empty");
+  }
   return {
     ...(browser !== undefined ? { browser } : {}),
     ...(port !== undefined ? { port } : {}),
     ...(flags.foreground ? { foreground: true } : {}),
     ...(serverOnly ? { serverOnly: true } : {}),
     ...(autoShutdown ? { autoShutdown: true } : {}),
+    ...(tab !== undefined ? { tab } : {}),
+    ...(mr !== undefined ? { mr } : {}),
   };
 }
 
@@ -195,6 +213,8 @@ function runUiBackground(
     "--foreground",
     ...(parsed.browser ? ["--browser", parsed.browser] : []),
     ...(parsed.port !== undefined ? ["--port", String(parsed.port)] : []),
+    ...(parsed.tab ? ["--tab", parsed.tab] : []),
+    ...(parsed.mr ? ["--mr", parsed.mr] : []),
   ];
 
   return new Promise<number>((resolve, reject) => {
@@ -305,6 +325,9 @@ async function runUiServerOnly(
   const env = options.env || process.env;
   const autoShutdown = Boolean(parsed.autoShutdown);
 
+  const initialMrUrl = parsed.mr ?? options.initialMrUrl;
+  const initialTab = parsed.tab ?? options.initialTab ?? (initialMrUrl ? "__mr__" : undefined);
+
   const uiServer = await startUiServer({
     cwd,
     env,
@@ -314,6 +337,8 @@ async function runUiServerOnly(
     idleGraceMs: options.idleGraceMs,
     heartbeatIntervalMs: options.heartbeatIntervalMs,
     autoShutdown,
+    ...(initialTab ? { initialTab } : {}),
+    ...(initialMrUrl ? { initialMrUrl } : {}),
   });
 
   const readyPayload = {
@@ -371,8 +396,15 @@ async function runUiServerOnly(
 
 export async function runUi(args: string[], options: UiCommandOptions = {}): Promise<number> {
   const parsed = parseUiArgs(args);
-  if (parsed.serverOnly) {
-    return runUiServerOnly(parsed, options);
+  const initialMrUrl = parsed.mr ?? (options.initialMrUrl?.trim() || undefined);
+  const initialTab = parsed.tab ?? (options.initialTab?.trim() || undefined) ?? (initialMrUrl ? "__mr__" : undefined);
+  const effectiveParsed: ParsedUiArgs = {
+    ...parsed,
+    ...(initialTab ? { tab: initialTab } : {}),
+    ...(initialMrUrl ? { mr: initialMrUrl } : {}),
+  };
+  if (effectiveParsed.serverOnly) {
+    return runUiServerOnly(effectiveParsed, options);
   }
   const cwd = options.cwd || process.cwd();
   const stdout = options.stdout || process.stdout;
@@ -385,12 +417,12 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
     options.startupGraceMs !== undefined ||
     options.heartbeatIntervalMs !== undefined;
   const runForeground =
-    parsed.foreground === true ||
+    effectiveParsed.foreground === true ||
     env.BATON_UI_FOREGROUND === "1" ||
     (hasInProcessOverrides && options.spawnBackgroundImpl === undefined);
 
   if (!runForeground) {
-    return runUiBackground(parsed, {
+    return runUiBackground(effectiveParsed, {
       cwd,
       stdout,
       env,
@@ -407,11 +439,13 @@ export async function runUi(args: string[], options: UiCommandOptions = {}): Pro
     uiServer = await startUiServer({
       cwd,
       env,
-      port: parsed.port,
+      port: effectiveParsed.port,
       version: options.version,
       adapterProvider: options.adapterProvider,
       idleGraceMs: options.idleGraceMs,
       heartbeatIntervalMs: options.heartbeatIntervalMs,
+      ...(initialTab ? { initialTab } : {}),
+      ...(initialMrUrl ? { initialMrUrl } : {}),
     });
   } catch (error) {
     notifyIpcCaughtError(error);

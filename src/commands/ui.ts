@@ -44,6 +44,8 @@ import {
 } from "../lib/self-update.js";
 import { renderUiPage, uiDistDir } from "../ui/page.js";
 import { initProject } from "./init.js";
+import { createMrRouteHandler } from "./ui-mr-routes.js";
+import type { CliRunnerOverride, ReviewFetchLike } from "../lib/mr/engines.js";
 import {
   buildStatePayload,
   HttpError,
@@ -252,6 +254,11 @@ export interface StartUiServerOptions {
   idleGraceMs?: number;
   heartbeatIntervalMs?: number;
   autoShutdown?: boolean;
+  initialTab?: string;
+  initialMrUrl?: string;
+  mrFetchImpl?: typeof fetch;
+  mrCliRunnerOverride?: CliRunnerOverride;
+  mrReviewFetchOverride?: ReviewFetchLike;
 }
 
 export interface UiServer {
@@ -287,7 +294,17 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     CliId,
     { controller: AbortController; finalized: boolean }
   >();
+  const activeMrAbortControllers = new Set<AbortController>();
   let currentUpdateJob: UiUpdateJob | null = null;
+  const handleMrApiRoute = createMrRouteHandler({
+    cwd,
+    env,
+    activeAbortControllers: activeMrAbortControllers,
+    isClosing: () => closing,
+    fetchImpl: options.mrFetchImpl,
+    cliRunnerOverride: options.mrCliRunnerOverride,
+    reviewFetchOverride: options.mrReviewFetchOverride,
+  });
 
   let boundPort = requestedPort;
   let hadSseClient = false;
@@ -448,6 +465,14 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         throw new HttpError(401, "Unauthorized: invalid or missing token");
       }
       const initialPrefs = loadUiPrefs(env);
+      const effectiveTab =
+        typeof options.initialTab === "string" && options.initialTab.trim()
+          ? options.initialTab.trim()
+          : initialPrefs.lastActiveTab;
+      const effectiveMrUrl =
+        typeof options.initialMrUrl === "string" && options.initialMrUrl.trim()
+          ? options.initialMrUrl.trim()
+          : undefined;
       sendHtml(
         res,
         200,
@@ -458,8 +483,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
           initialTheme: initialPrefs.theme,
           initialInsightsRefreshSec: initialPrefs.insightsRefreshSec,
           initialInsightsPageSize: initialPrefs.insightsPageSize,
-          initialActiveTab: initialPrefs.lastActiveTab,
+          initialActiveTab: effectiveTab,
           initialWebInspector: initialPrefs.webInspector,
+          initialMrUrl: effectiveMrUrl,
         }),
       );
       return true;
@@ -1038,6 +1064,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
 
     if (await handleCoreApiRoute(pathname, method, url, req, res, expectedOrigin)) return;
     if (await handleCliApiRoute(pathname, method, req, res)) return;
+    if (await handleMrApiRoute(pathname, method, req, res)) return;
     if (await handleUpdateApiRoute(pathname, method, url, req, res)) return;
 
     throw new HttpError(404, "Not found");
@@ -1060,6 +1087,10 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         }
       }
       activeProbes.clear();
+      for (const controller of activeMrAbortControllers) {
+        controller.abort(new Error("Server is shutting down"));
+      }
+      activeMrAbortControllers.clear();
       broadcastSse("lifecycle", { type: "closing" });
       for (const client of sseClients) {
         try {
