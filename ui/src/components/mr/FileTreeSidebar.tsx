@@ -23,6 +23,7 @@ export interface FileTreeSidebarProps {
   selectedPath: string | null;
   readPaths: ReadonlySet<string>;
   riskByPath: ReadonlyMap<string, ReviewRisk>;
+  commentCountsByPath?: ReadonlyMap<string, number>;
   reviewingPaths: ReadonlySet<string>;
   searchQuery: string;
   unreadOnly: boolean;
@@ -137,6 +138,7 @@ export function FileTreeSidebar({
   selectedPath,
   readPaths,
   riskByPath,
+  commentCountsByPath,
   reviewingPaths,
   searchQuery,
   unreadOnly,
@@ -272,6 +274,7 @@ export function FileTreeSidebar({
     const isSelected = selectedPath === file.path;
     const isRead = readPaths.has(file.path);
     const risk = riskByPath.get(file.path);
+    const commentCount = commentCountsByPath?.get(file.path) ?? 0;
     const isReviewing = reviewingPaths.has(file.path);
     const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
     const pureMove = isPureMoveFile(file);
@@ -314,6 +317,14 @@ export function FileTreeSidebar({
         </div>
 
         <div class="mr-tree-file-meta">
+          {commentCount > 0 && (
+            <span
+              class="mr-tree-comment-badge"
+              title={t("mrFileCommentsCountTitle", { count: commentCount })}
+            >
+              💬 {commentCount}
+            </span>
+          )}
           {risk && (
             <span class={getRiskBadgeClass(risk)} title={riskLabel(risk, t)}>
               {riskLabel(risk, t)}

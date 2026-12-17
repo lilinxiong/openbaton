@@ -8,6 +8,7 @@ export const CONFIG_NAME = "config.toml";
 export const SKILL_NAME = "SKILL.md";
 export const MR_SECRETS_NAME = "mr-secrets.json";
 export const MR_DB_NAME = "mr-review.sqlite";
+export const MR_REVIEWS_DIR_NAME = "mr-reviews";
 
 export function hostHome(env?: NodeJS.ProcessEnv): string {
   const source = env || process.env;
@@ -47,6 +48,16 @@ export function mrDbPath(
   }
   const env = homeDirOrOptions?.env ?? options?.env;
   return path.join(batonHomeDir(env), MR_DB_NAME);
+}
+export function mrReviewsDir(
+  homeDirOrOptions?: string | { env?: NodeJS.ProcessEnv },
+  options?: { env?: NodeJS.ProcessEnv },
+): string {
+  if (typeof homeDirOrOptions === "string") {
+    return path.join(homeDirOrOptions, BATON_DIR, MR_REVIEWS_DIR_NAME);
+  }
+  const env = homeDirOrOptions?.env ?? options?.env;
+  return path.join(batonHomeDir(env), MR_REVIEWS_DIR_NAME);
 }
 export function packageRoot(): string {
   const candidate = path.resolve(

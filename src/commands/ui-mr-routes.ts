@@ -32,6 +32,11 @@ import {
 } from "../lib/mr/export.js";
 import { computeFileFingerprint } from "../lib/mr/fingerprint.js";
 import { findLocalRepo } from "../lib/mr/git-diff.js";
+import {
+  getMrReviewMarkdownPath,
+  syncMrReviewMarkdown,
+  type MrReviewMarkdownMeta,
+} from "../lib/mr/markdown.js";
 import { reviewMrFile, type ReviewStreamEvent } from "../lib/mr/reviewer.js";
 import {
   clearHostAuth,
@@ -54,12 +59,14 @@ import type {
   HostAuthSessionSummary,
   MrApiEnginePreset,
   MrApiEngineProtocol,
+  MrCommentSide,
   MrFileDiff,
   MrLocalCliPreset,
   MrPlatform,
   MrReviewEngineKind,
+  ReviewRisk,
 } from "../lib/mr/types.js";
-import { parseMrUrl } from "../lib/mr/url.js";
+import { parseMrUrl, type ParsedMrUrl } from "../lib/mr/url.js";
 import { redactProxyCredentials } from "../lib/proxy.js";
 import {
   HttpError,
@@ -124,6 +131,75 @@ function requireNonEmptyString(value: unknown, field: string): string {
     throw new HttpError(400, `${field} must be a non-empty string`);
   }
   return value.trim();
+}
+
+function optionalPositiveInt(value: unknown, field: string): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new HttpError(400, `${field} must be a positive integer`);
+  }
+  return value;
+}
+
+function optionalCommentSide(value: unknown): MrCommentSide | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (value !== "old" && value !== "new" && value !== "file") {
+    throw new HttpError(400, "side must be old, new, or file");
+  }
+  return value;
+}
+
+function optionalCommentRisk(value: unknown): ReviewRisk | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (
+    value !== "none" &&
+    value !== "unknown" &&
+    value !== "low" &&
+    value !== "medium" &&
+    value !== "high"
+  ) {
+    throw new HttpError(400, "risk must be one of none, unknown, low, medium, high");
+  }
+  return value;
+}
+
+function resolveMarkdownMeta(parsed: ParsedMrUrl, store: MrStore): MrReviewMarkdownMeta {
+  const cached = getCachedMrSnapshot(parsed.canonicalUrl)?.snapshot;
+  if (cached) {
+    return {
+      canonicalUrl: cached.canonicalUrl,
+      platform: cached.platform,
+      host: cached.host,
+      projectPath: cached.projectPath,
+      iid: cached.iid,
+      title: cached.title,
+      webUrl: cached.webUrl,
+      baseSha: cached.base.sha,
+      headSha: cached.head.sha,
+    };
+  }
+  const history = store.getHistory(parsed.canonicalUrl);
+  if (history) {
+    return {
+      canonicalUrl: history.canonicalUrl,
+      platform: history.platform,
+      host: history.host,
+      projectPath: history.projectPath,
+      iid: history.iid,
+      title: history.title,
+      webUrl: history.canonicalUrl,
+      baseSha: history.baseSha,
+      headSha: history.headSha,
+    };
+  }
+  return {
+    canonicalUrl: parsed.canonicalUrl,
+    platform: parsed.platform,
+    host: parsed.host,
+    projectPath: parsed.projectPath,
+    iid: parsed.iid,
+    webUrl: parsed.webUrl,
+  };
 }
 
 function isBuiltinCliAvailable(cliId: string | undefined, env: NodeJS.ProcessEnv): boolean {
@@ -444,13 +520,30 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           fingerprints[file.path] = computeFileFingerprint(result.snapshot.canonicalUrl, file);
         }
         const mrState = store.getMrStateSnapshot(result.snapshot.canonicalUrl);
+        const markdownMeta: MrReviewMarkdownMeta = {
+          canonicalUrl: result.snapshot.canonicalUrl,
+          platform: result.snapshot.platform,
+          host: result.snapshot.host,
+          projectPath: result.snapshot.projectPath,
+          iid: result.snapshot.iid,
+          title: result.snapshot.title,
+          webUrl: result.snapshot.webUrl,
+          baseSha: result.snapshot.base.sha,
+          headSha: result.snapshot.head.sha,
+        };
+        const markdownPath =
+          mrState.comments.length > 0
+            ? syncMrReviewMarkdown(markdownMeta, mrState.comments, { env })
+            : getMrReviewMarkdownPath(markdownMeta, { env });
         sendJson(res, 200, {
           snapshot: result.snapshot,
           fingerprints,
+          markdownPath,
           state: {
             readFiles: mrState.readFiles,
             engineReviews: mrState.engineReviews,
             syntheses: mrState.syntheses,
+            comments: mrState.comments,
           },
           refreshSummary: result.refreshStats,
           repoFound: Boolean(result.repoDir),
@@ -465,6 +558,137 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           error instanceof Error ? error.message : String(error),
         );
         throw new HttpError(502, message);
+      } finally {
+        store.close();
+      }
+    }
+
+    if (pathname === "/api/mr/comments") {
+      assertMethod(method, "POST");
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      const canonicalUrl = requireNonEmptyString(body.canonicalUrl, "canonicalUrl");
+      const filePath = requireNonEmptyString(body.path, "path");
+      const commentBody = requireNonEmptyString(body.body, "body");
+      const id =
+        body.id !== undefined && body.id !== null && body.id !== ""
+          ? requireNonEmptyString(body.id, "id")
+          : undefined;
+      const hunkIndex = optionalPositiveInt(body.hunkIndex, "hunkIndex");
+      const side = optionalCommentSide(body.side);
+      const oldLine = optionalPositiveInt(body.oldLine, "oldLine");
+      const newLine = optionalPositiveInt(body.newLine, "newLine");
+      if (body.codeSnippet !== undefined && body.codeSnippet !== null && typeof body.codeSnippet !== "string") {
+        throw new HttpError(400, "codeSnippet must be a string");
+      }
+      const codeSnippet = typeof body.codeSnippet === "string" && body.codeSnippet.length > 0
+        ? body.codeSnippet
+        : undefined;
+      const sourceEngine =
+        typeof body.sourceEngine === "string" && body.sourceEngine.trim()
+          ? body.sourceEngine.trim()
+          : undefined;
+      const sourceModel =
+        typeof body.sourceModel === "string" && body.sourceModel.trim()
+          ? body.sourceModel.trim()
+          : undefined;
+      const risk = optionalCommentRisk(body.risk);
+      const parsed = safeParseMrUrl(canonicalUrl);
+      const store = await openMrStore({ env });
+      try {
+        const comment = store.upsertMrComment({
+          id,
+          canonicalUrl: parsed.canonicalUrl,
+          path: filePath,
+          hunkIndex,
+          side,
+          oldLine,
+          newLine,
+          codeSnippet,
+          body: commentBody,
+          sourceEngine,
+          sourceModel,
+          risk,
+        });
+        const comments = store.listMrComments(parsed.canonicalUrl);
+        const markdownPath = syncMrReviewMarkdown(
+          resolveMarkdownMeta(parsed, store),
+          comments,
+          { env },
+        );
+        sendJson(res, 200, { ok: true, comment, comments, markdownPath });
+        return true;
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      } finally {
+        store.close();
+      }
+    }
+
+    if (pathname === "/api/mr/comments/export") {
+      assertMethod(method, "POST");
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      const canonicalUrl = requireNonEmptyString(body.canonicalUrl, "canonicalUrl");
+      const parsed = safeParseMrUrl(canonicalUrl);
+      const store = await openMrStore({ env });
+      try {
+        const comments = store.listMrComments(parsed.canonicalUrl);
+        const markdownPath = syncMrReviewMarkdown(
+          resolveMarkdownMeta(parsed, store),
+          comments,
+          { env },
+        );
+        sendJson(res, 200, {
+          ok: true,
+          markdownPath,
+          commentCount: comments.length,
+        });
+        return true;
+      } finally {
+        store.close();
+      }
+    }
+
+    if (pathname.startsWith("/api/mr/comments/")) {
+      const rawId = pathname.slice("/api/mr/comments/".length);
+      if (!rawId || rawId.includes("/")) {
+        throw new HttpError(404, "Not found");
+      }
+      assertMethod(method, "DELETE");
+      let commentId: string;
+      try {
+        commentId = decodeURIComponent(rawId).trim();
+      } catch {
+        throw new HttpError(400, "Invalid comment id encoding");
+      }
+      if (!commentId || commentId.includes("/")) {
+        throw new HttpError(400, "Invalid comment id");
+      }
+      const reqUrl = new URL(req.url ?? pathname, "http://127.0.0.1");
+      const queryCanonicalUrl = reqUrl.searchParams.get("canonicalUrl");
+      const body = queryCanonicalUrl ? null : await readOptionalJsonBody(req);
+      const canonicalUrl = requireNonEmptyString(
+        queryCanonicalUrl ?? body?.canonicalUrl,
+        "canonicalUrl",
+      );
+      const parsed = safeParseMrUrl(canonicalUrl);
+      const store = await openMrStore({ env });
+      try {
+        store.deleteMrComment(commentId, parsed.canonicalUrl);
+        const comments = store.listMrComments(parsed.canonicalUrl);
+        const markdownPath = syncMrReviewMarkdown(
+          resolveMarkdownMeta(parsed, store),
+          comments,
+          { env },
+        );
+        sendJson(res, 200, { ok: true, comments, markdownPath });
+        return true;
       } finally {
         store.close();
       }

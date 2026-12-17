@@ -454,8 +454,28 @@ export interface MrConfig {
   synthesizer_engine_id: string;
   max_concurrency: number;
   timeout_sec: number;
+  diff_font_size?: number;
   workspace_dirs: string[];
   engines: MrReviewEngineConfig[];
+}
+
+export type MrCommentSide = "old" | "new" | "file";
+
+export interface MrReviewComment {
+  id: string;
+  canonicalUrl: string;
+  path: string;
+  hunkIndex?: number;
+  side?: MrCommentSide;
+  oldLine?: number;
+  newLine?: number;
+  codeSnippet?: string;
+  body: string;
+  sourceEngine?: string;
+  sourceModel?: string;
+  risk?: ReviewRisk;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface BrowserCookieEntry {
@@ -589,13 +609,49 @@ export interface MrAuthRequiredErrorPayload {
 export interface MrLoadResponse {
   snapshot: MrSnapshot;
   fingerprints: Record<string, string>;
+  markdownPath?: string;
   state: {
     readFiles: MrReadFileEntry[];
     engineReviews: StoredEngineReview[];
     syntheses: StoredSynthesis[];
+    comments?: MrReviewComment[];
   };
   refreshSummary: MrRefreshStats | null;
   repoFound: boolean;
+}
+
+export interface SaveMrCommentRequest {
+  id?: string;
+  canonicalUrl: string;
+  path: string;
+  hunkIndex?: number;
+  side?: MrCommentSide;
+  oldLine?: number;
+  newLine?: number;
+  codeSnippet?: string;
+  body: string;
+  sourceEngine?: string;
+  sourceModel?: string;
+  risk?: ReviewRisk;
+}
+
+export interface SaveMrCommentResponse {
+  ok: boolean;
+  comment: MrReviewComment;
+  comments: MrReviewComment[];
+  markdownPath: string;
+}
+
+export interface DeleteMrCommentResponse {
+  ok: boolean;
+  comments: MrReviewComment[];
+  markdownPath: string;
+}
+
+export interface ExportMrCommentsResponse {
+  ok: boolean;
+  markdownPath: string;
+  commentCount: number;
 }
 
 export interface MrReadResponse {

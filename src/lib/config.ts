@@ -107,6 +107,19 @@ export const MR_API_PRESETS = [
 export const DEFAULT_MR_SYNTHESIZER_ENGINE_ID = "codex";
 export const DEFAULT_MR_MAX_CONCURRENCY = 2;
 export const DEFAULT_MR_TIMEOUT_SEC = 90;
+export const MIN_MR_DIFF_FONT_SIZE = 11;
+export const MAX_MR_DIFF_FONT_SIZE = 22;
+export const DEFAULT_MR_DIFF_FONT_SIZE = 13;
+
+export function normalizeMrDiffFontSize(value: unknown): number {
+  if (value === undefined || value === null) {
+    return DEFAULT_MR_DIFF_FONT_SIZE;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error("mr.diff_font_size must be a finite number");
+  }
+  return Math.min(MAX_MR_DIFF_FONT_SIZE, Math.max(MIN_MR_DIFF_FONT_SIZE, Math.round(value)));
+}
 
 export function defaultMrConfig(): MrConfig {
   return {
@@ -117,6 +130,7 @@ export function defaultMrConfig(): MrConfig {
     synthesizer_engine_id: DEFAULT_MR_SYNTHESIZER_ENGINE_ID,
     max_concurrency: DEFAULT_MR_MAX_CONCURRENCY,
     timeout_sec: DEFAULT_MR_TIMEOUT_SEC,
+    diff_font_size: DEFAULT_MR_DIFF_FONT_SIZE,
     workspace_dirs: [],
     engines: [],
   };
@@ -310,6 +324,7 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
     raw.timeout_sec === undefined
       ? DEFAULT_MR_TIMEOUT_SEC
       : validatePositiveInt(raw.timeout_sec, "mr.timeout_sec");
+  const diff_font_size = normalizeMrDiffFontSize(raw.diff_font_size);
   const workspace_dirs = stringList(raw.workspace_dirs);
   if (raw.engines !== undefined && !Array.isArray(raw.engines)) {
     throw new Error("Invalid mr.engines: expected array");
@@ -334,6 +349,7 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
     synthesizer_engine_id,
     max_concurrency,
     timeout_sec,
+    diff_font_size,
     workspace_dirs,
     engines,
   };
@@ -388,6 +404,7 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
     synthesizer_engine_id: mr.synthesizer_engine_id,
     max_concurrency: mr.max_concurrency,
     timeout_sec: mr.timeout_sec,
+    diff_font_size: normalizeMrDiffFontSize(mr.diff_font_size),
     workspace_dirs: mr.workspace_dirs,
     engines: mr.engines.map((engine) => ({
       id: engine.id,

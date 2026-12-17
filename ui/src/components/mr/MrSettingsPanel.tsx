@@ -98,6 +98,17 @@ const DEFAULT_GEMINI_MODELS = [
   "gemini-3.5-flash-lite",
 ] as const;
 
+const MIN_DIFF_FONT_SIZE = 11;
+const MAX_DIFF_FONT_SIZE = 22;
+const DEFAULT_DIFF_FONT_SIZE = 13;
+
+function clampDiffFontSize(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_DIFF_FONT_SIZE;
+  }
+  return Math.min(MAX_DIFF_FONT_SIZE, Math.max(MIN_DIFF_FONT_SIZE, Math.round(value)));
+}
+
 function splitCliArgs(raw: string): string[] {
   const out: string[] = [];
   let current = "";
@@ -234,6 +245,7 @@ export function MrSettingsPanel({
   const [synthesizerEngineId, setSynthesizerEngineId] = useState<string>("codex");
   const [maxConcurrency, setMaxConcurrency] = useState<string>("2");
   const [timeoutSec, setTimeoutSec] = useState<string>("90");
+  const [diffFontSize, setDiffFontSize] = useState<number>(DEFAULT_DIFF_FONT_SIZE);
   const [workspaceDirs, setWorkspaceDirs] = useState<string[]>([]);
   const [newWorkspaceDir, setNewWorkspaceDir] = useState<string>("");
   const [engines, setEngines] = useState<DraftEngineRow[]>([]);
@@ -283,6 +295,7 @@ export function MrSettingsPanel({
     setSynthesizerEngineId(cfg.synthesizer_engine_id || "codex");
     setMaxConcurrency(String(cfg.max_concurrency ?? 2));
     setTimeoutSec(String(cfg.timeout_sec ?? 90));
+    setDiffFontSize(clampDiffFontSize(cfg.diff_font_size));
     setWorkspaceDirs([...(cfg.workspace_dirs ?? [])]);
     setEngines(
       configData.engines.map((e: ResolvedEngineSummary) => ({
@@ -657,6 +670,7 @@ export function MrSettingsPanel({
         synthesizer_engine_id: synthesizerEngineId || "codex",
         max_concurrency: parsedConcurrency,
         timeout_sec: parsedTimeout,
+        diff_font_size: clampDiffFontSize(diffFontSize),
         workspace_dirs: workspaceDirs,
         engines: serializedEngines,
       };
@@ -851,6 +865,67 @@ export function MrSettingsPanel({
                 <option value="cross_review">{t("mrModeCrossReview")}</option>
                 <option value="load_balance">{t("mrModeLoadBalance")}</option>
               </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Code Display / Diff Font Size */}
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("mrCodeDisplaySection")}</h3>
+              <div class="card-subtitle">{t("mrCodeDisplayHint")}</div>
+            </div>
+          </div>
+          <div class="pref-rows">
+            <div class="pref-row">
+              <div style={{ flex: "1 1 200px", minWidth: 0 }}>
+                <label class="pref-row-label" for="mr-diff-font-size-slider">
+                  {t("mrDiffFontSizeLabel")}
+                </label>
+              </div>
+              <div class="mr-font-size-controls">
+                <input
+                  id="mr-diff-font-size-slider"
+                  type="range"
+                  min={MIN_DIFF_FONT_SIZE}
+                  max={MAX_DIFF_FONT_SIZE}
+                  step={1}
+                  class="mr-font-size-slider"
+                  value={diffFontSize}
+                  onInput={(e) =>
+                    setDiffFontSize(
+                      clampDiffFontSize(Number((e.currentTarget as HTMLInputElement).value)),
+                    )
+                  }
+                />
+                <span class="badge mono mr-font-size-badge">{diffFontSize}px</span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={diffFontSize === DEFAULT_DIFF_FONT_SIZE}
+                  onClick={() => setDiffFontSize(DEFAULT_DIFF_FONT_SIZE)}
+                >
+                  {t("mrDiffFontSizeReset")}
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="mr-font-preview-wrap">
+            <div class="mr-font-preview-label">{t("mrDiffFontSizePreview")}</div>
+            <div class="mr-font-preview-box mono" style={{ fontSize: `${diffFontSize}px` }}>
+              <div class="mr-font-preview-line">
+                <span class="mr-font-preview-ln">14</span>
+                <span class="mr-font-preview-code">{"  const timeoutMs = config.timeoutSec * 1000;"}</span>
+              </div>
+              <div class="mr-font-preview-line is-del">
+                <span class="mr-font-preview-ln">15</span>
+                <span class="mr-font-preview-code">{"- return fetchWithRetry(url, timeoutMs);"}</span>
+              </div>
+              <div class="mr-font-preview-line is-add">
+                <span class="mr-font-preview-ln">15</span>
+                <span class="mr-font-preview-code">{"+ return fetchWithRetry(url, Math.max(timeoutMs, 5000));"}</span>
+              </div>
             </div>
           </div>
         </div>

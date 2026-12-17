@@ -1,7 +1,9 @@
 /** @jsxImportSource preact */
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  deleteMrComment,
   expandMrLfsFile,
+  exportMrCommentsMarkdown,
   extractMrAuthRequiredPayload,
   fetchMrConfig,
   isNativeAuthBridgeAvailable,
@@ -10,6 +12,8 @@ import {
   openNativeHostLogin,
   saveMrAuthCookies,
   saveMrAuthToken,
+  saveMrComment,
+  saveMrConfig,
   streamMrReview,
 } from "../../api";
 import type {
@@ -19,9 +23,11 @@ import type {
   MrFileDiff,
   MrLoadResponse,
   MrRefreshStats,
+  MrReviewComment,
   MrSnapshot,
   ReviewRisk,
   ReviewStreamEvent,
+  SaveMrCommentRequest,
   SynthesizedReviewResult,
   TranslateFn,
 } from "../../types";
@@ -128,6 +134,41 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+const MIN_DIFF_FONT_SIZE = 11;
+const MAX_DIFF_FONT_SIZE = 22;
+const DEFAULT_DIFF_FONT_SIZE = 13;
+
+function clampDiffFontSize(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_DIFF_FONT_SIZE;
+  }
+  return Math.min(MAX_DIFF_FONT_SIZE, Math.max(MIN_DIFF_FONT_SIZE, Math.round(value)));
+}
+
+function copyTextFallback(text: string): boolean {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function MrWorkspace({
   token,
   initialMrUrl,
@@ -186,6 +227,16 @@ export function MrWorkspace({
   const [viewMode, setViewMode] = useState<FileTreeViewMode>("tree");
   const [diffMode, setDiffMode] = useState<DiffViewMode>("split");
   const [wrapLines, setWrapLines] = useState<boolean>(false);
+  const [diffFontSize, setDiffFontSize] = useState<number>(DEFAULT_DIFF_FONT_SIZE);
+  const fontSizeSaveSeqRef = useRef<number>(0);
+
+  // Comments & synced Markdown doc state
+  const [markdownPath, setMarkdownPath] = useState<string>("");
+  const [comments, setComments] = useState<MrReviewComment[]>([]);
+  const [commentsPopoverOpen, setCommentsPopoverOpen] = useState<boolean>(false);
+  const [focusedCommentId, setFocusedCommentId] = useState<string | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<"path" | "prompt" | null>(null);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
 
   // Auto-review queue state
   const [paused, setPaused] = useState<boolean>(false);
@@ -213,6 +264,7 @@ export function MrWorkspace({
       const res = await fetchMrConfig(token);
       setConfigData(res);
       configDataRef.current = res;
+      setDiffFontSize(clampDiffFontSize(res.config.diff_font_size));
       return res;
     } catch {
       return null;
@@ -231,6 +283,9 @@ export function MrWorkspace({
   useEffect(() => {
     return () => {
       stopReviewQueue();
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current);
+      }
     };
   }, [stopReviewQueue]);
 
@@ -715,6 +770,10 @@ export function MrWorkspace({
         snapshotRef.current = res.snapshot;
         setFingerprints(res.fingerprints);
         fingerprintsRef.current = res.fingerprints;
+        setMarkdownPath(res.markdownPath ?? "");
+        setComments(res.state.comments ?? []);
+        setCommentsPopoverOpen(false);
+        setFocusedCommentId(null);
         setRepoFound(res.repoFound);
         setRefreshSummary(refresh ? res.refreshSummary : null);
         setPointerFilesByPath({});
@@ -1155,6 +1214,125 @@ export function MrWorkspace({
     [snapshot, selectedPath],
   );
 
+  const commentCountsByPath = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of comments) {
+      map.set(c.path, (map.get(c.path) ?? 0) + 1);
+    }
+    return map;
+  }, [comments]);
+
+  const selectedFileComments = useMemo(
+    () => (selectedPath ? comments.filter((c) => c.path === selectedPath) : []),
+    [comments, selectedPath],
+  );
+
+  const enginePresetsById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const eng of configData?.engines ?? []) {
+      const hint = eng.preset ?? eng.cliPreset ?? eng.cli ?? eng.id;
+      map.set(eng.id, hint);
+    }
+    return map;
+  }, [configData]);
+
+  const handleDiffFontSizeChange = useCallback(
+    (nextSize: number) => {
+      const clamped = clampDiffFontSize(nextSize);
+      setDiffFontSize(clamped);
+      setConfigData((prev) =>
+        prev
+          ? {
+              ...prev,
+              config: { ...prev.config, diff_font_size: clamped },
+            }
+          : prev,
+      );
+      const seq = ++fontSizeSaveSeqRef.current;
+      void saveMrConfig(token, { mr: { diff_font_size: clamped } })
+        .then((updated) => {
+          if (fontSizeSaveSeqRef.current !== seq) return;
+          setConfigData(updated);
+          configDataRef.current = updated;
+          setDiffFontSize(clampDiffFontSize(updated.config.diff_font_size));
+        })
+        .catch(() => {
+          // keep local visual size; user can adjust again or save in settings
+        });
+    },
+    [token],
+  );
+
+  const handleSaveComment = useCallback(
+    async (input: Omit<SaveMrCommentRequest, "canonicalUrl">) => {
+      const snap = snapshotRef.current;
+      if (!snap) return;
+      const res = await saveMrComment(token, {
+        ...input,
+        canonicalUrl: snap.canonicalUrl,
+      });
+      setComments(res.comments);
+      if (res.markdownPath) {
+        setMarkdownPath(res.markdownPath);
+      }
+      setFocusedCommentId(res.comment.id);
+    },
+    [token],
+  );
+
+  const handleDeleteComment = useCallback(
+    async (commentId: string) => {
+      const snap = snapshotRef.current;
+      if (!snap) return;
+      const res = await deleteMrComment(token, commentId, snap.canonicalUrl);
+      setComments(res.comments);
+      if (res.markdownPath) {
+        setMarkdownPath(res.markdownPath);
+      }
+      setFocusedCommentId((prev) => (prev === commentId ? null : prev));
+    },
+    [token],
+  );
+
+  const setTransientCopyFeedback = useCallback((kind: "path" | "prompt") => {
+    setCopyFeedback(kind);
+    if (copyFeedbackTimerRef.current !== null) {
+      window.clearTimeout(copyFeedbackTimerRef.current);
+    }
+    copyFeedbackTimerRef.current = window.setTimeout(() => {
+      setCopyFeedback(null);
+      copyFeedbackTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const handleCopyMarkdownPath = useCallback(() => {
+    const snap = snapshotRef.current;
+    if (!snap || !markdownPath) return;
+    copyTextFallback(markdownPath);
+    setTransientCopyFeedback("path");
+    void exportMrCommentsMarkdown(token, snap.canonicalUrl)
+      .then((res) => {
+        if (res.markdownPath) setMarkdownPath(res.markdownPath);
+      })
+      .catch(() => {});
+  }, [token, markdownPath, setTransientCopyFeedback]);
+
+  const handleCopyAgentPrompt = useCallback(() => {
+    const snap = snapshotRef.current;
+    if (!snap || !markdownPath) return;
+    const prompt = t("mrAgentFixPromptText", {
+      path: markdownPath,
+      count: comments.length,
+    });
+    copyTextFallback(prompt);
+    setTransientCopyFeedback("prompt");
+    void exportMrCommentsMarkdown(token, snap.canonicalUrl)
+      .then((res) => {
+        if (res.markdownPath) setMarkdownPath(res.markdownPath);
+      })
+      .catch(() => {});
+  }, [token, markdownPath, comments.length, t, setTransientCopyFeedback]);
+
   const enabledEngines = useMemo(
     () => configData?.engines.filter((e) => e.enabled) ?? [],
     [configData],
@@ -1300,11 +1478,92 @@ export function MrWorkspace({
           onConfigUpdated={(next) => {
             setConfigData(next);
             configDataRef.current = next;
+            setDiffFontSize(clampDiffFontSize(next.config.diff_font_size));
           }}
           onConfigSaved={onConfigInitialized}
         />
       ) : (
         <div class="mr-review-shell">
+          {/* Synced Markdown Review Doc Bar */}
+          {snapshot && markdownPath && (
+            <div class="mr-doc-bar">
+              <div class="mr-doc-bar-left">
+                <span class="mr-doc-bar-label">
+                  <span aria-hidden="true">📝</span> {t("mrDocBarLabel")}
+                </span>
+                <code class="mr-doc-path-pill mono" title={markdownPath}>
+                  {markdownPath}
+                </code>
+                <div class="mr-doc-count-wrap">
+                  <button
+                    type="button"
+                    class={`mr-chip mr-doc-count-btn ${commentsPopoverOpen ? "active" : ""}`}
+                    aria-expanded={commentsPopoverOpen}
+                    onClick={() => setCommentsPopoverOpen((v) => !v)}
+                  >
+                    {t("mrDocCommentCount", { count: comments.length })} {commentsPopoverOpen ? "▴" : "▾"}
+                  </button>
+                  {commentsPopoverOpen && (
+                    <div class="mr-doc-comments-popover" role="dialog" aria-label={t("mrDocBarLabel")}>
+                      {comments.length === 0 ? (
+                        <div class="mr-doc-popover-empty">{t("mrDocEmptyComments")}</div>
+                      ) : (
+                        <div class="mr-doc-popover-list">
+                          {comments.map((c) => {
+                            const loc =
+                              c.side === "file"
+                                ? t("mrFileLevelCommentTag")
+                                : c.side === "old" && c.oldLine !== undefined
+                                  ? t("mrLineCommentTagOld", { line: c.oldLine })
+                                  : c.newLine !== undefined
+                                    ? t("mrLineCommentTagNew", { line: c.newLine })
+                                    : c.hunkIndex !== undefined
+                                      ? t("mrHunkCommentTag", { index: c.hunkIndex })
+                                      : t("mrFileLevelCommentTag");
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                class="mr-doc-popover-item"
+                                onClick={() => {
+                                  setSelectedPath(c.path);
+                                  setFocusedCommentId(c.id);
+                                  setCommentsPopoverOpen(false);
+                                }}
+                              >
+                                <div class="mr-doc-popover-item-top">
+                                  <span class="mr-doc-popover-path mono">{c.path}</span>
+                                  <span class="mr-comment-loc-badge mono">{loc}</span>
+                                </div>
+                                <div class="mr-doc-popover-item-body">{c.body}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div class="mr-doc-bar-actions">
+                <button
+                  type="button"
+                  class={`btn btn-sm ${copyFeedback === "path" ? "mr-btn-read-active" : ""}`}
+                  onClick={handleCopyMarkdownPath}
+                >
+                  {copyFeedback === "path" ? t("mrDocCopiedPath") : t("mrDocCopyPath")}
+                </button>
+                <button
+                  type="button"
+                  class={`btn btn-sm ${copyFeedback === "prompt" ? "mr-btn-read-active" : "btn-primary"}`}
+                  onClick={handleCopyAgentPrompt}
+                >
+                  {copyFeedback === "prompt" ? t("mrDocCopiedPrompt") : t("mrDocCopyPrompt")}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Snapshot metadata + AI Review progress bar */}
           {snapshot && (
             <div class="mr-meta-and-status">
@@ -1475,6 +1734,7 @@ export function MrWorkspace({
                 selectedPath={selectedPath}
                 readPaths={readPaths}
                 riskByPath={riskByPath}
+                commentCountsByPath={commentCountsByPath}
                 reviewingPaths={reviewingPaths}
                 searchQuery={searchQuery}
                 unreadOnly={unreadOnly}
@@ -1483,7 +1743,10 @@ export function MrWorkspace({
                 viewMode={viewMode}
                 searchInputRef={searchInputRef}
                 t={t}
-                onSelectFile={(p) => setSelectedPath(p)}
+                onSelectFile={(p) => {
+                  setSelectedPath(p);
+                  setFocusedCommentId(null);
+                }}
                 onToggleRead={(p) => void handleToggleRead(p)}
                 onSearchChange={setSearchQuery}
                 onUnreadOnlyChange={setUnreadOnly}
@@ -1505,16 +1768,23 @@ export function MrWorkspace({
                       : { expanding: false, error: null }
                   }
                   reviewState={selectedFile ? (reviewsByPath[selectedFile.path] ?? null) : null}
+                  enginePresetsById={enginePresetsById}
+                  fileComments={selectedFileComments}
+                  focusedCommentId={focusedCommentId}
                   aiEnabled={Boolean(configData?.config.enabled && enabledEngines.length > 0)}
                   synthesizerEnabled={Boolean(configData?.config.synthesizer_enabled)}
                   diffMode={diffMode}
                   wrapLines={wrapLines}
+                  diffFontSize={diffFontSize}
                   t={t}
                   onDiffModeChange={setDiffMode}
                   onWrapLinesChange={setWrapLines}
+                  onDiffFontSizeChange={handleDiffFontSizeChange}
                   onToggleRead={(p) => void handleToggleRead(p)}
                   onReviewFile={handleReviewFile}
                   onRetryLfsExpand={(p) => void expandLfs(p)}
+                  onSaveComment={handleSaveComment}
+                  onDeleteComment={handleDeleteComment}
                 />
               </div>
             </div>

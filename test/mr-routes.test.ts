@@ -9,7 +9,7 @@ import { parseUiArgs, runUi, startUiServer, type UiServer } from "../src/command
 import { loadConfig, saveConfig } from "../src/lib/config.js";
 import { clearMrSnapshotCache, getCachedMrSnapshot } from "../src/lib/mr/export.js";
 import { SWIFT_APP_SOURCE } from "../src/lib/macos-app.js";
-import { mrSecretsPath } from "../src/lib/paths.js";
+import { mrReviewsDir, mrSecretsPath } from "../src/lib/paths.js";
 import { renderUiPage } from "../src/ui/page.js";
 import { fixtureAdapterEnv } from "./home.js";
 
@@ -119,6 +119,7 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     };
     assert.equal(initialBody.config.enabled, false);
     assert.equal(initialBody.config.mode, "cross_review");
+    assert.equal((initialBody.config as { diff_font_size?: number }).diff_font_size, 13);
     assert.ok(initialBody.presets.deepseek);
     const codexEngine = initialBody.engines.find((e) => e.id === "codex");
     assert.ok(codexEngine);
@@ -230,6 +231,40 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
       afterUiPut.mr?.engines.some((e) => e.id === "deepseek-main"),
       true,
     );
+
+    // Partial PUT /api/mr/config updating only diff_font_size preserves other [mr] fields and clamps 11..22
+    const fontRes = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: { diff_font_size: 17 },
+      }),
+    });
+    assert.equal(fontRes.status, 200);
+    const fontJson = (await fontRes.json()) as {
+      config: { enabled: boolean; diff_font_size?: number; engines: Array<{ id: string }> };
+    };
+    assert.equal(fontJson.config.diff_font_size, 17);
+    assert.equal(fontJson.config.enabled, true);
+    assert.equal(fontJson.config.engines.some((e) => e.id === "deepseek-main"), true);
+    assert.equal(loadConfig(cwd, { env }).mr?.diff_font_size, 17);
+
+    const clampFontRes = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: { diff_font_size: 99 },
+      }),
+    });
+    assert.equal(clampFontRes.status, 200);
+    const clampJson = (await clampFontRes.json()) as { config: { diff_font_size?: number } };
+    assert.equal(clampJson.config.diff_font_size, 22);
   });
 
   it("exposes localCliPresets and persists local-cli engines with cliAvailable checks via /api/mr/config", async () => {
@@ -551,7 +586,13 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     const loaded = (await loadRes.json()) as {
       snapshot: { title: string; base: { sha: string }; head: { sha: string }; files: Array<{ path: string }> };
       fingerprints: Record<string, string>;
-      state: { readFiles: Array<{ path: string }>; engineReviews: unknown[]; syntheses: unknown[] };
+      markdownPath: string;
+      state: {
+        readFiles: Array<{ path: string }>;
+        engineReviews: unknown[];
+        syntheses: unknown[];
+        comments: unknown[];
+      };
       refreshSummary: unknown;
       repoFound: boolean;
     };
@@ -559,6 +600,9 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     assert.equal(loaded.snapshot.files.length, 2);
     assert.ok(loaded.fingerprints["src/index.ts"]);
     assert.equal(loaded.repoFound, false);
+    assert.ok(loaded.markdownPath.startsWith(mrReviewsDir({ env })));
+    assert.ok(loaded.markdownPath.endsWith("gitlab.example.com-team-app-mr-42.md"));
+    assert.deepEqual(loaded.state.comments, []);
 
     // Mark file read
     const readRes = await fetch(`${ui.origin}/api/mr/read`, {
@@ -1060,6 +1104,194 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     assert.equal(holdAbortSignal.aborted, true);
     inflightController.abort();
     await inflightPromise;
+  });
+
+  it("supports MR comments CRUD routes and auto-syncs ~/.baton/mr-reviews/*.md", async () => {
+    const { cwd, env } = isolatedEnv();
+    const baseSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const headSha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const mrUrl = "https://github.com/octocat/hello/pull/15";
+
+    const fakeGitHubFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/repos/octocat/hello/pulls/15")) {
+        return new Response(
+          JSON.stringify({
+            number: 15,
+            title: "feat: comments & markdown",
+            html_url: mrUrl,
+            base: { sha: baseSha, ref: "main" },
+            head: { sha: headSha, ref: "feat/comments" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos/octocat/hello/pulls/15/files")) {
+        return new Response(
+          JSON.stringify([
+            {
+              filename: "src/app.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              patch: "@@ -1,1 +1,2 @@\n export const x = 1;\n+export const y = 2;",
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+      mrFetchImpl: fakeGitHubFetch,
+    });
+    openServers.push(ui);
+
+    // Load MR first to populate history & get markdownPath
+    const loadRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(loadRes.status, 200);
+    const loadJson = (await loadRes.json()) as { markdownPath: string };
+    assert.equal(
+      loadJson.markdownPath,
+      path.join(mrReviewsDir({ env }), "github.com-octocat-hello-pr-15.md"),
+    );
+
+    // Force export with 0 comments
+    const exportEmptyRes = await fetch(`${ui.origin}/api/mr/comments/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ canonicalUrl: mrUrl }),
+    });
+    assert.equal(exportEmptyRes.status, 200);
+    const exportEmptyJson = (await exportEmptyRes.json()) as {
+      ok: boolean;
+      markdownPath: string;
+      commentCount: number;
+    };
+    assert.equal(exportEmptyJson.ok, true);
+    assert.equal(exportEmptyJson.commentCount, 0);
+    assert.equal(fs.existsSync(exportEmptyJson.markdownPath), true);
+
+    // Add inline line comment
+    const createRes = await fetch(`${ui.origin}/api/mr/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        path: "src/app.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        codeSnippet: "export const y = 2;",
+        body: "Rename y to something descriptive",
+        sourceEngine: "Codex (Synthesis)",
+        sourceModel: "gpt-5.3-codex",
+        risk: "medium",
+      }),
+    });
+    assert.equal(createRes.status, 200);
+    const createJson = (await createRes.json()) as {
+      ok: boolean;
+      comment: { id: string; body: string };
+      comments: Array<{ id: string }>;
+      markdownPath: string;
+    };
+    assert.equal(createJson.ok, true);
+    assert.equal(createJson.comments.length, 1);
+    const mdAfterCreate = fs.readFileSync(createJson.markdownPath, "utf8");
+    assert.match(mdAfterCreate, /feat: comments & markdown/);
+    assert.match(mdAfterCreate, /Rename y to something descriptive/);
+    assert.match(mdAfterCreate, /Codex \(Synthesis\) \(gpt-5\.3-codex\)/);
+
+    // Edit existing comment
+    const editRes = await fetch(`${ui.origin}/api/mr/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        id: createJson.comment.id,
+        canonicalUrl: mrUrl,
+        path: "src/app.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        codeSnippet: "export const y = 2;",
+        body: "Rename y to retryLimitMs",
+        sourceEngine: "Codex (Synthesis)",
+        sourceModel: "gpt-5.3-codex",
+        risk: "medium",
+      }),
+    });
+    assert.equal(editRes.status, 200);
+    const mdAfterEdit = fs.readFileSync(createJson.markdownPath, "utf8");
+    assert.match(mdAfterEdit, /Rename y to retryLimitMs/);
+    assert.doesNotMatch(mdAfterEdit, /Rename y to something descriptive/);
+
+    // Add second (file-level) comment, then delete first via query param and second via JSON body
+    const createSecondRes = await fetch(`${ui.origin}/api/mr/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        path: "src/app.ts",
+        side: "file",
+        body: "Document exported constants",
+      }),
+    });
+    assert.equal(createSecondRes.status, 200);
+    const createSecondJson = (await createSecondRes.json()) as {
+      comment: { id: string };
+      comments: Array<{ id: string }>;
+    };
+    assert.equal(createSecondJson.comments.length, 2);
+
+    // Reload MR and verify state.comments includes both
+    const reloadRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(reloadRes.status, 200);
+    const reloadJson = (await reloadRes.json()) as { state: { comments: Array<{ id: string }> } };
+    assert.equal(reloadJson.state.comments.length, 2);
+
+    const del1 = await fetch(
+      `${ui.origin}/api/mr/comments/${encodeURIComponent(createJson.comment.id)}?canonicalUrl=${encodeURIComponent(mrUrl)}`,
+      {
+        method: "DELETE",
+        headers: { "X-Baton-Token": ui.token },
+      },
+    );
+    assert.equal(del1.status, 200);
+    const del1Json = (await del1.json()) as { ok: boolean; comments: Array<{ id: string }> };
+    assert.equal(del1Json.ok, true);
+    assert.equal(del1Json.comments.length, 1);
+
+    const del2 = await fetch(
+      `${ui.origin}/api/mr/comments/${encodeURIComponent(createSecondJson.comment.id)}`,
+      {
+        method: "DELETE",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Baton-Token": ui.token,
+        },
+        body: JSON.stringify({ canonicalUrl: mrUrl }),
+      },
+    );
+    assert.equal(del2.status, 200);
+    const del2Json = (await del2.json()) as { ok: boolean; comments: Array<{ id: string }> };
+    assert.equal(del2Json.comments.length, 0);
+    const mdAfterDeletes = fs.readFileSync(createJson.markdownPath, "utf8");
+    assert.match(mdAfterDeletes, /Total Comments\*\*: 0/);
+    assert.match(mdAfterDeletes, /No review comments recorded yet/);
   });
 });
 

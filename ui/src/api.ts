@@ -4,8 +4,10 @@ import type {
   BrowserCookieEntry,
   CancelProbeResponse,
   ClearNativeHostCookiesResult,
+  DeleteMrCommentResponse,
   DiscoverModelsRequest,
   DiscoverModelsResponse,
+  ExportMrCommentsResponse,
   HostAuthSessionSummary,
   MrAuthRequiredErrorPayload,
   MrConfig,
@@ -19,6 +21,8 @@ import type {
   RestartServerResponse,
   ReviewStreamEvent,
   SaveConfigResponse,
+  SaveMrCommentRequest,
+  SaveMrCommentResponse,
   SaveUiPrefsResponse,
   SseStatus,
   StartProbeResponse,
@@ -359,6 +363,41 @@ export function markMrFileRead(
   return apiFetch<MrReadResponse>(token, "/api/mr/read", {
     method: "POST",
     body: JSON.stringify(body),
+  });
+}
+
+export function saveMrComment(
+  token: string,
+  body: SaveMrCommentRequest,
+): Promise<SaveMrCommentResponse> {
+  return apiFetch<SaveMrCommentResponse>(token, "/api/mr/comments", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteMrComment(
+  token: string,
+  id: string,
+  canonicalUrl: string,
+): Promise<DeleteMrCommentResponse> {
+  const params = new URLSearchParams({ canonicalUrl });
+  return apiFetch<DeleteMrCommentResponse>(
+    token,
+    `/api/mr/comments/${encodeURIComponent(id)}?${params.toString()}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function exportMrCommentsMarkdown(
+  token: string,
+  canonicalUrl: string,
+): Promise<ExportMrCommentsResponse> {
+  return apiFetch<ExportMrCommentsResponse>(token, "/api/mr/comments/export", {
+    method: "POST",
+    body: JSON.stringify({ canonicalUrl }),
   });
 }
 

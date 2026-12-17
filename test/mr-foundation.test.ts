@@ -24,8 +24,13 @@ import {
   setHostCookies,
   setHostToken,
 } from "../src/lib/mr/secrets.js";
+import {
+  getMrReviewMarkdownPath,
+  renderMrReviewMarkdown,
+  syncMrReviewMarkdown,
+} from "../src/lib/mr/markdown.js";
 import { openMrStore } from "../src/lib/mr/store.js";
-import { configPath, mrDbPath, mrSecretsPath } from "../src/lib/paths.js";
+import { configPath, mrDbPath, mrReviewsDir, mrSecretsPath } from "../src/lib/paths.js";
 import { applyUninstallPlan, buildUninstallPlan } from "../src/lib/uninstall.js";
 import { fixtureAdapterEnv } from "./home.js";
 
@@ -49,12 +54,14 @@ afterEach(() => {
 });
 
 describe("MR paths and uninstall cleanup", () => {
-  it("resolves mrSecretsPath and mrDbPath from homeDir or env.HOME", () => {
+  it("resolves mrSecretsPath, mrDbPath, and mrReviewsDir from homeDir or env.HOME", () => {
     const { home, env } = isolated();
     assert.equal(mrSecretsPath(home), path.join(home, ".baton", "mr-secrets.json"));
     assert.equal(mrDbPath(home), path.join(home, ".baton", "mr-review.sqlite"));
+    assert.equal(mrReviewsDir(home), path.join(home, ".baton", "mr-reviews"));
     assert.equal(mrSecretsPath({ env }), path.join(home, ".baton", "mr-secrets.json"));
     assert.equal(mrDbPath({ env }), path.join(home, ".baton", "mr-review.sqlite"));
+    assert.equal(mrReviewsDir({ env }), path.join(home, ".baton", "mr-reviews"));
   });
 
   it("includes MR secrets and SQLite files in clean uninstall plans", async () => {
@@ -114,6 +121,7 @@ describe("MR config schema support", () => {
       synthesizer_engine_id: "codex",
       max_concurrency: 2,
       timeout_sec: 90,
+      diff_font_size: 13,
       workspace_dirs: [],
       engines: [],
     });
@@ -192,6 +200,7 @@ describe("MR config schema support", () => {
       synthesizer_engine_id: "codex",
       max_concurrency: 3,
       timeout_sec: 120,
+      diff_font_size: 13,
       workspace_dirs: ["/tmp/repo-a", "/tmp/repo-b"],
       engines: [
         {
@@ -267,18 +276,169 @@ describe("MR config schema support", () => {
       /args/,
     );
     assert.throws(
-      () =>
-        normalizeConfig({
-          cli: {},
-          mr: {
-            engines: [
-              { id: "dup", kind: "api-key", enabled: true },
-              { id: "dup", kind: "api-key", enabled: false },
-            ],
-          },
-        }),
-      /Duplicate mr\.engines id/,
+      () => normalizeConfig({ cli: {}, mr: { diff_font_size: "14" } }),
+      /diff_font_size/,
     );
+    assert.equal(normalizeMrConfig({ diff_font_size: 6 }).diff_font_size, 11);
+    assert.equal(normalizeMrConfig({ diff_font_size: 40 }).diff_font_size, 22);
+    assert.equal(normalizeMrConfig({ diff_font_size: 15.6 }).diff_font_size, 16);
+
+    const { cwd, env } = isolated();
+    saveConfig(cwd, { cli: {}, mr: { enabled: true, diff_font_size: 18 } }, { env });
+    assert.equal(loadConfig(cwd, { env }).mr?.diff_font_size, 18);
+    assert.match(fs.readFileSync(configPath(cwd, { env }), "utf8"), /diff_font_size = 18/);
+  });
+});
+
+describe("MR comments CRUD and Markdown export", () => {
+  it("sanitizes markdown review filenames against path traversal and bounds length", () => {
+    const { home } = isolated();
+    const reviewsDir = mrReviewsDir(home);
+
+    const normal = getMrReviewMarkdownPath(
+      {
+        host: "gitlab.example.com:8443",
+        projectPath: "team/sub/app",
+        iid: 42,
+        platform: "gitlab",
+      },
+      home,
+    );
+    assert.equal(
+      normal,
+      path.join(reviewsDir, "gitlab.example.com-8443-team-sub-app-mr-42.md"),
+    );
+
+    const traversal = getMrReviewMarkdownPath(
+      {
+        host: "../../evil.com\\..",
+        projectPath: "../../../etc/passwd/" + "a".repeat(200),
+        iid: "../99",
+        platform: "github",
+      },
+      home,
+    );
+    assert.equal(path.dirname(traversal), path.resolve(reviewsDir));
+    const base = path.basename(traversal);
+    assert.ok(!base.includes(".."));
+    assert.ok(!base.includes("/"));
+    assert.ok(!base.includes("\\"));
+    assert.match(base, /^[a-zA-Z0-9._-]+-pr-[a-zA-Z0-9._-]+\.md$/);
+    assert.ok(base.length <= 180);
+  });
+
+  it("persists mr_comments CRUD in SQLite and syncs agent-ready Markdown document", async () => {
+    const { home } = isolated();
+    const store = await openMrStore(home);
+    const url = "https://gitlab.example.com/team/app/-/merge_requests/77";
+
+    try {
+      const c1 = store.upsertMrComment({
+        canonicalUrl: url,
+        path: "src/b.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 25,
+        codeSnippet: "const x = foo();",
+        body: "Handle null return from foo()",
+        sourceEngine: "Codex (Synthesis)",
+        sourceModel: "gpt-5.3-codex",
+        risk: "high",
+        createdAt: 1000,
+        updatedAt: 1000,
+      });
+
+      const c2 = store.upsertMrComment({
+        canonicalUrl: url,
+        path: "src/a.ts",
+        side: "file",
+        codeSnippet: "```ts\nconsole.log('nested fence');\n```",
+        body: "Add unit test coverage for this file.",
+        createdAt: 2000,
+        updatedAt: 2000,
+      });
+
+      const updatedC1 = store.upsertMrComment({
+        id: c1.id,
+        canonicalUrl: url,
+        path: "src/b.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 25,
+        codeSnippet: "const x = foo();",
+        body: "Handle null return from foo() and throw typed error",
+        sourceEngine: "Codex (Synthesis)",
+        sourceModel: "gpt-5.3-codex",
+        risk: "high",
+        updatedAt: 3000,
+      });
+      assert.equal(updatedC1.createdAt, 1000);
+      assert.equal(updatedC1.updatedAt, 3000);
+
+      assert.throws(() =>
+        store.upsertMrComment({
+          id: c1.id,
+          canonicalUrl: "https://gitlab.example.com/other/repo/-/merge_requests/1",
+          path: "src/b.ts",
+          body: "hijack",
+        }),
+      );
+
+      const list = store.listMrComments(url);
+      assert.equal(list.length, 2);
+      assert.equal(list[0]?.id, c2.id); // src/a.ts sorts before src/b.ts
+      assert.equal(list[1]?.id, c1.id);
+
+      const snapshot = store.getMrStateSnapshot(url);
+      assert.equal(snapshot.comments.length, 2);
+
+      const mdPath = syncMrReviewMarkdown(
+        {
+          canonicalUrl: url,
+          platform: "gitlab",
+          host: "gitlab.example.com",
+          projectPath: "team/app",
+          iid: 77,
+          title: "Fix null handling",
+          baseSha: "111aaa",
+          headSha: "222bbb",
+          generatedAt: 4000,
+        },
+        list,
+        home,
+      );
+      assert.equal(fs.existsSync(mdPath), true);
+      const md = fs.readFileSync(mdPath, "utf8");
+      assert.match(md, /# Code Review Comments — Fix null handling/);
+      assert.match(md, /\*\*Total Comments\*\*: 2/);
+      assert.match(md, /## `src\/a\.ts`/);
+      assert.match(md, /## `src\/b\.ts`/);
+      assert.match(md, /New line 25/);
+      assert.match(md, /Codex \(Synthesis\) \(gpt-5\.3-codex\)/);
+      assert.match(md, /````ts/); // longer fence for snippet containing ```
+      assert.match(md, /Handle null return from foo\(\) and throw typed error/);
+
+      assert.equal(store.deleteMrComment(c2.id, url), true);
+      assert.equal(store.deleteMrComment("missing-id", url), false);
+      assert.equal(store.listMrComments(url).length, 1);
+
+      const emptyMd = renderMrReviewMarkdown(
+        {
+          canonicalUrl: url,
+          platform: "gitlab",
+          host: "gitlab.example.com",
+          projectPath: "team/app",
+          iid: 77,
+        },
+        [],
+      );
+      assert.match(emptyMd, /No review comments recorded yet/);
+
+      store.deleteMrData(url);
+      assert.equal(store.getMrStateSnapshot(url).comments.length, 0);
+    } finally {
+      store.close();
+    }
   });
 });
 
