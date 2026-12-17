@@ -746,42 +746,73 @@ function extractCodexNdjsonOutput(stdout: string): {
   return { agentText, ndjsonError };
 }
 
+function parseAgyJsonEnvelope(stdout: string): Record<string, unknown> | null {
+  const trimmed = stdout.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (isRecord(parsed)) return parsed;
+  } catch {
+    // Fall back to scanning trailing JSON lines (e.g. if a CLI warning precedes the JSON envelope).
+  }
+  const lines = trimmed.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].trim();
+    if (!line.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      // keep scanning
+    }
+  }
+  return null;
+}
+
 function unwrapAgyOutput(stdout: string): string {
   const trimmed = stdout.trim();
   if (!trimmed) return trimmed;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (isRecord(parsed)) {
-      if (Array.isArray(parsed.items)) {
-        return trimmed;
+  const parsed = parseAgyJsonEnvelope(trimmed);
+  if (parsed) {
+    if (Array.isArray(parsed.items)) {
+      return JSON.stringify(parsed);
+    }
+    for (const key of [
+      "structured_output",
+      "result",
+      "response",
+      "text",
+      "content",
+      "message",
+    ]) {
+      const val = parsed[key];
+      if (typeof val === "string" && val.trim()) {
+        return val;
       }
-      for (const key of [
-        "structured_output",
-        "result",
-        "response",
-        "text",
-        "content",
-        "message",
-      ]) {
-        const val = parsed[key];
-        if (typeof val === "string" && val.trim()) {
-          return val;
+      if (isRecord(val)) {
+        if (Array.isArray(val.items)) {
+          return JSON.stringify(val);
         }
-        if (isRecord(val)) {
-          if (Array.isArray(val.items)) {
-            return JSON.stringify(val);
-          }
-          if (typeof val.text === "string" && val.text.trim()) {
-            return val.text;
-          }
-          if (typeof val.content === "string" && val.content.trim()) {
-            return val.content;
-          }
+        if (typeof val.text === "string" && val.text.trim()) {
+          return val.text;
+        }
+        if (typeof val.content === "string" && val.content.trim()) {
+          return val.content;
         }
       }
     }
-  } catch {
-    // Not a single JSON envelope; fall back to raw stdout parsing.
+    if (
+      parsed.status === "ERROR" ||
+      (typeof parsed.error === "string" && parsed.error.trim())
+    ) {
+      throw new Error(
+        `Agy CLI error: ${redactProxyCredentials(
+          typeof parsed.error === "string" && parsed.error.trim()
+            ? parsed.error.trim()
+            : JSON.stringify(parsed),
+        )}`,
+      );
+    }
   }
   return trimmed;
 }
@@ -956,19 +987,16 @@ async function invokeAgyCli(
     }
 
     const args = [
-      "-p",
       "--output-format",
       "json",
-      "--input-format",
-      "text",
       "--json-schema",
       schemaJson,
       "--model",
       model,
       "--disable-slash-commands",
       "--sandbox",
-      "--mode",
-      "plan",
+      "--print",
+      combinedPrompt,
     ];
 
     try {
@@ -976,7 +1004,7 @@ async function invokeAgyCli(
         cli: "agy",
         command,
         args,
-        stdin: combinedPrompt,
+        stdin: "",
         env: childEnv,
         timeoutMs,
         signal: options.signal,

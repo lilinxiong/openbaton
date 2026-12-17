@@ -408,7 +408,9 @@ describe("MR review engines and drivers", () => {
         assert.equal(req.env.HTTPS_PROXY, undefined);
         assert.ok(req.args.includes("--disable-slash-commands"));
         assert.ok(req.args.includes("--sandbox"));
-        assert.match(req.stdin, /Do NOT call baton/i);
+        const printIdx = req.args.indexOf("--print");
+        assert.ok(printIdx >= 0 && printIdx + 1 < req.args.length);
+        assert.match(req.args[printIdx + 1], /Do NOT call baton/i);
         if (req.model === "agy-primary") {
           return { exitCode: 1, stdout: "", stderr: "429 quota exceeded" };
         }

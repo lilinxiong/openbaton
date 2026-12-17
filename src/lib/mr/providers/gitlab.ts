@@ -254,6 +254,20 @@ export async function fetchGitLabMrMetadata(
   });
 
   if (!res.ok) {
+    if (
+      res.status === 404 &&
+      (auth.method === "none" || auth.method === "browser-cookies")
+    ) {
+      throw new MrAuthRequiredError({
+        host: parsed.host,
+        platform: "gitlab",
+        loginUrl: parsed.loginUrl,
+        canonicalUrl: parsed.canonicalUrl,
+        status: 404,
+        reason:
+          "GitLab MR returned 404 (private repository or expired session; authentication required)",
+      });
+    }
     throw new Error(
       `GitLab MR metadata request failed (${res.status}) for ${parsed.canonicalUrl}`,
     );
