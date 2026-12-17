@@ -118,6 +118,7 @@ export interface CreateMrRouteHandlerOptions {
   fetchImpl?: typeof fetch;
   cliRunnerOverride?: CliRunnerOverride;
   reviewFetchOverride?: ReviewFetchLike;
+  reviewPingIntervalMs?: number;
 }
 
 function assertMethod(method: string, expected: string): void {
@@ -911,8 +912,13 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
 
       const controller = new AbortController();
       activeAbortControllers.add(controller);
+      let pingTimer: ReturnType<typeof setInterval> | undefined;
 
       const abortReview = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = undefined;
+        }
         if (!res.writableEnded && !res.writableFinished) {
           controller.abort(new Error("Client disconnected"));
         }
@@ -945,13 +951,27 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
         "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff",
       });
+      req.setTimeout?.(0);
+      res.setTimeout?.(0);
+      res.flushHeaders?.();
 
-      const writeNdjson = (payload: ReviewStreamEvent | { type: "error"; error: string }) => {
+      const writeNdjson = (
+        payload: ReviewStreamEvent | { type: "error"; error: string } | { type: "ping" },
+      ) => {
         if (res.writableEnded || res.destroyed || controller.signal.aborted) {
           return;
         }
         res.write(`${JSON.stringify(payload)}\n`);
       };
+
+      writeNdjson({ type: "ping" });
+      const pingIntervalMs = options.reviewPingIntervalMs ?? 15_000;
+      if (pingIntervalMs > 0) {
+        pingTimer = setInterval(() => {
+          writeNdjson({ type: "ping" });
+        }, pingIntervalMs);
+        pingTimer.unref?.();
+      }
 
       const roundRobinOffset = roundRobinCounter;
       roundRobinCounter = (roundRobinCounter + 1) % Number.MAX_SAFE_INTEGER;
@@ -996,6 +1016,10 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           writeNdjson({ type: "error", error: message });
         }
       } finally {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = undefined;
+        }
         activeAbortControllers.delete(controller);
         res.off("close", onResClose);
         req.off("aborted", onReqAborted);

@@ -680,6 +680,7 @@ export interface MrLfsResponse {
 }
 
 export type ReviewStreamEvent =
+  | { type: "ping" }
   | { type: "engine_cached"; engineId: string; result: EngineReviewResult }
   | {
       type: "engine_batch";

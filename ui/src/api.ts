@@ -485,7 +485,9 @@ export async function streamMrReview(
         if (line) {
           try {
             const parsed = JSON.parse(line) as ReviewStreamEvent;
-            handlers.onEvent(parsed);
+            if (parsed.type !== "ping") {
+              handlers.onEvent(parsed);
+            }
           } catch {
             // ignore malformed NDJSON line
           }
@@ -497,7 +499,9 @@ export async function streamMrReview(
     if (tail) {
       try {
         const parsed = JSON.parse(tail) as ReviewStreamEvent;
-        handlers.onEvent(parsed);
+        if (parsed.type !== "ping") {
+          handlers.onEvent(parsed);
+        }
       } catch {
         // ignore trailing incomplete line
       }

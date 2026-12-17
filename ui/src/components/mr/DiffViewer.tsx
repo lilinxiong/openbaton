@@ -213,6 +213,13 @@ export function DiffViewer({
   }, [file?.path, file?.lfs, file?.patch]);
 
   useEffect(() => {
+    if (diffBodyRef.current) {
+      diffBodyRef.current.scrollTop = 0;
+      diffBodyRef.current.scrollLeft = 0;
+    }
+  }, [file?.path]);
+
+  useEffect(() => {
     const sig = fileCommentSignal ?? 0;
     if (sig <= prevFileCommentSignalRef.current) {
       prevFileCommentSignalRef.current = sig;
@@ -596,9 +603,9 @@ export function DiffViewer({
           <span class={`mr-status-badge mr-status-${file.status.toLowerCase()}`}>
             {file.status}
           </span>
-          <span class="mr-diff-file-path mono">{file.path}</span>
+          <span class="mr-diff-file-path mono" title={file.path}>{file.path}</span>
           {file.oldPath && file.oldPath !== file.path && (
-            <span class="mr-diff-rename-info mono">
+            <span class="mr-diff-rename-info mono" title={t("mrRenamedFrom", { oldPath: file.oldPath })}>
               {t("mrRenamedFrom", { oldPath: file.oldPath })}
             </span>
           )}
@@ -890,11 +897,11 @@ export function DiffViewer({
               !composer.editingId;
 
             return (
-              <section key={`${hunk.index}-${paginated.page}`} class="mr-hunk-block">
+              <section key={`${file.path}::${hunk.index}-${paginated.page}`} class="mr-hunk-block">
                 <div class="mr-hunk-header mono">
                   <div class="mr-hunk-header-left">
                     <span class="mr-hunk-index">{t("mrHunkLabel", { index: hunk.index })}</span>
-                    <span class="mr-hunk-range">{hunk.header}</span>
+                    <span class="mr-hunk-range" title={hunk.header}>{hunk.header}</span>
                   </div>
                   <button
                     type="button"
@@ -906,7 +913,10 @@ export function DiffViewer({
                 </div>
 
                 {diffMode === "unified" ? (
-                  <div class="mr-diff-table-scroll mr-diff-scroll">
+                  <div
+                    key={`u-${file.path}::${hunk.index}-${paginated.page}`}
+                    class="mr-diff-table-scroll mr-diff-scroll"
+                  >
                     <table
                       class={`mr-diff-table mr-diff-unified mono ${
                         wrapLines ? "mr-diff-wrap" : "mr-diff-nowrap"
@@ -997,7 +1007,10 @@ export function DiffViewer({
                     </table>
                   </div>
                 ) : (
-                  <div class="mr-diff-table-scroll mr-diff-scroll">
+                  <div
+                    key={`s-${file.path}::${hunk.index}-${paginated.page}`}
+                    class="mr-diff-table-scroll mr-diff-scroll"
+                  >
                     <table
                       class={`mr-diff-table mr-diff-split mono ${
                         wrapLines ? "mr-diff-wrap" : "mr-diff-nowrap"
@@ -1074,7 +1087,7 @@ export function DiffViewer({
                                   class={`mr-code mr-diff-code ${row.left ? `mr-line-${row.left.type}` : "mr-line-empty"}`}
                                 >
                                   {row.left ? (
-                                    <>
+                                    <div class="mr-split-code-cell">
                                       <span class="mr-inline-sign">
                                         {row.left.type === "del"
                                           ? "-"
@@ -1087,7 +1100,7 @@ export function DiffViewer({
                                         row.left.content,
                                         row.left.type,
                                       )}
-                                    </>
+                                    </div>
                                   ) : (
                                     ""
                                   )}
@@ -1120,7 +1133,7 @@ export function DiffViewer({
                                   class={`mr-code mr-diff-code ${row.right ? `mr-line-${row.right.type}` : "mr-line-empty"}`}
                                 >
                                   {row.right ? (
-                                    <>
+                                    <div class="mr-split-code-cell">
                                       <span class="mr-inline-sign">
                                         {row.right.type === "add"
                                           ? "+"
@@ -1133,7 +1146,7 @@ export function DiffViewer({
                                         row.right.content,
                                         row.right.type,
                                       )}
-                                    </>
+                                    </div>
                                   ) : (
                                     ""
                                   )}

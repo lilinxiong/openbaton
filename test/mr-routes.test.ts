@@ -1071,6 +1071,7 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
 
     const events = parseNdjson(await reviewRes.text());
     const types = events.map((e) => e.type);
+    assert.equal(types[0], "ping");
     assert.ok(types.includes("engine_batch"));
     assert.ok(types.includes("engine_done"));
     assert.ok(types.includes("synthesis_start"));
@@ -1491,6 +1492,198 @@ describe("baton mr CLI, --tab/--mr flags, bootstrap, and Swift auth bridge", () 
     assert.equal(uiCode, 0);
     assert.ok(uiLaunchedHtml.includes(`"activeTab":"__mr__"`));
     assert.ok(uiLaunchedHtml.includes(`"initialMrUrl":"https://gitlab.example.com/a/b/-/merge_requests/3"`));
+  });
+
+  it("emits immediate and periodic NDJSON ping keepalives on /api/mr/review and streamMrReview ignores ping cleanly", async () => {
+    const http = await import("node:http");
+    const { createMrRouteHandler } = await import("../src/commands/ui-mr-routes.js");
+    const { streamMrReview } = await import("../ui/src/api.ts");
+    const { cwd, env } = isolatedEnv();
+    const baseSha = "1111111111111111111111111111111111111111";
+    const headSha = "2222222222222222222222222222222222222222";
+    const mrUrl = "https://github.com/octocat/hello/pull/19";
+
+    const fakeGitHubFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/repos/octocat/hello/pulls/19")) {
+        return new Response(
+          JSON.stringify({
+            number: 19,
+            title: "feat: ping keepalive",
+            html_url: mrUrl,
+            base: { sha: baseSha, ref: "main" },
+            head: { sha: headSha, ref: "feat" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos/octocat/hello/pulls/19/files")) {
+        return new Response(
+          JSON.stringify([
+            {
+              filename: "src/ping.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              patch: "@@ -1,1 +1,2 @@\n export const ok = true;\n+export const ping = 1;",
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos/octocat/hello/contents/")) {
+        return new Response("export const ok = true;\n", { status: 200 });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const slowReviewFetch = async () => {
+      await new Promise((r) => setTimeout(r, 90));
+      const content = JSON.stringify({
+        items: [{ hunk: 1, risk: "none", reason: "looks good", suggestion: "no action needed" }],
+      });
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const activeAbortControllers = new Set<AbortController>();
+    const handleMrRoute = createMrRouteHandler({
+      cwd,
+      env,
+      activeAbortControllers,
+      fetchImpl: fakeGitHubFetch,
+      reviewFetchOverride: slowReviewFetch as never,
+      reviewPingIntervalMs: 25,
+    });
+
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url || "/", "http://127.0.0.1");
+      try {
+        const handled = await handleMrRoute(url.pathname, req.method || "GET", req, res);
+        if (!handled) {
+          res.writeHead(404).end();
+        }
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(500, { "Content-Type": "application/json" });
+        }
+        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      }
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+    const origin = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const putRes = await fetch(`${origin}/api/mr/config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mr: {
+            enabled: true,
+            mode: "cross_review",
+            synthesizer_enabled: false,
+            engines: [
+              {
+                id: "ds-ping",
+                name: "DeepSeek",
+                kind: "api-key",
+                enabled: true,
+                preset: "deepseek",
+                model: "deepseek-chat",
+              },
+            ],
+          },
+          engineApiKeys: { "ds-ping": "sk-ping-12345678" },
+        }),
+      });
+      assert.equal(putRes.status, 200);
+
+      const loadRes = await fetch(`${origin}/api/mr/load`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: mrUrl }),
+      });
+      assert.equal(loadRes.status, 200);
+
+      // 1) Raw /api/mr/review stream emits immediate ping + periodic pings while in-flight
+      const rawReviewRes = await fetch(`${origin}/api/mr/review`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          canonicalUrl: mrUrl,
+          baseSha,
+          headSha,
+          path: "src/ping.ts",
+        }),
+      });
+      assert.equal(rawReviewRes.status, 200);
+      const rawEvents = parseNdjson(await rawReviewRes.text());
+      assert.equal(rawEvents[0]?.type, "ping");
+      const pingCount = rawEvents.filter((e) => e.type === "ping").length;
+      assert.ok(pingCount >= 2, `expected immediate + periodic pings (>=2), got ${pingCount}`);
+      assert.equal(rawEvents.at(-1)?.type, "done");
+
+      // 2) streamMrReview skips all ping lines cleanly (both chunked lines and trailing tail)
+      const originalFetch = globalThis.fetch;
+      const forwardedEvents: Array<{ type: string }> = [];
+      try {
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const target = typeof input === "string" && input.startsWith("/") ? `${origin}${input}` : input;
+          return await originalFetch(target, init);
+        }) as typeof fetch;
+
+        await streamMrReview(
+          "",
+          {
+            canonicalUrl: mrUrl,
+            baseSha,
+            headSha,
+            path: "src/ping.ts",
+            force: true,
+          },
+          {
+            onEvent: (ev) => {
+              forwardedEvents.push(ev);
+            },
+          },
+        );
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+
+      assert.equal(forwardedEvents.some((e) => e.type === "ping"), false);
+      assert.ok(forwardedEvents.some((e) => e.type === "engine_batch"));
+      assert.ok(forwardedEvents.some((e) => e.type === "engine_done"));
+      assert.equal(forwardedEvents.at(-1)?.type, "done");
+
+      // 3) Also verify trailing ping without newline is ignored by streamMrReview
+      const tailEvents: Array<{ type: string }> = [];
+      const originalFetch2 = globalThis.fetch;
+      try {
+        globalThis.fetch = (async () =>
+          new Response(
+            '{"type":"ping"}\n{"type":"done","engines":[],"synthesis":null}\n{"type":"ping"}',
+            { status: 200, headers: { "Content-Type": "application/x-ndjson" } },
+          )) as typeof fetch;
+
+        await streamMrReview(
+          "tok",
+          { canonicalUrl: mrUrl, baseSha, headSha, path: "src/ping.ts" },
+          { onEvent: (ev) => tailEvents.push(ev) },
+        );
+      } finally {
+        globalThis.fetch = originalFetch2;
+      }
+      assert.deepEqual(tailEvents.map((e) => e.type), ["done"]);
+    } finally {
+      for (const ac of activeAbortControllers) ac.abort();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("includes openbatonAuth login window & cookie bridge in OpenBatonApp.swift", () => {
