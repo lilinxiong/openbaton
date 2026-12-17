@@ -1,0 +1,1048 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, it } from "bun:test";
+import { normalizeConfig, type Config } from "../src/lib/config.js";
+import {
+  extractHunkContexts,
+  parsePatchHunks,
+} from "../src/lib/mr/context.js";
+import {
+  API_ENGINE_PRESETS,
+  invokeReviewEngine,
+  resolveAgyBinary,
+  resolveAvailableEngines,
+  resolveCodexBinary,
+  type CliRunRequest,
+} from "../src/lib/mr/engines.js";
+import {
+  buildHunkBatches,
+  computeSynthesisInputsHash,
+  INPUT_BYTES,
+  MAX_HUNKS_PER_BATCH,
+  mergePartResults,
+  reviewMrFile,
+  streamReviewMrFile,
+  type ReviewStreamEvent,
+} from "../src/lib/mr/reviewer.js";
+import { setEngineApiKey, type MrSecretsData } from "../src/lib/mr/secrets.js";
+import { openMrStore } from "../src/lib/mr/store.js";
+import type { EngineReviewResult, MrFileDiff } from "../src/lib/mr/types.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "baton-mr-reviewer-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function runGit(cwd: string, args: string[]): string {
+  const res = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test User",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test User",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+  });
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+  }
+  return res.stdout.trim();
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("MR hunk parsing, splitting, and merging", () => {
+  it("parses multi-hunk unified patches including zero-count and omitted-count headers", () => {
+    const patch = [
+      "diff --git a/src/demo.ts b/src/demo.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/demo.ts",
+      "+++ b/src/demo.ts",
+      "@@ -0,0 +1,2 @@",
+      "+const a = 1;",
+      "+const b = 2;",
+      "@@ -10 +12,0 @@ function foo() {",
+      "-oldLine();",
+      "\\ No newline at end of file",
+    ].join("\n");
+
+    const hunks = parsePatchHunks(patch);
+    assert.equal(hunks.length, 2);
+    assert.deepEqual(
+      {
+        index: hunks[0].index,
+        oldStart: hunks[0].oldStart,
+        oldCount: hunks[0].oldCount,
+        newStart: hunks[0].newStart,
+        newCount: hunks[0].newCount,
+      },
+      { index: 1, oldStart: 0, oldCount: 0, newStart: 1, newCount: 2 },
+    );
+    assert.deepEqual(
+      {
+        index: hunks[1].index,
+        oldStart: hunks[1].oldStart,
+        oldCount: hunks[1].oldCount,
+        newStart: hunks[1].newStart,
+        newCount: hunks[1].newCount,
+      },
+      { index: 2, oldStart: 10, oldCount: 1, newStart: 12, newCount: 0 },
+    );
+    assert.match(hunks[1].text, /No newline at end of file/);
+  });
+
+  it("splits oversized hunks on newline boundaries with context only on part 1 and never repeats a hunk in one batch", () => {
+    const longLines = Array.from({ length: 180 }, (_, idx) => `+const value_${idx} = "${"x".repeat(500)}";`).join("\n");
+    const hunks = parsePatchHunks(
+      `@@ -1,1 +1,180 @@\n-const init = 0;\n${longLines}`,
+    );
+    const batches = buildHunkBatches(hunks, { 1: "新版原文\n1: function demo() {" }, {
+      filePath: "src/big.ts",
+    });
+
+    assert.ok(batches.length >= 2, `Expected multiple batches, got ${batches.length}`);
+    for (const batch of batches) {
+      assert.ok(batch.length <= MAX_HUNKS_PER_BATCH);
+      const hunkIds = batch.map((b) => b.hunk);
+      assert.equal(new Set(hunkIds).size, hunkIds.length);
+      assert.ok(Buffer.byteLength(JSON.stringify({ path: "src/big.ts", hunks: batch }), "utf8") <= INPUT_BYTES + 4096);
+    }
+
+    const parts = batches.flat();
+    assert.equal(parts[0].part, 1);
+    assert.equal(parts[0].totalParts, parts.length);
+    assert.ok(parts[0].context?.includes("function demo()"));
+    for (let i = 1; i < parts.length; i += 1) {
+      assert.equal(parts[i].part, i + 1);
+      assert.equal(parts[i].totalParts, parts.length);
+      assert.equal(parts[i].context, undefined);
+      assert.ok(parts[i - 1].text.endsWith("\n"), "Expected split at newline boundary");
+    }
+  });
+
+  it("packs multiple small hunks up to MAX_HUNKS_PER_BATCH", () => {
+    const patch = Array.from({ length: 15 }, (_, idx) =>
+      `@@ -${idx * 10 + 1},1 +${idx * 10 + 1},1 @@\n-a\n+b`,
+    ).join("\n");
+    const hunks = parsePatchHunks(patch);
+    const batches = buildHunkBatches(hunks);
+    assert.equal(batches.length, 2);
+    assert.equal(batches[0].length, MAX_HUNKS_PER_BATCH);
+    assert.equal(batches[1].length, 3);
+  });
+
+  it("merges multi-part results using max risk severity and numbered reasons/suggestions", () => {
+    const merged = mergePartResults([
+      { hunk: 1, risk: "none", reason: "No issue", suggestion: "Keep as is" },
+      { hunk: 1, risk: "low", reason: "Minor leak", suggestion: "Close handle" },
+      { hunk: 1, risk: "high", reason: "SQL injection", suggestion: "Use params" },
+    ]);
+    assert.equal(merged.risk, "high");
+    assert.doesNotMatch(merged.reason, /第 1 段/);
+    assert.match(merged.reason, /第 2 段：Minor leak/);
+    assert.match(merged.reason, /第 3 段：SQL injection/);
+    assert.match(merged.suggestion, /第 3 段：Use params/);
+
+    const allNone = mergePartResults([
+      { hunk: 2, risk: "none", reason: "Checked A", suggestion: "None needed" },
+      { hunk: 2, risk: "none", reason: "Checked B", suggestion: "None needed" },
+    ]);
+    assert.equal(allNone.risk, "none");
+    assert.match(allNone.reason, /第 1 段：Checked A/);
+    assert.match(allNone.reason, /第 2 段：Checked B/);
+  });
+});
+
+describe("MR hunk context extraction", () => {
+  it("extracts +-30 lines and enclosing declaration from local git repo with 1900/4000 caps", async () => {
+    const repo = makeTempDir("baton-mr-ctx-repo-");
+    runGit(repo, ["init"]);
+
+    const baseLines: string[] = [
+      "export async function processOrders(items: string[]) {",
+      ...Array.from({ length: 49 }, (_, i) => `  const step_${i} = ${i};`),
+      "  const target = 'old';",
+      ...Array.from({ length: 40 }, (_, i) => `  const after_${i} = ${i};`),
+      "}",
+    ];
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "src", "orders.ts"), `${baseLines.join("\n")}\n`, "utf8");
+    runGit(repo, ["add", "."]);
+    runGit(repo, ["commit", "-m", "base"]);
+    const baseSha = runGit(repo, ["rev-parse", "HEAD"]);
+
+    const headLines = [...baseLines];
+    headLines[50] = "  const target = 'new';";
+    fs.writeFileSync(path.join(repo, "src", "orders.ts"), `${headLines.join("\n")}\n`, "utf8");
+    runGit(repo, ["add", "."]);
+    runGit(repo, ["commit", "-m", "head"]);
+    const headSha = runGit(repo, ["rev-parse", "HEAD"]);
+
+    const patch = runGit(repo, ["diff", baseSha, headSha, "--", "src/orders.ts"]);
+    const file: MrFileDiff = {
+      path: "src/orders.ts",
+      oldPath: "src/orders.ts",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch,
+    };
+
+    const ctx = await extractHunkContexts({
+      file,
+      baseSha,
+      headSha,
+      repoDir: repo,
+    });
+
+    assert.equal(ctx.mode, "source-context");
+    assert.equal(ctx.complete, true);
+    assert.ok(ctx.perHunk[1]);
+    assert.match(ctx.perHunk[1], /旧版原文/);
+    assert.match(ctx.perHunk[1], /新版原文/);
+    assert.match(ctx.perHunk[1], /1: export async function processOrders/);
+    assert.ok(ctx.perHunk[1].length <= 4000);
+  });
+
+  it("falls back to fetchRemoteBlob, skips LFS files, and rejects binary/oversized blobs", async () => {
+    const file: MrFileDiff = {
+      path: "app.py",
+      oldPath: "app.py",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch: "@@ -2,1 +2,1 @@\n-x = 1\n+x = 2",
+    };
+
+    const remoteCtx = await extractHunkContexts({
+      file,
+      baseSha: "aaa1111",
+      headSha: "bbb2222",
+      fetchRemoteBlob: async (sha) =>
+        sha === "aaa1111"
+          ? "def run():\n    x = 1\n    return x\n"
+          : "def run():\n    x = 2\n    return x\n",
+    });
+    assert.equal(remoteCtx.mode, "source-context");
+    assert.equal(remoteCtx.complete, true);
+    assert.match(remoteCtx.perHunk[1], /1: def run\(\):/);
+
+    const binaryCtx = await extractHunkContexts({
+      file,
+      baseSha: "aaa1111",
+      headSha: "bbb2222",
+      fetchRemoteBlob: async () => Buffer.from([0x61, 0x00, 0x62]),
+    });
+    assert.equal(binaryCtx.mode, "diff-only");
+    assert.equal(binaryCtx.complete, false);
+    assert.deepEqual(binaryCtx.perHunk, {});
+
+    const oversizedCtx = await extractHunkContexts({
+      file,
+      baseSha: "aaa1111",
+      headSha: "bbb2222",
+      fetchRemoteBlob: async () => Buffer.alloc(4 * 1024 * 1024 + 1, 0x61),
+    });
+    assert.equal(oversizedCtx.mode, "diff-only");
+    assert.equal(oversizedCtx.complete, false);
+
+    const lfsCtx = await extractHunkContexts({
+      file: { ...file, isLfsPointer: true },
+      baseSha: "aaa1111",
+      headSha: "bbb2222",
+      fetchRemoteBlob: async () => {
+        throw new Error("Should not fetch blobs for LFS");
+      },
+    });
+    assert.deepEqual(
+      { mode: lfsCtx.mode, complete: lfsCtx.complete, perHunk: lfsCtx.perHunk },
+      { mode: "diff-only", complete: true, perHunk: {} },
+    );
+  });
+});
+
+describe("MR review engines and drivers", () => {
+  it("exposes API presets and merges built-in CLI defaults with mr.engines", () => {
+    assert.equal(API_ENGINE_PRESETS.deepseek.baseUrl, "https://api.deepseek.com/v1");
+    assert.equal(API_ENGINE_PRESETS.kimi.defaultModel, "moonshot-v1-auto");
+    assert.equal(API_ENGINE_PRESETS.gemini.protocol, "gemini");
+    assert.equal(API_ENGINE_PRESETS.anthropic.protocol, "anthropic");
+
+    const home = makeTempDir("baton-mr-engines-home-");
+    setEngineApiKey("ds", "sk-secret-ds-key", home);
+
+    const config = normalizeConfig({
+      cli: {
+        codex: {
+          enabled: true,
+          review_models: ["gpt-5.3-codex"],
+          fallback_models: ["gpt-5-codex"],
+        },
+        agy: {
+          enabled: true,
+          review_models: ["gemini-4-hydrogen"],
+          fallback_models: ["claude-sonnet-4-5"],
+        },
+      },
+      mr: {
+        enabled: true,
+        engines: [
+          { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: false },
+          { id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", enabled: true },
+          { id: "kimi", name: "Kimi", kind: "api-key", preset: "kimi", enabled: true },
+        ],
+      },
+    });
+
+    const engines = resolveAvailableEngines(config, home);
+    const byId = new Map(engines.map((e) => [e.id, e]));
+
+    assert.equal(byId.get("codex")?.enabled, false);
+    assert.deepEqual(byId.get("codex")?.candidateModels, ["gpt-5.3-codex", "gpt-5-codex"]);
+    assert.equal(byId.get("agy")?.enabled, true);
+    assert.equal(byId.get("agy")?.available, true);
+    assert.deepEqual(byId.get("agy")?.candidateModels, ["gemini-4-hydrogen", "claude-sonnet-4-5"]);
+    assert.equal(byId.get("ds")?.available, true);
+    assert.equal(byId.get("ds")?.baseUrl, "https://api.deepseek.com/v1");
+    assert.equal(byId.get("kimi")?.available, false);
+    assert.match(byId.get("kimi")?.unavailableReason ?? "", /Missing API key/);
+  });
+
+  it("resolves BATON_CODEX_PATH / BATON_AGY_PATH and invokes mocked codex & agy CLIs with fallback and clean env", async () => {
+    const binDir = makeTempDir("baton-mr-mock-bin-");
+    const fakeCodex = path.join(binDir, "codex");
+    const fakeAgy = path.join(binDir, "agy");
+    fs.writeFileSync(fakeCodex, "#!/bin/sh\necho 'codex 0.99.0'\n", { mode: 0o755 });
+    fs.writeFileSync(fakeAgy, "#!/bin/sh\necho 'agy 1.0.0'\n", { mode: 0o755 });
+
+    assert.equal(
+      resolveCodexBinary({ BATON_CODEX_PATH: fakeCodex }),
+      fakeCodex,
+    );
+    assert.equal(
+      resolveAgyBinary({ BATON_AGY_PATH: fakeAgy }),
+      fakeAgy,
+    );
+
+    const config: Config = normalizeConfig({
+      proxy: { enabled: true, https_proxy: "http://127.0.0.1:7897" },
+      cli: {
+        codex: {
+          enabled: true,
+          review_models: ["codex-primary"],
+          fallback_models: ["codex-fallback"],
+        },
+        agy: {
+          enabled: true,
+          review_models: ["agy-primary"],
+          fallback_models: ["agy-fallback"],
+          proxy: { mode: "direct" },
+        },
+      },
+    });
+
+    const codexCalls: CliRunRequest[] = [];
+    const codexRes = await invokeReviewEngine({
+      engine: { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+      config,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      jsonSchema: { type: "object" },
+      env: {
+        PATH: process.env.PATH,
+        BATON_CODEX_PATH: fakeCodex,
+        GITLAB_TOKEN: "glpat-leak",
+        GITHUB_TOKEN: "ghp-leak",
+      },
+      cliRunnerOverride: async (req) => {
+        codexCalls.push(req);
+        assert.equal(req.env.GITLAB_TOKEN, undefined);
+        assert.equal(req.env.GITHUB_TOKEN, undefined);
+        assert.equal(req.env.HTTPS_PROXY, "http://127.0.0.1:7897");
+        assert.ok(req.args.includes("exec"));
+        assert.ok(req.args.includes("--ephemeral"));
+        assert.ok(req.args.includes("--output-schema"));
+        if (req.model === "codex-primary") {
+          return { exitCode: 1, stdout: "", stderr: "503 No capacity" };
+        }
+        assert.ok(req.outputFile);
+        const payload = JSON.stringify({
+          items: [{ hunk: 1, risk: "low", reason: "r", suggestion: "s" }],
+        });
+        fs.writeFileSync(req.outputFile!, payload, "utf8");
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(codexCalls.length, 2);
+    assert.equal(codexRes.model, "codex-fallback");
+
+    const agyCalls: CliRunRequest[] = [];
+    const agyRes = await invokeReviewEngine({
+      engine: { id: "agy", name: "Agy", kind: "builtin-cli", cli: "agy", enabled: true },
+      config,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      jsonSchema: { type: "object" },
+      env: {
+        PATH: process.env.PATH,
+        BATON_AGY_PATH: fakeAgy,
+        GITLAB_TOKEN: "glpat-leak",
+        HTTPS_PROXY: "http://should-be-cleared:8080",
+      },
+      cliRunnerOverride: async (req) => {
+        agyCalls.push(req);
+        assert.equal(req.env.GITLAB_TOKEN, undefined);
+        assert.equal(req.env.HTTPS_PROXY, undefined);
+        assert.ok(req.args.includes("--disable-slash-commands"));
+        assert.ok(req.args.includes("--sandbox"));
+        assert.match(req.stdin, /Do NOT call baton/i);
+        if (req.model === "agy-primary") {
+          return { exitCode: 1, stdout: "", stderr: "429 quota exceeded" };
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            result: "```json\n{\"items\":[{\"hunk\":1,\"risk\":\"none\",\"reason\":\"ok\",\"suggestion\":\"none\"}]}\n```",
+          }),
+          stderr: "",
+        };
+      },
+    });
+    assert.equal(agyCalls.length, 2);
+    assert.equal(agyRes.model, "agy-fallback");
+  });
+
+  it("invokes mocked openai-compatible, gemini, and anthropic API drivers", async () => {
+    const secrets: MrSecretsData = {
+      engineApiKeys: {
+        ds: "sk-ds-secret",
+        gem: "gem-secret",
+        ant: "ant-secret",
+      },
+      hostCookies: {},
+      hostTokens: {},
+    };
+    const config = normalizeConfig({ cli: {} });
+
+    const seen: Array<{ url: string; headers: HeadersInit | undefined; body: Record<string, unknown> }> = [];
+    const fetchOverride = async (url: string, init?: RequestInit): Promise<Response> => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      seen.push({ url, headers: init?.headers, body });
+      if (url.includes("deepseek.com")) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    "```json\n{\"items\":[{\"hunk\":1,\"risk\":\"medium\",\"reason\":\"ds\",\"suggestion\":\"fix ds\"}]}\n```",
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("generativelanguage.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        items: [{ hunk: 1, risk: "low", reason: "gem", suggestion: "fix gem" }],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                items: [{ hunk: 1, risk: "high", reason: "ant", suggestion: "fix ant" }],
+              }),
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const dsRes = await invokeReviewEngine({
+      engine: { id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", enabled: true },
+      config,
+      secrets,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      jsonSchema: { type: "object", additionalProperties: false },
+      fetchOverride,
+    });
+    assert.equal(dsRes.model, "deepseek-chat");
+    assert.equal((dsRes.parsed as { items: Array<{ risk: string }> }).items[0].risk, "medium");
+
+    const gemRes = await invokeReviewEngine({
+      engine: { id: "gem", name: "Gemini", kind: "api-key", preset: "gemini", enabled: true },
+      config,
+      secrets,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      jsonSchema: { type: "object", properties: { items: { type: "array" } }, additionalProperties: false },
+      fetchOverride,
+    });
+    assert.equal(gemRes.model, "gemini-2.5-flash");
+    const genCfg = seen[1].body.generationConfig as Record<string, unknown>;
+    assert.equal("additionalProperties" in (genCfg.responseSchema as Record<string, unknown>), false);
+
+    const antRes = await invokeReviewEngine({
+      engine: { id: "ant", name: "Anthropic", kind: "api-key", preset: "anthropic", enabled: true },
+      config,
+      secrets,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      jsonSchema: { type: "object" },
+      fetchOverride,
+    });
+    assert.equal(antRes.model, "claude-sonnet-4-5");
+    assert.equal((antRes.parsed as { items: Array<{ risk: string }> }).items[0].risk, "high");
+  });
+});
+
+describe("MR cross-review, synthesis, caching, load-balance, and abort", () => {
+  it("runs cross-review in parallel, synthesizes via Codex, and hits SQLite cache on repeat runs", async () => {
+    const home = makeTempDir("baton-mr-cross-home-");
+    setEngineApiKey("ds", "sk-ds-1234", home);
+    const store = await openMrStore(home);
+
+    try {
+      const config = normalizeConfig({
+        cli: {
+          codex: { enabled: true, review_models: ["gpt-5.3-codex"] },
+          agy: { enabled: true, review_models: ["gemini-4-hydrogen"] },
+        },
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: true,
+          synthesizer_engine_id: "codex",
+          max_concurrency: 3,
+          engines: [
+            { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+            { id: "agy", name: "Agy", kind: "builtin-cli", cli: "agy", enabled: true },
+            { id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", enabled: true },
+          ],
+        },
+      });
+
+      const file: MrFileDiff = {
+        path: "src/auth.ts",
+        oldPath: "src/auth.ts",
+        status: "M",
+        plus: 2,
+        minus: 1,
+        patch: "@@ -1,2 +1,3 @@\n function login() {\n-  return true;\n+  return checkToken();\n }",
+      };
+
+      let cliCallCount = 0;
+      let fetchCallCount = 0;
+      let sawSynthesisPromptWithAllEngines = false;
+
+      const cliRunnerOverride = async (req: CliRunRequest) => {
+        cliCallCount += 1;
+        if (req.stdin.includes("Final Review Synthesizer")) {
+          sawSynthesisPromptWithAllEngines =
+            req.stdin.includes("Codex") &&
+            req.stdin.includes("Agy") &&
+            req.stdin.includes("DeepSeek");
+          const out = JSON.stringify({
+            items: [
+              {
+                hunk: 1,
+                risk: "high",
+                reason: "Synthesized: missing token validation",
+                suggestion: "Verify signature before returning",
+              },
+            ],
+          });
+          if (req.outputFile) fs.writeFileSync(req.outputFile, out, "utf8");
+          return { exitCode: 0, stdout: out, stderr: "" };
+        }
+        const risk = req.cli === "codex" ? "high" : "medium";
+        const out = JSON.stringify({
+          items: [
+            {
+              hunk: 1,
+              risk,
+              reason: `${req.cli} found issue`,
+              suggestion: `${req.cli} fix`,
+            },
+          ],
+        });
+        if (req.outputFile) fs.writeFileSync(req.outputFile, out, "utf8");
+        return { exitCode: 0, stdout: out, stderr: "" };
+      };
+
+      const fetchOverride = async () => {
+        fetchCallCount += 1;
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    items: [
+                      {
+                        hunk: 1,
+                        risk: "low",
+                        reason: "ds minor concern",
+                        suggestion: "add test",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      };
+
+      const events: ReviewStreamEvent[] = [];
+      const first = await reviewMrFile({
+        canonicalUrl: "https://gitlab.example.com/org/repo/-/merge_requests/10",
+        baseSha: "11111111",
+        headSha: "22222222",
+        file,
+        fingerprint: "fp-1",
+        config,
+        secrets: home,
+        store,
+        cliRunnerOverride,
+        fetchOverride,
+        onEvent: (ev) => {
+          events.push(ev);
+        },
+      });
+
+      assert.equal(first.engines.length, 3);
+      assert.ok(first.synthesis);
+      assert.equal(first.synthesis?.synthesizerEngineId, "codex");
+      assert.equal(first.synthesis?.items[0].risk, "high");
+      assert.equal(sawSynthesisPromptWithAllEngines, true);
+      assert.equal(cliCallCount, 3); // codex + agy + codex synthesizer
+      assert.equal(fetchCallCount, 1); // deepseek
+      assert.ok(events.some((e) => e.type === "synthesis_start"));
+      assert.ok(events.some((e) => e.type === "synthesis_done"));
+      assert.equal(events.at(-1)?.type, "done");
+
+      // Second run must hit SQLite cache for all engines AND synthesis.
+      const cachedEvents: ReviewStreamEvent[] = [];
+      for await (const ev of streamReviewMrFile({
+        canonicalUrl: "https://gitlab.example.com/org/repo/-/merge_requests/10",
+        baseSha: "11111111",
+        headSha: "22222222",
+        file,
+        fingerprint: "fp-1",
+        config,
+        secrets: home,
+        store,
+        cliRunnerOverride: async () => {
+          throw new Error("Should not invoke CLI when cached");
+        },
+        fetchOverride: async () => {
+          throw new Error("Should not invoke fetch when cached");
+        },
+      })) {
+        cachedEvents.push(ev);
+      }
+
+      assert.equal(
+        cachedEvents.filter((e) => e.type === "engine_cached").length,
+        3,
+      );
+      assert.equal(
+        cachedEvents.filter((e) => e.type === "synthesis_cached").length,
+        1,
+      );
+
+      // Deterministic hash check
+      const h1 = computeSynthesisInputsHash("codex", first.engines);
+      const h2 = computeSynthesisInputsHash("codex", [...first.engines].reverse());
+      assert.equal(h1, h2);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("preserves individual engine results when synthesizer fails", async () => {
+    const config = normalizeConfig({
+      cli: {
+        codex: { enabled: true, review_models: ["gpt-5.3-codex"] },
+        agy: { enabled: true, review_models: ["gemini-4-hydrogen"] },
+      },
+      mr: {
+        enabled: true,
+        mode: "cross_review",
+        synthesizer_enabled: true,
+        synthesizer_engine_id: "codex",
+        engines: [
+          { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: false },
+          { id: "agy", name: "Agy", kind: "builtin-cli", cli: "agy", enabled: true },
+        ],
+      },
+    });
+
+    const events: ReviewStreamEvent[] = [];
+    const output = await reviewMrFile({
+      canonicalUrl: "https://github.com/org/repo/pull/5",
+      baseSha: "aaa1",
+      headSha: "bbb2",
+      file: {
+        path: "index.ts",
+        oldPath: "index.ts",
+        status: "M",
+        plus: 1,
+        minus: 1,
+        patch: "@@ -1,1 +1,1 @@\n-a\n+b",
+      },
+      fingerprint: "fp-synth-fail",
+      config,
+      cliRunnerOverride: async (req) => {
+        if (req.cli === "codex") {
+          return { exitCode: 1, stdout: "", stderr: "synthesizer crashed" };
+        }
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            items: [{ hunk: 1, risk: "low", reason: "agy ok", suggestion: "none" }],
+          }),
+          stderr: "",
+        };
+      },
+      onEvent: (ev) => {
+        events.push(ev);
+      },
+    });
+
+    assert.equal(output.engines.length, 1);
+    assert.equal(output.engines[0].items[0].reason, "agy ok");
+    assert.equal(output.synthesis, null);
+    assert.ok(events.some((e) => e.type === "synthesis_error"));
+  });
+
+  it("supports load_balance mode with round-robin offset and failover", async () => {
+    const home = makeTempDir("baton-mr-lb-home-");
+    setEngineApiKey("ds", "sk-ds-lb", home);
+    const store = await openMrStore(home);
+
+    try {
+      const config = normalizeConfig({
+        cli: {
+          codex: { enabled: true, review_models: ["gpt-5.3-codex"] },
+        },
+        mr: {
+          enabled: true,
+          mode: "load_balance",
+          engines: [
+            { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+            { id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", enabled: true },
+          ],
+        },
+      });
+
+      const events: ReviewStreamEvent[] = [];
+      const res = await reviewMrFile({
+        canonicalUrl: "https://gitlab.example.com/org/repo/-/merge_requests/99",
+        baseSha: "111",
+        headSha: "222",
+        file: {
+          path: "lb.ts",
+          oldPath: "lb.ts",
+          status: "M",
+          plus: 1,
+          minus: 1,
+          patch: "@@ -1,1 +1,1 @@\n-old\n+new",
+        },
+        fingerprint: "fp-lb",
+        config,
+        secrets: home,
+        store,
+        roundRobinOffset: 0,
+        cliRunnerOverride: async () => ({
+          exitCode: 1,
+          stdout: "",
+          stderr: "codex down",
+        }),
+        fetchOverride: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      items: [{ hunk: 1, risk: "none", reason: "ds ok", suggestion: "ok" }],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        onEvent: (ev) => {
+          events.push(ev);
+        },
+      });
+
+      assert.equal(res.synthesis, null);
+      assert.equal(res.engines.length, 2);
+      assert.ok(res.engines[0].error);
+      assert.equal(res.engines[1].engineId, "ds");
+      assert.equal(res.engines[1].items[0].reason, "ds ok");
+      assert.ok(events.some((e) => e.type === "engine_error" && e.engineId === "codex"));
+      assert.ok(events.some((e) => e.type === "engine_done" && e.engineId === "ds"));
+      // Persisted in SQLite for the succeeding engine
+      const persisted = store.getEngineReview({
+        canonicalUrl: "https://gitlab.example.com/org/repo/-/merge_requests/99",
+        path: "lb.ts",
+        fingerprint: "fp-lb",
+        engineId: "ds",
+      });
+      assert.ok(persisted);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("aborts in-flight review cleanly and does not persist partial results", async () => {
+    const home = makeTempDir("baton-mr-abort-home-");
+    const store = await openMrStore(home);
+
+    try {
+      const config = normalizeConfig({
+        cli: {
+          codex: { enabled: true, review_models: ["gpt-5.3-codex"] },
+        },
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          engines: [
+            { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+          ],
+        },
+      });
+
+      const controller = new AbortController();
+      let abortedSeen = false;
+
+      await assert.rejects(
+        () =>
+          reviewMrFile({
+            canonicalUrl: "https://gitlab.example.com/org/repo/-/merge_requests/77",
+            baseSha: "111",
+            headSha: "222",
+            file: {
+              path: "abort.ts",
+              oldPath: "abort.ts",
+              status: "M",
+              plus: 1,
+              minus: 1,
+              patch: "@@ -1,1 +1,1 @@\n-a\n+b",
+            },
+            fingerprint: "fp-abort",
+            config,
+            store,
+            signal: controller.signal,
+            cliRunnerOverride: (req) =>
+              new Promise((_resolve, reject) => {
+                req.signal?.addEventListener(
+                  "abort",
+                  () => {
+                    abortedSeen = true;
+                    reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+                  },
+                  { once: true },
+                );
+                controller.abort();
+              }),
+          }),
+        (err: unknown) => err instanceof Error && err.name === "AbortError",
+      );
+
+      assert.equal(abortedSeen, true);
+      assert.equal(
+        store.getEngineReview({
+          canonicalUrl: "https://gitlab.example.com/org/repo/-/merge_requests/77",
+          path: "abort.ts",
+          fingerprint: "fp-abort",
+          engineId: "codex",
+        }),
+        null,
+      );
+    } finally {
+      store.close();
+    }
+  });
+
+  it("spawns real mock codex binary via defaultCliRunner with clean env and -o file output", async () => {
+    const binDir = makeTempDir("baton-mr-real-cli-");
+    const mockCodex = path.join(binDir, "codex");
+    const envCaptureFile = path.join(binDir, "env.json");
+    const script = [
+      "#!/usr/bin/env node",
+      "const fs = require('node:fs');",
+      "const args = process.argv.slice(2);",
+      "const outIdx = args.indexOf('-o');",
+      "const outFile = outIdx >= 0 ? args[outIdx + 1] : '';",
+      `fs.writeFileSync(${JSON.stringify(envCaptureFile)}, JSON.stringify({ gitlab: process.env.GITLAB_TOKEN ?? null, github: process.env.GITHUB_TOKEN ?? null, proxy: process.env.HTTPS_PROXY ?? null }));`,
+      "const payload = JSON.stringify({ items: [{ hunk: 1, risk: 'low', reason: 'mock script', suggestion: 'none' }] });",
+      "if (outFile) fs.writeFileSync(outFile, payload, 'utf8');",
+      "process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n');",
+    ].join("\n");
+    fs.writeFileSync(mockCodex, script, { mode: 0o755 });
+
+    const config = normalizeConfig({
+      proxy: { enabled: true, https_proxy: "http://127.0.0.1:7897" },
+      cli: {
+        codex: { enabled: true, review_models: ["gpt-5.3-codex"] },
+      },
+    });
+
+    const result = await invokeReviewEngine({
+      engine: { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+      config,
+      systemPrompt: "sys",
+      userPrompt: "usr",
+      jsonSchema: { type: "object" },
+      env: {
+        PATH: process.env.PATH,
+        BATON_CODEX_PATH: mockCodex,
+        GITLAB_TOKEN: "secret-gitlab-token",
+        GITHUB_TOKEN: "secret-github-token",
+      },
+    });
+
+    assert.equal(result.model, "gpt-5.3-codex");
+    const captured = JSON.parse(fs.readFileSync(envCaptureFile, "utf8")) as {
+      gitlab: string | null;
+      github: string | null;
+      proxy: string | null;
+    };
+    assert.equal(captured.gitlab, null);
+    assert.equal(captured.github, null);
+    assert.equal(captured.proxy, "http://127.0.0.1:7897");
+  });
+
+  it("merges multi-batch oversized hunk results and redacts API secrets in HTTP errors", async () => {
+    const longLines = Array.from({ length: 180 }, (_, idx) => `+const k_${idx} = "${"z".repeat(500)}";`).join("\n");
+    const config = normalizeConfig({
+      cli: {},
+      mr: {
+        enabled: true,
+        synthesizer_enabled: false,
+        engines: [
+          { id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", enabled: true },
+        ],
+      },
+    });
+    const secrets: MrSecretsData = {
+      engineApiKeys: { ds: "sk-super-secret-value-999" },
+      hostCookies: {},
+      hostTokens: {},
+    };
+
+    const batchEvents: ReviewStreamEvent[] = [];
+    let batchCount = 0;
+    const output = await reviewMrFile({
+      canonicalUrl: "https://github.com/org/repo/pull/88",
+      baseSha: "111",
+      headSha: "222",
+      file: {
+        path: "big.ts",
+        oldPath: "big.ts",
+        status: "M",
+        plus: 180,
+        minus: 1,
+        patch: `@@ -1,1 +1,180 @@\n-old\n${longLines}`,
+      },
+      fingerprint: "fp-big",
+      config,
+      secrets,
+      fetchOverride: async () => {
+        batchCount += 1;
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    items: [
+                      {
+                        hunk: 1,
+                        risk: batchCount === 1 ? "low" : "high",
+                        reason: `part ${batchCount} finding`,
+                        suggestion: `part ${batchCount} fix`,
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      },
+      onEvent: (ev) => {
+        if (ev.type === "engine_batch") batchEvents.push(ev);
+      },
+    });
+
+    assert.ok(batchCount >= 2);
+    assert.equal(batchEvents.length, batchCount);
+    assert.equal(output.engines[0].items.length, 1);
+    assert.equal(output.engines[0].items[0].risk, "high");
+    assert.match(output.engines[0].items[0].reason, /第 1 段：part 1 finding/);
+    assert.match(output.engines[0].items[0].reason, /第 2 段：part 2 finding/);
+
+    await assert.rejects(
+      () =>
+        invokeReviewEngine({
+          engine: { id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", enabled: true },
+          config,
+          secrets,
+          systemPrompt: "sys",
+          userPrompt: "usr",
+          jsonSchema: { type: "object" },
+          fetchOverride: async () =>
+            new Response("Unauthorized for key sk-super-secret-value-999", { status: 401 }),
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.doesNotMatch(err.message, /sk-super-secret-value-999/);
+        assert.match(err.message, /\*\*\*/);
+        return true;
+      },
+    );
+  });
+});
