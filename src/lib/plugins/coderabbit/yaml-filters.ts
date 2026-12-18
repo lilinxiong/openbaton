@@ -15,6 +15,20 @@ function makeDoubleQuotedScalar(value: string): Scalar<string> {
   return node;
 }
 
+/** Normalize a repository-relative path to POSIX format without leading slashes. */
+export function normalizeRepoRelativePath(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
+}
+
+/**
+ * Escape Minimatch glob metacharacters in a repository-relative path so it
+ * matches literally inside CodeRabbit's `reviews.path_filters`.
+ */
+export function escapeMinimatchPath(repoRelativePath: string): string {
+  const normalized = normalizeRepoRelativePath(repoRelativePath);
+  return normalized.replace(/[\\*?[\]{}()!+@]/g, "\\$&");
+}
+
 /**
  * Merge exclude globs into `.coderabbit.yaml`'s `reviews.path_filters` while
  * preserving existing comments, formatting, and quoted globs containing commas.

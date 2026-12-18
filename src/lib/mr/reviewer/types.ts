@@ -1,3 +1,4 @@
+import type { RunCodeRabbitMrReviewOptions } from "../../plugins/coderabbit/types.js";
 import type { Config } from "../../config.js";
 import type { ResolvedHostAuth } from "../auth.js";
 import type { FetchRemoteBlobFn } from "../context.js";
@@ -106,6 +107,33 @@ export type ReviewStreamEvent =
       results?: EngineReviewResult[];
     }
   | { type: "engine_error"; engineId: string; engineName: string; error: string }
+  | {
+      type: "engine_skipped";
+      engineId: string;
+      engineName: string;
+      reason: string;
+      doneFiles?: number;
+      totalFiles?: number;
+    }
+  | {
+      type: "synthesis_awaiting_confirmation";
+      synthesizerEngineId: string;
+      synthesizerName: string;
+      candidateFiles: number;
+      failedEngines: Array<{
+        engineId: string;
+        engineName: string;
+        error: string;
+        doneFiles: number;
+        totalFiles: number;
+      }>;
+      succeededEngines: Array<{
+        engineId: string;
+        engineName: string;
+        doneFiles: number;
+        totalFiles: number;
+      }>;
+    }
   | { type: "synthesis_cached"; path?: string; result: SynthesizedReviewResult }
   | {
       type: "synthesis_start";
@@ -180,6 +208,7 @@ export type ReviewStreamEvent =
       markdownPath?: string;
       prunedCommentIds?: string[];
       reviewConfigSnapshot?: MrReviewConfigSnapshot;
+      progress?: MrReviewProgress;
     };
 
 export interface ReviewMrFileOptions {
@@ -232,12 +261,16 @@ export interface ReviewMrOptions {
   engineIds?: string[];
   forceRefresh?: boolean;
   forceSynthesis?: boolean;
+  synthesisOnly?: boolean;
   resume?: boolean;
   incremental?: boolean;
   roundRobinOffset?: number;
   signal?: AbortSignal;
   onEvent?: (event: ReviewStreamEvent) => void | Promise<void>;
   cliRunnerOverride?: CliRunnerOverride;
+  codeRabbitRunnerOverride?: (
+    options: RunCodeRabbitMrReviewOptions,
+  ) => Promise<EngineReviewResult[]>;
   fetchOverride?: ReviewFetchLike;
   env?: NodeJS.ProcessEnv;
 }

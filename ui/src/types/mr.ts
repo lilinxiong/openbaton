@@ -579,6 +579,21 @@ export interface MrLocalSyncResponse {
 
 export type MrFunnelL1Status = "running" | "completed" | "skipped" | "disabled" | "error";
 
+export interface SynthesisConfirmationSucceededEngine {
+  engineId: string;
+  engineName: string;
+  doneFiles: number;
+  totalFiles: number;
+}
+
+export interface SynthesisConfirmationFailedEngine {
+  engineId: string;
+  engineName: string;
+  error: string;
+  doneFiles: number;
+  totalFiles: number;
+}
+
 export type ReviewStreamEvent =
   | { type: "ping" }
   | {
@@ -667,6 +682,22 @@ export type ReviewStreamEvent =
       findingsCount?: number;
     }
   | { type: "engine_error"; engineId: string; engineName: string; path?: string; error: string }
+  | {
+      type: "engine_skipped";
+      engineId: string;
+      engineName: string;
+      reason: string;
+      doneFiles?: number;
+      totalFiles?: number;
+    }
+  | {
+      type: "synthesis_awaiting_confirmation";
+      synthesizerEngineId: string;
+      synthesizerName: string;
+      candidateFiles: number;
+      failedEngines: SynthesisConfirmationFailedEngine[];
+      succeededEngines: SynthesisConfirmationSucceededEngine[];
+    }
   | { type: "synthesis_cached"; path?: string; result: SynthesizedReviewResult }
   | {
       type: "synthesis_start";

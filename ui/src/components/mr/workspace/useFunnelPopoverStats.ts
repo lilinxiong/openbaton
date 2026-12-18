@@ -13,7 +13,12 @@ import {
 import { canRunWholeMrReview, type MrWorkspaceStore } from "./mrSignals";
 import type { MrSessionEngineProgress } from "./types";
 
-export type SynthStatus = "waiting" | "running" | "done" | "error";
+export type SynthStatus =
+  | "waiting"
+  | "awaiting_confirmation"
+  | "running"
+  | "done"
+  | "error";
 
 export interface SynthStats {
   synthesizedCount: number;
@@ -113,7 +118,8 @@ export function useFunnelPopoverStats(params: {
     configData?.config.synthesizer_enabled ||
       synthStats.synthesizedCount > 0 ||
       mrReviewSession?.synthesizing ||
-      mrReviewSession?.synthesisError,
+      mrReviewSession?.synthesisError ||
+      mrReviewSession?.synthesisPendingConfirmation,
   );
 
   useEffect(() => {
@@ -130,6 +136,7 @@ export function useFunnelPopoverStats(params: {
 
   const synthEngineName =
     mrReviewSession?.synthesizing?.engineName ||
+    mrReviewSession?.synthesisPendingConfirmation?.synthesizerName ||
     configuredSynthEngine?.name ||
     synthStats.firstSynth?.synthesizerName ||
     configData?.config.synthesizer_engine_id ||
@@ -142,11 +149,13 @@ export function useFunnelPopoverStats(params: {
 
   const synthStatus: SynthStatus = mrReviewSession?.synthesizing
     ? "running"
-    : mrReviewSession?.synthesisError
-      ? "error"
-      : !mrReviewSession?.running && synthStats.synthesizedCount > 0
-        ? "done"
-        : "waiting";
+    : mrReviewSession?.synthesisPendingConfirmation
+      ? "awaiting_confirmation"
+      : mrReviewSession?.synthesisError
+        ? "error"
+        : !mrReviewSession?.running && synthStats.synthesizedCount > 0
+          ? "done"
+          : "waiting";
 
   const synthesisPillLabel = (() => {
     if (synthStatus === "running") {
@@ -158,6 +167,9 @@ export function useFunnelPopoverStats(params: {
         });
       }
       return t("mrFunnelStatSynthesisRunning");
+    }
+    if (synthStatus === "awaiting_confirmation") {
+      return t("mrFunnelStatSynthesisPendingConfirm");
     }
     if (synthStatus === "error") {
       return t("mrFunnelStatSynthesisError");

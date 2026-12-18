@@ -38,23 +38,23 @@ function matchTargetFile(
   if (!rawPath) {
     return files.length === 1 ? files[0] : null;
   }
-  const clean = normalizePosixPath(rawPath.trim()).replace(/^\.\//, "");
+  const clean = normalizePosixPath(rawPath.trim()).replace(/^(?:\.\/|\/)+/, "");
   if (!clean) {
     return files.length === 1 ? files[0] : null;
   }
   const exact = files.find(
     (f) =>
-      normalizePosixPath(f.path) === clean ||
-      normalizePosixPath(f.oldPath) === clean,
+      normalizePosixPath(f.path).replace(/^(?:\.\/|\/)+/, "") === clean ||
+      normalizePosixPath(f.oldPath).replace(/^(?:\.\/|\/)+/, "") === clean,
   );
   if (exact) return exact;
 
   const suffixMatches = files.filter((f) => {
-    const norm = normalizePosixPath(f.path);
+    const norm = normalizePosixPath(f.path).replace(/^(?:\.\/|\/)+/, "");
     return norm.endsWith(`/${clean}`) || clean.endsWith(`/${norm}`);
   });
   if (suffixMatches.length === 1) return suffixMatches[0];
-  return files.length === 1 ? files[0] : null;
+  return null;
 }
 
 function positiveIntOrUndefined(value: unknown): number | undefined {

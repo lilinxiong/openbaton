@@ -293,6 +293,76 @@ export function applyMrReviewStreamEvent(
       return;
     }
 
+    case "engine_skipped": {
+      batch(() => {
+        const sess = store.mrReviewSession.peek();
+        if (sess) {
+          const existing = sess.engines[ev.engineId] ?? {
+            engineId: ev.engineId,
+            engineName: ev.engineName || ctx.engineNameById.get(ev.engineId) || ev.engineId,
+            status: "skipped" as const,
+            findingsCount: 0,
+            riskCounts: { high: 0, medium: 0, low: 0 },
+          };
+          store.mrReviewSession.value = {
+            ...sess,
+            engines: {
+              ...sess.engines,
+              [ev.engineId]: {
+                ...existing,
+                engineName: ev.engineName || existing.engineName,
+                status: "skipped",
+                doneFiles: ev.doneFiles ?? existing.doneFiles,
+                totalFiles: ev.totalFiles ?? existing.totalFiles,
+                message: ev.reason,
+                error: undefined,
+              },
+            },
+          };
+        }
+        const prev = store.reviewsByPath.peek();
+        let changed = false;
+        const next = { ...prev };
+        for (const p of ctx.targetSet) {
+          const curr = next[p];
+          if (!curr) continue;
+          const filtered = curr.engineStates.filter(
+            (e) =>
+              !(
+                e.engineId === ev.engineId &&
+                !e.result &&
+                (e.status === "pending" || e.status === "running")
+              ),
+          );
+          if (filtered.length !== curr.engineStates.length) {
+            changed = true;
+            next[p] = { ...curr, engineStates: filtered };
+          }
+        }
+        if (changed) store.reviewsByPath.value = next;
+      });
+      return;
+    }
+
+    case "synthesis_awaiting_confirmation": {
+      const sess = store.mrReviewSession.peek();
+      if (sess) {
+        store.mrReviewSession.value = {
+          ...sess,
+          synthesizing: null,
+          synthesisPendingConfirmation: {
+            synthesizerEngineId: ev.synthesizerEngineId,
+            synthesizerName: ev.synthesizerName,
+            candidateFiles: ev.candidateFiles,
+            failedEngines: ev.failedEngines,
+            succeededEngines: ev.succeededEngines,
+            modalDismissed: false,
+          },
+        };
+      }
+      return;
+    }
+
     case "synthesis_start": {
       ctx.synthesizedPaths.clear();
       batch(() => {
@@ -310,6 +380,7 @@ export function applyMrReviewStreamEvent(
               cleanFiles: ev.cleanFiles,
             },
             synthesisError: null,
+            synthesisPendingConfirmation: null,
           };
         }
         const targetPath = ev.path || ctx.fallbackPath;
@@ -381,6 +452,7 @@ export function applyMrReviewStreamEvent(
             ...sess,
             synthesizing: null,
             synthesisError: null,
+            synthesisPendingConfirmation: null,
             summary: ev.summary ?? sess.summary,
           };
         }

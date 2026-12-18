@@ -1,6 +1,7 @@
 /** @jsxImportSource preact */
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  fetchCodeRabbitUsage,
   fetchPlugins,
   runCodeRabbitPluginAction,
   updateCodeRabbitPluginConfig,
@@ -10,12 +11,14 @@ import type {
   BannerType,
   CodeRabbitInstallSource,
   CodeRabbitPluginStatus,
+  CodeRabbitUsageResponse,
   PluginJobAction,
   PluginJobSseEvent,
   PluginJobState,
   TranslateFn,
   UiLang,
 } from "../types";
+import { CodeRabbitQuotaSection } from "./plugins/CodeRabbitQuotaSection";
 
 export interface PluginsViewProps {
   token: string;
@@ -66,8 +69,12 @@ export function PluginsView({
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
+  const [savingBatch, setSavingBatch] = useState<boolean>(false);
   const [startingAction, setStartingAction] = useState<boolean>(false);
   const [jobState, setJobState] = useState<PluginJobState | null>(initialStatus?.job ?? null);
+  const [usage, setUsage] = useState<CodeRabbitUsageResponse | null>(null);
+  const [usageLoading, setUsageLoading] = useState<boolean>(false);
+  const [usageError, setUsageError] = useState<string | null>(null);
 
   // Disclaimer acknowledgment checkbox (before persisted)
   const [disclaimerChecked, setDisclaimerChecked] = useState<boolean>(false);
@@ -212,6 +219,42 @@ export function PluginsView({
     globalDisclaimerAcceptedAt || status?.config.disclaimer_accepted_at || "";
   const hasAcceptedDisclaimer = Boolean(disclaimerAcceptedAt);
   const authInfo = status?.auth ?? null;
+  const authenticated = Boolean(authInfo?.authenticated);
+
+  const loadUsage = useCallback(async () => {
+    setUsageLoading(true);
+    setUsageError(null);
+    try {
+      const res = await fetchCodeRabbitUsage(token);
+      setUsage(res);
+    } catch (err) {
+      setUsageError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUsageLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (installed && authenticated) {
+      void loadUsage();
+    } else {
+      setUsage(null);
+      setUsageError(null);
+    }
+  }, [installed, authenticated, loadUsage]);
+
+  const handleToggleBatchReview = async (nextEnabled: boolean) => {
+    if (savingBatch) return;
+    setSavingBatch(true);
+    try {
+      const res = await updateCodeRabbitPluginConfig(token, { batchReview: nextEnabled });
+      applyPluginStatus(res.plugin);
+    } catch (err) {
+      onBanner?.("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingBatch(false);
+    }
+  };
 
   const authSummaryText = useMemo(() => {
     if (!authInfo?.authenticated) return t("pluginAuthNotLoggedIn");
@@ -625,6 +668,24 @@ export function PluginsView({
               </pre>
             )}
           </div>
+        )}
+
+        {/* CodeRabbit Quota & Batch Review Settings */}
+        {status && (
+          <CodeRabbitQuotaSection
+            lang={lang}
+            t={t}
+            installed={installed}
+            authenticated={authenticated}
+            usage={usage}
+            usageLoading={usageLoading}
+            usageError={usageError}
+            batchReview={Boolean(status.config.batch_review)}
+            batchSize={status.config.batch_size}
+            savingBatch={savingBatch}
+            onRefreshUsage={() => void loadUsage()}
+            onToggleBatchReview={(enabled) => void handleToggleBatchReview(enabled)}
+          />
         )}
 
         {/* Prominent Disclaimer Card (Compact 1-line strip when accepted) */}

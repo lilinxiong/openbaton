@@ -235,6 +235,13 @@ export function registerMrReviewRoutes(
     if (body.forceSynthesis !== undefined && typeof body.forceSynthesis !== "boolean") {
       throw new HttpError(400, "forceSynthesis must be a boolean");
     }
+    if (body.synthesisOnly !== undefined && typeof body.synthesisOnly !== "boolean") {
+      throw new HttpError(400, "synthesisOnly must be a boolean");
+    }
+    const isSynthesisOnly = body.synthesisOnly === true;
+    if (isSynthesisOnly && scope !== "mr") {
+      throw new HttpError(400, "synthesisOnly is only supported when scope is mr");
+    }
     if (body.skipTrivialMoves !== undefined && typeof body.skipTrivialMoves !== "boolean") {
       throw new HttpError(400, "skipTrivialMoves must be a boolean");
     }
@@ -361,13 +368,17 @@ export function registerMrReviewRoutes(
         if (!baseSha) baseSha = cached?.snapshot.base.sha ?? "";
         if (!headSha) headSha = cached?.snapshot.head.sha ?? "";
         const mrConfig = effectiveConfig.mr ?? defaultMrConfig();
-        const { targetEngines } = resolveTargetReviewEngines(
-          effectiveConfig,
-          { env },
-          engineIds,
-        );
-        if (targetEngines.length === 0 && !isFunnelEnabled(mrConfig.funnel)) {
-          throw new HttpError(400, "No review engines enabled");
+        if (!isSynthesisOnly) {
+          const { targetEngines } = resolveTargetReviewEngines(
+            effectiveConfig,
+            { env },
+            engineIds,
+          );
+          if (targetEngines.length === 0 && !isFunnelEnabled(mrConfig.funnel)) {
+            throw new HttpError(400, "No review engines enabled");
+          }
+        } else if (!mrConfig.synthesizer_enabled) {
+          throw new HttpError(400, "Synthesis is disabled in MR config");
         }
       } else {
         const filePath = requireNonEmptyString(body.path, "path");
@@ -495,6 +506,7 @@ export function registerMrReviewRoutes(
       }
     } else if (
       scope === "mr" &&
+      !isSynthesisOnly &&
       body.force === true &&
       body.resume !== true &&
       !isIncremental
@@ -605,8 +617,9 @@ export function registerMrReviewRoutes(
               targetBranch: cached?.snapshot.base.ref,
               fetchRemoteBlob,
               engineIds,
-              forceRefresh: !isIncremental && body.force === true,
+              forceRefresh: !isIncremental && !isSynthesisOnly && body.force === true,
               forceSynthesis: body.forceSynthesis === true,
+              synthesisOnly: isSynthesisOnly,
               roundRobinOffset,
               signal: reviewController.signal,
               cliRunnerOverride: options.cliRunnerOverride,

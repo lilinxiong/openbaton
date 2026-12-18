@@ -16,6 +16,7 @@ import type {
   MrSessionEngineProgress,
   MrSubView,
   MrWorkspaceProps,
+  SynthesisPendingConfirmation,
 } from "./workspace/types";
 import { useMrLoader } from "./workspace/useMrLoader";
 import { useMrPersistence } from "./workspace/useMrPersistence";
@@ -202,6 +203,22 @@ export function MrWorkspace({
   const reviewsByPath = store.reviewsByPath.value;
   const triageByPath = store.triageByPath.value;
   const enabledEngines = store.enabledEngines.value;
+  const mrReviewSession = store.mrReviewSession.value;
+  const pendingSynthConfirm = mrReviewSession?.synthesisPendingConfirmation ?? null;
+  const showSynthConfirmModal = Boolean(
+    pendingSynthConfirm && !pendingSynthConfirm.modalDismissed,
+  );
+
+  useEffect(() => {
+    if (!showSynthConfirmModal) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        reviewStream.dismissSynthesisConfirmation();
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [showSynthConfirmModal, reviewStream]);
 
   return (
     <MrWorkspaceStoreContext.Provider value={store}>
@@ -216,6 +233,7 @@ export function MrWorkspace({
           onTogglePause={reviewStream.handleTogglePause}
           onCancelReview={() => reviewStream.cancelActiveReview(t("mrReviewCancelledNotice"))}
           onStartHolisticReview={reviewStream.startHolisticMrReview}
+          onStartSynthesisOnly={reviewStream.startSynthesisOnly}
           onNextRiskJump={handleNextRiskJump}
           onCopyMarkdownPath={persistence.handleCopyMarkdownPath}
           onCopyAgentPrompt={persistence.handleCopyAgentPrompt}
@@ -321,7 +339,128 @@ export function MrWorkspace({
           onPatSubmit={loader.handlePatSubmit}
           onRetryNativeAuth={loader.handleAuthRequired}
         />
+
+        {showSynthConfirmModal && pendingSynthConfirm && (
+          <SynthesisConfirmModal
+            t={t}
+            confirmation={pendingSynthConfirm}
+            running={Boolean(mrReviewSession?.running)}
+            onProceed={reviewStream.startSynthesisOnly}
+            onDismiss={reviewStream.dismissSynthesisConfirmation}
+          />
+        )}
       </div>
     </MrWorkspaceStoreContext.Provider>
+  );
+}
+
+function SynthesisConfirmModal({
+  t,
+  confirmation,
+  running,
+  onProceed,
+  onDismiss,
+}: {
+  t: MrWorkspaceProps["t"];
+  confirmation: SynthesisPendingConfirmation;
+  running: boolean;
+  onProceed: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <div
+      class="modal-backdrop"
+      id="mr-synth-confirm-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !running) {
+          onDismiss();
+        }
+      }}
+    >
+      <div
+        class="modal-dialog mr-synth-confirm-modal"
+        id="mr-synth-confirm-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mr-synth-confirm-title"
+      >
+        <div class="modal-header">
+          <span class="dot warn" aria-hidden="true" />
+          <h3 class="modal-title" id="mr-synth-confirm-title">
+            {t("mrSynthConfirmModalTitle")}
+          </h3>
+        </div>
+
+        <p class="modal-body">
+          {t("mrSynthConfirmModalDesc", {
+            candidates: confirmation.candidateFiles,
+            synthesizer: confirmation.synthesizerName || t("mrFunnelSynthesisTitle"),
+          })}
+        </p>
+
+        {confirmation.succeededEngines.length > 0 && (
+          <div class="mr-synth-confirm-section">
+            <div class="mr-synth-confirm-section-label">
+              {t("mrSynthConfirmSucceededLabel", {
+                count: confirmation.succeededEngines.length,
+              })}
+            </div>
+            <div class="mr-synth-confirm-chips">
+              {confirmation.succeededEngines.map((eng) => (
+                <span key={eng.engineId} class="badge enabled mono">
+                  {eng.engineName} ({eng.doneFiles}/{eng.totalFiles})
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {confirmation.failedEngines.length > 0 && (
+          <div class="mr-synth-confirm-section">
+            <div class="mr-synth-confirm-section-label">
+              {t("mrSynthConfirmFailedLabel", {
+                count: confirmation.failedEngines.length,
+              })}
+            </div>
+            <div class="mr-synth-confirm-failed-list">
+              {confirmation.failedEngines.map((eng) => (
+                <div key={eng.engineId} class="mr-synth-confirm-failed-item">
+                  <div class="mr-synth-confirm-failed-head">
+                    <strong>{eng.engineName}</strong>
+                    <span class="badge danger mono">
+                      {eng.doneFiles}/{eng.totalFiles}
+                    </span>
+                  </div>
+                  <div class="mr-synth-confirm-failed-error">{eng.error}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div class="modal-actions">
+          <button
+            type="button"
+            id="btn-mr-synth-confirm-defer"
+            class="btn"
+            disabled={running}
+            onClick={onDismiss}
+          >
+            {t("mrSynthDeferBtn")}
+          </button>
+          <div class="modal-actions-right">
+            <button
+              type="button"
+              id="btn-mr-synth-confirm-proceed"
+              class="btn btn-primary"
+              disabled={running}
+              onClick={onProceed}
+            >
+              {t("mrSynthProceedBtn")}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

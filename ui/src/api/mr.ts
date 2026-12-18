@@ -264,6 +264,7 @@ export interface StreamMrReviewRequest {
   isLfs?: boolean;
   force?: boolean;
   forceSynthesis?: boolean;
+  synthesisOnly?: boolean;
   incremental?: boolean;
   engineIds?: string[];
   file?: MrFileDiff;

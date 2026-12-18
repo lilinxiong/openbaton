@@ -4,59 +4,24 @@ import path from "node:path";
 import { describe, it } from "bun:test";
 import { normalizeConfig, type Config } from "../src/lib/config.js";
 import {
-  extractHunkContexts,
-  parsePatchHunks,
-} from "../src/lib/mr/context.js";
-import {
   API_ENGINE_PRESETS,
-  LOCAL_CLI_PRESETS,
-  buildLocalCliEnv,
-  clearMacOsSystemProxyCache,
-  defaultCliRunner,
   invokeReviewEngine,
-  parseScutilProxyOutput,
   resolveAgyBinary,
   resolveAvailableEngines,
   resolveCodexBinary,
-  resolveGeminiApiBinary,
-  resolveLocalCliCommand,
   type CliRunRequest,
 } from "../src/lib/mr/engines.js";
 import { computeFileFingerprint } from "../src/lib/mr/fingerprint.js";
-import { runFunnelL1Triage } from "../src/lib/mr/funnel.js";
 import {
-  DEFAULT_MR_CUSTOM_PROMPT,
-  appendCustomReviewPrompt,
-  buildCurrentMrReviewConfigSnapshot,
-  buildHunkBatches,
-  computeMrReviewDrift,
   computeSynthesisInputsHash,
-  INPUT_BYTES,
-  MAX_HUNKS_PER_BATCH,
-  mergePartResults,
-  resolveMrCustomPrompt,
-  reviewMr,
   reviewMrFile,
   streamReviewMr,
   streamReviewMrFile,
   type ReviewStreamEvent,
 } from "../src/lib/mr/reviewer.js";
-import { getMrReviewMarkdownPath, syncMrReviewMarkdown } from "../src/lib/mr/markdown.js";
 import { setEngineApiKey, type MrSecretsData } from "../src/lib/mr/secrets.js";
-import {
-  clearMrReviewProgress,
-  getMrReviewProgress,
-  openMrStore,
-  upsertMrReviewProgress,
-} from "../src/lib/mr/store.js";
-import type { EngineReviewResult, FileTriageEntry, MrFileDiff } from "../src/lib/mr/types.js";
-import { DEFAULT_MR_VIEW_PREFS } from "../ui/src/components/mr/viewPrefs.js";
-import {
-  canRunWholeMrReview,
-  createMrWorkspaceStore,
-} from "../ui/src/components/mr/workspace/mrSignals.js";
-import { prepareMrReviewStreamStart } from "../ui/src/components/mr/workspace/useMrReviewStream.js";
-import type { MrConfigResponse, MrSnapshot } from "../ui/src/types.js";
+import { openMrStore } from "../src/lib/mr/store.js";
+import type { MrFileDiff } from "../src/lib/mr/types.js";
 import {
   collectStream,
   makeTempDir,
@@ -64,7 +29,6 @@ import {
   mrIncrementalFiles as files,
   mrIncrementalUrl as mrUrl,
   registerMrReviewerTestCleanup,
-  runGit,
 } from "./helpers/batch-a-mr-reviewer.js";
 
 registerMrReviewerTestCleanup();
@@ -702,4 +666,109 @@ describe("MR cross-review, synthesis, caching, load-balance, and abort", () => {
     }
   });
 
+  function makeSseResponse(lines: Record<string, unknown>[]) {
+    const payload = lines.map((obj) => JSON.stringify(obj)).join("\n") + "\n";
+    return new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: payload } }] })}\n\ndata: [DONE]\n\n`,
+      { status: 200, headers: { "Content-Type": "text/event-stream" } },
+    );
+  }
+
+  it("pauses with synthesis_awaiting_confirmation on partial deep CR failure and skips auto-synthesis", async () => {
+    const home = makeTempDir("baton-mr-synth-pause-");
+    setEngineApiKey("provider:ds", "sk-ds-pause", home);
+    setEngineApiKey("provider:kimi", "sk-kimi-pause", home);
+    const store = await openMrStore(home);
+    try {
+      const config = makeTwoEngineConfig({ kimiEnabled: true, synthesizerEnabled: true });
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl, baseSha: "b1", headSha: "h1", files, config, secrets: home, store,
+          fetchOverride: async (url, init) => {
+            if (String(url).includes("moonshot.cn")) return new Response("kimi failed", { status: 500 });
+            if (String(init?.body ?? "").includes("engineFindings")) throw new Error("unexpected auto-synthesis");
+            return makeSseResponse([
+              { type: "finding", path: "src/core.ts", hunk: 1, risk: "high", reason: "bug", suggestion: "fix" },
+              { type: "file_reviewed", path: "src/core.ts", risk: "high", summary: "risky" },
+              { type: "file_reviewed", path: "src/helper.ts", risk: "none", summary: "clean" },
+            ]);
+          },
+        }),
+      );
+      const confirmEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "synthesis_awaiting_confirmation" }> =>
+          e.type === "synthesis_awaiting_confirmation",
+      );
+      assert.ok(confirmEv);
+      assert.equal(confirmEv.candidateFiles, 1);
+      assert.equal(confirmEv.failedEngines.length, 1);
+      assert.equal(confirmEv.failedEngines[0]?.engineId, "provider:kimi");
+      assert.equal(confirmEv.succeededEngines[0]?.engineId, "provider:ds");
+      assert.equal(confirmEv.succeededEngines[0]?.doneFiles, 2);
+      assert.equal(events.some((e) => e.type === "synthesis_start" || e.type === "synthesis_done"), false);
+      assert.equal(store.listEngineReviews({ canonicalUrl: mrUrl }).length, 2);
+    } finally { store.close(); }
+  });
+
+  it("supports synthesisOnly: true to run synthesis directly from persisted deep CR results", async () => {
+    const home = makeTempDir("baton-mr-synth-only-");
+    setEngineApiKey("provider:ds", "sk-ds-only", home);
+    const store = await openMrStore(home);
+    try {
+      const config = makeTwoEngineConfig({ kimiEnabled: true, synthesizerEnabled: true });
+      store.saveEngineReview({
+        canonicalUrl: mrUrl, path: "src/core.ts", fingerprint: computeFileFingerprint(mrUrl, files[0]),
+        result: { engineId: "provider:ds", engineName: "DeepSeek", engineKind: "api-key", model: "deepseek-chat", items: [{ hunk: 1, risk: "high", reason: "ds bug", suggestion: "fix" }], updatedAt: Date.now() },
+      });
+      store.saveEngineReview({
+        canonicalUrl: mrUrl, path: "src/helper.ts", fingerprint: computeFileFingerprint(mrUrl, files[1]),
+        result: { engineId: "provider:ds", engineName: "DeepSeek", engineKind: "api-key", model: "deepseek-chat", items: [], updatedAt: Date.now() },
+      });
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl, baseSha: "b1", headSha: "h1", files, config, secrets: home, store, synthesisOnly: true,
+          fetchOverride: async (_url, init) => {
+            assert.ok(String(init?.body ?? "").includes("engineFindings"));
+            return makeSseResponse([
+              { type: "finding", path: "src/core.ts", hunk: 1, risk: "high", reason: "synth bug", suggestion: "fix" },
+              { type: "file_reviewed", path: "src/core.ts", risk: "high", summary: "done" },
+            ]);
+          },
+        }),
+      );
+      assert.equal(events.some((e) => e.type === "funnel_stage" || e.type === "engine_start"), false);
+      assert.ok(events.some((e) => e.type === "synthesis_start" && e.totalFiles === 1 && e.cleanFiles === 1));
+      assert.ok(events.some((e) => e.type === "synthesis_done"));
+      const doneEv = events.find((e): e is Extract<ReviewStreamEvent, { type: "done" }> => e.type === "done");
+      assert.equal(doneEv?.syntheses?.length, 2);
+    } finally { store.close(); }
+  });
+
+  it("does not block auto-synthesis when another engine emits engine_skipped", async () => {
+    const home = makeTempDir("baton-mr-synth-skip-");
+    setEngineApiKey("provider:ds", "sk-ds-skip", home);
+    const store = await openMrStore(home);
+    try {
+      const base = makeTwoEngineConfig({ synthesizerEnabled: true });
+      const config = normalizeConfig({ ...base, plugins: { coderabbit: { enabled: true, disclaimer_accepted_at: "2026-01-01T00:00:00.000Z", allowed_hosts: ["github.com"] } } });
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl, baseSha: "b1", headSha: "h1", files, config, secrets: home, store,
+          codeRabbitRunnerOverride: async (opts) => {
+            await opts.onEvent?.({ type: "engine_skipped", engineId: "coderabbit", engineName: "CodeRabbit Review", reason: "Quota exhausted", doneFiles: 0, totalFiles: 2 });
+            return [];
+          },
+          fetchOverride: async (_url, init) => makeSseResponse(
+            String(init?.body ?? "").includes("engineFindings")
+              ? [{ type: "finding", path: "src/core.ts", hunk: 1, risk: "high", reason: "synth", suggestion: "fix" }, { type: "file_reviewed", path: "src/core.ts", risk: "high", summary: "ok" }]
+              : [{ type: "finding", path: "src/core.ts", hunk: 1, risk: "high", reason: "bug", suggestion: "fix" }, { type: "file_reviewed", path: "src/core.ts", risk: "high", summary: "risky" }, { type: "file_reviewed", path: "src/helper.ts", risk: "none", summary: "clean" }],
+          ),
+        }),
+      );
+      assert.ok(events.some((e) => e.type === "engine_skipped" && e.engineId === "coderabbit"));
+      assert.equal(events.some((e) => e.type === "synthesis_awaiting_confirmation"), false);
+      assert.ok(events.some((e) => e.type === "synthesis_start"));
+      assert.ok(events.some((e) => e.type === "synthesis_done"));
+    } finally { store.close(); }
+  });
 });

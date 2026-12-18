@@ -554,6 +554,91 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
       });
 
       const synthPromptPaths: string[][] = [];
+      const firstRunEvents: ReviewStreamEvent[] = [];
+      const runner: NonNullable<Parameters<typeof streamReviewMr>[0]["cliRunnerOverride"]> = async (req) => {
+        if (req.cli === "agy") {
+          return { exitCode: 1, stdout: "", stderr: "agy unavailable" };
+        }
+        const promptText = req.stdin ?? "";
+        if (promptText.includes("engineFindings")) {
+          const jsonStart = promptText.indexOf('{"canonicalUrl"');
+          assert.ok(jsonStart >= 0);
+          const payload = JSON.parse(promptText.slice(jsonStart)) as {
+            files: Array<{ path: string }>;
+          };
+          synthPromptPaths.push(payload.files.map((f) => f.path));
+          const lines = payload.files
+            .flatMap((f) => [
+              JSON.stringify({
+                type: "finding",
+                path: f.path,
+                hunk: 1,
+                risk: "high",
+                reason: `verified ${f.path}`,
+                suggestion: `patch ${f.path}`,
+              }),
+              JSON.stringify({
+                type: "file_reviewed",
+                path: f.path,
+                risk: "high",
+                summary: `synthesized ${f.path}`,
+              }),
+            ])
+            .join("\n") + "\n";
+          if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
+          return { exitCode: 0, stdout: lines, stderr: "" };
+        }
+
+        const lines = [
+          JSON.stringify({
+            type: "file_reviewed",
+            path: "src/clean.ts",
+            risk: "none",
+            summary: "clean",
+          }),
+          JSON.stringify({
+            type: "finding",
+            path: "src/single-risky.ts",
+            hunk: 1,
+            risk: "high",
+            reason: "single engine risky",
+            suggestion: "fix single risky",
+          }),
+          JSON.stringify({
+            type: "file_reviewed",
+            path: "src/single-risky.ts",
+            risk: "high",
+            summary: "risky",
+          }),
+        ].join("\n") + "\n";
+        if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
+        return { exitCode: 0, stdout: lines, stderr: "" };
+      };
+
+      for await (const ev of streamReviewMr({
+        canonicalUrl: mrUrl,
+        baseSha: "base-s1",
+        headSha: "head-s1",
+        files: [cleanFile, cachedRiskyFile, singleRiskyFile],
+        config,
+        store,
+        cliRunnerOverride: runner,
+      })) {
+        firstRunEvents.push(ev);
+      }
+
+      // Because agy failed, first run pauses before synthesis and emits confirmation event.
+      const awaitingEv = firstRunEvents.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "synthesis_awaiting_confirmation" }> =>
+          e.type === "synthesis_awaiting_confirmation",
+      );
+      assert.ok(awaitingEv);
+      assert.equal(awaitingEv.candidateFiles, 1);
+      assert.equal(awaitingEv.failedEngines.length, 1);
+      assert.equal(awaitingEv.failedEngines[0]?.engineId, "agy");
+      assert.equal(synthPromptPaths.length, 0);
+
+      // User confirms -> run synthesisOnly: true directly from persisted deep CR results.
       const events: ReviewStreamEvent[] = [];
       for await (const ev of streamReviewMr({
         canonicalUrl: mrUrl,
@@ -562,65 +647,8 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
         files: [cleanFile, cachedRiskyFile, singleRiskyFile],
         config,
         store,
-        cliRunnerOverride: async (req) => {
-          if (req.cli === "agy") {
-            return { exitCode: 1, stdout: "", stderr: "agy unavailable" };
-          }
-          const promptText = req.stdin ?? "";
-          if (promptText.includes("engineFindings")) {
-            const jsonStart = promptText.indexOf('{"canonicalUrl"');
-            assert.ok(jsonStart >= 0);
-            const payload = JSON.parse(promptText.slice(jsonStart)) as {
-              files: Array<{ path: string }>;
-            };
-            synthPromptPaths.push(payload.files.map((f) => f.path));
-            const lines = payload.files
-              .flatMap((f) => [
-                JSON.stringify({
-                  type: "finding",
-                  path: f.path,
-                  hunk: 1,
-                  risk: "high",
-                  reason: `verified ${f.path}`,
-                  suggestion: `patch ${f.path}`,
-                }),
-                JSON.stringify({
-                  type: "file_reviewed",
-                  path: f.path,
-                  risk: "high",
-                  summary: `synthesized ${f.path}`,
-                }),
-              ])
-              .join("\n") + "\n";
-            if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
-            return { exitCode: 0, stdout: lines, stderr: "" };
-          }
-
-          const lines = [
-            JSON.stringify({
-              type: "file_reviewed",
-              path: "src/clean.ts",
-              risk: "none",
-              summary: "clean",
-            }),
-            JSON.stringify({
-              type: "finding",
-              path: "src/single-risky.ts",
-              hunk: 1,
-              risk: "high",
-              reason: "single engine risky",
-              suggestion: "fix single risky",
-            }),
-            JSON.stringify({
-              type: "file_reviewed",
-              path: "src/single-risky.ts",
-              risk: "high",
-              summary: "risky",
-            }),
-          ].join("\n") + "\n";
-          if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
-          return { exitCode: 0, stdout: lines, stderr: "" };
-        },
+        synthesisOnly: true,
+        cliRunnerOverride: runner,
       })) {
         events.push(ev);
       }
@@ -659,6 +687,108 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
       assert.ok(singleRiskySynth);
       assert.equal(singleRiskySynth.result.items[0]?.risk, "high");
       assert.equal(singleRiskySynth.result.items[0]?.reason, "verified src/single-risky.ts");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("validates model/prompt metadata in synthesisOnly and keeps progress intact on cancellation", async () => {
+    const tmpHome = makeTempDir("baton-mr-synth-meta-");
+    const store = await openMrStore(tmpHome);
+    try {
+      const mrUrl = "https://github.com/org/repo/pull/888";
+      const file: MrFileDiff = { path: "src/auth.ts", oldPath: "src/auth.ts", status: "M", plus: 2, minus: 0, patch: "@@ -1,1 +1,3 @@\n const a = 1;\n+const b = 2;\n+const c = 3;\n" };
+      const fp = computeFileFingerprint(mrUrl, file);
+      const config = normalizeConfig({
+        cli: { codex: { enabled: true, review_models: ["gpt-5.4"] }, agy: { enabled: true, review_models: ["gemini-2.5-pro"] } },
+        mr: {
+          enabled: true, mode: "cross_review", synthesizer_engine_id: "codex", synthesizer_enabled: true, custom_prompt: "Check security strictly.",
+          engines: [
+            { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+            { id: "agy", name: "Agy", kind: "builtin-cli", cli: "agy", enabled: true },
+          ],
+          funnel: { l0_enabled: false, l1_enabled: false, filter_categories: [] },
+        },
+      });
+      // Stale model for codex and stale promptHash for agy should both be rejected.
+      store.saveEngineReview({
+        canonicalUrl: mrUrl, path: file.path, fingerprint: fp, promptHash: "stale-prompt",
+        result: { engineId: "agy", engineName: "AGY", engineKind: "local-cli", model: "gemini-2.5-pro", items: [{ hunk: 1, risk: "high", reason: "stale prompt finding", suggestion: "fix" }], updatedAt: Date.now() },
+      });
+      store.saveEngineReview({
+        canonicalUrl: mrUrl, path: file.path, fingerprint: fp,
+        result: { engineId: "codex", engineName: "Codex", engineKind: "local-cli", model: "old-model", items: [{ hunk: 1, risk: "high", reason: "stale model finding", suggestion: "fix" }], updatedAt: Date.now() },
+      });
+      store.upsertMrReviewProgress(mrUrl, {
+        status: "completed", headSha: "head-888", totalFiles: 1, reviewedPaths: [file.path], remainingCount: 0, updatedAt: new Date().toISOString(),
+      });
+
+      const synthCalls: string[] = [];
+      for await (const _ev of streamReviewMr({
+        canonicalUrl: mrUrl, baseSha: "base-888", headSha: "head-888", files: [file], config, store, synthesisOnly: true,
+        cliRunnerOverride: async (req) => { synthCalls.push(req.prompt); return { exitCode: 0, stdout: "", stderr: "" }; },
+      })) { /* drain */ }
+      assert.equal(synthCalls.length, 0);
+
+      // Save a valid review + a funnel-excluded file (with stale valid cache), then verify exclusion & cancel preservation.
+      const excludedFile: MrFileDiff = { path: "src/skip.ts", oldPath: "src/skip.ts", status: "M", plus: 1, minus: 0, patch: "@@ -1,1 +1,2 @@\n const s = 1;\n+const t = 2;\n" };
+      const excludedFp = computeFileFingerprint(mrUrl, excludedFile);
+      store.saveEngineReview({
+        canonicalUrl: mrUrl, path: excludedFile.path, fingerprint: excludedFp,
+        result: { engineId: "codex", engineName: "Codex", engineKind: "local-cli", model: "gpt-5.4", items: [{ hunk: 1, risk: "high", reason: "excluded finding", suggestion: "fix" }], updatedAt: Date.now() },
+      });
+      store.saveFileTriages(mrUrl, [{ path: excludedFile.path, fingerprint: excludedFp, layer: "l1", category: "doc", priority: "low", reason: "skip", skipDeepCr: true, updatedAt: Date.now() }]);
+      store.saveEngineReview({
+        canonicalUrl: mrUrl, path: file.path, fingerprint: fp,
+        result: { engineId: "codex", engineName: "Codex", engineKind: "local-cli", model: "gpt-5.4", items: [{ hunk: 1, risk: "high", reason: "valid finding", suggestion: "fix" }], updatedAt: Date.now() },
+      });
+      const ac = new AbortController();
+      const synthEvents: ReviewStreamEvent[] = [];
+      await assert.rejects(async () => {
+        for await (const ev of streamReviewMr({
+          canonicalUrl: mrUrl, baseSha: "base-888", headSha: "head-888", files: [file, excludedFile], config, store, synthesisOnly: true, signal: ac.signal,
+          cliRunnerOverride: async () => { ac.abort(); const err = new Error("aborted"); err.name = "AbortError"; throw err; },
+        })) { synthEvents.push(ev); }
+      });
+      const sStart = synthEvents.find((e): e is Extract<ReviewStreamEvent, { type: "synthesis_start" }> => e.type === "synthesis_start");
+      assert.equal(sStart?.totalFiles, 1);
+      const kept = store.getMrReviewProgress(mrUrl, "head-888");
+      assert.equal(kept?.status, "completed");
+      assert.deepEqual(kept?.reviewedPaths, [file.path]);
+      assert.equal(kept?.remainingCount, 0);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("preserves incomplete progress when sole CodeRabbit engine hits quota mid-batch", async () => {
+    const tmpHome = makeTempDir("baton-mr-cr-quota-progress-");
+    const store = await openMrStore(tmpHome);
+    try {
+      const mrUrl = "https://github.com/org/repo/pull/889";
+      const f1: MrFileDiff = { path: "src/one.ts", oldPath: "src/one.ts", status: "M", plus: 1, minus: 0, patch: "@@ -1,1 +1,2 @@\n const a = 1;\n+const b = 2;\n" };
+      const f2: MrFileDiff = { path: "src/two.ts", oldPath: "src/two.ts", status: "M", plus: 1, minus: 0, patch: "@@ -1,1 +1,2 @@\n const x = 1;\n+const y = 2;\n" };
+      const config = normalizeConfig({
+        plugins: { coderabbit: { enabled: true, disclaimer_accepted_at: "2026-01-01T00:00:00.000Z", allowed_hosts: ["github.com"] } },
+        mr: { enabled: true, mode: "cross_review", engines: [], synthesizer_enabled: false, funnel: { l0_enabled: false, l1_enabled: false, filter_categories: [] } },
+      });
+      const quotaEvents: ReviewStreamEvent[] = [];
+      for await (const ev of streamReviewMr({
+        canonicalUrl: mrUrl, baseSha: "base-889", headSha: "head-889", files: [f1, f2], config, store,
+        codeRabbitRunnerOverride: async (opts) => {
+          const r1: EngineReviewResult = { engineId: "coderabbit", engineName: "CodeRabbit Review", engineKind: "plugin", items: [], updatedAt: Date.now() };
+          await opts.onEvent?.({ type: "engine_file_done", engineId: "coderabbit", path: f1.path, result: r1 });
+          await opts.onEvent?.({ type: "engine_skipped", engineId: "coderabbit", engineName: "CodeRabbit Review", reason: "Quota exhausted", doneFiles: 1, totalFiles: 2 });
+          return [r1];
+        },
+      })) { quotaEvents.push(ev); }
+      const prog = store.getMrReviewProgress(mrUrl, "head-889");
+      const doneEv = quotaEvents.find((e): e is Extract<ReviewStreamEvent, { type: "done" }> => e.type === "done");
+      assert.equal(prog?.status, "error");
+      assert.deepEqual(prog?.reviewedPaths, [f1.path]);
+      assert.equal(prog?.remainingCount, 1);
+      assert.equal(doneEv?.progress?.status, "error");
+      assert.equal(doneEv?.progress?.remainingCount, 1);
     } finally {
       store.close();
     }

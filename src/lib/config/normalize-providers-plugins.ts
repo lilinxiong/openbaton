@@ -12,6 +12,9 @@ import {
 } from "./shared.js";
 import {
   API_PROVIDER_PRESETS_IDS,
+  DEFAULT_CODERABBIT_BATCH_SIZE,
+  MAX_CODERABBIT_BATCH_SIZE,
+  MIN_CODERABBIT_BATCH_SIZE,
   MR_API_PROTOCOLS,
   type ApiProviderConfig,
   type ApiProviderPresetId,
@@ -245,6 +248,14 @@ export function defaultCodeRabbitPluginConfig(): CodeRabbitPluginConfig {
   };
 }
 
+const CODERABBIT_BATCH_SIZE_ERROR = `plugins.coderabbit.batch_size must be an integer from ${MIN_CODERABBIT_BATCH_SIZE} to ${MAX_CODERABBIT_BATCH_SIZE}`;
+const coderabbitBatchSizeSchema = v.pipe(
+  v.number(CODERABBIT_BATCH_SIZE_ERROR),
+  v.safeInteger(CODERABBIT_BATCH_SIZE_ERROR),
+  v.minValue(MIN_CODERABBIT_BATCH_SIZE, CODERABBIT_BATCH_SIZE_ERROR),
+  v.maxValue(MAX_CODERABBIT_BATCH_SIZE, CODERABBIT_BATCH_SIZE_ERROR),
+);
+
 const coderabbitPluginSchema = v.pipe(
   tableSchema("Invalid plugins.coderabbit config: expected table"),
   v.object({
@@ -253,6 +264,8 @@ const coderabbitPluginSchema = v.pipe(
       "plugins.coderabbit.disclaimer_accepted_at must be a string",
     ),
     allowed_hosts: v.optional(v.unknown()),
+    batch_review: nullableField(v.boolean("plugins.coderabbit.batch_review must be a boolean")),
+    batch_size: nullableField(coderabbitBatchSizeSchema),
   }),
 );
 
@@ -269,6 +282,10 @@ export function normalizeCodeRabbitPluginConfig(raw: unknown): CodeRabbitPluginC
       ? { disclaimer_accepted_at: parsed.disclaimer_accepted_at }
       : {}),
     allowed_hosts,
+    ...(parsed.batch_review === true ? { batch_review: true } : {}),
+    ...(parsed.batch_size !== undefined && parsed.batch_size !== DEFAULT_CODERABBIT_BATCH_SIZE
+      ? { batch_size: parsed.batch_size }
+      : {}),
   };
 }
 

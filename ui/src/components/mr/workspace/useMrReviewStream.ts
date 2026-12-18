@@ -1,6 +1,6 @@
 import { batch } from "@preact/signals";
 import { useCallback, useMemo } from "preact/hooks";
-import { cancelMrReview, streamMrReview } from "../../../api";
+import { cancelMrReview, streamMrReview, type StreamMrReviewRequest } from "../../../api";
 import type {
   FileTriageEntry,
   MrConfigResponse,
@@ -209,6 +209,7 @@ export function prepareMrReviewStreamStart(
       engines: initialEngineMap,
       synthesizing: null,
       synthesisError: null,
+      synthesisPendingConfirmation: null,
       summary: undefined,
       reviewedFiles: resumedPathSet.size,
       totalFiles: initialTotalFiles,
@@ -305,78 +306,13 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
     }
   }, [store]);
 
-  const runReviewStream = useCallback(
-    (opts: StartReviewStreamOptions) => {
-      const snap = store.snapshot.peek();
-      const cfg = store.configData.peek();
-      if (!snap || !cfg) return;
-      const enabledEngines = cfg.engines.filter((e) => e.enabled);
-      const allowPreFilterOnly = opts.scope === "mr" && isMrFunnelEnabled(cfg);
-      if (enabledEngines.length === 0 && !allowPreFilterOnly) return;
-
-      const prevSession = store.mrReviewSession.peek();
-      const prevReviewId = store.refs.activeReviewId ?? prevSession?.reviewId;
-      if (opts.incremental && prevSession?.running && prevReviewId) {
-        void cancelMrReview(token, { reviewId: prevReviewId }).catch(() => {});
-      }
-
-      stopActiveReviewStream();
-      const seq = ++store.refs.activeReviewSeq;
-      const reviewId = createReviewId();
-      const controller = new AbortController();
-      store.refs.activeReviewAbort = controller;
-      store.refs.activeReviewId = reviewId;
-
-      const fallbackPath = opts.scope === "file" ? opts.singleFile?.path : undefined;
-      const { isLoadBalance, targetSet, seenFindingKeysByEngine } =
-        prepareMrReviewStreamStart(store, snap, cfg, opts, reviewId);
-
-      const ctx: ReviewStreamReducerContext = {
-        seq,
-        controller,
-        cfg,
-        isLoadBalance,
-        targetSet,
-        fallbackPath,
-        engineNameById: new Map(enabledEngines.map((e) => [e.id, e.name])),
-        engineKindById: new Map(enabledEngines.map((e) => [e.id, e.kind])),
-        seenFindingKeysByEngine,
-        donePathsByEngine: new Map(),
-        synthesizedPaths: new Set(),
-      };
-
-      const requestBody =
-        opts.scope === "file" && opts.singleFile
-          ? {
-              url: snap.canonicalUrl,
-              canonicalUrl: snap.canonicalUrl,
-              baseSha: snap.base.sha,
-              headSha: snap.head.sha,
-              scope: "file" as const,
-              path: opts.singleFile.path,
-              isLfs: Boolean(
-                opts.singleFile.isLfsPointer || opts.singleFile.lfs === "expanded",
-              ),
-              force: opts.force,
-              forceSynthesis: opts.forceSynthesis,
-              file: opts.singleFile,
-              reviewId,
-            }
-          : {
-              url: snap.canonicalUrl,
-              canonicalUrl: snap.canonicalUrl,
-              baseSha: snap.base.sha,
-              headSha: snap.head.sha,
-              scope: "mr" as const,
-              priorityPath: opts.priorityPath ?? store.selectedPath.peek() ?? undefined,
-              skipTrivialMoves: true,
-              force: opts.force,
-              reviewId,
-              ...(opts.incremental !== undefined ? { incremental: opts.incremental } : {}),
-              ...(opts.resume !== undefined ? { resume: opts.resume } : {}),
-              ...(opts.targetPaths.length > 0 ? { paths: opts.targetPaths } : {}),
-            };
-
+  const dispatchMrReviewStream = useCallback(
+    (
+      ctx: ReviewStreamReducerContext,
+      requestBody: StreamMrReviewRequest,
+      headSha: string,
+    ) => {
+      const { seq, controller, targetSet, fallbackPath } = ctx;
       void streamMrReview(token, requestBody, {
         signal: controller.signal,
         onEvent: (ev) => applyMrReviewStreamEvent(store, ctx, ev),
@@ -405,7 +341,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
               };
             }
             const currProg = store.reviewProgress.peek();
-            if (sess?.scope === "mr" && currProg && currProg.headSha === snap.head.sha) {
+            if (sess?.scope === "mr" && currProg && currProg.headSha === headSha) {
               store.reviewProgress.value = {
                 ...currProg,
                 status: "error",
@@ -458,8 +394,208 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
           });
         });
     },
-    [store, token, stopActiveReviewStream],
+    [store, token],
   );
+
+  const runReviewStream = useCallback(
+    (opts: StartReviewStreamOptions) => {
+      const snap = store.snapshot.peek();
+      const cfg = store.configData.peek();
+      if (!snap || !cfg) return;
+      const enabledEngines = cfg.engines.filter((e) => e.enabled);
+      const allowPreFilterOnly = opts.scope === "mr" && isMrFunnelEnabled(cfg);
+      if (enabledEngines.length === 0 && !allowPreFilterOnly) return;
+
+      const prevSession = store.mrReviewSession.peek();
+      const prevReviewId = store.refs.activeReviewId ?? prevSession?.reviewId;
+      if (opts.incremental && prevSession?.running && prevReviewId) {
+        void cancelMrReview(token, { reviewId: prevReviewId }).catch(() => {});
+      }
+
+      stopActiveReviewStream();
+      const seq = ++store.refs.activeReviewSeq;
+      const reviewId = createReviewId();
+      const controller = new AbortController();
+      store.refs.activeReviewAbort = controller;
+      store.refs.activeReviewId = reviewId;
+
+      const fallbackPath = opts.scope === "file" ? opts.singleFile?.path : undefined;
+      const { isLoadBalance, targetSet, seenFindingKeysByEngine } =
+        prepareMrReviewStreamStart(store, snap, cfg, opts, reviewId);
+
+      const ctx: ReviewStreamReducerContext = {
+        seq,
+        controller,
+        cfg,
+        isLoadBalance,
+        targetSet,
+        fallbackPath,
+        engineNameById: new Map(enabledEngines.map((e) => [e.id, e.name])),
+        engineKindById: new Map(enabledEngines.map((e) => [e.id, e.kind])),
+        seenFindingKeysByEngine,
+        donePathsByEngine: new Map(),
+        synthesizedPaths: new Set(),
+      };
+
+      const requestBody: StreamMrReviewRequest =
+        opts.scope === "file" && opts.singleFile
+          ? {
+              url: snap.canonicalUrl,
+              canonicalUrl: snap.canonicalUrl,
+              baseSha: snap.base.sha,
+              headSha: snap.head.sha,
+              scope: "file" as const,
+              path: opts.singleFile.path,
+              isLfs: Boolean(
+                opts.singleFile.isLfsPointer || opts.singleFile.lfs === "expanded",
+              ),
+              force: opts.force,
+              forceSynthesis: opts.forceSynthesis,
+              file: opts.singleFile,
+              reviewId,
+            }
+          : {
+              url: snap.canonicalUrl,
+              canonicalUrl: snap.canonicalUrl,
+              baseSha: snap.base.sha,
+              headSha: snap.head.sha,
+              scope: "mr" as const,
+              priorityPath: opts.priorityPath ?? store.selectedPath.peek() ?? undefined,
+              skipTrivialMoves: true,
+              force: opts.force,
+              reviewId,
+              ...(opts.incremental !== undefined ? { incremental: opts.incremental } : {}),
+              ...(opts.resume !== undefined ? { resume: opts.resume } : {}),
+              ...(opts.targetPaths.length > 0 ? { paths: opts.targetPaths } : {}),
+            };
+
+      dispatchMrReviewStream(ctx, requestBody, snap.head.sha);
+    },
+    [store, token, stopActiveReviewStream, dispatchMrReviewStream],
+  );
+
+  const startSynthesisOnly = useCallback(() => {
+    const snap = store.snapshot.peek();
+    const cfg = store.configData.peek();
+    if (!snap || !cfg) return;
+    const targetPaths = snap.files.map((f) => f.path);
+    if (targetPaths.length === 0) return;
+
+    const prevSession = store.mrReviewSession.peek();
+    const prevReviewId = store.refs.activeReviewId ?? prevSession?.reviewId;
+    if (prevSession?.running && prevReviewId) {
+      void cancelMrReview(token, { reviewId: prevReviewId }).catch(() => {});
+    }
+
+    stopActiveReviewStream();
+    const seq = ++store.refs.activeReviewSeq;
+    const reviewId = createReviewId();
+    const controller = new AbortController();
+    store.refs.activeReviewAbort = controller;
+    store.refs.activeReviewId = reviewId;
+
+    const enabledEngines = cfg.engines.filter((e) => e.enabled);
+    const isLoadBalance = cfg.config.mode === "load_balance";
+    const targetSet = new Set(targetPaths);
+    const pending = prevSession?.synthesisPendingConfirmation;
+    const synthEngId =
+      pending?.synthesizerEngineId || cfg.config.synthesizer_engine_id || "";
+    const synthEngName =
+      pending?.synthesizerName ||
+      cfg.engines.find((e) => e.id === synthEngId)?.name ||
+      synthEngId;
+
+    batch(() => {
+      store.summaryDismissed.value = false;
+      store.infoNotice.value = null;
+      store.activeFunnelStageTab.value = "synthesis";
+      store.mrReviewSession.value = {
+        reviewId,
+        scope: "mr",
+        running: true,
+        paused: false,
+        cancelled: false,
+        isIncremental: prevSession?.isIncremental,
+        startedWithConfigSnapshot:
+          prevSession?.startedWithConfigSnapshot ?? cfg.currentReviewConfigSnapshot ?? null,
+        engines: prevSession?.engines ?? {},
+        synthesizing: {
+          engineId: synthEngId,
+          engineName: synthEngName,
+          doneFiles: 0,
+          totalFiles: pending?.candidateFiles ?? 0,
+        },
+        synthesisError: null,
+        synthesisPendingConfirmation: null,
+        summary: prevSession?.summary,
+        reviewedFiles: prevSession?.reviewedFiles ?? 0,
+        totalFiles: prevSession?.totalFiles ?? targetPaths.length,
+        streamError: null,
+      };
+
+      const prevReviews = store.reviewsByPath.peek();
+      const nextReviews = { ...prevReviews };
+      let changed = false;
+      for (const p of targetPaths) {
+        const curr = nextReviews[p];
+        if (curr && (curr.synthesisError || curr.streamError)) {
+          changed = true;
+          nextReviews[p] = {
+            ...curr,
+            synthesisError: null,
+            streamError: null,
+          };
+        }
+      }
+      if (changed) {
+        store.reviewsByPath.value = nextReviews;
+      }
+    });
+
+    const ctx: ReviewStreamReducerContext = {
+      seq,
+      controller,
+      cfg,
+      isLoadBalance,
+      targetSet,
+      fallbackPath: undefined,
+      engineNameById: new Map(enabledEngines.map((e) => [e.id, e.name])),
+      engineKindById: new Map(enabledEngines.map((e) => [e.id, e.kind])),
+      seenFindingKeysByEngine: new Map(),
+      donePathsByEngine: new Map(),
+      synthesizedPaths: new Set(),
+    };
+
+    dispatchMrReviewStream(
+      ctx,
+      {
+        url: snap.canonicalUrl,
+        canonicalUrl: snap.canonicalUrl,
+        baseSha: snap.base.sha,
+        headSha: snap.head.sha,
+        scope: "mr",
+        synthesisOnly: true,
+        reviewId,
+        paths: targetPaths,
+      },
+      snap.head.sha,
+    );
+  }, [store, token, stopActiveReviewStream, dispatchMrReviewStream]);
+
+  const dismissSynthesisConfirmation = useCallback(() => {
+    const sess = store.mrReviewSession.peek();
+    if (!sess?.synthesisPendingConfirmation) return;
+    batch(() => {
+      store.mrReviewSession.value = {
+        ...sess,
+        synthesisPendingConfirmation: {
+          ...sess.synthesisPendingConfirmation!,
+          modalDismissed: true,
+        },
+      };
+      store.activeFunnelStageTab.value = "synthesis";
+    });
+  }, [store]);
 
   const startHolisticMrReview = useCallback(
     (opts: { force?: boolean; resume?: boolean; incremental?: boolean; priorityPath?: string } = {}) => {
@@ -635,6 +771,8 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       cancelActiveReview,
       runReviewStream,
       startHolisticMrReview,
+      startSynthesisOnly,
+      dismissSynthesisConfirmation,
       hasUncachedReviewableFiles,
       handleReviewFile,
       handleTogglePause,
@@ -644,6 +782,8 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       cancelActiveReview,
       runReviewStream,
       startHolisticMrReview,
+      startSynthesisOnly,
+      dismissSynthesisConfirmation,
       hasUncachedReviewableFiles,
       handleReviewFile,
       handleTogglePause,

@@ -678,3 +678,79 @@
       padding: 0 5px;
       line-height: 1.45;
     }
+    .badge.mr-engine-skipped-badge {
+      background: var(--info-bg);
+      border-color: var(--info-border);
+      color: var(--text-secondary);
+    }
+    .mr-engine-skipped-msg {
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .mr-funnel-synth-confirm-box {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+      background: var(--warning-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .mr-funnel-synth-confirm-summary {
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--text-primary);
+    }
+    .modal-dialog.mr-synth-confirm-modal {
+      max-width: 540px;
+    }
+    .mr-synth-confirm-section {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mr-synth-confirm-section-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+    .mr-synth-confirm-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .mr-synth-confirm-failed-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+    .mr-synth-confirm-failed-item {
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+      background: var(--bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .mr-synth-confirm-failed-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+    }
+    .mr-synth-confirm-failed-error {
+      font-size: 11.5px;
+      color: var(--danger);
+      line-height: 1.4;
+      word-break: break-word;
+    }

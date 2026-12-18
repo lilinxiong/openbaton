@@ -29,6 +29,7 @@ export interface MrHeaderBarProps {
     incremental?: boolean;
     priorityPath?: string;
   }) => void;
+  onStartSynthesisOnly?: () => void;
   onNextRiskJump: () => void;
   onCopyMarkdownPath: () => void;
   onCopyAgentPrompt: () => void;
@@ -44,6 +45,7 @@ export function MrHeaderBar({
   onTogglePause,
   onCancelReview,
   onStartHolisticReview,
+  onStartSynthesisOnly,
   onNextRiskJump,
   onCopyMarkdownPath,
   onCopyAgentPrompt,
@@ -110,13 +112,15 @@ export function MrHeaderBar({
       ? "is-running"
       : activeMrSession?.streamError
         ? "is-error"
-        : activeMrSession?.cancelled
-          ? "is-cancelled"
-          : activeMrSession?.paused
-            ? "is-warn"
-            : configData?.config.enabled && (reviewedCount > 0 || activeMrSession)
-              ? "is-done"
-              : "";
+        : activeMrSession?.synthesisPendingConfirmation
+          ? "is-warn"
+          : activeMrSession?.cancelled
+            ? "is-cancelled"
+            : activeMrSession?.paused
+              ? "is-warn"
+              : configData?.config.enabled && (reviewedCount > 0 || activeMrSession)
+                ? "is-done"
+                : "";
 
   const statusPillLabel = isFunnelL1Running
     ? funnelProgress?.stage === "l1_progress" &&
@@ -160,7 +164,9 @@ export function MrHeaderBar({
               ? `⏸ ${t("mrTopbarStatusPaused", { findings: sessionFindingsCount })}`
               : activeMrSession?.streamError
                 ? `⚠ ${t("mrTopbarStatusError")}`
-                : !configData?.config.enabled
+                : activeMrSession?.synthesisPendingConfirmation
+                  ? `⚠ ${t("mrTopbarStatusSynthPendingConfirm")}`
+                  : !configData?.config.enabled
                   ? t("mrTopbarStatusDisabled")
                   : (activeMrSession && !activeMrSession.running) || reviewedCount > 0
                     ? `✓ ${t("mrTopbarStatusDone", {
@@ -345,6 +351,7 @@ export function MrHeaderBar({
                   onTogglePause={onTogglePause}
                   onCancelReview={onCancelReview}
                   onStartHolisticReview={onStartHolisticReview}
+                  onStartSynthesisOnly={onStartSynthesisOnly}
                   onNextRiskJump={onNextRiskJump}
                 />
               )}

@@ -1,5 +1,6 @@
 import type {
   ApiProviderStatus,
+  CodeRabbitUsageResponse,
   FetchProviderBalanceRequest,
   FetchProviderModelsRequest,
   FetchProviderModelsResponse,
@@ -24,6 +25,10 @@ import { apiFetch } from "./client";
 
 export function fetchPlugins(token: string): Promise<PluginsStatusResponse> {
   return apiFetch<PluginsStatusResponse>(token, "/api/plugins");
+}
+
+export function fetchCodeRabbitUsage(token: string): Promise<CodeRabbitUsageResponse> {
+  return apiFetch<CodeRabbitUsageResponse>(token, "/api/plugins/coderabbit/usage");
 }
 
 export function updateCodeRabbitPluginConfig(

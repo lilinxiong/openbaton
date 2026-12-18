@@ -3,6 +3,8 @@ import type {
   MrFunnelL1Status,
   MrLoadStage,
   MrReviewConfigSnapshot,
+  SynthesisConfirmationFailedEngine,
+  SynthesisConfirmationSucceededEngine,
   TranslateFn,
 } from "../../../types";
 import type { FunnelStageFilter } from "../FileTreeSidebar";
@@ -73,6 +75,15 @@ export interface MrSessionEngineProgress {
   error?: string;
 }
 
+export interface SynthesisPendingConfirmation {
+  synthesizerEngineId: string;
+  synthesizerName: string;
+  candidateFiles: number;
+  failedEngines: SynthesisConfirmationFailedEngine[];
+  succeededEngines: SynthesisConfirmationSucceededEngine[];
+  modalDismissed?: boolean;
+}
+
 export interface MrReviewSessionState {
   reviewId?: string;
   scope: "mr" | "file";
@@ -93,6 +104,7 @@ export interface MrReviewSessionState {
     cleanFiles?: number;
   } | null;
   synthesisError: string | null;
+  synthesisPendingConfirmation?: SynthesisPendingConfirmation | null;
   summary?: string;
   reviewedFiles: number;
   totalFiles: number;

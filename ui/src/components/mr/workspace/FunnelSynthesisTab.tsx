@@ -13,6 +13,7 @@ export interface FunnelSynthesisTabProps {
   synthRunningDone: number;
   synthPct: number;
   mrReviewSession: MrReviewSessionState | null;
+  onStartSynthesisOnly?: () => void;
 }
 
 export function FunnelSynthesisTab({
@@ -25,7 +26,10 @@ export function FunnelSynthesisTab({
   synthRunningDone,
   synthPct,
   mrReviewSession,
+  onStartSynthesisOnly,
 }: FunnelSynthesisTabProps) {
+  const pendingConfirm = mrReviewSession?.synthesisPendingConfirmation ?? null;
+
   return (
     <div class="mr-funnel-inspector" id="mr-funnel-inspector-synthesis">
       <div class="mr-funnel-prefilter-head">
@@ -36,9 +40,11 @@ export function FunnelSynthesisTab({
               ? "enabled"
               : synthStatus === "running"
                 ? "custom"
-                : synthStatus === "error"
-                  ? "danger"
-                  : ""
+                : synthStatus === "awaiting_confirmation"
+                  ? "warn"
+                  : synthStatus === "error"
+                    ? "danger"
+                    : ""
           }`}
         >
           {synthStatus === "running" && <span class="mr-mini-spinner" aria-hidden="true" />}{" "}
@@ -80,17 +86,48 @@ export function FunnelSynthesisTab({
           ? t("mrFunnelSynthDescRunning", {
               engine: synthEngineName || t("mrFunnelSynthesisTitle"),
             })
-          : synthStatus === "done"
-            ? t("mrFunnelSynthDescDone", {
-                verified: synthStats.synthesizedCount,
-                risky: synthStats.deepRiskyCount,
+          : synthStatus === "awaiting_confirmation" && pendingConfirm
+            ? t("mrFunnelSynthDescAwaitingConfirm", {
+                engine: synthEngineName || t("mrFunnelSynthesisTitle"),
+                candidates: pendingConfirm.candidateFiles,
+                failed: pendingConfirm.failedEngines.length,
+                succeeded: pendingConfirm.succeededEngines.length,
               })
-            : synthStatus === "error"
-              ? t("mrFunnelSynthDescError")
-              : t("mrFunnelSynthDescWaiting", {
-                  engine: synthEngineName || t("mrFunnelSynthesisTitle"),
-                })}
+            : synthStatus === "done"
+              ? t("mrFunnelSynthDescDone", {
+                  verified: synthStats.synthesizedCount,
+                  risky: synthStats.deepRiskyCount,
+                })
+              : synthStatus === "error"
+                ? t("mrFunnelSynthDescError")
+                : t("mrFunnelSynthDescWaiting", {
+                    engine: synthEngineName || t("mrFunnelSynthesisTitle"),
+                  })}
       </div>
+
+      {pendingConfirm && (
+        <div class="mr-funnel-synth-confirm-box" id="mr-funnel-synth-confirm-box">
+          <div class="mr-funnel-synth-confirm-summary">
+            {t("mrFunnelSynthPendingConfirmDetail", {
+              failed: pendingConfirm.failedEngines.map((e) => e.engineName).join(", "),
+              candidates: pendingConfirm.candidateFiles,
+            })}
+          </div>
+          {onStartSynthesisOnly && (
+            <div class="mr-funnel-inspector-footer">
+              <button
+                type="button"
+                id="btn-mr-funnel-continue-synthesis"
+                class="btn btn-sm btn-primary"
+                disabled={Boolean(mrReviewSession?.running)}
+                onClick={onStartSynthesisOnly}
+              >
+                {t("mrSynthContinueBtn")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {mrReviewSession?.synthesizing && (
         <div class="mr-l1-progress-block">

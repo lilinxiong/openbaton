@@ -2,6 +2,8 @@ export interface CodeRabbitPluginConfig {
   enabled: boolean;
   disclaimer_accepted_at?: string;
   allowed_hosts: string[];
+  batch_review?: boolean;
+  batch_size?: number;
 }
 
 export interface PluginsConfig {
@@ -75,6 +77,34 @@ export interface UpdateCodeRabbitConfigRequest {
   acceptDisclaimer?: boolean;
   addHost?: UpdateCodeRabbitAddHostRequest;
   removeHost?: string;
+  batchReview?: boolean;
+  batchSize?: number;
+}
+
+export interface CodeRabbitUsageIncludedReviews {
+  state: string;
+  repository?: string | null;
+  remaining?: number | null;
+  limit?: number | null;
+  rollingWindowMs?: number | null;
+  fullCapacityInMs?: number | null;
+  reason?: string | null;
+}
+
+export interface CodeRabbitUsageBillingPeriod {
+  state: string;
+  reviewsCount?: number | null;
+  reviewSpendingCap?: number | null;
+  resetsAt?: string | null;
+}
+
+export interface CodeRabbitUsageResponse {
+  ok: boolean;
+  available: boolean;
+  organization?: string | null;
+  includedReviews?: CodeRabbitUsageIncludedReviews | null;
+  billingPeriod?: CodeRabbitUsageBillingPeriod | null;
+  error?: string | null;
 }
 
 export interface UpdateCodeRabbitConfigResponse {

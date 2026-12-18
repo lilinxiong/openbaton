@@ -96,10 +96,16 @@ export interface ApiProviderConfig {
   allowed_hosts: string[];
 }
 
+export const DEFAULT_CODERABBIT_BATCH_SIZE = 120;
+export const MIN_CODERABBIT_BATCH_SIZE = 20;
+export const MAX_CODERABBIT_BATCH_SIZE = 140;
+
 export interface CodeRabbitPluginConfig {
   enabled: boolean;
   disclaimer_accepted_at?: string;
   allowed_hosts: string[];
+  batch_review?: boolean;
+  batch_size?: number;
 }
 
 export interface PluginsConfig {
