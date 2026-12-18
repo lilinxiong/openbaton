@@ -40,6 +40,7 @@ export async function* runMrFunnelStage(params: {
 
   const skippedFiles: string[] = [];
   const l0Triages: FileTriageEntry[] = [];
+  const nonL0Paths: string[] = [];
   const postL0Reviewables: ReviewableMrFile[] = [];
   let l0Filtered = 0;
 
@@ -57,6 +58,8 @@ export async function* runMrFunnelStage(params: {
           skippedFiles.push(file.path);
           continue;
         }
+      } else {
+        nonL0Paths.push(file.path);
       }
     } else if (options.skipTrivialMoves !== false && isTrivialMoveFile(file)) {
       skippedFiles.push(file.path);
@@ -76,6 +79,22 @@ export async function* runMrFunnelStage(params: {
       annotatedPatch,
       patchBytes: Buffer.byteLength(annotatedPatch, "utf8"),
     });
+  }
+
+  if (!options.resume && options.store) {
+    if (!funnelConfig.l0_enabled) {
+      options.store.deleteFileTriages({
+        canonicalUrl: options.canonicalUrl,
+        layer: "l0",
+        ...(targetSet ? { paths: candidateFiles.map((f) => f.path) } : {}),
+      });
+    } else if (nonL0Paths.length > 0) {
+      options.store.deleteFileTriages({
+        canonicalUrl: options.canonicalUrl,
+        layer: "l0",
+        paths: nonL0Paths,
+      });
+    }
   }
 
   if (l0Triages.length > 0) {
@@ -99,6 +118,13 @@ export async function* runMrFunnelStage(params: {
   const rawL1ProviderId = funnelConfig.l1_provider_id?.trim();
 
   if (!funnelConfig.l1_enabled) {
+    if (!options.resume && options.store) {
+      options.store.deleteFileTriages({
+        canonicalUrl: options.canonicalUrl,
+        layer: "l1",
+        ...(targetSet ? { paths: candidateFiles.map((f) => f.path) } : {}),
+      });
+    }
     l1Status = "disabled";
     l1Reason = "L1 semantic triage is disabled in MR funnel settings";
     l1Message = l1Reason;

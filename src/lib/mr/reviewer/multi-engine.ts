@@ -4,6 +4,7 @@ import type { EngineReviewResult } from "../types.js";
 import {
   AsyncEventQueue,
   collectMrChangedPaths,
+  computeMrCustomPromptHash,
   isAbortError,
   isCodeRabbitPluginEngine,
   makeAbortError,
@@ -146,17 +147,24 @@ export async function* runMrLoadBalanceStage(params: {
     ...targetEngines.slice(0, offset),
   ];
 
+  const promptHash = computeMrCustomPromptHash(options.config.mr?.custom_prompt);
+  const allowUnsetPromptHash = options.incremental !== true;
   let remaining: ReviewableMrFile[] = [];
   for (const item of reviewables) {
     let hit = false;
     if (!options.forceRefresh && options.store) {
       for (const engine of rotated) {
+        const expectedModel = (engine.candidateModels[0] ?? engine.model ?? "").trim();
         const cached = options.store.getEngineReview({
           canonicalUrl: options.canonicalUrl,
           path: item.file.path,
           fingerprint: item.fingerprint,
           isLfs: item.isLfs,
           engineId: engine.id,
+          ...(expectedModel ? { expectedModel } : {}),
+          ...(!isCodeRabbitPluginEngine(engine)
+            ? { promptHash, allowUnsetPromptHash }
+            : {}),
         });
         if (cached && !cached.error) {
           resultsByPath.get(item.file.path)!.set(engine.id, cached);
@@ -285,11 +293,14 @@ export async function* runMrCrossReviewStage(params: {
     emitEvent,
   } = params;
 
+  const promptHash = computeMrCustomPromptHash(options.config.mr?.custom_prompt);
+  const allowUnsetPromptHash = options.incremental !== true;
   const dirtyByEngine = new Map<string, ReviewableMrFile[]>();
   const activeEngines: ResolvedReviewEngine[] = [];
 
   for (const engine of targetEngines) {
     const dirty: ReviewableMrFile[] = [];
+    const expectedModel = (engine.candidateModels[0] ?? engine.model ?? "").trim();
     for (const item of reviewables) {
       if (!options.forceRefresh && options.store) {
         const cached = options.store.getEngineReview({
@@ -298,6 +309,10 @@ export async function* runMrCrossReviewStage(params: {
           fingerprint: item.fingerprint,
           isLfs: item.isLfs,
           engineId: engine.id,
+          ...(expectedModel ? { expectedModel } : {}),
+          ...(!isCodeRabbitPluginEngine(engine)
+            ? { promptHash, allowUnsetPromptHash }
+            : {}),
         });
         if (cached && !cached.error) {
           resultsByPath.get(item.file.path)!.set(engine.id, cached);

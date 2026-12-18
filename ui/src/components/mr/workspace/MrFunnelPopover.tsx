@@ -5,7 +5,13 @@ import type { MrSnapshot, SynthesizedReviewResult, TranslateFn } from "../../../
 import { getFileSummaryRisk } from "../diffUtils";
 import type { FunnelStageFilter } from "../FileTreeSidebar";
 import type { MrViewPrefsLocal } from "../viewPrefs";
-import { basenameOfPath, computeFunnelInspection, resolveL1Diagnostics } from "./helpers";
+import {
+  basenameOfPath,
+  computeFunnelInspection,
+  formatMrReviewDriftSummary,
+  resolveL1Diagnostics,
+  shouldShowMrUpdateReview,
+} from "./helpers";
 import { canRunWholeMrReview, useMrStore } from "./mrSignals";
 
 export interface MrFunnelPopoverProps {
@@ -18,6 +24,7 @@ export interface MrFunnelPopoverProps {
   onStartHolisticReview: (opts: {
     force?: boolean;
     resume?: boolean;
+    incremental?: boolean;
     priorityPath?: string;
   }) => void;
   onNextRiskJump: () => void;
@@ -51,6 +58,8 @@ export function MrFunnelPopover({
   const riskByPath = store.riskByPath.value;
   const hideFunnelFiltered = store.hideFunnelFiltered.value;
   const hidePureMove = store.hidePureMove.value;
+  const reviewDrift = store.reviewDrift.value;
+  const lastReviewConfigSnapshot = store.lastReviewConfigSnapshot.value;
 
   const synthStats = useMemo(() => {
     let synthesizedCount = 0;
@@ -238,6 +247,17 @@ export function MrFunnelPopover({
     reviewProgress && reviewProgress.remainingCount > 0
       ? reviewProgress.remainingCount
       : reviewableCount;
+  const showUpdateReview = shouldShowMrUpdateReview({
+    snapshot,
+    configData,
+    reviewDrift,
+    lastReviewConfigSnapshot,
+    mrReviewSession,
+    reviewedCount,
+    canRunWholeMr: canRunWholeMrReview(configData),
+  });
+  const driftSummaryText =
+    showUpdateReview && reviewDrift ? formatMrReviewDriftSummary(reviewDrift, t) : "";
 
   const engineStatusLabel = (eng: (typeof engineEntries)[number]) => {
     switch (eng.status) {
@@ -956,11 +976,35 @@ export function MrFunnelPopover({
             })}
           </div>
         )}
+        {showUpdateReview && (
+          <div class="notice info mr-drift-notice" role="status">
+            {driftSummaryText}
+          </div>
+        )}
       </div>
 
       <div class="mr-popover-actions">
         {canRunWholeMrReview(configData) && (
           <>
+            {showUpdateReview && (
+              <button
+                type="button"
+                id="btn-mr-popover-update-review"
+                class="btn btn-sm btn-primary mr-update-review-btn"
+                title={driftSummaryText}
+                onClick={() => {
+                  store.activePopover.value = null;
+                  onStartHolisticReview({
+                    force: false,
+                    resume: false,
+                    incremental: true,
+                    priorityPath: store.selectedPath.peek() ?? undefined,
+                  });
+                }}
+              >
+                {t("mrUpdateReviewBtn")}
+              </button>
+            )}
             {mrReviewSession?.running ? (
               <button
                 type="button"
@@ -973,7 +1017,7 @@ export function MrFunnelPopover({
               <>
                 <button
                   type="button"
-                  class="btn btn-sm btn-primary mr-resume-review-btn"
+                  class={`btn btn-sm ${showUpdateReview ? "" : "btn-primary "}mr-resume-review-btn`}
                   onClick={() => {
                     store.activePopover.value = null;
                     onStartHolisticReview({
@@ -1007,22 +1051,25 @@ export function MrFunnelPopover({
                 <button
                   type="button"
                   id="btn-mr-review"
-                  class="btn btn-sm btn-primary"
+                  class={`btn btn-sm ${showUpdateReview ? "mr-full-rereview-btn" : "btn-primary"}`}
                   onClick={() => {
+                    const shouldForceFull =
+                      showUpdateReview ||
+                      (enabledEngines.length > 0 &&
+                        reviewableCount > 0 &&
+                        reviewedCount >= reviewableCount);
                     store.activePopover.value = null;
                     onStartHolisticReview({
-                      force:
-                        enabledEngines.length > 0 &&
-                        reviewableCount > 0 &&
-                        reviewedCount >= reviewableCount,
+                      force: shouldForceFull,
                       resume: false,
                       priorityPath: store.selectedPath.peek() ?? undefined,
                     });
                   }}
                 >
-                  {enabledEngines.length > 0 &&
-                  reviewableCount > 0 &&
-                  reviewedCount >= reviewableCount
+                  {showUpdateReview ||
+                  (enabledEngines.length > 0 &&
+                    reviewableCount > 0 &&
+                    reviewedCount >= reviewableCount)
                     ? t("mrRereviewAllBtn")
                     : t("mrReviewAllBtn")}
                 </button>

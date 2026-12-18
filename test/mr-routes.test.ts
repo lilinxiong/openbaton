@@ -2555,4 +2555,276 @@ process.exit(res.status ?? 1);
     const loadNewSha = (await loadNewShaRes.json()) as { reviewProgress?: unknown };
     assert.equal(loadNewSha.reviewProgress ?? null, null);
   });
+
+  it("returns currentReviewConfigSnapshot, reviewDrift on /api/mr/load, preserves sourceEngineId, and runs incremental update & full comment cleanup over HTTP", async () => {
+    const { cwd, env } = isolatedEnv();
+    const mrUrl = "https://github.com/octocat/hello/pull/808";
+    const baseSha = "8".repeat(40);
+    const headSha = "9".repeat(40);
+
+    const fakeGitHubFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/pulls/808")) {
+        return new Response(
+          JSON.stringify({
+            title: "Incremental Route PR",
+            html_url: mrUrl,
+            base: { sha: baseSha, ref: "main" },
+            head: { sha: headSha, ref: "feat/inc" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/pulls/808/files")) {
+        return new Response(
+          JSON.stringify([
+            {
+              filename: "src/one.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 1,
+              patch: "@@ -1,1 +1,1 @@\n-export const one = 1;\n+export const one = 2;",
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const reviewRequests: string[] = [];
+    const fakeReviewFetch = async (url: string, init?: RequestInit) => {
+      reviewRequests.push(url);
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ content?: string }>;
+      };
+      const promptObj = JSON.parse(body.messages?.[1]?.content ?? "{}") as {
+        files: Array<{ path: string }>;
+      };
+      const ndjson = promptObj.files
+        .flatMap((f) => [
+          JSON.stringify({
+            type: "finding",
+            path: f.path,
+            hunk: 1,
+            side: "new",
+            newLine: 1,
+            risk: "medium",
+            reason: "route issue",
+            suggestion: "fix",
+          }),
+          JSON.stringify({
+            type: "file_reviewed",
+            path: f.path,
+            risk: "medium",
+            summary: "ok",
+          }),
+        ])
+        .join("\n") + "\n";
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+      mrFetchImpl: fakeGitHubFetch,
+      mrReviewFetchOverride: fakeReviewFetch,
+    });
+    openServers.push(ui);
+
+    // 1. Configure ds engine and check GET /api/mr/config returns currentReviewConfigSnapshot
+    const putCfg1 = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: false,
+          funnel: { l0_enabled: false, l1_enabled: false, filter_categories: [] },
+          engines: [
+            {
+              id: "ds",
+              name: "DeepSeek",
+              kind: "api-key",
+              preset: "deepseek",
+              model: "deepseek-chat",
+              enabled: true,
+            },
+          ],
+        },
+        engineApiKeys: { ds: "sk-route-ds-123456" },
+      }),
+    });
+    assert.equal(putCfg1.status, 200);
+    const getCfg = (await (
+      await fetch(`${ui.origin}/api/mr/config`, { headers: { "X-Baton-Token": ui.token } })
+    ).json()) as {
+      currentReviewConfigSnapshot?: { engines: Array<{ id: string; model: string | null }> };
+    };
+    assert.deepEqual(getCfg.currentReviewConfigSnapshot?.engines, [
+      { id: "ds", model: "deepseek-chat" },
+    ]);
+
+    // 2. Load MR before first review -> lastReviewConfigSnapshot: null, reviewDrift: null
+    const load1 = (await (
+      await fetch(`${ui.origin}/api/mr/load`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+        body: JSON.stringify({ url: mrUrl }),
+      })
+    ).json()) as {
+      lastReviewConfigSnapshot?: unknown;
+      currentReviewConfigSnapshot?: { engines: Array<{ id: string }> };
+      reviewDrift?: unknown;
+    };
+    assert.equal(load1.lastReviewConfigSnapshot ?? null, null);
+    assert.equal(load1.reviewDrift ?? null, null);
+    assert.equal(load1.currentReviewConfigSnapshot?.engines[0]?.id, "ds");
+
+    // Mark file read to verify incremental update preserves readFiles
+    await fetch(`${ui.origin}/api/mr/read`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        path: "src/one.ts",
+        fingerprint: "fp-placeholder",
+        read: true,
+      }),
+    });
+
+    // 3. Initial whole-MR review saves snapshot
+    const rev1Res = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl, scope: "mr" }),
+    });
+    assert.equal(rev1Res.status, 200);
+    const rev1Events = parseNdjson(await rev1Res.text());
+    assert.ok(rev1Events.some((e) => e.type === "done" && Boolean(e.reviewConfigSnapshot)));
+
+    // 4. Adopt comment with sourceEngineId
+    const commentRes = await fetch(`${ui.origin}/api/mr/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        path: "src/one.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 1,
+        body: "route issue",
+        sourceEngine: "DeepSeek",
+        sourceEngineId: "ds",
+        risk: "medium",
+      }),
+    });
+    assert.equal(commentRes.status, 200);
+    const commentJson = (await commentRes.json()) as {
+      comment: { sourceEngineId?: string };
+    };
+    assert.equal(commentJson.comment.sourceEngineId, "ds");
+
+    // 5. Change MR config (remove ds, add custom openai engine) -> /api/mr/load reports reviewDrift
+    await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        mr: {
+          engines: [
+            {
+              id: "oai",
+              name: "OpenAI",
+              kind: "api-key",
+              preset: "openai",
+              model: "gpt-4.1-mini",
+              enabled: true,
+            },
+          ],
+        },
+        engineApiKeys: { oai: "sk-route-oai-123456" },
+      }),
+    });
+
+    const load2 = (await (
+      await fetch(`${ui.origin}/api/mr/load`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+        body: JSON.stringify({ url: mrUrl }),
+      })
+    ).json()) as {
+      lastReviewConfigSnapshot?: { engines: Array<{ id: string }> } | null;
+      reviewDrift?: {
+        hasDrift: boolean;
+        changes: string[];
+        addedEngineIds: string[];
+        removedEngineIds: string[];
+      } | null;
+    };
+    assert.equal(load2.lastReviewConfigSnapshot?.engines[0]?.id, "ds");
+    assert.equal(load2.reviewDrift?.hasDrift, true);
+    assert.deepEqual(load2.reviewDrift?.addedEngineIds, ["oai"]);
+    assert.deepEqual(load2.reviewDrift?.removedEngineIds, ["ds"]);
+
+    // 6. Incremental update via POST /api/mr/review { incremental: true } prunes ds review & comment, keeps readFiles, clears drift
+    const revIncRes = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl, scope: "mr", incremental: true }),
+    });
+    assert.equal(revIncRes.status, 200);
+    const revIncEvents = parseNdjson(await revIncRes.text());
+    assert.ok(revIncEvents.some((e) => e.type === "reviews_pruned"));
+    const incSynced = revIncEvents.find((e) => e.type === "comments_synced") as
+      | { comments: unknown[]; prunedCommentIds: string[] }
+      | undefined;
+    assert.ok(incSynced);
+    assert.equal(incSynced.comments.length, 0);
+    assert.equal(incSynced.prunedCommentIds.length, 1);
+
+    const load3 = (await (
+      await fetch(`${ui.origin}/api/mr/load`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+        body: JSON.stringify({ url: mrUrl }),
+      })
+    ).json()) as {
+      state: { readFiles: unknown[]; comments: unknown[] };
+      reviewDrift?: { hasDrift: boolean } | null;
+    };
+    assert.equal(load3.reviewDrift?.hasDrift, false);
+    assert.equal(load3.state.readFiles.length, 1);
+    assert.equal(load3.state.comments.length, 0);
+
+    // 7. Full force re-review via POST /api/mr/review { force: true } clears newly added comment
+    await fetch(`${ui.origin}/api/mr/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        canonicalUrl: mrUrl,
+        path: "src/one.ts",
+        side: "file",
+        body: "Will be cleared by full force",
+      }),
+    });
+    const revFullRes = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl, scope: "mr", force: true }),
+    });
+    assert.equal(revFullRes.status, 200);
+    const revFullEvents = parseNdjson(await revFullRes.text());
+    const fullSynced = revFullEvents.find((e) => e.type === "comments_synced") as
+      | { comments: unknown[]; prunedCommentIds: string[] }
+      | undefined;
+    assert.ok(fullSynced);
+    assert.equal(fullSynced.comments.length, 0);
+    assert.equal(fullSynced.prunedCommentIds.length, 1);
+  });
 });

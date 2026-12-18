@@ -3,6 +3,7 @@ import type {
   EngineReviewResult,
   MrConfigResponse,
   MrFunnelL1Status,
+  MrReviewComment,
   MrReviewEngineKind,
   ReviewHunkItem,
   ReviewRisk,
@@ -474,6 +475,113 @@ function resolveResultPath(res: { path?: string; items?: readonly { path?: strin
   return res.items?.find((it) => Boolean(it.path))?.path;
 }
 
+export function applyReviewsPrunedEvent(
+  store: MrWorkspaceStore,
+  ctx: ReviewStreamReducerContext,
+  ev: Extract<ReviewStreamEvent, { type: "reviews_pruned" }>,
+) {
+  const removedPathSet = new Set(ev.removedPaths);
+  const removedEngineSet = new Set(ev.removedEngineIds);
+
+  batch(() => {
+    for (const engineId of removedEngineSet) {
+      ctx.seenFindingKeysByEngine.delete(engineId);
+      ctx.donePathsByEngine.delete(engineId);
+    }
+    if (removedPathSet.size > 0) {
+      for (const riskMap of ctx.seenFindingKeysByEngine.values()) {
+        for (const key of Array.from(riskMap.keys())) {
+          const sepIdx = key.indexOf("\0");
+          const filePath = sepIdx >= 0 ? key.slice(0, sepIdx) : "";
+          if (removedPathSet.has(filePath)) {
+            riskMap.delete(key);
+          }
+        }
+      }
+      for (const doneSet of ctx.donePathsByEngine.values()) {
+        for (const p of removedPathSet) {
+          doneSet.delete(p);
+        }
+      }
+    }
+
+    const prev = store.reviewsByPath.peek();
+    const next: Record<string, FileReviewRuntimeState> = {};
+    for (const [filePath, state] of Object.entries(prev)) {
+      if (removedPathSet.has(filePath)) {
+        continue;
+      }
+      const nextEngineStates =
+        removedEngineSet.size > 0
+          ? state.engineStates.filter((e) => !removedEngineSet.has(e.engineId))
+          : state.engineStates;
+      const nextSynthesis = ev.clearedSynthesis ? null : state.synthesis;
+      const nextSynthesizing = ev.clearedSynthesis ? null : state.synthesizing;
+      const nextSynthesisError = ev.clearedSynthesis ? null : state.synthesisError;
+      if (
+        !state.reviewing &&
+        !nextSynthesizing &&
+        !state.streamError &&
+        nextEngineStates.length === 0 &&
+        nextSynthesis === null
+      ) {
+        continue;
+      }
+      next[filePath] = {
+        ...state,
+        engineStates: nextEngineStates,
+        synthesis: nextSynthesis,
+        synthesizing: nextSynthesizing,
+        synthesisError: nextSynthesisError,
+      };
+    }
+    store.reviewsByPath.value = next;
+
+    const sess = store.mrReviewSession.peek();
+    if (sess) {
+      const nextEngines: Record<string, MrSessionEngineProgress> = {};
+      for (const [id, eng] of Object.entries(sess.engines)) {
+        if (removedEngineSet.has(id)) continue;
+        const summary = summarizeEngineRiskMap(ctx.seenFindingKeysByEngine.get(id));
+        nextEngines[id] = {
+          ...eng,
+          findingsCount: summary.findingsCount,
+          riskCounts: summary.riskCounts,
+        };
+      }
+      store.mrReviewSession.value = {
+        ...sess,
+        ...(ev.clearedSynthesis ? { synthesizing: null, synthesisError: null } : {}),
+        engines: nextEngines,
+      };
+    }
+  });
+}
+
+export function applyCommentsSyncedEvent(
+  store: MrWorkspaceStore,
+  ev: {
+    comments: MrReviewComment[];
+    markdownPath?: string;
+    prunedCommentIds?: string[];
+  },
+) {
+  batch(() => {
+    store.comments.value = ev.comments;
+    if (ev.markdownPath !== undefined) {
+      store.markdownPath.value = ev.markdownPath;
+    }
+    const prevFocused = store.focusedCommentId.peek();
+    if (
+      prevFocused &&
+      (ev.prunedCommentIds?.includes(prevFocused) ||
+        !ev.comments.some((c) => c.id === prevFocused))
+    ) {
+      store.focusedCommentId.value = null;
+    }
+  });
+}
+
 export function applyDoneEvent(
   store: MrWorkspaceStore,
   ctx: ReviewStreamReducerContext,
@@ -507,7 +615,7 @@ export function applyDoneEvent(
           ...curr,
           reviewing: false,
           synthesizing: null,
-          synthesis: entry.synthesis ?? curr.synthesis,
+          synthesis: entry.synthesis !== undefined ? entry.synthesis : curr.synthesis,
           engineStates,
         };
       }
@@ -524,7 +632,12 @@ export function applyDoneEvent(
         ...curr,
         reviewing: false,
         synthesizing: null,
-        synthesis: ev.synthesis ?? (curr.synthesisError ? null : curr.synthesis),
+        synthesis:
+          ev.synthesis !== undefined
+            ? ev.synthesis
+            : curr.synthesisError
+              ? null
+              : curr.synthesis,
         engineStates,
       };
     } else {
@@ -581,6 +694,20 @@ export function applyDoneEvent(
       }
     }
     store.reviewsByPath.value = next;
+
+    if (ev.comments !== undefined) {
+      applyCommentsSyncedEvent(store, {
+        comments: ev.comments,
+        markdownPath: ev.markdownPath,
+        prunedCommentIds: ev.prunedCommentIds,
+      });
+    } else if (ev.markdownPath !== undefined) {
+      store.markdownPath.value = ev.markdownPath;
+    }
+
+    if (ev.reviewConfigSnapshot !== undefined) {
+      store.lastReviewConfigSnapshot.value = ev.reviewConfigSnapshot;
+    }
 
     const sess = store.mrReviewSession.peek();
     if (sess) {

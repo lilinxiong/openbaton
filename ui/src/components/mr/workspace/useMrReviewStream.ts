@@ -38,6 +38,7 @@ export interface StartReviewStreamOptions {
   priorityPath?: string;
   force?: boolean;
   forceSynthesis?: boolean;
+  incremental?: boolean;
   resume?: boolean;
 }
 
@@ -54,12 +55,21 @@ export function prepareMrReviewStreamStart(
   seenFindingKeysByEngine: Map<string, Map<string, ReviewRisk>>;
 } {
   const enabledEngines = cfg.engines.filter((e) => e.enabled);
+  const enabledIdSet = new Set(enabledEngines.map((e) => e.id));
+  const isIncremental = opts.scope === "mr" && Boolean(opts.incremental);
   const isFullForceReset =
-    opts.scope === "mr" && Boolean(opts.force) && !opts.resume;
+    opts.scope === "mr" && Boolean(opts.force) && !opts.resume && !isIncremental;
+  const drift = isIncremental ? store.reviewDrift.peek() : null;
+  const shouldClearTriageOnIncremental = Boolean(
+    isIncremental &&
+      drift &&
+      (drift.willRerunL0 || drift.willRerunL1 || drift.changes.includes("l1_toggled")),
+  );
+  const resetTriages = isFullForceReset || shouldClearTriageOnIncremental;
   const isLoadBalance = cfg.config.mode === "load_balance";
   const targetSet = new Set(opts.targetPaths);
   const skippedByTriage = new Set<string>();
-  const triages = isFullForceReset
+  const triages = resetTriages
     ? new Map<string, FileTriageEntry>()
     : store.triageByPath.peek();
   if (opts.scope === "mr") {
@@ -73,6 +83,22 @@ export function prepareMrReviewStreamStart(
       }
     }
   }
+
+  const isEngineInvalidated = (engineId: string): boolean => {
+    if (opts.force) return true;
+    if (!isIncremental || !drift) return false;
+    if (drift.changes.includes("custom_prompt_changed")) return true;
+    if (drift.changedModelEngineIds.includes(engineId)) return true;
+    return false;
+  };
+  const clearAllSynthesis = Boolean(
+    isFullForceReset ||
+      (isIncremental &&
+        (!cfg.config.synthesizer_enabled ||
+          isLoadBalance ||
+          drift?.willRerunSynthesis ||
+          drift?.changes.includes("synthesis_changed"))),
+  );
 
   const prevProgress = store.reviewProgress.peek();
   const hasMatchingProgress = Boolean(
@@ -94,6 +120,24 @@ export function prepareMrReviewStreamStart(
       for (const es of st.engineStates) {
         if (!es.result || es.result.error) continue;
         syncEngineItemsIntoRiskMap(seenFindingKeysByEngine, es.engineId, p, es.result.items, true);
+      }
+    }
+  } else if (isIncremental) {
+    const currentReviews = store.reviewsByPath.peek();
+    for (const f of snap.files) {
+      if (skippedByTriage.has(f.path)) continue;
+      const st = currentReviews[f.path];
+      if (!st) continue;
+      for (const es of st.engineStates) {
+        if (!es.result || es.result.error) continue;
+        if (!enabledIdSet.has(es.engineId) || isEngineInvalidated(es.engineId)) continue;
+        syncEngineItemsIntoRiskMap(
+          seenFindingKeysByEngine,
+          es.engineId,
+          f.path,
+          es.result.items,
+          true,
+        );
       }
     }
   }
@@ -127,23 +171,30 @@ export function prepareMrReviewStreamStart(
       if (isFullForceReset) {
         store.triageByPath.value = new Map();
         store.reviewProgress.value = null;
-      } else if (hasMatchingProgress && prevProgress) {
-        store.reviewProgress.value = {
-          ...prevProgress,
-          status: "in_progress",
-          totalFiles: initialTotalFiles,
-          remainingCount: Math.max(0, initialTotalFiles - prevProgress.reviewedPaths.length),
-          updatedAt: new Date().toISOString(),
-        };
+        store.comments.value = [];
+        store.focusedCommentId.value = null;
       } else {
-        store.reviewProgress.value = {
-          status: "in_progress",
-          headSha: snap.head.sha,
-          totalFiles: initialTotalFiles,
-          reviewedPaths: [],
-          remainingCount: initialTotalFiles,
-          updatedAt: new Date().toISOString(),
-        };
+        if (shouldClearTriageOnIncremental) {
+          store.triageByPath.value = new Map();
+        }
+        if (hasMatchingProgress && prevProgress) {
+          store.reviewProgress.value = {
+            ...prevProgress,
+            status: "in_progress",
+            totalFiles: initialTotalFiles,
+            remainingCount: Math.max(0, initialTotalFiles - prevProgress.reviewedPaths.length),
+            updatedAt: new Date().toISOString(),
+          };
+        } else {
+          store.reviewProgress.value = {
+            status: "in_progress",
+            headSha: snap.head.sha,
+            totalFiles: initialTotalFiles,
+            reviewedPaths: [],
+            remainingCount: initialTotalFiles,
+            updatedAt: new Date().toISOString(),
+          };
+        }
       }
     }
     store.mrReviewSession.value = {
@@ -153,6 +204,8 @@ export function prepareMrReviewStreamStart(
       running: true,
       paused: false,
       cancelled: false,
+      isIncremental,
+      startedWithConfigSnapshot: cfg.currentReviewConfigSnapshot ?? null,
       engines: initialEngineMap,
       synthesizing: null,
       synthesisError: null,
@@ -173,9 +226,18 @@ export function prepareMrReviewStreamStart(
         if (skippedByTriage.has(p)) continue;
         if (opts.resume && resumedPathSet.has(p)) continue;
         const existing = isFullForceReset ? undefined : prev[p];
+        const hasInvalidatedEngine = Boolean(
+          isIncremental &&
+            enabledEngines.some((eng) => isEngineInvalidated(eng.id)),
+        );
+        const synthesisInvalidated = Boolean(
+          clearAllSynthesis && existing?.synthesis !== null && existing?.synthesis !== undefined,
+        );
         const covered =
           !opts.force &&
           !opts.forceSynthesis &&
+          !hasInvalidatedEngine &&
+          !synthesisInvalidated &&
           isFileReviewCovered(
             existing,
             enabledEngines.map((e) => e.id),
@@ -185,10 +247,11 @@ export function prepareMrReviewStreamStart(
         if (covered && existing) continue;
         const engineStates = enabledEngines.map((eng) => {
           const prevEng = existing?.engineStates.find((e) => e.engineId === eng.id);
-          if (!opts.force && opts.forceSynthesis && prevEng?.result && !prevEng.result.error) {
-            return prevEng;
-          }
-          if (!opts.force && prevEng?.result && !prevEng.result.error) {
+          const keepCached =
+            !opts.force &&
+            !isEngineInvalidated(eng.id) &&
+            Boolean(prevEng?.result && !prevEng.result.error);
+          if (keepCached && prevEng) {
             return prevEng;
           }
           return {
@@ -203,7 +266,9 @@ export function prepareMrReviewStreamStart(
           reviewing: true,
           engineStates,
           synthesis:
-            opts.force || opts.forceSynthesis ? null : (existing?.synthesis ?? null),
+            opts.force || opts.forceSynthesis || clearAllSynthesis
+              ? null
+              : (existing?.synthesis ?? null),
           synthesizing: null,
           synthesisError: null,
           streamError: null,
@@ -248,6 +313,12 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       const enabledEngines = cfg.engines.filter((e) => e.enabled);
       const allowPreFilterOnly = opts.scope === "mr" && isMrFunnelEnabled(cfg);
       if (enabledEngines.length === 0 && !allowPreFilterOnly) return;
+
+      const prevSession = store.mrReviewSession.peek();
+      const prevReviewId = store.refs.activeReviewId ?? prevSession?.reviewId;
+      if (opts.incremental && prevSession?.running && prevReviewId) {
+        void cancelMrReview(token, { reviewId: prevReviewId }).catch(() => {});
+      }
 
       stopActiveReviewStream();
       const seq = ++store.refs.activeReviewSeq;
@@ -301,6 +372,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
               skipTrivialMoves: true,
               force: opts.force,
               reviewId,
+              ...(opts.incremental !== undefined ? { incremental: opts.incremental } : {}),
               ...(opts.resume !== undefined ? { resume: opts.resume } : {}),
               ...(opts.targetPaths.length > 0 ? { paths: opts.targetPaths } : {}),
             };
@@ -390,7 +462,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   );
 
   const startHolisticMrReview = useCallback(
-    (opts: { force?: boolean; resume?: boolean; priorityPath?: string } = {}) => {
+    (opts: { force?: boolean; resume?: boolean; incremental?: boolean; priorityPath?: string } = {}) => {
       const snap = store.snapshot.peek();
       const cfg = store.configData.peek();
       if (!snap || !cfg) return;
@@ -405,6 +477,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         targetPaths: reviewablePaths,
         priorityPath: opts.priorityPath ?? store.selectedPath.peek() ?? undefined,
         force: opts.force,
+        incremental: opts.incremental,
         resume: opts.resume,
       });
     },

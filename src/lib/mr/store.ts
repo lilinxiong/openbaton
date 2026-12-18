@@ -9,6 +9,7 @@ import type {
   MrFileDiff,
   MrPlatform,
   MrReviewComment,
+  MrReviewConfigSnapshot,
   MrReviewProgress,
   MrReviewProgressStatus,
   MrTriageCategory,
@@ -84,6 +85,7 @@ export interface StoredEngineReview {
   isLfs: boolean;
   engineId: string;
   model: string;
+  promptHash?: string;
   result: EngineReviewResult;
   updatedAt: number;
 }
@@ -93,6 +95,7 @@ export interface SaveEngineReviewInput {
   path: string;
   fingerprint: string;
   isLfs?: boolean;
+  promptHash?: string;
   result: EngineReviewResult;
 }
 
@@ -126,6 +129,7 @@ export interface UpsertMrCommentInput {
   codeSnippet?: string;
   body: string;
   sourceEngine?: string;
+  sourceEngineId?: string;
   sourceModel?: string;
   risk?: ReviewRisk;
   headSha?: string;
@@ -275,6 +279,7 @@ CREATE TABLE IF NOT EXISTS mr_engine_reviews (
   is_lfs INTEGER NOT NULL DEFAULT 0,
   engine_id TEXT NOT NULL,
   model TEXT NOT NULL,
+  prompt_hash TEXT,
   result_json TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (canonical_url, path, fingerprint, is_lfs, engine_id)
@@ -309,6 +314,7 @@ CREATE TABLE IF NOT EXISTS mr_comments (
   code_snippet TEXT,
   body TEXT NOT NULL,
   source_engine TEXT,
+  source_engine_id TEXT,
   source_model TEXT,
   risk TEXT,
   head_sha TEXT,
@@ -346,6 +352,12 @@ CREATE TABLE IF NOT EXISTS mr_review_progress (
   status TEXT NOT NULL,
   total_files INTEGER NOT NULL,
   reviewed_paths_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mr_review_config_snapshots (
+  canonical_url TEXT PRIMARY KEY,
+  snapshot_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
 `;
@@ -455,6 +467,9 @@ function mapEngineReviewRow(row: Record<string, unknown>): StoredEngineReview {
     isLfs: Number(row.is_lfs) !== 0,
     engineId: String(row.engine_id),
     model: String(row.model),
+    ...(row.prompt_hash !== null && row.prompt_hash !== undefined && String(row.prompt_hash)
+      ? { promptHash: String(row.prompt_hash) }
+      : {}),
     result: JSON.parse(String(row.result_json)) as EngineReviewResult,
     updatedAt: Number(row.updated_at),
   };
@@ -506,6 +521,9 @@ function mapCommentRow(row: Record<string, unknown>): MrReviewComment {
     body: String(row.body),
     ...(row.source_engine !== null && row.source_engine !== undefined
       ? { sourceEngine: String(row.source_engine) }
+      : {}),
+    ...(row.source_engine_id !== null && row.source_engine_id !== undefined && String(row.source_engine_id)
+      ? { sourceEngineId: String(row.source_engine_id) }
       : {}),
     ...(row.source_model !== null && row.source_model !== undefined
       ? { sourceModel: String(row.source_model) }
@@ -755,6 +773,7 @@ export class MrStore {
   saveEngineReview(input: SaveEngineReviewInput): StoredEngineReview {
     const isLfs = input.isLfs === true;
     const updatedAt = input.result.updatedAt ?? Date.now();
+    const promptHash = input.promptHash?.trim() || undefined;
     const payload: EngineReviewResult = {
       ...input.result,
       updatedAt,
@@ -762,10 +781,11 @@ export class MrStore {
     this.db
       .prepare(
         `INSERT INTO mr_engine_reviews (
-          canonical_url, path, fingerprint, is_lfs, engine_id, model, result_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          canonical_url, path, fingerprint, is_lfs, engine_id, model, prompt_hash, result_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(canonical_url, path, fingerprint, is_lfs, engine_id) DO UPDATE SET
           model = excluded.model,
+          prompt_hash = excluded.prompt_hash,
           result_json = excluded.result_json,
           updated_at = excluded.updated_at`,
       )
@@ -776,6 +796,7 @@ export class MrStore {
         isLfs ? 1 : 0,
         payload.engineId,
         payload.model,
+        promptHash ?? null,
         JSON.stringify(payload),
         updatedAt,
       );
@@ -786,6 +807,7 @@ export class MrStore {
       isLfs,
       engineId: payload.engineId,
       model: payload.model,
+      ...(promptHash ? { promptHash } : {}),
       result: payload,
       updatedAt,
     };
@@ -797,10 +819,13 @@ export class MrStore {
     fingerprint: string;
     isLfs?: boolean;
     engineId: string;
+    expectedModel?: string;
+    promptHash?: string;
+    allowUnsetPromptHash?: boolean;
   }): EngineReviewResult | null {
     const row = this.db
       .prepare(
-        `SELECT result_json FROM mr_engine_reviews
+        `SELECT model, prompt_hash, result_json FROM mr_engine_reviews
          WHERE canonical_url = ? AND path = ? AND fingerprint = ? AND is_lfs = ? AND engine_id = ?`,
       )
       .get(
@@ -809,8 +834,28 @@ export class MrStore {
         query.fingerprint,
         query.isLfs === true ? 1 : 0,
         query.engineId,
-      ) as { result_json?: unknown } | undefined;
+      ) as { model?: unknown; prompt_hash?: unknown; result_json?: unknown } | undefined;
     if (!row) return null;
+    if (
+      query.expectedModel !== undefined &&
+      query.expectedModel !== "" &&
+      String(row.model ?? "") !== query.expectedModel
+    ) {
+      return null;
+    }
+    if (query.promptHash !== undefined) {
+      const rowHash =
+        row.prompt_hash !== null && row.prompt_hash !== undefined
+          ? String(row.prompt_hash)
+          : "";
+      if (rowHash) {
+        if (rowHash !== query.promptHash) {
+          return null;
+        }
+      } else if (!query.allowUnsetPromptHash) {
+        return null;
+      }
+    }
     return JSON.parse(String(row.result_json)) as EngineReviewResult;
   }
 
@@ -836,7 +881,7 @@ export class MrStore {
     }
     const rows = this.db
       .prepare(
-        `SELECT canonical_url, path, fingerprint, is_lfs, engine_id, model, result_json, updated_at
+        `SELECT canonical_url, path, fingerprint, is_lfs, engine_id, model, prompt_hash, result_json, updated_at
          FROM mr_engine_reviews
          WHERE ${clauses.join(" AND ")}
          ORDER BY updated_at DESC, engine_id ASC`,
@@ -1082,7 +1127,11 @@ export class MrStore {
     filePath: string,
     fingerprint: string,
     promptVersion?: string,
-    options?: { matchUnversioned?: boolean },
+    options?: {
+      matchUnversioned?: boolean;
+      providerId?: string;
+      model?: string;
+    },
   ): FileTriageEntry | null {
     const row = this.db
       .prepare(
@@ -1103,7 +1152,43 @@ export class MrStore {
         return null;
       }
     }
+    if (
+      options?.providerId !== undefined &&
+      options.providerId !== "" &&
+      (entry.providerId ?? "") !== options.providerId
+    ) {
+      return null;
+    }
+    if (
+      options?.model !== undefined &&
+      options.model !== "" &&
+      (entry.model ?? "") !== options.model
+    ) {
+      return null;
+    }
     return entry;
+  }
+
+  deleteFileTriages(query: {
+    canonicalUrl: string;
+    layer?: MrTriageLayer;
+    paths?: readonly string[];
+  }): void {
+    const clauses = ["canonical_url = ?"];
+    const params: unknown[] = [query.canonicalUrl];
+    if (query.layer !== undefined) {
+      clauses.push("layer = ?");
+      params.push(query.layer);
+    }
+    if (query.paths !== undefined) {
+      if (query.paths.length === 0) return;
+      const placeholders = query.paths.map(() => "?").join(", ");
+      clauses.push(`path IN (${placeholders})`);
+      params.push(...query.paths);
+    }
+    this.db
+      .prepare(`DELETE FROM mr_file_triage WHERE ${clauses.join(" AND ")}`)
+      .run(...params);
   }
 
   listFileTriages(canonicalUrl: string): FileTriageEntry[] {
@@ -1184,7 +1269,7 @@ export class MrStore {
     const rows = this.db
       .prepare(
         `SELECT id, canonical_url, path, hunk_index, side, old_line, new_line,
-                code_snippet, body, source_engine, source_model, risk, head_sha, file_fingerprint,
+                code_snippet, body, source_engine, source_engine_id, source_model, risk, head_sha, file_fingerprint,
                 created_at, updated_at
          FROM mr_comments
          WHERE ${clauses.join(" AND ")}
@@ -1198,7 +1283,7 @@ export class MrStore {
     const row = this.db
       .prepare(
         `SELECT id, canonical_url, path, hunk_index, side, old_line, new_line,
-                code_snippet, body, source_engine, source_model, risk, head_sha, file_fingerprint,
+                code_snippet, body, source_engine, source_engine_id, source_model, risk, head_sha, file_fingerprint,
                 created_at, updated_at
          FROM mr_comments WHERE id = ?`,
       )
@@ -1220,9 +1305,9 @@ export class MrStore {
       .prepare(
         `INSERT INTO mr_comments (
           id, canonical_url, path, hunk_index, side, old_line, new_line,
-          code_snippet, body, source_engine, source_model, risk, head_sha, file_fingerprint,
+          code_snippet, body, source_engine, source_engine_id, source_model, risk, head_sha, file_fingerprint,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           path = excluded.path,
           hunk_index = excluded.hunk_index,
@@ -1232,6 +1317,7 @@ export class MrStore {
           code_snippet = excluded.code_snippet,
           body = excluded.body,
           source_engine = excluded.source_engine,
+          source_engine_id = excluded.source_engine_id,
           source_model = excluded.source_model,
           risk = excluded.risk,
           head_sha = excluded.head_sha,
@@ -1249,6 +1335,7 @@ export class MrStore {
         input.codeSnippet ?? null,
         input.body,
         input.sourceEngine ?? null,
+        input.sourceEngineId ?? null,
         input.sourceModel ?? null,
         input.risk ?? null,
         input.headSha ?? null,
@@ -1268,6 +1355,7 @@ export class MrStore {
       ...(input.codeSnippet !== undefined ? { codeSnippet: input.codeSnippet } : {}),
       body: input.body,
       ...(input.sourceEngine ? { sourceEngine: input.sourceEngine } : {}),
+      ...(input.sourceEngineId ? { sourceEngineId: input.sourceEngineId } : {}),
       ...(input.sourceModel ? { sourceModel: input.sourceModel } : {}),
       ...(input.risk ? { risk: input.risk } : {}),
       ...(input.headSha ? { headSha: input.headSha } : {}),
@@ -1314,6 +1402,63 @@ export class MrStore {
       throw error;
     }
     return deleted;
+  }
+
+  deleteAllMrComments(canonicalUrl: string): string[] {
+    const rows = this.db
+      .prepare("SELECT id FROM mr_comments WHERE canonical_url = ?")
+      .all(canonicalUrl) as Array<{ id?: unknown }>;
+    const ids = rows.map((r) => String(r.id ?? "")).filter(Boolean);
+    if (ids.length > 0) {
+      this.db.prepare("DELETE FROM mr_comments WHERE canonical_url = ?").run(canonicalUrl);
+    }
+    return ids;
+  }
+
+  getMrReviewConfigSnapshot(canonicalUrl: string): MrReviewConfigSnapshot | null {
+    const row = this.db
+      .prepare(
+        `SELECT snapshot_json, updated_at FROM mr_review_config_snapshots WHERE canonical_url = ?`,
+      )
+      .get(canonicalUrl) as { snapshot_json?: unknown; updated_at?: unknown } | undefined;
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(String(row.snapshot_json)) as MrReviewConfigSnapshot;
+      const updatedAt = parsed.updatedAt ?? String(row.updated_at ?? "");
+      return {
+        ...parsed,
+        ...(updatedAt ? { updatedAt } : {}),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  saveMrReviewConfigSnapshot(
+    canonicalUrl: string,
+    snapshot: MrReviewConfigSnapshot,
+  ): MrReviewConfigSnapshot {
+    const updatedAt = snapshot.updatedAt ?? new Date().toISOString();
+    const payload: MrReviewConfigSnapshot = {
+      ...snapshot,
+      updatedAt,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO mr_review_config_snapshots (canonical_url, snapshot_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(canonical_url) DO UPDATE SET
+           snapshot_json = excluded.snapshot_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(canonicalUrl, JSON.stringify(payload), updatedAt);
+    return payload;
+  }
+
+  deleteMrReviewConfigSnapshot(canonicalUrl: string): void {
+    this.db
+      .prepare("DELETE FROM mr_review_config_snapshots WHERE canonical_url = ?")
+      .run(canonicalUrl);
   }
 
   getMrReviewProgress(mrKey: string, headSha?: string): MrReviewProgress | null {
@@ -1384,6 +1529,7 @@ export class MrStore {
       this.db.prepare("DELETE FROM mr_comments WHERE canonical_url = ?").run(canonicalUrl);
       this.db.prepare("DELETE FROM mr_file_triage WHERE canonical_url = ?").run(canonicalUrl);
       this.db.prepare("DELETE FROM mr_review_progress WHERE mr_key = ?").run(canonicalUrl);
+      this.db.prepare("DELETE FROM mr_review_config_snapshots WHERE canonical_url = ?").run(canonicalUrl);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -1428,6 +1574,16 @@ export async function openMrStore(target?: MrStoreTarget): Promise<MrStore> {
     }
     if (!colNames.has("file_fingerprint")) {
       db.exec("ALTER TABLE mr_comments ADD COLUMN file_fingerprint TEXT;");
+    }
+    if (!colNames.has("source_engine_id")) {
+      db.exec("ALTER TABLE mr_comments ADD COLUMN source_engine_id TEXT;");
+    }
+    const reviewCols = db
+      .prepare("PRAGMA table_info(mr_engine_reviews)")
+      .all() as Array<{ name?: unknown }>;
+    const reviewColNames = new Set(reviewCols.map((c) => String(c.name ?? "")));
+    if (!reviewColNames.has("prompt_hash")) {
+      db.exec("ALTER TABLE mr_engine_reviews ADD COLUMN prompt_hash TEXT;");
     }
     const triageCols = db
       .prepare("PRAGMA table_info(mr_file_triage)")

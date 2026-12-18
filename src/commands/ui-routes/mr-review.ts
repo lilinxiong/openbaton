@@ -79,6 +79,17 @@ export function registerMrReviewRoutes(
       typeof body.sourceEngine === "string" && body.sourceEngine.trim()
         ? body.sourceEngine.trim()
         : undefined;
+    if (
+      body.sourceEngineId !== undefined &&
+      body.sourceEngineId !== null &&
+      typeof body.sourceEngineId !== "string"
+    ) {
+      throw new HttpError(400, "sourceEngineId must be a string");
+    }
+    const sourceEngineId =
+      typeof body.sourceEngineId === "string" && body.sourceEngineId.trim()
+        ? body.sourceEngineId.trim()
+        : undefined;
     const sourceModel =
       typeof body.sourceModel === "string" && body.sourceModel.trim()
         ? body.sourceModel.trim()
@@ -106,6 +117,7 @@ export function registerMrReviewRoutes(
         codeSnippet,
         body: commentBody,
         sourceEngine,
+        sourceEngineId,
         sourceModel,
         risk,
         headSha,
@@ -229,6 +241,10 @@ export function registerMrReviewRoutes(
     if (body.resume !== undefined && typeof body.resume !== "boolean") {
       throw new HttpError(400, "resume must be a boolean");
     }
+    if (body.incremental !== undefined && typeof body.incremental !== "boolean") {
+      throw new HttpError(400, "incremental must be a boolean");
+    }
+    const isIncremental = body.incremental === true;
     if (
       body.reviewId !== undefined &&
       body.reviewId !== null &&
@@ -477,7 +493,12 @@ export function registerMrReviewRoutes(
           isLfs: effectiveIsLfs,
         });
       }
-    } else if (scope === "mr" && body.force === true && body.resume !== true) {
+    } else if (
+      scope === "mr" &&
+      body.force === true &&
+      body.resume !== true &&
+      !isIncremental
+    ) {
       store.clearMrReviewProgress(parsed.canonicalUrl);
       store.deleteEngineReviews({ canonicalUrl: parsed.canonicalUrl });
       store.deleteSyntheses({ canonicalUrl: parsed.canonicalUrl });
@@ -526,7 +547,8 @@ export function registerMrReviewRoutes(
               targetPaths,
               priorityPath,
               skipTrivialMoves: body.skipTrivialMoves !== false,
-              resume: body.resume === true,
+              resume: !isIncremental && body.resume === true,
+              incremental: isIncremental,
               config: effectiveConfig,
               secrets: { env },
               store,
@@ -536,7 +558,7 @@ export function registerMrReviewRoutes(
               targetBranch: cached?.snapshot.base.ref,
               fetchRemoteBlob,
               engineIds,
-              forceRefresh: body.force === true,
+              forceRefresh: !isIncremental && body.force === true,
               forceSynthesis: body.forceSynthesis === true,
               roundRobinOffset,
               signal: reviewController.signal,

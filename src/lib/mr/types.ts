@@ -242,6 +242,7 @@ export interface MrReviewComment {
   codeSnippet?: string;
   body: string;
   sourceEngine?: string;
+  sourceEngineId?: string;
   sourceModel?: string;
   risk?: ReviewRisk;
   headSha?: string;
@@ -286,6 +287,45 @@ export interface MrReviewProgress {
   updatedAt: string;
 }
 
+export interface MrReviewConfigSnapshot {
+  l0Enabled: boolean;
+  l0Categories: string[];
+  l1Enabled: boolean;
+  l1ProviderId: string | null;
+  l1Model: string | null;
+  l1CustomPromptHash: string;
+  mode: MrCollaborationMode;
+  engines: Array<{ id: string; model: string | null }>;
+  customPromptHash: string;
+  synthesizerEnabled: boolean;
+  synthesizerEngineId: string | null;
+  synthesizerModel: string | null;
+  updatedAt?: string;
+}
+
+export type MrReviewDriftKind =
+  | "l0_changed"
+  | "l1_toggled"
+  | "l1_config_changed"
+  | "engines_added"
+  | "engines_removed"
+  | "engine_model_changed"
+  | "mode_changed"
+  | "custom_prompt_changed"
+  | "synthesis_changed";
+
+export interface MrReviewDriftSummary {
+  hasDrift: boolean;
+  changes: MrReviewDriftKind[];
+  addedEngineIds: string[];
+  removedEngineIds: string[];
+  changedModelEngineIds: string[];
+  willRerunL0: boolean;
+  willRerunL1: boolean;
+  willRerunL2: boolean;
+  willRerunSynthesis: boolean;
+}
+
 export interface MrLoadResponse {
   snapshot: MrSnapshot;
   fingerprints: Record<string, string>;
@@ -300,4 +340,7 @@ export interface MrLoadResponse {
   refreshSummary: unknown;
   repoFound: boolean;
   reviewProgress?: MrReviewProgress | null;
+  lastReviewConfigSnapshot?: MrReviewConfigSnapshot | null;
+  currentReviewConfigSnapshot?: MrReviewConfigSnapshot;
+  reviewDrift?: MrReviewDriftSummary | null;
 }

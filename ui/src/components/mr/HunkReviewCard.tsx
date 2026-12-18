@@ -35,6 +35,7 @@ export interface AdoptFindingInput {
   newLine?: number;
   body: string;
   sourceEngine: string;
+  sourceEngineId?: string;
   sourceModel?: string;
   risk: ReviewRisk;
 }
@@ -131,6 +132,7 @@ export function buildAdoptFindingInput(
   sourceEngine: string,
   sourceModel: string | undefined,
   t: TranslateFn,
+  sourceEngineId?: string,
 ): AdoptFindingInput {
   const side: MrCommentSide =
     item.side === "file" || hunkIndex === 0
@@ -145,6 +147,7 @@ export function buildAdoptFindingInput(
     ...(item.newLine !== undefined ? { newLine: item.newLine } : {}),
     body: formatFindingAdoptedBody(item, t),
     sourceEngine,
+    ...(sourceEngineId ? { sourceEngineId } : {}),
     ...(sourceModel ? { sourceModel } : {}),
     risk: item.risk,
   };
@@ -185,12 +188,14 @@ export function InlineAiFindingList({
       {entries.map((entry) => {
         const isSynth = entry.kind === "synthesis";
         const sourceEngine = isSynth ? `${entry.engineName} (Synthesis)` : entry.engineName;
+        const sourceEngineId = isSynth ? "__synthesis__" : entry.engineId;
         const adoptInput = buildAdoptFindingInput(
           entry.item,
           entry.item.hunk ?? 0,
           sourceEngine,
           entry.model,
           t,
+          sourceEngineId,
         );
         const adopted = isFindingItemAdopted(
           comments,
@@ -431,6 +436,7 @@ export function HunkReviewCard({
                 synthSourceName,
                 synthesis?.model,
                 t,
+                "__synthesis__",
               );
               const synAdopted = isFindingItemAdopted(
                 hunkComments,
@@ -590,6 +596,7 @@ export function HunkReviewCard({
                       entry.engineName,
                       entry.model,
                       t,
+                      entry.engineId,
                     );
                     const entryAdopted = isFindingItemAdopted(
                       hunkComments,

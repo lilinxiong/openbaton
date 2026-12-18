@@ -785,6 +785,7 @@ export interface StreamMrReviewRequest {
   isLfs?: boolean;
   force?: boolean;
   forceSynthesis?: boolean;
+  incremental?: boolean;
   engineIds?: string[];
   file?: MrFileDiff;
   reviewId?: string;

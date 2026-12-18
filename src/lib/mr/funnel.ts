@@ -538,6 +538,29 @@ export async function runFunnelL1Triage(
   const dirty: FunnelL1TriageItemInput[] = [];
   let filteredCount = 0;
 
+  const resolved = resolveL1TriageEngine(options);
+  if (!resolved.engine) {
+    const errMsg = resolved.error ?? "L1 triage provider unavailable; failing open to Deep CR";
+    for (const item of options.items) {
+      resultsByPath.set(
+        item.file.path,
+        failOpenEntry(options.canonicalUrl, item, errMsg, resolved.providerId, resolved.model),
+      );
+    }
+    return {
+      triages: options.items.map((it) => resultsByPath.get(it.file.path)!),
+      ...(resolved.providerId ? { providerId: resolved.providerId } : {}),
+      ...(resolved.providerName ? { providerName: resolved.providerName } : {}),
+      ...(resolved.model ? { model: resolved.model } : {}),
+      inputCount: options.items.length,
+      cachedCount: 0,
+      analyzedCount: 0,
+      ...(resolved.disabled
+        ? { disabled: true, skippedReason: errMsg }
+        : { error: errMsg }),
+    };
+  }
+
   for (const item of options.items) {
     if (!options.forceRefresh && options.store) {
       const cached = options.store.getFileTriage(
@@ -545,7 +568,11 @@ export async function runFunnelL1Triage(
         item.file.path,
         item.fingerprint,
         effectivePromptVersion,
-        { matchUnversioned: matchLegacyUnversioned },
+        {
+          matchUnversioned: matchLegacyUnversioned,
+          ...(resolved.providerId ? { providerId: resolved.providerId } : {}),
+          ...(resolved.model ? { model: resolved.model } : {}),
+        },
       );
       if (cached && cached.layer === "l1") {
         const skipDeepCr = shouldSkipL1Category(cached.category, filterSet, hasCustomPrompt);
@@ -573,7 +600,7 @@ export async function runFunnelL1Triage(
     const first = options.items
       .map((it) => resultsByPath.get(it.file.path))
       .find((entry) => entry?.providerId || entry?.model);
-    const cachedProviderId = first?.providerId;
+    const cachedProviderId = first?.providerId ?? resolved.providerId;
     const cachedProviderName =
       cachedProviderId
         ? options.config.providers?.[
@@ -581,38 +608,15 @@ export async function runFunnelL1Triage(
               ? cachedProviderId.slice("provider:".length)
               : cachedProviderId
           ]?.name ?? cachedProviderId
-        : undefined;
+        : resolved.providerName;
     return {
       triages: options.items.map((it) => resultsByPath.get(it.file.path)!),
       ...(cachedProviderId ? { providerId: cachedProviderId } : {}),
       ...(cachedProviderName ? { providerName: cachedProviderName } : {}),
-      ...(first?.model ? { model: first.model } : {}),
+      ...(first?.model ?? resolved.model ? { model: first?.model ?? resolved.model } : {}),
       inputCount,
       cachedCount,
       analyzedCount: 0,
-    };
-  }
-
-  const resolved = resolveL1TriageEngine(options);
-  if (!resolved.engine) {
-    const errMsg = resolved.error ?? "L1 triage provider unavailable; failing open to Deep CR";
-    for (const item of dirty) {
-      resultsByPath.set(
-        item.file.path,
-        failOpenEntry(options.canonicalUrl, item, errMsg, resolved.providerId, resolved.model),
-      );
-    }
-    return {
-      triages: options.items.map((it) => resultsByPath.get(it.file.path)!),
-      ...(resolved.providerId ? { providerId: resolved.providerId } : {}),
-      ...(resolved.providerName ? { providerName: resolved.providerName } : {}),
-      ...(resolved.model ? { model: resolved.model } : {}),
-      inputCount,
-      cachedCount,
-      analyzedCount: 0,
-      ...(resolved.disabled
-        ? { disabled: true, skippedReason: errMsg }
-        : { error: errMsg }),
     };
   }
 

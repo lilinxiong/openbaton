@@ -231,6 +231,10 @@ export function mergePartResults(
 export function computeSynthesisInputsHash(
   synthesizerEngineId: string,
   engineResults: ReadonlyArray<EngineReviewResult>,
+  options?: {
+    synthesizerModel?: string | null;
+    customPromptHash?: string;
+  },
 ): string {
   const normalized = [...engineResults]
     .sort((a, b) => a.engineId.localeCompare(b.engineId))
@@ -252,6 +256,12 @@ export function computeSynthesisInputsHash(
     .update(
       JSON.stringify({
         synthesizerEngineId,
+        ...(options?.synthesizerModel !== undefined
+          ? { synthesizerModel: options.synthesizerModel ?? "" }
+          : {}),
+        ...(options?.customPromptHash !== undefined
+          ? { customPromptHash: options.customPromptHash }
+          : {}),
         engines: normalized,
       }),
       "utf8",

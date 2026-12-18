@@ -6,9 +6,11 @@ import type {
 } from "../../../types";
 import type { MrWorkspaceStore } from "./mrSignals";
 import {
+  applyCommentsSyncedEvent,
   applyDoneEvent,
   applyFinalEngineResultForPath,
   applyFunnelStageEvent,
+  applyReviewsPrunedEvent,
   defaultFileRuntimeState,
   markEngineFileDone,
   markPathReviewedInProgress,
@@ -432,6 +434,14 @@ export function applyMrReviewStreamEvent(
       });
       return;
     }
+
+    case "reviews_pruned":
+      applyReviewsPrunedEvent(store, ctx, ev);
+      return;
+
+    case "comments_synced":
+      applyCommentsSyncedEvent(store, ev);
+      return;
 
     case "done":
       applyDoneEvent(store, ctx, ev);

@@ -10,6 +10,7 @@ import type {
 } from "../types.js";
 import {
   AsyncEventQueue,
+  computeMrCustomPromptHash,
   isAbortError,
   isEngineUsableForSynthesis,
   isSynthesizerProviderDisabled,
@@ -93,13 +94,22 @@ export async function* runHolisticSynthesisStage(params: {
   let cachedFiles = 0;
   let cleanFiles = 0;
 
+  const synthesizerModel =
+    (synthesizer.candidateModels[0] ?? synthesizer.model ?? "").trim() || null;
+  const customPromptHash = computeMrCustomPromptHash(
+    options.config.mr?.custom_prompt,
+  );
+
   for (const item of reviewables) {
     const perFileMap = resultsByPath.get(item.file.path);
     const succeeded = perFileMap
       ? Array.from(perFileMap.values()).filter((r) => !r.error)
       : [];
     if (succeeded.length === 0) continue;
-    const inputsHash = computeSynthesisInputsHash(synthesizer.id, succeeded);
+    const inputsHash = computeSynthesisInputsHash(synthesizer.id, succeeded, {
+      synthesizerModel,
+      customPromptHash,
+    });
     const cached =
       !options.forceRefresh && !options.forceSynthesis && options.store
         ? options.store.getSynthesis({

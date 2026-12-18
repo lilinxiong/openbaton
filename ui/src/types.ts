@@ -881,6 +881,7 @@ export interface MrReviewComment {
   codeSnippet?: string;
   body: string;
   sourceEngine?: string;
+  sourceEngineId?: string;
   sourceModel?: string;
   risk?: ReviewRisk;
   headSha?: string;
@@ -1002,6 +1003,45 @@ export interface MrRefreshStats {
   prunedCommentIds?: string[];
 }
 
+export interface MrReviewConfigSnapshot {
+  l0Enabled: boolean;
+  l0Categories: string[];
+  l1Enabled: boolean;
+  l1ProviderId: string | null;
+  l1Model: string | null;
+  l1CustomPromptHash: string;
+  mode: MrCollaborationMode;
+  engines: Array<{ id: string; model: string | null }>;
+  customPromptHash: string;
+  synthesizerEnabled: boolean;
+  synthesizerEngineId: string | null;
+  synthesizerModel: string | null;
+  updatedAt?: string;
+}
+
+export type MrReviewDriftKind =
+  | "l0_changed"
+  | "l1_toggled"
+  | "l1_config_changed"
+  | "engines_added"
+  | "engines_removed"
+  | "engine_model_changed"
+  | "mode_changed"
+  | "custom_prompt_changed"
+  | "synthesis_changed";
+
+export interface MrReviewDriftSummary {
+  hasDrift: boolean;
+  changes: MrReviewDriftKind[];
+  addedEngineIds: string[];
+  removedEngineIds: string[];
+  changedModelEngineIds: string[];
+  willRerunL0: boolean;
+  willRerunL1: boolean;
+  willRerunL2: boolean;
+  willRerunSynthesis: boolean;
+}
+
 export interface MrConfigResponse {
   config: MrConfig;
   engines: ResolvedEngineSummary[];
@@ -1011,6 +1051,7 @@ export interface MrConfigResponse {
   history: MrHistoryEntry[];
   cloudAllowedHosts?: string[];
   thirdPartyDisclaimerAcceptedAt?: string | null;
+  currentReviewConfigSnapshot?: MrReviewConfigSnapshot;
 }
 
 export interface UpdateMrCloudWhitelistRequest {
@@ -1083,6 +1124,9 @@ export interface MrLoadResponse {
   refreshSummary: MrRefreshStats | null;
   repoFound: boolean;
   reviewProgress?: MrReviewProgress | null;
+  lastReviewConfigSnapshot?: MrReviewConfigSnapshot | null;
+  currentReviewConfigSnapshot?: MrReviewConfigSnapshot;
+  reviewDrift?: MrReviewDriftSummary | null;
 }
 
 export type MrLoadStreamEvent =
@@ -1128,9 +1172,12 @@ export interface SaveMrCommentRequest {
   codeSnippet?: string;
   body: string;
   sourceEngine?: string;
+  sourceEngineId?: string;
   sourceModel?: string;
   risk?: ReviewRisk;
 }
+
+export type CreateMrCommentInput = SaveMrCommentRequest;
 
 export interface SaveMrCommentResponse {
   ok: boolean;
@@ -1301,6 +1348,18 @@ export type ReviewStreamEvent =
     }
   | { type: "synthesis_error"; path?: string; error: string }
   | {
+      type: "reviews_pruned";
+      removedPaths: string[];
+      removedEngineIds: string[];
+      clearedSynthesis: boolean;
+    }
+  | {
+      type: "comments_synced";
+      comments: MrReviewComment[];
+      markdownPath?: string;
+      prunedCommentIds: string[];
+    }
+  | {
       type: "done";
       scope?: "file" | "mr";
       engines?: EngineReviewResult[];
@@ -1311,6 +1370,10 @@ export type ReviewStreamEvent =
       reviewedFiles?: number;
       totalFiles?: number;
       progress?: MrReviewProgress | null;
+      comments?: MrReviewComment[];
+      markdownPath?: string;
+      prunedCommentIds?: string[];
+      reviewConfigSnapshot?: MrReviewConfigSnapshot;
       byPath?: Record<
         string,
         {

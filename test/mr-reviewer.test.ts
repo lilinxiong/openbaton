@@ -29,7 +29,9 @@ import { runFunnelL1Triage } from "../src/lib/mr/funnel.js";
 import {
   DEFAULT_MR_CUSTOM_PROMPT,
   appendCustomReviewPrompt,
+  buildCurrentMrReviewConfigSnapshot,
   buildHunkBatches,
+  computeMrReviewDrift,
   computeSynthesisInputsHash,
   INPUT_BYTES,
   MAX_HUNKS_PER_BATCH,
@@ -41,6 +43,7 @@ import {
   streamReviewMrFile,
   type ReviewStreamEvent,
 } from "../src/lib/mr/reviewer.js";
+import { getMrReviewMarkdownPath, syncMrReviewMarkdown } from "../src/lib/mr/markdown.js";
 import { setEngineApiKey, type MrSecretsData } from "../src/lib/mr/secrets.js";
 import {
   clearMrReviewProgress,
@@ -2645,7 +2648,7 @@ describe("MR custom review prompt resolution and injection", () => {
     assert.equal(disabled.synthPrompts[0].includes("## Additional User Review Guidelines"), false);
   });
 
-  it("clears persisted engine reviews, syntheses, triages, and progress on forceRefresh non-resume while preserving resume and comments", async () => {
+  it("clears persisted engine reviews, syntheses, triages, progress, and comments on forceRefresh non-resume while preserving resume", async () => {
     const home = makeTempDir("baton-mr-force-reset-home-");
     const store = await openMrStore(home);
     const mrUrl = "https://github.com/octocat/hello/pull/404";
@@ -2841,14 +2844,17 @@ describe("MR custom review prompt resolution and injection", () => {
           fingerprint: fpA,
         }),
       );
+      assert.equal(store.listMrComments(mrUrl).length, 1);
+      assert.equal(store.listMrComments(mrUrl)[0].body, "Keep this user comment");
 
       // 2) Full forceRefresh (!resume) must immediately clear persisted engine reviews,
-      // syntheses, triages, and progress before streaming starts so aborting mid-review
-      // never resurrects stale state on reload, while preserving user comments.
+      // syntheses, triages, progress, and comments before streaming starts so aborting mid-review
+      // never resurrects stale state on reload.
       const abortCtrl = new AbortController();
+      const forceEvents: ReviewStreamEvent[] = [];
       await assert.rejects(
         async () => {
-          for await (const _ev of streamReviewMr({
+          for await (const ev of streamReviewMr({
             canonicalUrl: mrUrl,
             baseSha: "base-sha-404",
             headSha: "head-sha-404",
@@ -2864,7 +2870,7 @@ describe("MR custom review prompt resolution and injection", () => {
               throw Object.assign(new Error("aborted"), { name: "AbortError" });
             },
           })) {
-            // drain
+            forceEvents.push(ev);
           }
         },
         (err: unknown) => err instanceof Error && err.name === "AbortError",
@@ -2878,8 +2884,14 @@ describe("MR custom review prompt resolution and injection", () => {
       assert.equal(progAfterAbort.status, "cancelled");
       assert.deepEqual(progAfterAbort.reviewedPaths, []);
       assert.equal(progAfterAbort.remainingCount, 2);
-      assert.equal(store.listMrComments(mrUrl).length, 1);
-      assert.equal(store.listMrComments(mrUrl)[0].body, "Keep this user comment");
+      assert.deepEqual(store.listMrComments(mrUrl), []);
+      const syncedEv = forceEvents.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "comments_synced" }> =>
+          e.type === "comments_synced",
+      );
+      assert.ok(syncedEv);
+      assert.deepEqual(syncedEv.comments, []);
+      assert.equal(syncedEv.prunedCommentIds.length, 1);
     } finally {
       store.close();
     }
@@ -3402,6 +3414,979 @@ describe("MR custom review prompt resolution and injection", () => {
       uiStore.configData.value = disabledFunnelUiCfg;
       assert.equal(canRunWholeMrReview(disabledFunnelUiCfg), false);
       assert.equal(uiStore.canRunPreFilterOnly.value, false);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("MR incremental update review, config snapshot/drift, and comment cleanup", () => {
+  const mrUrl = "https://github.com/octocat/hello/pull/707";
+  const files: MrFileDiff[] = [
+    {
+      path: "src/core.ts",
+      oldPath: "src/core.ts",
+      status: "M",
+      plus: 2,
+      minus: 1,
+      patch: "@@ -1,2 +1,3 @@\n export function calc(x: number) {\n-  return x;\n+  return x * 2;\n }",
+    },
+    {
+      path: "src/helper.ts",
+      oldPath: "src/helper.ts",
+      status: "M",
+      plus: 2,
+      minus: 1,
+      patch: "@@ -1,2 +1,3 @@\n export function helper(v: string) {\n-  return v;\n+  return v.trim();\n }",
+    },
+  ];
+
+  function makeTwoEngineConfig(overrides?: {
+    dsModel?: string;
+    kimiEnabled?: boolean;
+    synthesizerEnabled?: boolean;
+    synthesizerEngineId?: string;
+    l0Enabled?: boolean;
+    l1Enabled?: boolean;
+    l1CustomPrompt?: string;
+    customPrompt?: string;
+  }): Config {
+    return normalizeConfig({
+      providers: {
+        ds: {
+          id: "ds",
+          name: "DeepSeek",
+          protocol: "openai-compatible",
+          preset: "deepseek",
+          base_url: "https://api.deepseek.com/v1",
+          enabled: true,
+          mr_enabled: true,
+          models: [overrides?.dsModel ?? "deepseek-chat"],
+          triage_models: ["deepseek-chat"],
+          review_models: [overrides?.dsModel ?? "deepseek-chat"],
+          disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
+          allowed_hosts: ["github.com"],
+        },
+        kimi: {
+          id: "kimi",
+          name: "Kimi",
+          protocol: "openai-compatible",
+          preset: "kimi",
+          base_url: "https://api.moonshot.cn/v1",
+          enabled: overrides?.kimiEnabled ?? false,
+          mr_enabled: true,
+          models: ["moonshot-v1-auto"],
+          triage_models: ["moonshot-v1-auto"],
+          review_models: ["moonshot-v1-auto"],
+          disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
+          allowed_hosts: ["github.com"],
+        },
+      },
+      mr: {
+        enabled: true,
+        mode: "cross_review",
+        synthesizer_enabled: overrides?.synthesizerEnabled ?? false,
+        synthesizer_engine_id: overrides?.synthesizerEngineId ?? "provider:ds",
+        ...(overrides?.customPrompt !== undefined
+          ? { custom_prompt: overrides.customPrompt }
+          : {}),
+        funnel: {
+          l0_enabled: overrides?.l0Enabled ?? false,
+          l1_enabled: overrides?.l1Enabled ?? false,
+          l1_provider_id: "ds",
+          filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+          ...(overrides?.l1CustomPrompt !== undefined
+            ? { custom_prompt: overrides.l1CustomPrompt }
+            : {}),
+        },
+        engines: [],
+      },
+    });
+  }
+
+  async function collectStream(iter: AsyncGenerator<ReviewStreamEvent, unknown, void>) {
+    const events: ReviewStreamEvent[] = [];
+    while (true) {
+      const next = await iter.next();
+      if (next.done) return { events, output: next.value };
+      events.push(next.value);
+    }
+  }
+
+  it("(1) full force re-review clears mr_comments, re-syncs markdown, and emits comments_synced", async () => {
+    const home = makeTempDir("baton-mr-full-clear-");
+    const env = { ...process.env, HOME: home };
+    const store = await openMrStore({ env });
+    const secrets: MrSecretsData = {
+      engineApiKeys: { "provider:ds": "sk-ds-1" },
+      hostCookies: {},
+      hostTokens: {},
+    };
+    const cfg = makeTwoEngineConfig();
+    try {
+      store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "Old AI comment",
+        sourceEngine: "DeepSeek",
+        sourceEngineId: "provider:ds",
+        risk: "medium",
+      });
+      store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/helper.ts",
+        side: "file",
+        body: "Old manual comment",
+      });
+      const mdPath = getMrReviewMarkdownPath(
+        { platform: "github", host: "github.com", projectPath: "octocat/hello", iid: 707 },
+        { env },
+      );
+      syncMrReviewMarkdown(
+        {
+          canonicalUrl: mrUrl,
+          platform: "github",
+          host: "github.com",
+          projectPath: "octocat/hello",
+          iid: 707,
+          title: "PR 707",
+        },
+        store.listMrComments(mrUrl),
+        { env },
+      );
+      assert.match(fs.readFileSync(mdPath, "utf8"), /Total Comments\*\*: 2/);
+
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          forceRefresh: true,
+          config: cfg,
+          secrets,
+          store,
+          env,
+          fetchOverride: async (_u, init) => {
+            const prompt = JSON.parse(
+              (JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> })
+                .messages[1].content,
+            ) as { files: Array<{ path: string }> };
+            const ndjson = prompt.files
+              .map((f) =>
+                JSON.stringify({
+                  type: "file_reviewed",
+                  path: f.path,
+                  risk: "none",
+                  summary: "ok",
+                }),
+              )
+              .join("\n") + "\n";
+            return new Response(
+              JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          },
+        }),
+      );
+
+      assert.deepEqual(store.listMrComments(mrUrl), []);
+      assert.match(fs.readFileSync(mdPath, "utf8"), /Total Comments\*\*: 0/);
+      const syncedEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "comments_synced" }> =>
+          e.type === "comments_synced",
+      );
+      assert.ok(syncedEv);
+      assert.deepEqual(syncedEv.comments, []);
+      assert.equal(syncedEv.prunedCommentIds.length, 2);
+      assert.equal(syncedEv.markdownPath, mdPath);
+      const doneEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "done" }> => e.type === "done",
+      );
+      assert.ok(doneEv?.reviewConfigSnapshot);
+      assert.deepEqual(doneEv?.comments, []);
+      assert.equal(doneEv?.markdownPath, mdPath);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("(2) incremental update adding an L2 engine reuses L0/L1 and existing engine without re-calling them", async () => {
+    const home = makeTempDir("baton-mr-inc-add-");
+    const env = { ...process.env, HOME: home };
+    const store = await openMrStore({ env });
+    const secrets: MrSecretsData = {
+      engineApiKeys: {
+        "provider:ds": "sk-ds-1",
+        "provider:kimi": "sk-kimi-1",
+      },
+      hostCookies: {},
+      hostTokens: {},
+    };
+    const cfg1 = makeTwoEngineConfig({
+      kimiEnabled: false,
+      l0Enabled: true,
+      l1Enabled: true,
+      synthesizerEnabled: true,
+      synthesizerEngineId: "provider:ds",
+    });
+    const cfg2 = makeTwoEngineConfig({
+      kimiEnabled: true,
+      l0Enabled: true,
+      l1Enabled: true,
+      synthesizerEnabled: true,
+      synthesizerEngineId: "provider:ds",
+    });
+
+    const snap1 = buildCurrentMrReviewConfigSnapshot(cfg1, secrets);
+    const snap2 = buildCurrentMrReviewConfigSnapshot(cfg2, secrets);
+    const drift = computeMrReviewDrift(snap1, snap2);
+    assert.equal(drift.hasDrift, true);
+    assert.deepEqual(drift.changes, ["engines_added"]);
+    assert.deepEqual(drift.addedEngineIds, ["provider:kimi"]);
+    assert.equal(drift.willRerunL0, false);
+    assert.equal(drift.willRerunL1, false);
+    assert.equal(drift.willRerunL2, true);
+    assert.equal(drift.willRerunSynthesis, true);
+
+    const calls: Array<{ url: string; kind: "l1" | "l2" | "synth" }> = [];
+    const fakeFetch = async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const sys = body.messages.find((m) => m.role === "system")?.content ?? "";
+      const user = body.messages.find((m) => m.role === "user")?.content ?? "{}";
+      if (sys.includes("Fast Diff Triage Classifier")) {
+        calls.push({ url, kind: "l1" });
+        const parsed = JSON.parse(user) as { files: Array<{ path: string }> };
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    files: parsed.files.map((f) => ({
+                      path: f.path,
+                      category: "real_code",
+                      priority: "high",
+                      reason: "real code",
+                    })),
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const parsed = JSON.parse(user) as { files: Array<{ path: string }> };
+      const isSynth = user.includes("engineFindings");
+      calls.push({ url, kind: isSynth ? "synth" : "l2" });
+      const ndjson = parsed.files
+        .flatMap((f) => [
+          JSON.stringify({
+            type: "finding",
+            path: f.path,
+            hunk: 1,
+            side: "new",
+            newLine: 2,
+            risk: "medium",
+            reason: isSynth ? `synth issue on ${f.path}` : `issue from ${url}`,
+            suggestion: "fix it",
+          }),
+          JSON.stringify({
+            type: "file_reviewed",
+            path: f.path,
+            risk: "medium",
+            summary: "checked",
+          }),
+        ])
+        .join("\n") + "\n";
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          config: cfg1,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+      assert.equal(calls.filter((c) => c.kind === "l1").length, 1);
+      assert.equal(calls.filter((c) => c.kind === "l2").length, 1);
+      assert.equal(calls.filter((c) => c.kind === "synth").length, 1);
+
+      // Incremental update after adding kimi: L1 and DeepSeek L2 must NOT re-run; only Kimi L2 + synthesis re-run
+      calls.length = 0;
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          incremental: true,
+          config: cfg2,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+
+      assert.equal(calls.filter((c) => c.kind === "l1").length, 0);
+      const l2Calls = calls.filter((c) => c.kind === "l2");
+      assert.equal(l2Calls.length, 1);
+      assert.ok(l2Calls[0].url.includes("moonshot.cn"));
+      assert.equal(calls.filter((c) => c.kind === "synth").length, 1);
+      assert.ok(
+        events.some(
+          (e) => e.type === "engine_cached" && e.engineId === "provider:ds",
+        ),
+      );
+      const savedSnap = store.getMrReviewConfigSnapshot(mrUrl);
+      assert.deepEqual(
+        savedSnap?.engines.map((e) => e.id),
+        ["provider:ds", "provider:kimi"],
+      );
+    } finally {
+      store.close();
+    }
+  });
+
+  it("(3) incremental update removing an engine prunes its reviews & adopted comments and re-syncs markdown", async () => {
+    const home = makeTempDir("baton-mr-inc-remove-");
+    const env = { ...process.env, HOME: home };
+    const store = await openMrStore({ env });
+    const secrets: MrSecretsData = {
+      engineApiKeys: {
+        "provider:ds": "sk-ds-1",
+        "provider:kimi": "sk-kimi-1",
+      },
+      hostCookies: {},
+      hostTokens: {},
+    };
+    const cfgBoth = makeTwoEngineConfig({ kimiEnabled: true });
+    const cfgDsOnly = makeTwoEngineConfig({ kimiEnabled: false });
+
+    const fetchBoth = async (url: string, init?: RequestInit) => {
+      const user = JSON.parse(
+        (JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> })
+          .messages[1].content,
+      ) as { files: Array<{ path: string }> };
+      const isKimi = url.includes("moonshot.cn");
+      const ndjson = user.files
+        .flatMap((f) => [
+          JSON.stringify({
+            type: "finding",
+            path: f.path,
+            hunk: 1,
+            side: "new",
+            newLine: 2,
+            risk: "medium",
+            reason: isKimi ? `kimi bug on ${f.path}` : `ds bug on ${f.path}`,
+            suggestion: "fix",
+          }),
+          JSON.stringify({
+            type: "file_reviewed",
+            path: f.path,
+            risk: "medium",
+            summary: "ok",
+          }),
+        ])
+        .join("\n") + "\n";
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          config: cfgBoth,
+          secrets,
+          store,
+          env,
+          fetchOverride: fetchBoth,
+        }),
+      );
+
+      const kimiComment = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "kimi bug on src/core.ts",
+        sourceEngine: "Kimi",
+        sourceEngineId: "provider:kimi",
+        risk: "medium",
+      });
+      const dsComment = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "ds bug on src/core.ts",
+        sourceEngine: "DeepSeek",
+        sourceEngineId: "provider:ds",
+        risk: "medium",
+      });
+      const manualComment = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/helper.ts",
+        side: "file",
+        body: "Manual note stays",
+      });
+
+      let l2FetchCount = 0;
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          incremental: true,
+          config: cfgDsOnly,
+          secrets,
+          store,
+          env,
+          fetchOverride: async () => {
+            l2FetchCount += 1;
+            throw new Error("Should not call L2 when only removing an engine");
+          },
+        }),
+      );
+
+      assert.equal(l2FetchCount, 0);
+      const prunedEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "reviews_pruned" }> =>
+          e.type === "reviews_pruned",
+      );
+      assert.ok(prunedEv);
+      assert.deepEqual(prunedEv.removedEngineIds, ["provider:kimi"]);
+      assert.deepEqual(prunedEv.removedPaths, []);
+
+      assert.equal(
+        store.listEngineReviews({ canonicalUrl: mrUrl }).every((r) => r.engineId === "provider:ds"),
+        true,
+      );
+      const remainingIds = store.listMrComments(mrUrl).map((c) => c.id);
+      assert.equal(remainingIds.includes(kimiComment.id), false);
+      assert.equal(remainingIds.includes(dsComment.id), true);
+      assert.equal(remainingIds.includes(manualComment.id), true);
+
+      const mdPath = getMrReviewMarkdownPath(
+        { platform: "github", host: "github.com", projectPath: "octocat/hello", iid: 707 },
+        { env },
+      );
+      const mdContent = fs.readFileSync(mdPath, "utf8");
+      assert.match(mdContent, /Total Comments\*\*: 2/);
+      assert.equal(mdContent.includes("kimi bug"), false);
+      assert.equal(mdContent.includes("ds bug"), true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("(4) incremental update changing L1 filter prunes newly filtered files' reviews & comments while keeping unaffected L2 reviews", async () => {
+    const home = makeTempDir("baton-mr-inc-l1-");
+    const env = { ...process.env, HOME: home };
+    const store = await openMrStore({ env });
+    const secrets: MrSecretsData = {
+      engineApiKeys: { "provider:ds": "sk-ds-1" },
+      hostCookies: {},
+      hostTokens: {},
+    };
+    const cfg1 = makeTwoEngineConfig({ l0Enabled: true, l1Enabled: true });
+    const cfg2 = makeTwoEngineConfig({
+      l0Enabled: true,
+      l1Enabled: true,
+      l1CustomPrompt: "skip src/helper.ts",
+    });
+
+    const l2RequestedPaths: string[][] = [];
+    const fakeFetch = async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages: Array<{ role: string; content: string }>;
+      };
+      const sys = body.messages.find((m) => m.role === "system")?.content ?? "";
+      const user = JSON.parse(
+        body.messages.find((m) => m.role === "user")?.content ?? "{}",
+      ) as { files: Array<{ path: string }> };
+      if (sys.includes("Fast Diff Triage Classifier")) {
+        const skipHelper = sys.includes("skip src/helper.ts");
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    files: user.files.map((f) =>
+                      skipHelper && f.path === "src/helper.ts"
+                        ? {
+                            path: f.path,
+                            category: "custom_exclusion",
+                            priority: "skip",
+                            reason: "Matched custom exclusion",
+                          }
+                        : {
+                            path: f.path,
+                            category: "real_code",
+                            priority: "high",
+                            reason: "real code",
+                          },
+                    ),
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      l2RequestedPaths.push(user.files.map((f) => f.path));
+      const ndjson = user.files
+        .flatMap((f) => [
+          JSON.stringify({
+            type: "finding",
+            path: f.path,
+            hunk: 1,
+            side: "new",
+            newLine: 2,
+            risk: "medium",
+            reason: `ds issue on ${f.path}`,
+            suggestion: "fix",
+          }),
+          JSON.stringify({
+            type: "file_reviewed",
+            path: f.path,
+            risk: "medium",
+            summary: "ok",
+          }),
+        ])
+        .join("\n") + "\n";
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          config: cfg1,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+      assert.deepEqual(l2RequestedPaths, [["src/core.ts", "src/helper.ts"]]);
+
+      store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/helper.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "ds issue on src/helper.ts",
+        sourceEngine: "DeepSeek",
+        sourceEngineId: "provider:ds",
+      });
+      store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "ds issue on src/core.ts",
+        sourceEngine: "DeepSeek",
+        sourceEngineId: "provider:ds",
+      });
+
+      l2RequestedPaths.length = 0;
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          incremental: true,
+          config: cfg2,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+
+      // L2 must NOT re-run for src/core.ts (kept from cache)
+      assert.deepEqual(l2RequestedPaths, []);
+      const prunedEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "reviews_pruned" }> =>
+          e.type === "reviews_pruned",
+      );
+      assert.deepEqual(prunedEv?.removedPaths, ["src/helper.ts"]);
+      assert.deepEqual(
+        store.listEngineReviews({ canonicalUrl: mrUrl }).map((r) => r.path),
+        ["src/core.ts"],
+      );
+      assert.deepEqual(
+        store.listMrComments(mrUrl).map((c) => c.path),
+        ["src/core.ts"],
+      );
+
+      // Turning L1 off clears stale L1 skip row so src/helper.ts re-enters reviewable set
+      const cfgL1Off = makeTwoEngineConfig({ l0Enabled: true, l1Enabled: false });
+      await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          incremental: true,
+          config: cfgL1Off,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+      assert.deepEqual(l2RequestedPaths, [["src/helper.ts"]]);
+      assert.equal(
+        store.listFileTriages(mrUrl).some((t) => t.layer === "l1"),
+        false,
+      );
+    } finally {
+      store.close();
+    }
+  });
+
+  it("(5) incremental update changing global custom_prompt re-runs L2 & prunes comments whose issues disappeared while keeping remaining & manual comments", async () => {
+    const home = makeTempDir("baton-mr-inc-prompt-");
+    const env = { ...process.env, HOME: home };
+    const store = await openMrStore({ env });
+    const secrets: MrSecretsData = {
+      engineApiKeys: { "provider:ds": "sk-ds-1" },
+      hostCookies: {},
+      hostTokens: {},
+    };
+    const cfg1 = makeTwoEngineConfig({ customPrompt: "Rule A" });
+    const cfg2 = makeTwoEngineConfig({ customPrompt: "Rule B" });
+
+    let mode: "ruleA" | "ruleB" = "ruleA";
+    const fakeFetch = async (_url: string, init?: RequestInit) => {
+      const user = JSON.parse(
+        (JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> })
+          .messages[1].content,
+      ) as { files: Array<{ path: string }> };
+      const ndjson = user.files
+        .flatMap((f) => {
+          if (mode === "ruleA") {
+            return [
+              JSON.stringify({
+                type: "finding",
+                path: f.path,
+                hunk: 1,
+                side: "new",
+                newLine: 2,
+                title: f.path === "src/core.ts" ? "Keep Issue" : "Drop Issue",
+                risk: "medium",
+                reason: f.path === "src/core.ts" ? "persistent bug" : "old noise issue",
+                suggestion: "fix",
+              }),
+              JSON.stringify({
+                type: "file_reviewed",
+                path: f.path,
+                risk: "medium",
+                summary: "checked",
+              }),
+            ];
+          }
+          // Rule B: src/core.ts still reports persistent bug; src/helper.ts is now clean (risk: none)
+          if (f.path === "src/core.ts") {
+            return [
+              JSON.stringify({
+                type: "finding",
+                path: f.path,
+                hunk: 1,
+                side: "new",
+                newLine: 2,
+                title: "Keep Issue",
+                risk: "medium",
+                reason: "persistent bug",
+                suggestion: "fix",
+              }),
+              JSON.stringify({
+                type: "file_reviewed",
+                path: f.path,
+                risk: "medium",
+                summary: "checked",
+              }),
+            ];
+          }
+          return [
+            JSON.stringify({
+              type: "file_reviewed",
+              path: f.path,
+              risk: "none",
+              summary: "clean under Rule B",
+            }),
+          ];
+        })
+        .join("\n") + "\n";
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          config: cfg1,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+
+      const keepAi = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "**Keep Issue**\npersistent bug",
+        sourceEngine: "DeepSeek",
+        sourceEngineId: "provider:ds",
+      });
+      const dropAi = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/helper.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "**Drop Issue**\nold noise issue",
+        sourceEngine: "DeepSeek",
+        sourceEngineId: "provider:ds",
+      });
+      const manualOnCleanFile = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/helper.ts",
+        side: "file",
+        body: "Manual user comment must stay",
+      });
+
+      mode = "ruleB";
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          incremental: true,
+          config: cfg2,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+
+      const syncedEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "comments_synced" }> =>
+          e.type === "comments_synced",
+      );
+      assert.deepEqual(syncedEv?.prunedCommentIds, [dropAi.id]);
+      const remainingIds = store.listMrComments(mrUrl).map((c) => c.id);
+      assert.equal(remainingIds.includes(keepAi.id), true);
+      assert.equal(remainingIds.includes(dropAi.id), false);
+      assert.equal(remainingIds.includes(manualOnCleanFile.id), true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("(6) incremental update toggling synthesis only re-runs or clears synthesis without re-running L2", async () => {
+    const home = makeTempDir("baton-mr-inc-synth-");
+    const env = { ...process.env, HOME: home };
+    const store = await openMrStore({ env });
+    const secrets: MrSecretsData = {
+      engineApiKeys: { "provider:ds": "sk-ds-1" },
+      hostCookies: {},
+      hostTokens: {},
+    };
+    const cfgNoSynth = makeTwoEngineConfig({ synthesizerEnabled: false });
+    const cfgWithSynth = makeTwoEngineConfig({
+      synthesizerEnabled: true,
+      synthesizerEngineId: "provider:ds",
+    });
+
+    const snapNoSynth = buildCurrentMrReviewConfigSnapshot(cfgNoSynth, secrets);
+    const snapWithSynth = buildCurrentMrReviewConfigSnapshot(cfgWithSynth, secrets);
+    const driftOn = computeMrReviewDrift(snapNoSynth, snapWithSynth);
+    assert.deepEqual(driftOn.changes, ["synthesis_changed"]);
+    assert.equal(driftOn.willRerunL0, false);
+    assert.equal(driftOn.willRerunL1, false);
+    assert.equal(driftOn.willRerunL2, false);
+    assert.equal(driftOn.willRerunSynthesis, true);
+
+    const driftOff = computeMrReviewDrift(snapWithSynth, snapNoSynth);
+    assert.deepEqual(driftOff.changes, ["synthesis_changed"]);
+    assert.equal(driftOff.willRerunL2, false);
+    assert.equal(driftOff.willRerunSynthesis, false);
+
+    let l2Calls = 0;
+    let synthCalls = 0;
+    const fakeFetch = async (_url: string, init?: RequestInit) => {
+      const user = (JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> })
+        .messages[1].content;
+      const parsed = JSON.parse(user) as { files: Array<{ path: string }> };
+      const isSynth = user.includes("engineFindings");
+      if (isSynth) synthCalls += 1;
+      else l2Calls += 1;
+
+      const ndjson = parsed.files
+        .flatMap((f) => [
+          JSON.stringify({
+            type: "finding",
+            path: f.path,
+            hunk: 1,
+            side: "new",
+            newLine: 2,
+            risk: "medium",
+            reason: isSynth ? `synthesized ${f.path}` : `l2 ${f.path}`,
+            suggestion: "fix",
+          }),
+          JSON.stringify({
+            type: "file_reviewed",
+            path: f.path,
+            risk: "medium",
+            summary: "ok",
+          }),
+        ])
+        .join("\n") + "\n";
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          config: cfgNoSynth,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+      assert.equal(l2Calls, 1);
+      assert.equal(synthCalls, 0);
+
+      // Toggle synthesis ON: L2 must NOT run; synthesis runs
+      l2Calls = 0;
+      await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          incremental: true,
+          config: cfgWithSynth,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+      assert.equal(l2Calls, 0);
+      assert.equal(synthCalls, 1);
+      assert.equal(store.listSyntheses({ canonicalUrl: mrUrl }).length, 2);
+
+      const synthComment = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "synthesized src/core.ts",
+        sourceEngine: "DeepSeek (Synthesis)",
+        sourceEngineId: "__synthesis__",
+      });
+      const l2Comment = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "l2 src/core.ts",
+        sourceEngine: "DeepSeek",
+        sourceEngineId: "provider:ds",
+      });
+
+      // Toggle synthesis OFF: L2 and synthesis must NOT run; syntheses & synthesis comments cleared
+      l2Calls = 0;
+      synthCalls = 0;
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          incremental: true,
+          config: cfgNoSynth,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+      assert.equal(l2Calls, 0);
+      assert.equal(synthCalls, 0);
+      const prunedEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "reviews_pruned" }> =>
+          e.type === "reviews_pruned",
+      );
+      assert.equal(prunedEv?.clearedSynthesis, true);
+      assert.deepEqual(store.listSyntheses({ canonicalUrl: mrUrl }), []);
+      const remainingIds = store.listMrComments(mrUrl).map((c) => c.id);
+      assert.equal(remainingIds.includes(synthComment.id), false);
+      assert.equal(remainingIds.includes(l2Comment.id), true);
     } finally {
       store.close();
     }

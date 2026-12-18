@@ -3727,4 +3727,164 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
     assert.equal(sfEvents.some((e) => e.type === "synthesis_error"), false);
     assert.ok(home);
   });
+
+  it("invalidates L1 triage SQLite cache when l1_provider_id or l1_model changes", async () => {
+    const { env } = isolatedEnv();
+    const store = await openMrStore({ env });
+    const url = "https://github.com/org/repo/pull/950";
+    const file: MrFileDiff = {
+      path: "src/triage.ts",
+      oldPath: "src/triage.ts",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch: "@@ -1,1 +1,1 @@\n-const x = 1;\n+const x = 2;",
+    };
+    const fp = computeFileFingerprint(url, file);
+    setProviderApiKey("deepseek", "sk-ds-l1", { env });
+    setProviderApiKey("kimi", "sk-kimi-l1", { env });
+
+    const cfg: Config = {
+      schema_version: CONFIG_SCHEMA_VERSION,
+      cli: {},
+      providers: {
+        deepseek: {
+          id: "deepseek",
+          name: "DeepSeek",
+          preset: "deepseek",
+          protocol: "openai-compatible",
+          base_url: "https://api.deepseek.com/v1",
+          enabled: true,
+          mr_enabled: true,
+          models: ["deepseek-chat", "deepseek-reasoner"],
+          triage_models: ["deepseek-chat", "deepseek-reasoner"],
+          review_models: ["deepseek-chat"],
+          execution_models: [],
+          implementation_models: [],
+          investigation_models: [],
+          disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
+          allowed_hosts: ["github.com"],
+        },
+        kimi: {
+          id: "kimi",
+          name: "Kimi",
+          preset: "kimi",
+          protocol: "openai-compatible",
+          base_url: "https://api.moonshot.cn/v1",
+          enabled: true,
+          mr_enabled: true,
+          models: ["moonshot-v1-auto"],
+          triage_models: ["moonshot-v1-auto"],
+          review_models: ["moonshot-v1-auto"],
+          execution_models: [],
+          implementation_models: [],
+          investigation_models: [],
+          disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
+          allowed_hosts: ["github.com"],
+        },
+      },
+    };
+
+    let fetchCalls = 0;
+    const fakeFetch: ReviewFetchLike = async () => {
+      fetchCalls += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  files: [
+                    {
+                      path: file.path,
+                      category: "real_code",
+                      priority: "high",
+                      reason: "logic change",
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      await runFunnelL1Triage({
+        canonicalUrl: url,
+        items: [{ file, fingerprint: fp }],
+        funnelConfig: {
+          l0_enabled: true,
+          l1_enabled: true,
+          l1_provider_id: "deepseek",
+          l1_model: "deepseek-chat",
+          filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+        },
+        config: cfg,
+        secrets: { env },
+        store,
+        fetchOverride: fakeFetch,
+      });
+      assert.equal(fetchCalls, 1);
+
+      // Same provider + model -> cache hit (0 fetches)
+      const hitRes = await runFunnelL1Triage({
+        canonicalUrl: url,
+        items: [{ file, fingerprint: fp }],
+        funnelConfig: {
+          l0_enabled: true,
+          l1_enabled: true,
+          l1_provider_id: "deepseek",
+          l1_model: "deepseek-chat",
+          filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+        },
+        config: cfg,
+        secrets: { env },
+        store,
+        fetchOverride: fakeFetch,
+      });
+      assert.equal(fetchCalls, 1);
+      assert.equal(hitRes.cachedCount, 1);
+
+      // Changing l1_model invalidates cache -> 1 new fetch
+      await runFunnelL1Triage({
+        canonicalUrl: url,
+        items: [{ file, fingerprint: fp }],
+        funnelConfig: {
+          l0_enabled: true,
+          l1_enabled: true,
+          l1_provider_id: "deepseek",
+          l1_model: "deepseek-reasoner",
+          filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+        },
+        config: cfg,
+        secrets: { env },
+        store,
+        fetchOverride: fakeFetch,
+      });
+      assert.equal(fetchCalls, 2);
+
+      // Changing l1_provider_id invalidates cache -> 1 new fetch
+      await runFunnelL1Triage({
+        canonicalUrl: url,
+        items: [{ file, fingerprint: fp }],
+        funnelConfig: {
+          l0_enabled: true,
+          l1_enabled: true,
+          l1_provider_id: "kimi",
+          l1_model: "moonshot-v1-auto",
+          filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+        },
+        config: cfg,
+        secrets: { env },
+        store,
+        fetchOverride: fakeFetch,
+      });
+      assert.equal(fetchCalls, 3);
+    } finally {
+      store.close();
+    }
+  });
 });

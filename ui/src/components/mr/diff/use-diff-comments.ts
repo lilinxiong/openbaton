@@ -171,6 +171,7 @@ export function useDiffComments({
                 ...(target.codeSnippet ? { codeSnippet: target.codeSnippet } : {}),
               }),
         ...(existing?.sourceEngine ? { sourceEngine: existing.sourceEngine } : {}),
+        ...(existing?.sourceEngineId ? { sourceEngineId: existing.sourceEngineId } : {}),
         ...(existing?.sourceModel ? { sourceModel: existing.sourceModel } : {}),
         ...(existing?.risk ? { risk: existing.risk } : {}),
       };
@@ -214,6 +215,7 @@ export function useDiffComments({
       ...(snippet ? { codeSnippet: snippet } : {}),
       body: input.body,
       sourceEngine: input.sourceEngine,
+      ...(input.sourceEngineId ? { sourceEngineId: input.sourceEngineId } : {}),
       ...(input.sourceModel ? { sourceModel: input.sourceModel } : {}),
       risk: input.risk,
     });

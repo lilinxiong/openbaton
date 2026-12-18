@@ -32,6 +32,10 @@ import {
   type MrReviewMarkdownMeta,
 } from "../../lib/mr/markdown.js";
 import {
+  buildCurrentMrReviewConfigSnapshot,
+  computeMrReviewDrift,
+} from "../../lib/mr/reviewer.js";
+import {
   listHostAuthSummaries,
   loadMrSecrets,
   maskSecret,
@@ -48,6 +52,7 @@ import type {
   MrApiEngineProtocol,
   MrFileDiff,
   MrLocalCliPreset,
+  MrReviewConfigSnapshot,
   MrReviewEngineKind,
 } from "../../lib/mr/types.js";
 import { parseMrUrl, type ParsedMrUrl } from "../../lib/mr/url.js";
@@ -88,6 +93,7 @@ export interface MrConfigResponse {
   history: MrHistoryEntry[];
   cloudAllowedHosts: string[];
   thirdPartyDisclaimerAcceptedAt: string | null;
+  currentReviewConfigSnapshot?: MrReviewConfigSnapshot;
 }
 
 export interface CreateMrRouteHandlerOptions {
@@ -236,6 +242,11 @@ export async function buildMrConfigPayload(
     };
   });
 
+  const currentReviewConfigSnapshot = buildCurrentMrReviewConfigSnapshot(
+    effectiveConfig,
+    secrets,
+  );
+
   return {
     config: mrConfig,
     engines,
@@ -246,6 +257,7 @@ export async function buildMrConfigPayload(
     cloudAllowedHosts: getUnifiedCloudAllowedHosts(effectiveConfig),
     thirdPartyDisclaimerAcceptedAt:
       getGlobalThirdPartyDisclaimerAcceptedAt(effectiveConfig) ?? null,
+    currentReviewConfigSnapshot,
   };
 }
 
@@ -269,6 +281,7 @@ export function buildMrLoadResponsePayload(
   result: LoadMrSnapshotResult,
   store: MrStore,
   env: NodeJS.ProcessEnv,
+  config?: Config | null,
 ) {
   const fingerprints: Record<string, string> = {};
   for (const file of result.snapshot.files) {
@@ -292,6 +305,20 @@ export function buildMrLoadResponsePayload(
     mrState.comments.length > 0 || prunedCount > 0 || fs.existsSync(mdPath)
       ? syncMrReviewMarkdown(markdownMeta, mrState.comments, { env })
       : mdPath;
+  const effectiveConfig: Config = config ?? {
+    schema_version: CONFIG_SCHEMA_VERSION,
+    cli: {},
+  };
+  const currentReviewConfigSnapshot = buildCurrentMrReviewConfigSnapshot(
+    effectiveConfig,
+    env,
+  );
+  const lastReviewConfigSnapshot = store.getMrReviewConfigSnapshot(
+    result.snapshot.canonicalUrl,
+  );
+  const reviewDrift = lastReviewConfigSnapshot
+    ? computeMrReviewDrift(lastReviewConfigSnapshot, currentReviewConfigSnapshot)
+    : null;
   return {
     snapshot: result.snapshot,
     fingerprints,
@@ -305,5 +332,8 @@ export function buildMrLoadResponsePayload(
     },
     refreshSummary: result.refreshStats,
     repoFound: Boolean(result.repoDir),
+    lastReviewConfigSnapshot,
+    currentReviewConfigSnapshot,
+    reviewDrift,
   };
 }

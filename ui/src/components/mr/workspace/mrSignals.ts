@@ -9,6 +9,8 @@ import type {
   MrLoadResponse,
   MrRefreshStats,
   MrReviewComment,
+  MrReviewConfigSnapshot,
+  MrReviewDriftSummary,
   MrReviewProgress,
   MrShortcutsConfig,
   MrSnapshot,
@@ -30,7 +32,7 @@ import {
 } from "../FileTreeSidebar";
 import { resolveShortcuts } from "../shortcuts";
 import type { MrViewPrefsLocal } from "../viewPrefs";
-import { basenameOfPath, countNonNoneItems } from "./helpers";
+import { basenameOfPath, computeMrReviewDrift, countNonNoneItems } from "./helpers";
 import type {
   FunnelInspectorTab,
   MrFunnelProgress,
@@ -108,6 +110,7 @@ export interface MrWorkspaceStore {
 
   mrReviewSession: Signal<MrReviewSessionState | null>;
   reviewProgress: Signal<MrReviewProgress | null>;
+  lastReviewConfigSnapshot: Signal<MrReviewConfigSnapshot | null>;
   summaryDismissed: Signal<boolean>;
 
   authDialog: Signal<PendingAuthRetry | null>;
@@ -140,6 +143,7 @@ export interface MrWorkspaceStore {
   activeFocusFile: ReadonlySignal<string>;
   engineEntries: ReadonlySignal<MrSessionEngineProgress[]>;
   canResumeReview: ReadonlySignal<boolean>;
+  reviewDrift: ReadonlySignal<MrReviewDriftSummary | null>;
 
   refs: MrWorkspaceRuntimeRefs;
 }
@@ -207,6 +211,7 @@ export function createMrWorkspaceStore(
 
   const mrReviewSession = signal<MrReviewSessionState | null>(null);
   const reviewProgress = signal<MrReviewProgress | null>(null);
+  const lastReviewConfigSnapshot = signal<MrReviewConfigSnapshot | null>(null);
   const summaryDismissed = signal<boolean>(false);
 
   const authDialog = signal<PendingAuthRetry | null>(null);
@@ -462,6 +467,13 @@ export function createMrWorkspaceStore(
     );
   });
 
+  const reviewDrift = computed<MrReviewDriftSummary | null>(() =>
+    computeMrReviewDrift(
+      lastReviewConfigSnapshot.value,
+      configData.value?.currentReviewConfigSnapshot ?? null,
+    ),
+  );
+
   const refs: MrWorkspaceRuntimeRefs = {
     loadAbort: null,
     loadRequestSeq: 0,
@@ -524,6 +536,7 @@ export function createMrWorkspaceStore(
     dismissedSyncKey,
     mrReviewSession,
     reviewProgress,
+    lastReviewConfigSnapshot,
     summaryDismissed,
     authDialog,
     patInput,
@@ -549,6 +562,7 @@ export function createMrWorkspaceStore(
     activeFocusFile,
     engineEntries,
     canResumeReview,
+    reviewDrift,
     refs,
   };
 }

@@ -2,6 +2,7 @@ import type {
   MrAuthRequiredErrorPayload,
   MrFunnelL1Status,
   MrLoadStage,
+  MrReviewConfigSnapshot,
   TranslateFn,
 } from "../../../types";
 import type { FunnelStageFilter } from "../FileTreeSidebar";
@@ -79,6 +80,8 @@ export interface MrReviewSessionState {
   running: boolean;
   paused: boolean;
   cancelled?: boolean;
+  isIncremental?: boolean;
+  startedWithConfigSnapshot?: MrReviewConfigSnapshot | null;
   engines: Record<string, MrSessionEngineProgress>;
   synthesizing: {
     engineId: string;

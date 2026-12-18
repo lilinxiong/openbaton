@@ -12,7 +12,9 @@ import type {
 } from "../types.js";
 import {
   AsyncEventQueue,
+  computeMrCustomPromptHash,
   isAbortError,
+  isCodeRabbitPluginEngine,
   isEngineUsableForSynthesis,
   isSynthesizerProviderDisabled,
   makeAbortError,
@@ -113,6 +115,7 @@ export async function* streamReviewMrFile(
 
   const resultsByEngineId = new Map<string, EngineReviewResult>();
   let sharedContextMeta: EngineReviewContextMeta | undefined;
+  const promptHash = computeMrCustomPromptHash(mrConfig.custom_prompt);
 
   if (mrConfig.mode === "load_balance") {
     const offset =
@@ -127,12 +130,17 @@ export async function* streamReviewMrFile(
     let satisfied = false;
     if (!options.forceRefresh && options.store) {
       for (const engine of rotated) {
+        const expectedModel = (engine.candidateModels[0] ?? engine.model ?? "").trim();
         const cached = options.store.getEngineReview({
           canonicalUrl: options.canonicalUrl,
           path: options.file.path,
           fingerprint: options.fingerprint,
           isLfs,
           engineId: engine.id,
+          ...(expectedModel ? { expectedModel } : {}),
+          ...(!isCodeRabbitPluginEngine(engine)
+            ? { promptHash, allowUnsetPromptHash: true }
+            : {}),
         });
         if (cached && !cached.error) {
           resultsByEngineId.set(engine.id, cached);
@@ -234,12 +242,17 @@ export async function* streamReviewMrFile(
   const cacheMissEngines: ResolvedReviewEngine[] = [];
   for (const engine of targetEngines) {
     if (!options.forceRefresh && options.store) {
+      const expectedModel = (engine.candidateModels[0] ?? engine.model ?? "").trim();
       const cached = options.store.getEngineReview({
         canonicalUrl: options.canonicalUrl,
         path: options.file.path,
         fingerprint: options.fingerprint,
         isLfs,
         engineId: engine.id,
+        ...(expectedModel ? { expectedModel } : {}),
+        ...(!isCodeRabbitPluginEngine(engine)
+          ? { promptHash, allowUnsetPromptHash: true }
+          : {}),
       });
       if (cached && !cached.error) {
         resultsByEngineId.set(engine.id, cached);
@@ -369,9 +382,12 @@ export async function* streamReviewMrFile(
       await emitEvent(ev);
       yield ev;
     } else {
+      const synthesizerModel =
+        (synthesizer.candidateModels[0] ?? synthesizer.model ?? "").trim() || null;
       const inputsHash = computeSynthesisInputsHash(
         synthesizer.id,
         succeededResults,
+        { synthesizerModel, customPromptHash: promptHash },
       );
       const cachedSynthesis =
         !options.forceRefresh && options.store

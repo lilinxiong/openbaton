@@ -3,7 +3,12 @@ import { batch } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import type { TranslateFn } from "../../../types";
 import type { MrViewPrefsLocal } from "../viewPrefs";
-import { basenameOfPath, isSameMrUrl } from "./helpers";
+import {
+  basenameOfPath,
+  formatMrReviewDriftSummary,
+  isSameMrUrl,
+  shouldShowMrUpdateReview,
+} from "./helpers";
 import { MrFunnelPopover } from "./MrFunnelPopover";
 import { MrReviewDocDrawer } from "./MrReviewDocDrawer";
 import { MrSwitcherPopover } from "./MrSwitcherPopover";
@@ -21,6 +26,7 @@ export interface MrHeaderBarProps {
   onStartHolisticReview: (opts: {
     force?: boolean;
     resume?: boolean;
+    incremental?: boolean;
     priorityPath?: string;
   }) => void;
   onNextRiskJump: () => void;
@@ -62,6 +68,8 @@ export function MrHeaderBar({
   const sessionFindingsCount = store.sessionFindingsCount.value;
   const markdownPath = store.markdownPath.value;
   const comments = store.comments.value;
+  const reviewDrift = store.reviewDrift.value;
+  const lastReviewConfigSnapshot = store.lastReviewConfigSnapshot.value;
 
   useEffect(() => {
     if (!activePopover) return;
@@ -175,6 +183,17 @@ export function MrHeaderBar({
     reviewProgress && reviewProgress.remainingCount > 0
       ? reviewProgress.remainingCount
       : reviewableCount;
+  const showUpdateReview = shouldShowMrUpdateReview({
+    snapshot,
+    configData,
+    reviewDrift,
+    lastReviewConfigSnapshot,
+    mrReviewSession,
+    reviewedCount,
+    canRunWholeMr: canRunWholeMrReview(configData),
+  });
+  const driftSummaryText =
+    showUpdateReview && reviewDrift ? formatMrReviewDriftSummary(reviewDrift, t) : "";
 
   return (
     <header
@@ -331,6 +350,26 @@ export function MrHeaderBar({
               )}
             </div>
 
+            {showUpdateReview && (
+              <button
+                type="button"
+                id="btn-mr-update-review"
+                class="btn btn-sm btn-primary mr-update-review-btn"
+                title={driftSummaryText}
+                onClick={() => {
+                  store.activePopover.value = null;
+                  onStartHolisticReview({
+                    force: false,
+                    resume: false,
+                    incremental: true,
+                    priorityPath: store.selectedPath.peek() ?? undefined,
+                  });
+                }}
+              >
+                {t("mrUpdateReviewBtn")}
+              </button>
+            )}
+
             {isAnyReviewRunning && (
               <button
                 type="button"
@@ -347,7 +386,7 @@ export function MrHeaderBar({
                 <button
                   type="button"
                   id="btn-mr-resume-review"
-                  class="btn btn-sm btn-primary mr-resume-review-btn"
+                  class={`btn btn-sm ${showUpdateReview ? "" : "btn-primary "}mr-resume-review-btn`}
                   onClick={() => {
                     store.activePopover.value = null;
                     onStartHolisticReview({

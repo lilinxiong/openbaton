@@ -4,6 +4,9 @@ import type {
   MrFileDiff,
   MrFunnelL1Status,
   MrLoadResponse,
+  MrReviewConfigSnapshot,
+  MrReviewDriftKind,
+  MrReviewDriftSummary,
   MrSnapshot,
   ReviewHunkItem,
   TranslateFn,
@@ -387,4 +390,184 @@ export function resolveL1Diagnostics(params: {
     totalBatches: funnelProgress?.l1TotalBatches,
     reason,
   };
+}
+
+function sameSortedStringArrays(a: readonly string[], b: readonly string[]): boolean {
+  const sa = [...a].sort();
+  const sb = [...b].sort();
+  if (sa.length !== sb.length) return false;
+  for (let i = 0; i < sa.length; i += 1) {
+    if (sa[i] !== sb[i]) return false;
+  }
+  return true;
+}
+
+/** Computes configuration drift between the last completed MR review snapshot and current config. */
+export function computeMrReviewDrift(
+  previous: MrReviewConfigSnapshot | null | undefined,
+  current: MrReviewConfigSnapshot | null | undefined,
+): MrReviewDriftSummary | null {
+  if (!previous || !current) return null;
+
+  const changes: MrReviewDriftKind[] = [];
+  const l0Changed =
+    previous.l0Enabled !== current.l0Enabled ||
+    !sameSortedStringArrays(previous.l0Categories, current.l0Categories);
+  if (l0Changed) {
+    changes.push("l0_changed");
+  }
+
+  const l1Toggled = previous.l1Enabled !== current.l1Enabled;
+  if (l1Toggled) {
+    changes.push("l1_toggled");
+  }
+
+  const l1ConfigChanged =
+    previous.l1Enabled &&
+    current.l1Enabled &&
+    ((previous.l1ProviderId ?? null) !== (current.l1ProviderId ?? null) ||
+      (previous.l1Model ?? null) !== (current.l1Model ?? null) ||
+      previous.l1CustomPromptHash !== current.l1CustomPromptHash);
+  if (l1ConfigChanged) {
+    changes.push("l1_config_changed");
+  }
+
+  const prevEngineMap = new Map(previous.engines.map((e) => [e.id, e.model ?? null]));
+  const currEngineMap = new Map(current.engines.map((e) => [e.id, e.model ?? null]));
+
+  const addedEngineIds = current.engines
+    .filter((e) => !prevEngineMap.has(e.id))
+    .map((e) => e.id)
+    .sort();
+  const removedEngineIds = previous.engines
+    .filter((e) => !currEngineMap.has(e.id))
+    .map((e) => e.id)
+    .sort();
+  const changedModelEngineIds = current.engines
+    .filter((e) => prevEngineMap.has(e.id) && (prevEngineMap.get(e.id) ?? null) !== (e.model ?? null))
+    .map((e) => e.id)
+    .sort();
+
+  if (addedEngineIds.length > 0) changes.push("engines_added");
+  if (removedEngineIds.length > 0) changes.push("engines_removed");
+  if (changedModelEngineIds.length > 0) changes.push("engine_model_changed");
+
+  const modeChanged = previous.mode !== current.mode;
+  if (modeChanged) {
+    changes.push("mode_changed");
+  }
+
+  const customPromptChanged = previous.customPromptHash !== current.customPromptHash;
+  if (customPromptChanged) {
+    changes.push("custom_prompt_changed");
+  }
+
+  const synthesisChanged =
+    previous.synthesizerEnabled !== current.synthesizerEnabled ||
+    ((previous.synthesizerEnabled || current.synthesizerEnabled) &&
+      ((previous.synthesizerEngineId ?? null) !== (current.synthesizerEngineId ?? null) ||
+        (previous.synthesizerModel ?? null) !== (current.synthesizerModel ?? null)));
+  if (synthesisChanged) {
+    changes.push("synthesis_changed");
+  }
+
+  const willRerunL0 = l0Changed;
+  const willRerunL1 = current.l1Enabled && (l1Toggled || l1ConfigChanged || l0Changed);
+  const willRerunL2 =
+    current.engines.length > 0 &&
+    (addedEngineIds.length > 0 ||
+      changedModelEngineIds.length > 0 ||
+      modeChanged ||
+      customPromptChanged ||
+      l0Changed ||
+      l1Toggled ||
+      l1ConfigChanged);
+  const willRerunSynthesis =
+    current.mode === "cross_review" &&
+    current.synthesizerEnabled &&
+    current.engines.length > 0 &&
+    (synthesisChanged || willRerunL2 || removedEngineIds.length > 0);
+
+  return {
+    hasDrift: changes.length > 0,
+    changes,
+    addedEngineIds,
+    removedEngineIds,
+    changedModelEngineIds,
+    willRerunL0,
+    willRerunL1,
+    willRerunL2,
+    willRerunSynthesis,
+  };
+}
+
+/** Formats a concise human-readable drift summary for tooltips and sub-labels. */
+export function formatMrReviewDriftSummary(
+  drift: MrReviewDriftSummary,
+  t: TranslateFn,
+): string {
+  const parts: string[] = [];
+  if (drift.addedEngineIds.length > 0) {
+    parts.push(t("mrDriftEnginesAdded", { count: drift.addedEngineIds.length }));
+  }
+  if (drift.removedEngineIds.length > 0) {
+    parts.push(t("mrDriftEnginesRemoved", { count: drift.removedEngineIds.length }));
+  }
+  if (drift.changedModelEngineIds.length > 0) {
+    parts.push(t("mrDriftEngineModelChanged", { count: drift.changedModelEngineIds.length }));
+  }
+  if (drift.changes.includes("l0_changed")) {
+    parts.push(t("mrDriftL0Changed"));
+  }
+  if (drift.changes.includes("l1_toggled") || drift.changes.includes("l1_config_changed")) {
+    parts.push(t("mrDriftL1Changed"));
+  }
+  if (drift.changes.includes("mode_changed")) {
+    parts.push(t("mrDriftModeChanged"));
+  }
+  if (drift.changes.includes("custom_prompt_changed")) {
+    parts.push(t("mrDriftPromptChanged"));
+  }
+  if (drift.changes.includes("synthesis_changed")) {
+    parts.push(t("mrDriftSynthesisChanged"));
+  }
+  const details = parts.join(" · ");
+  return t("mrDriftSummaryPrefix", { details });
+}
+
+/** Determines whether the incremental '更新审阅' trigger should be displayed. */
+export function shouldShowMrUpdateReview(params: {
+  snapshot: MrSnapshot | null;
+  configData: MrConfigResponse | null;
+  reviewDrift: MrReviewDriftSummary | null;
+  lastReviewConfigSnapshot: MrReviewConfigSnapshot | null;
+  mrReviewSession: MrReviewSessionState | null;
+  reviewedCount: number;
+  canRunWholeMr: boolean;
+}): boolean {
+  const {
+    snapshot,
+    configData,
+    reviewDrift,
+    lastReviewConfigSnapshot,
+    mrReviewSession,
+    reviewedCount,
+    canRunWholeMr,
+  } = params;
+  if (!snapshot || snapshot.files.length === 0 || !canRunWholeMr || !reviewDrift?.hasDrift) {
+    return false;
+  }
+  const hasReviewedOrRunning = Boolean(
+    mrReviewSession?.running || reviewedCount > 0 || lastReviewConfigSnapshot,
+  );
+  if (!hasReviewedOrRunning) return false;
+
+  if (mrReviewSession?.running && mrReviewSession.scope === "mr" && mrReviewSession.isIncremental) {
+    const started = mrReviewSession.startedWithConfigSnapshot;
+    const current = configData?.currentReviewConfigSnapshot;
+    if (!started || !current) return false;
+    const driftSinceStart = computeMrReviewDrift(started, current);
+    return Boolean(driftSinceStart?.hasDrift);
+  }
+  return true;
 }

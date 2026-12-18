@@ -21,7 +21,12 @@ import type {
   ReviewHunkItem,
   ReviewRisk,
 } from "../types.js";
-import { dirOfPath, normalizePosixPath, throwIfAborted } from "./helpers.js";
+import {
+  computeMrCustomPromptHash,
+  dirOfPath,
+  normalizePosixPath,
+  throwIfAborted,
+} from "./helpers.js";
 import {
   HOLISTIC_REVIEW_SYSTEM_PROMPT,
   appendCustomReviewPrompt,
@@ -281,6 +286,7 @@ export async function runHolisticEngineClusters(options: {
 
   const clusters = buildHolisticClusters(dirtyFiles, priorityPath);
   const startedModel = engine.candidateModels[0] ?? engine.model ?? "";
+  const promptHash = computeMrCustomPromptHash(config.mr?.custom_prompt);
   emit({
     type: "engine_start",
     engineId: engine.id,
@@ -336,6 +342,7 @@ export async function runHolisticEngineClusters(options: {
         path: item.file.path,
         fingerprint: item.fingerprint,
         isLfs: item.isLfs,
+        promptHash,
         result,
       });
       fileResults.push(result);

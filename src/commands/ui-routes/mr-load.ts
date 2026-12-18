@@ -185,7 +185,7 @@ export function registerMrLoadRoutes(
           reviewFetchOverride: options.reviewFetchOverride,
         });
         const payload = {
-          ...buildMrLoadResponsePayload(result, store, env),
+          ...buildMrLoadResponsePayload(result, store, env, savedConfig),
           reviewProgress: store.getMrReviewProgress(
             result.snapshot.canonicalUrl,
             result.snapshot.head.sha,
@@ -262,7 +262,7 @@ export function registerMrLoadRoutes(
         write({
           type: "done",
           data: {
-            ...buildMrLoadResponsePayload(result, store, env),
+            ...buildMrLoadResponsePayload(result, store, env, savedConfig),
             reviewProgress: store.getMrReviewProgress(
               result.snapshot.canonicalUrl,
               result.snapshot.head.sha,

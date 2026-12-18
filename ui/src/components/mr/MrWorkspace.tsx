@@ -96,6 +96,7 @@ export function MrWorkspace({
   }, [openSettingsSignal, store]);
 
   const { stopActiveReviewStream } = reviewStream;
+  const { refreshConfig } = persistence;
 
   useEffect(() => {
     return () => {
@@ -143,6 +144,7 @@ export function MrWorkspace({
     const wasActive = prevTabActiveRef.current;
     prevTabActiveRef.current = isTabActive;
     if (wasActive || !isTabActive) return;
+    void refreshConfig();
     const root = workspaceElRef.current;
     if (!root) return;
     const restore = () => {
@@ -163,7 +165,7 @@ export function MrWorkspace({
     restore();
     const raf = window.requestAnimationFrame(restore);
     return () => window.cancelAnimationFrame(raf);
-  }, [isTabActive]);
+  }, [isTabActive, refreshConfig]);
 
   const handleNextRiskJump = useCallback(() => {
     const orderedPaths = store.orderedPaths.peek();

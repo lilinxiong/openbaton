@@ -4023,7 +4023,8 @@
     }
     .mr-cancel-review-btn,
     .mr-resume-review-btn,
-    .mr-full-rereview-btn {
+    .mr-full-rereview-btn,
+    .mr-update-review-btn {
       height: 28px;
       padding: 0 10px;
       white-space: nowrap;
@@ -4185,9 +4186,11 @@
       flex-direction: column;
       gap: 4px;
     }
-    .mr-checkpoint-notice {
+    .mr-checkpoint-notice,
+    .mr-drift-notice {
       padding: 6px 8px;
       flex-shrink: 0;
+      font-size: 11.5px;
     }
     .mr-progress-meta {
       display: flex;

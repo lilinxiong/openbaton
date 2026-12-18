@@ -11,6 +11,8 @@ import type {
   MrCommentSide,
   MrFileDiff,
   MrFunnelL1Status,
+  MrReviewComment,
+  MrReviewConfigSnapshot,
   MrReviewProgress,
   ReviewHunkItem,
   ReviewRisk,
@@ -149,6 +151,18 @@ export type ReviewStreamEvent =
       model?: string;
     }
   | {
+      type: "reviews_pruned";
+      removedPaths: string[];
+      removedEngineIds: string[];
+      clearedSynthesis: boolean;
+    }
+  | {
+      type: "comments_synced";
+      comments: MrReviewComment[];
+      markdownPath?: string;
+      prunedCommentIds: string[];
+    }
+  | {
       type: "cancelled";
       reviewedCount: number;
       totalFiles: number;
@@ -162,6 +176,10 @@ export type ReviewStreamEvent =
       synthesis: SynthesizedReviewResult | null;
       syntheses?: SynthesizedReviewResult[];
       skippedFiles?: string[];
+      comments?: MrReviewComment[];
+      markdownPath?: string;
+      prunedCommentIds?: string[];
+      reviewConfigSnapshot?: MrReviewConfigSnapshot;
     };
 
 export interface ReviewMrFileOptions {
@@ -215,6 +233,7 @@ export interface ReviewMrOptions {
   forceRefresh?: boolean;
   forceSynthesis?: boolean;
   resume?: boolean;
+  incremental?: boolean;
   roundRobinOffset?: number;
   signal?: AbortSignal;
   onEvent?: (event: ReviewStreamEvent) => void | Promise<void>;

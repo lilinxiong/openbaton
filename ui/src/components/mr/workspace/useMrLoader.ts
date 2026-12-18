@@ -27,7 +27,12 @@ export function useMrLoader(params: {
   t: TranslateFn;
   refreshConfig: () => Promise<MrConfigResponse | null>;
   stopActiveReviewStream: () => void;
-  startHolisticMrReview: (opts?: { force?: boolean; resume?: boolean; priorityPath?: string }) => void;
+  startHolisticMrReview: (opts?: {
+    force?: boolean;
+    resume?: boolean;
+    incremental?: boolean;
+    priorityPath?: string;
+  }) => void;
   hasUncachedReviewableFiles: (
     snap: MrSnapshot,
     hydrated: Record<string, FileReviewRuntimeState>,
@@ -135,6 +140,7 @@ export function useMrLoader(params: {
           store.repoFound.value = false;
           store.refreshSummary.value = null;
           store.reviewProgress.value = null;
+          store.lastReviewConfigSnapshot.value = null;
           store.readPaths.value = new Set();
           store.pointerFilesByPath.value = {};
           store.lfsStates.value = {};
@@ -268,8 +274,15 @@ export function useMrLoader(params: {
         });
 
         if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
-        const latestConfig = (await refreshConfig()) ?? store.configData.peek();
+        let latestConfig = (await refreshConfig()) ?? store.configData.peek();
         if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
+        if (latestConfig && res.currentReviewConfigSnapshot && !latestConfig.currentReviewConfigSnapshot) {
+          latestConfig = {
+            ...latestConfig,
+            currentReviewConfigSnapshot: res.currentReviewConfigSnapshot,
+          };
+          store.configData.value = latestConfig;
+        }
 
         const nextComments = res.state.comments ?? [];
         const nextTriages = new Map<string, FileTriageEntry>();
@@ -311,6 +324,7 @@ export function useMrLoader(params: {
           }
           store.refreshSummary.value = refresh ? res.refreshSummary : null;
           store.reviewProgress.value = res.reviewProgress ?? null;
+          store.lastReviewConfigSnapshot.value = res.lastReviewConfigSnapshot ?? null;
           store.pointerFilesByPath.value = {};
           store.lfsStates.value = {};
           store.readPaths.value = nextRead;
