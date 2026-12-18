@@ -27,6 +27,7 @@ import { computeFileFingerprint } from "./fingerprint.js";
 import { runFunnelL1Triage } from "./funnel.js";
 import { classifyFileL0, isTrivialMoveFile } from "./move.js";
 import { runCodeRabbitMrReview } from "../plugins/coderabbit.js";
+import type { ResolvedHostAuth } from "./auth.js";
 import type { MrSecretsData, MrSecretsTarget } from "./secrets.js";
 import type { MrStore } from "./store.js";
 import type {
@@ -36,6 +37,7 @@ import type {
   MrCommentSide,
   MrFileDiff,
   MrFunnelConfig,
+  MrFunnelL1Status,
   ReviewHunkItem,
   ReviewRisk,
   SynthesizedReviewResult,
@@ -196,6 +198,14 @@ export type ReviewStreamEvent =
       l1Filtered: number;
       deepCrFiles: number;
       triages?: FileTriageEntry[];
+      entries?: FileTriageEntry[];
+      l1Status?: MrFunnelL1Status;
+      l1ProviderName?: string;
+      l1Model?: string;
+      l1InputCount?: number;
+      l1CachedCount?: number;
+      l1AnalyzedCount?: number;
+      l1Reason?: string;
       message?: string;
       providerId?: string;
       model?: string;
@@ -219,6 +229,9 @@ export interface ReviewMrFileOptions {
   secrets?: MrSecretsData | MrSecretsTarget;
   store?: MrStore;
   repoDir?: string;
+  auth?: ResolvedHostAuth;
+  sourceBranch?: string;
+  targetBranch?: string;
   fetchRemoteBlob?: FetchRemoteBlobFn;
   engineIds?: string[];
   forceRefresh?: boolean;
@@ -1166,6 +1179,9 @@ export async function* streamReviewMrFile(
                 files: [options.file],
                 repoDir: options.repoDir,
                 config: options.config,
+                auth: options.auth,
+                sourceBranch: options.sourceBranch,
+                targetBranch: options.targetBranch,
                 env: options.env,
                 signal: options.signal,
                 store: options.store,
@@ -1357,6 +1373,9 @@ export async function* streamReviewMrFile(
               files: [options.file],
               repoDir: options.repoDir,
               config: options.config,
+              auth: options.auth,
+              sourceBranch: options.sourceBranch,
+              targetBranch: options.targetBranch,
               env: options.env,
               signal: options.signal,
               store: options.store,
@@ -1598,6 +1617,9 @@ export interface ReviewMrOptions {
   secrets?: MrSecretsData | MrSecretsTarget;
   store?: MrStore;
   repoDir?: string;
+  auth?: ResolvedHostAuth;
+  sourceBranch?: string;
+  targetBranch?: string;
   fetchRemoteBlob?: FetchRemoteBlobFn;
   engineIds?: string[];
   forceRefresh?: boolean;
@@ -2103,6 +2125,7 @@ export async function* streamReviewMr(
     l1Filtered: 0,
     deepCrFiles: postL0Reviewables.length,
     ...(l0Triages.length > 0 ? { triages: l0Triages } : {}),
+    entries: l0Triages,
   };
   await emitEvent(l0Event);
   yield l0Event;
@@ -2110,11 +2133,37 @@ export async function* streamReviewMr(
   let reviewables: ReviewableMrFile[] = postL0Reviewables;
   let l1Filtered = 0;
 
+  let l1Status: MrFunnelL1Status;
+  let l1ProviderId: string | undefined;
+  let l1ProviderName: string | undefined;
+  let l1Model: string | undefined;
+  let l1InputCount: number | undefined = postL0Reviewables.length;
+  let l1CachedCount: number | undefined;
+  let l1AnalyzedCount: number | undefined;
+  let l1Reason: string | undefined;
+  let l1Message: string | undefined;
+
+  const rawL1ProviderId = funnelConfig.l1_provider_id?.trim();
+  if (rawL1ProviderId) {
+    l1ProviderId = rawL1ProviderId;
+    const normProviderId = rawL1ProviderId.startsWith("provider:")
+      ? rawL1ProviderId.slice("provider:".length)
+      : rawL1ProviderId;
+    const providerCfg = options.config.providers?.[normProviderId];
+    if (providerCfg) {
+      l1ProviderName = providerCfg.name;
+      l1Model = funnelConfig.l1_model?.trim() || providerCfg.triage_models?.[0] || undefined;
+    } else {
+      l1Model = funnelConfig.l1_model?.trim() || undefined;
+    }
+  }
+
   if (
     funnelConfig.l1_enabled &&
-    funnelConfig.l1_provider_id?.trim() &&
+    rawL1ProviderId &&
     postL0Reviewables.length > 0
   ) {
+    l1Status = "running";
     const l1StartEv: ReviewStreamEvent = {
       type: "funnel_stage",
       stage: "l1_start",
@@ -2122,8 +2171,11 @@ export async function* streamReviewMr(
       l0Filtered,
       l1Filtered: 0,
       deepCrFiles: postL0Reviewables.length,
-      providerId: funnelConfig.l1_provider_id.trim(),
-      ...(funnelConfig.l1_model ? { model: funnelConfig.l1_model } : {}),
+      l1Status,
+      ...(l1ProviderName ? { l1ProviderName } : {}),
+      ...(l1Model ? { l1Model, model: l1Model } : {}),
+      l1InputCount,
+      providerId: rawL1ProviderId,
     };
     await emitEvent(l1StartEv);
     yield l1StartEv;
@@ -2152,9 +2204,16 @@ export async function* streamReviewMr(
             l0Filtered,
             l1Filtered: 0,
             deepCrFiles: postL0Reviewables.length,
+            l1Status: "running",
+            ...(info.providerName ?? l1ProviderName
+              ? { l1ProviderName: info.providerName ?? l1ProviderName }
+              : {}),
+            ...(info.model ?? l1Model ? { l1Model: info.model ?? l1Model, model: info.model ?? l1Model } : {}),
+            ...(info.inputCount !== undefined ? { l1InputCount: info.inputCount } : {}),
+            ...(info.cachedCount !== undefined ? { l1CachedCount: info.cachedCount } : {}),
+            ...(info.analyzedCount !== undefined ? { l1AnalyzedCount: info.analyzedCount } : {}),
             message: info.message,
             ...(info.providerId ? { providerId: info.providerId } : {}),
-            ...(info.model ? { model: info.model } : {}),
           });
         },
       }).finally(() => l1Queue.finish());
@@ -2178,6 +2237,23 @@ export async function* streamReviewMr(
       }
       reviewables = nextReviewables;
 
+      l1ProviderId = l1Result.providerId ?? l1ProviderId;
+      l1ProviderName = l1Result.providerName ?? l1ProviderName ?? l1ProviderId;
+      l1Model = l1Result.model ?? l1Model;
+      l1InputCount = l1Result.inputCount ?? postL0Reviewables.length;
+      l1CachedCount = l1Result.cachedCount ?? 0;
+      l1AnalyzedCount = l1Result.analyzedCount ?? 0;
+      if (l1Result.error) {
+        l1Status = "error";
+        l1Reason = l1Result.error;
+        l1Message = l1Result.error;
+      } else {
+        l1Status = "completed";
+        if (l1CachedCount === l1InputCount && l1InputCount > 0) {
+          l1Reason = "All files served from L1 triage cache";
+        }
+      }
+
       const l1DoneEv: ReviewStreamEvent = {
         type: "funnel_stage",
         stage: "l1_done",
@@ -2186,9 +2262,16 @@ export async function* streamReviewMr(
         l1Filtered,
         deepCrFiles: reviewables.length,
         triages: l1Result.triages,
-        ...(l1Result.providerId ? { providerId: l1Result.providerId } : {}),
-        ...(l1Result.model ? { model: l1Result.model } : {}),
-        ...(l1Result.error ? { message: l1Result.error } : {}),
+        entries: l1Result.triages,
+        l1Status,
+        ...(l1ProviderName ? { l1ProviderName } : {}),
+        ...(l1Model ? { l1Model, model: l1Model } : {}),
+        l1InputCount,
+        l1CachedCount,
+        l1AnalyzedCount,
+        ...(l1Reason ? { l1Reason } : {}),
+        ...(l1ProviderId ? { providerId: l1ProviderId } : {}),
+        ...(l1Message ? { message: l1Message } : {}),
       };
       await emitEvent(l1DoneEv);
       yield l1DoneEv;
@@ -2198,6 +2281,15 @@ export async function* streamReviewMr(
       }
       const msg = error instanceof Error ? error.message : String(error);
       reviewables = postL0Reviewables;
+      l1Status = "error";
+      l1ProviderId = rawL1ProviderId;
+      l1ProviderName = l1ProviderName ?? rawL1ProviderId;
+      l1InputCount = postL0Reviewables.length;
+      l1CachedCount = 0;
+      l1AnalyzedCount = 0;
+      l1Reason = msg;
+      l1Message = `L1 triage bypassed (${msg}); failing open to Deep CR`;
+
       const l1DoneErrEv: ReviewStreamEvent = {
         type: "funnel_stage",
         stage: "l1_done",
@@ -2205,13 +2297,32 @@ export async function* streamReviewMr(
         l0Filtered,
         l1Filtered: 0,
         deepCrFiles: reviewables.length,
-        providerId: funnelConfig.l1_provider_id.trim(),
-        ...(funnelConfig.l1_model ? { model: funnelConfig.l1_model } : {}),
-        message: `L1 triage bypassed (${msg}); failing open to Deep CR`,
+        entries: [],
+        l1Status,
+        ...(l1ProviderName ? { l1ProviderName } : {}),
+        ...(l1Model ? { l1Model, model: l1Model } : {}),
+        l1InputCount,
+        l1CachedCount,
+        l1AnalyzedCount,
+        l1Reason,
+        providerId: rawL1ProviderId,
+        message: l1Message,
       };
       await emitEvent(l1DoneErrEv);
       yield l1DoneErrEv;
     }
+  } else if (!funnelConfig.l1_enabled) {
+    l1Status = "disabled";
+    l1Reason = "L1 semantic triage is disabled in MR funnel settings";
+    l1Message = l1Reason;
+  } else if (!rawL1ProviderId) {
+    l1Status = "skipped";
+    l1Reason = "L1 triage enabled without l1_provider_id; failing open to Deep CR";
+    l1Message = l1Reason;
+  } else {
+    l1Status = "skipped";
+    l1Reason = "No files remained after L0 pre-filtering";
+    l1Message = l1Reason;
   }
 
   const l2StartEv: ReviewStreamEvent = {
@@ -2221,6 +2332,15 @@ export async function* streamReviewMr(
     l0Filtered,
     l1Filtered,
     deepCrFiles: reviewables.length,
+    l1Status,
+    ...(l1ProviderName ? { l1ProviderName } : {}),
+    ...(l1Model ? { l1Model, model: l1Model } : {}),
+    ...(l1InputCount !== undefined ? { l1InputCount } : {}),
+    ...(l1CachedCount !== undefined ? { l1CachedCount } : {}),
+    ...(l1AnalyzedCount !== undefined ? { l1AnalyzedCount } : {}),
+    ...(l1Reason ? { l1Reason } : {}),
+    ...(l1ProviderId ? { providerId: l1ProviderId } : {}),
+    ...(l1Message ? { message: l1Message } : {}),
   };
   await emitEvent(l2StartEv);
   yield l2StartEv;
@@ -2347,6 +2467,9 @@ export async function* streamReviewMr(
                   excludedPaths: skippedFiles,
                   repoDir: options.repoDir,
                   config: options.config,
+                  auth: options.auth,
+                  sourceBranch: options.sourceBranch,
+                  targetBranch: options.targetBranch,
                   env: options.env,
                   signal: options.signal,
                   store: options.store,
@@ -2533,6 +2656,9 @@ export async function* streamReviewMr(
                     excludedPaths: skippedFiles,
                     repoDir: options.repoDir,
                     config: options.config,
+                    auth: options.auth,
+                    sourceBranch: options.sourceBranch,
+                    targetBranch: options.targetBranch,
                     env: options.env,
                     signal: options.signal,
                     store: options.store,

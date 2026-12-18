@@ -7,11 +7,13 @@ import { isRecord } from "../../types.js";
 import {
   defaultCodeRabbitPluginConfig,
   getGlobalThirdPartyDisclaimerAcceptedAt,
+  getUnifiedCloudAllowedHosts,
   loadConfig,
   saveConfig,
   type CodeRabbitPluginConfig,
   type Config,
 } from "../config.js";
+import { resolveHostAuth, type ResolvedHostAuth } from "../mr/auth.js";
 import { snapFindingToDiff } from "../mr/context.js";
 import {
   canonicalPath,
@@ -22,7 +24,7 @@ import {
   stripMrAuthEnv,
   type CliRunnerOverride,
 } from "../mr/engines.js";
-import { normalizeGitRemoteUrl } from "../mr/git-diff.js";
+import { ensureCommitsInBareRepo, normalizeGitRemoteUrl } from "../mr/git-diff.js";
 import type { ReviewStreamEvent } from "../mr/reviewer.js";
 import type { MrStore } from "../mr/store.js";
 import type {
@@ -32,6 +34,7 @@ import type {
   ReviewHunkItem,
   ReviewRisk,
 } from "../mr/types.js";
+import { parseMrUrl } from "../mr/url.js";
 import { configPath, hostHome } from "../paths.js";
 import {
   applyProxyEnv,
@@ -143,6 +146,9 @@ export interface RunCodeRabbitMrReviewOptions {
   excludedPaths?: readonly string[];
   repoDir?: string;
   config: Config;
+  auth?: ResolvedHostAuth;
+  sourceBranch?: string;
+  targetBranch?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   store?: MrStore;
@@ -519,10 +525,15 @@ export async function getCodeRabbitStatus(options: {
     };
   }
 
+  const effectiveDisclaimer =
+    pluginConfig.disclaimer_accepted_at?.trim() ||
+    getGlobalThirdPartyDisclaimerAcceptedAt(options.config);
+  const unifiedHosts = options.config ? getUnifiedCloudAllowedHosts(options.config) : [];
+  const hasAllowedHosts = pluginConfig.allowed_hosts.length > 0 || unifiedHosts.length > 0;
   const readyForReview = Boolean(
     pluginConfig.enabled &&
-      pluginConfig.disclaimer_accepted_at &&
-      pluginConfig.allowed_hosts.length > 0 &&
+      effectiveDisclaimer &&
+      hasAllowedHosts &&
       auth.authenticated,
   );
 
@@ -838,8 +849,9 @@ export function assertCodeRabbitHostAllowed(options: {
     throw new Error("CodeRabbit Review disclaimer has not been accepted");
   }
 
+  const unifiedHosts = options.config ? getUnifiedCloudAllowedHosts(options.config) : [];
   const allowed = new Set(
-    [...cr.allowed_hosts, ...(options.config?.cloud_allowed_hosts ?? [])]
+    [...cr.allowed_hosts, ...unifiedHosts]
       .map((h) => h.trim().toLowerCase())
       .filter(Boolean),
   );
@@ -1424,7 +1436,51 @@ export async function runCodeRabbitMrReview(
       mode: 0o600,
     });
 
-    // Ensure both commits exist in the shared object store
+    // Ensure both commits exist in the shared object store; fetch missing commits into tmpBareDir without mutating repoDir
+    const hasBaseInBare = runGitOptional(
+      ["--git-dir", tmpBareDir, "cat-file", "-e", `${baseSha}^{commit}`],
+      { env },
+    ).ok;
+    const hasHeadInBare = runGitOptional(
+      ["--git-dir", tmpBareDir, "cat-file", "-e", `${headSha}^{commit}`],
+      { env },
+    ).ok;
+    if (!hasBaseInBare || !hasHeadInBare) {
+      let parsedMr: ReturnType<typeof parseMrUrl> | null = null;
+      try {
+        parsedMr = parseMrUrl(options.canonicalUrl);
+      } catch {
+        // Non-standard test URL: fall back to origin fetch without MR ref hints
+      }
+      const effectiveAuth =
+        options.auth ??
+        (parsedMr
+          ? resolveHostAuth(parsedMr.host, parsedMr.platform, { env })
+          : undefined);
+      const fallbackRefs = parsedMr
+        ? parsedMr.platform === "gitlab"
+          ? [`refs/merge-requests/${parsedMr.iid}/head`]
+          : [`refs/pull/${parsedMr.iid}/head`]
+        : undefined;
+      try {
+        ensureCommitsInBareRepo({
+          bareDir: tmpBareDir,
+          sourceRepoDir: options.repoDir,
+          baseSha,
+          headSha,
+          platform: parsedMr?.platform,
+          auth: effectiveAuth,
+          fallbackRefs,
+          sourceBranch: options.sourceBranch,
+          targetBranch: options.targetBranch,
+          env,
+          timeoutMs: 60_000,
+        });
+      } finally {
+        scrubBareGitConfig(tmpBareDir);
+      }
+    }
+
     runGitChecked(["--git-dir", tmpBareDir, "cat-file", "-e", `${baseSha}^{commit}`], {
       env,
     });
@@ -1707,6 +1763,11 @@ export async function runCodeRabbitMrReview(
       }
     }
     if (tmpBareDir) {
+      try {
+        scrubBareGitConfig(tmpBareDir);
+      } catch {
+        // ignore scrub errors during cleanup
+      }
       try {
         fs.rmSync(tmpBareDir, { recursive: true, force: true });
       } catch {

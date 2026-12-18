@@ -20,9 +20,13 @@ import type {
   MrLfsResponse,
   MrLoadResponse,
   MrLoadStreamEvent,
+  MrLocalSyncRequest,
+  MrLocalSyncResponse,
   MrPlatform,
   MrReadResponse,
   OpenNativeHostLoginResult,
+  PickDirectoryRequest,
+  PickDirectoryResponse,
   PluginJobSseEvent,
   PluginsStatusResponse,
   ProviderBalanceResult,
@@ -734,6 +738,38 @@ export function expandMrLfsFile(
     body: JSON.stringify(body),
     signal,
   });
+}
+
+async function postStructuredAction<T extends { ok: boolean }>(
+  token: string,
+  path: string,
+  body: unknown,
+): Promise<T> {
+  try {
+    return await apiFetch<T>(token, path, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    if (err instanceof ApiHttpError && typeof err.payload.ok === "boolean") {
+      return err.payload as unknown as T;
+    }
+    throw err;
+  }
+}
+
+export function pickDirectory(
+  token: string,
+  body: PickDirectoryRequest = {},
+): Promise<PickDirectoryResponse> {
+  return postStructuredAction<PickDirectoryResponse>(token, "/api/pick-directory", body);
+}
+
+export function syncMrLocalRepo(
+  token: string,
+  body: MrLocalSyncRequest,
+): Promise<MrLocalSyncResponse> {
+  return postStructuredAction<MrLocalSyncResponse>(token, "/api/mr/local-sync", body);
 }
 
 export interface StreamMrReviewRequest {

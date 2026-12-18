@@ -15,6 +15,7 @@ import {
   saveMrConfig,
   streamLoadMr,
   streamMrReview,
+  syncMrLocalRepo,
 } from "../../api";
 import type {
   EngineReviewResult,
@@ -22,8 +23,10 @@ import type {
   MrAuthRequiredErrorPayload,
   MrConfigResponse,
   MrFileDiff,
+  MrFunnelL1Status,
   MrLoadResponse,
   MrLoadStage,
+  MrLocalRepoStatus,
   MrRefreshStats,
   MrReviewComment,
   MrSnapshot,
@@ -36,6 +39,7 @@ import type {
 } from "../../types";
 import { DiffViewer, type DiffViewMode, type FileReviewRuntimeState } from "./DiffViewer";
 import {
+  classifyMoveFile,
   getFileSummaryRisk,
   getReviewFindingKey,
   isTrivialMoveFile,
@@ -44,9 +48,11 @@ import {
   upsertReviewItems,
 } from "./diffUtils";
 import {
+  classifyFileFunnelStage,
   FileTreeSidebar,
   filterAndSortMrFiles,
   type FileTreeViewMode,
+  type FunnelStageFilter,
 } from "./FileTreeSidebar";
 import { MrSettingsPanel } from "./MrSettingsPanel";
 import { matchesShortcut, resolveShortcuts } from "./shortcuts";
@@ -84,6 +90,13 @@ export interface MrFunnelProgress {
   message?: string;
   providerId?: string;
   model?: string;
+  l1Status?: MrFunnelL1Status;
+  l1ProviderName?: string;
+  l1Model?: string;
+  l1InputCount?: number;
+  l1CachedCount?: number;
+  l1AnalyzedCount?: number;
+  l1Reason?: string;
 }
 
 interface PendingAuthRetry {
@@ -417,6 +430,13 @@ export function MrWorkspace({
   const triageByPathRef = useRef<Map<string, FileTriageEntry>>(triageByPath);
   triageByPathRef.current = triageByPath;
   const [funnelProgress, setFunnelProgress] = useState<MrFunnelProgress | null>(null);
+  const [funnelStageFilter, setFunnelStageFilter] = useState<FunnelStageFilter>("all");
+  const [activeFunnelStageTab, setActiveFunnelStageTab] = useState<FunnelStageFilter | null>("l2");
+
+  // Local repo alignment & pull --rebase state
+  const [localSyncBusy, setLocalSyncBusy] = useState<boolean>(false);
+  const [localSyncError, setLocalSyncError] = useState<string | null>(null);
+  const [dismissedSyncKey, setDismissedSyncKey] = useState<string | null>(null);
 
   // Holistic Whole-MR Streaming CR Session state
   const [mrReviewSession, setMrReviewSession] = useState<MrReviewSessionState | null>(null);
@@ -714,6 +734,9 @@ export function MrWorkspace({
       const controller = new AbortController();
       activeReviewAbortRef.current = controller;
       setSummaryDismissed(false);
+      if (opts.scope === "mr") {
+        setFunnelProgress(null);
+      }
 
       const fallbackPath = opts.scope === "file" ? opts.singleFile?.path : undefined;
       const initialEngineMap: Record<string, MrSessionEngineProgress> = {};
@@ -982,21 +1005,48 @@ export function MrWorkspace({
         if (activeReviewSeqRef.current !== seq || controller.signal.aborted) return;
 
         if (ev.type === "funnel_stage") {
-          setFunnelProgress({
-            stage: ev.stage,
-            totalFiles: ev.totalFiles,
-            l0Filtered: ev.l0Filtered,
-            l1Filtered: ev.l1Filtered,
-            deepCrFiles: ev.deepCrFiles,
-            message: ev.message,
-            providerId: ev.providerId,
-            model: ev.model,
+          setFunnelProgress((prev) => {
+            const preservePrev = Boolean(prev && ev.stage !== "l0");
+            const inferredL1Status: MrFunnelL1Status | undefined =
+              ev.l1Status ??
+              (preservePrev ? prev?.l1Status : undefined) ??
+              (ev.stage === "l1_start" || ev.stage === "l1_progress"
+                ? "running"
+                : ev.stage === "l1_done"
+                  ? "completed"
+                  : undefined);
+            return {
+              stage: ev.stage,
+              totalFiles: ev.totalFiles,
+              l0Filtered: ev.l0Filtered,
+              l1Filtered: ev.l1Filtered,
+              deepCrFiles: ev.deepCrFiles,
+              message: ev.message ?? (preservePrev ? prev?.message : undefined),
+              providerId: ev.providerId ?? (preservePrev ? prev?.providerId : undefined),
+              model: ev.model ?? (preservePrev ? prev?.model : undefined),
+              l1Status: inferredL1Status,
+              l1ProviderName:
+                ev.l1ProviderName ?? (preservePrev ? prev?.l1ProviderName : undefined),
+              l1Model:
+                ev.l1Model ?? ev.model ?? (preservePrev ? prev?.l1Model : undefined),
+              l1InputCount:
+                ev.l1InputCount ?? (preservePrev ? prev?.l1InputCount : undefined),
+              l1CachedCount:
+                ev.l1CachedCount ?? (preservePrev ? prev?.l1CachedCount : undefined),
+              l1AnalyzedCount:
+                ev.l1AnalyzedCount ?? (preservePrev ? prev?.l1AnalyzedCount : undefined),
+              l1Reason: ev.l1Reason ?? (preservePrev ? prev?.l1Reason : undefined),
+            };
           });
-          if (Array.isArray(ev.triages) && ev.triages.length > 0) {
+          const incomingTriages = [
+            ...(Array.isArray(ev.triages) ? ev.triages : []),
+            ...(Array.isArray(ev.entries) ? ev.entries : []),
+          ];
+          if (incomingTriages.length > 0) {
             const newlySkipped: string[] = [];
             setTriageByPath((prev) => {
               const next = new Map(prev);
-              for (const entry of ev.triages!) {
+              for (const entry of incomingTriages) {
                 next.set(entry.path, entry);
                 if (entry.skipDeepCr) newlySkipped.push(entry.path);
               }
@@ -1671,6 +1721,10 @@ export function MrWorkspace({
         setTriageByPath(emptyTriages);
         triageByPathRef.current = emptyTriages;
         setFunnelProgress(null);
+        setFunnelStageFilter("all");
+        setLocalSyncBusy(false);
+        setLocalSyncError(null);
+        setDismissedSyncKey(null);
         setSearchQuery("");
         setRefreshingMr(false);
         setLoadingMr(true);
@@ -1722,6 +1776,7 @@ export function MrWorkspace({
                   files: [],
                   fetchedAt: Date.now(),
                   source: ev.meta.source,
+                  ...(ev.meta.localRepoStatus ? { localRepoStatus: ev.meta.localRepoStatus } : {}),
                 };
                 setSnapshot(initialSnap);
                 snapshotRef.current = initialSnap;
@@ -1819,6 +1874,9 @@ export function MrWorkspace({
         setFunnelProgress(null);
 
         setRepoFound(res.repoFound);
+        if (res.snapshot.localRepoStatus?.state !== "behind_or_diverged") {
+          setLocalSyncError(null);
+        }
         setRefreshSummary(refresh ? res.refreshSummary : null);
         setPointerFilesByPath({});
         setLfsStates({});
@@ -2035,6 +2093,7 @@ export function MrWorkspace({
       unreadOnly,
       hidePureMove,
       hideFunnelFiltered,
+      funnelStageFilter,
       triageByPath,
       sortByChurn,
       viewMode,
@@ -2046,6 +2105,7 @@ export function MrWorkspace({
     unreadOnly,
     hidePureMove,
     hideFunnelFiltered,
+    funnelStageFilter,
     triageByPath,
     sortByChurn,
     viewMode,
@@ -2446,9 +2506,76 @@ export function MrWorkspace({
     [configData],
   );
 
+  const funnelInspection = useMemo(() => {
+    const files = snapshot?.files ?? [];
+    const l0Files: Array<{
+      file: MrFileDiff;
+      triage?: FileTriageEntry;
+      bucket: string;
+      reason: string;
+    }> = [];
+    const l1Files: Array<{
+      file: MrFileDiff;
+      triage?: FileTriageEntry;
+      reason: string;
+    }> = [];
+    const l2Files: MrFileDiff[] = [];
+    const l0BucketCounts = new Map<string, number>();
+
+    for (const file of files) {
+      const triage = triageByPath.get(file.path);
+      const stage = classifyFileFunnelStage(file, triageByPath);
+      if (stage === "l0") {
+        const moveKind = classifyMoveFile(file);
+        const bucket =
+          moveKind === "pure_move"
+            ? "pure_move"
+            : moveKind === "mechanical_move" || triage?.category === "rename_or_move"
+              ? "path_migration"
+              : triage?.category === "doc_only"
+                ? "doc_only"
+                : triage?.category === "generated_or_noise"
+                  ? "generated"
+                  : parseUnifiedDiffHunks(file.patch).length === 0
+                    ? "no_hunk"
+                    : "rule";
+        l0BucketCounts.set(bucket, (l0BucketCounts.get(bucket) ?? 0) + 1);
+        l0Files.push({
+          file,
+          triage,
+          bucket,
+          reason: triage?.reason || triage?.summary || t(`mrFunnelL0Bucket_${bucket}`),
+        });
+      } else if (stage === "l1") {
+        l1Files.push({
+          file,
+          triage,
+          reason: triage?.reason || triage?.summary || "",
+        });
+      } else {
+        l2Files.push(file);
+      }
+    }
+
+    const l0Breakdown = Array.from(l0BucketCounts.entries()).map(([key, count]) => ({
+      key,
+      count,
+    }));
+
+    return { l0Files, l1Files, l2Files, l0Breakdown };
+  }, [snapshot, triageByPath, t]);
+
   const funnelStats = useMemo(() => {
     const total = snapshot?.files.length ?? funnelProgress?.totalFiles ?? 0;
     if (triageByPath.size > 0) {
+      if (snapshot) {
+        return {
+          total,
+          l0Filtered: funnelInspection.l0Files.length,
+          l1Filtered: funnelInspection.l1Files.length,
+          deepCrFiles: funnelInspection.l2Files.length,
+        };
+      }
       let l0 = 0;
       let l1 = 0;
       for (const entry of triageByPath.values()) {
@@ -2456,15 +2583,12 @@ export function MrWorkspace({
         if (entry.layer === "l0") l0 += 1;
         else l1 += 1;
       }
-      const deepCr = snapshot
-        ? snapshot.files.filter(
-            (f) =>
-              !triageByPath.get(f.path)?.skipDeepCr &&
-              !isTrivialMoveFile(f) &&
-              parseUnifiedDiffHunks(f.patch).length > 0,
-          ).length
-        : Math.max(0, total - l0 - l1);
-      return { total, l0Filtered: l0, l1Filtered: l1, deepCrFiles: deepCr };
+      return {
+        total,
+        l0Filtered: l0,
+        l1Filtered: l1,
+        deepCrFiles: Math.max(0, total - l0 - l1),
+      };
     }
     if (funnelProgress) {
       return {
@@ -2474,18 +2598,114 @@ export function MrWorkspace({
         deepCrFiles: funnelProgress.deepCrFiles,
       };
     }
-    const defaultReviewable = snapshot
-      ? snapshot.files.filter(
-          (f) => !isTrivialMoveFile(f) && parseUnifiedDiffHunks(f.patch).length > 0,
-        ).length
-      : 0;
     return {
       total,
-      l0Filtered: Math.max(0, total - defaultReviewable),
+      l0Filtered: funnelInspection.l0Files.length,
       l1Filtered: 0,
-      deepCrFiles: defaultReviewable,
+      deepCrFiles: funnelInspection.l2Files.length,
     };
-  }, [snapshot, triageByPath, funnelProgress]);
+  }, [snapshot, triageByPath, funnelProgress, funnelInspection]);
+
+  const resolvedL1Diagnostics = useMemo(() => {
+    const funnelCfg = configData?.config.funnel;
+    const status: MrFunnelL1Status | "idle" = funnelProgress?.l1Status
+      ? funnelProgress.l1Status
+      : funnelProgress?.stage === "l1_start" || funnelProgress?.stage === "l1_progress"
+        ? "running"
+        : funnelInspection.l1Files.length > 0 ||
+            funnelProgress?.stage === "l1_done" ||
+            funnelProgress?.stage === "l2_start"
+          ? "completed"
+          : !funnelCfg?.l1_enabled
+            ? "disabled"
+            : "idle";
+
+    const providerId = funnelProgress?.providerId || funnelCfg?.l1_provider_id || "";
+    const providerName =
+      funnelProgress?.l1ProviderName ||
+      configData?.engines.find((e) => e.id === providerId)?.name ||
+      providerId;
+    const model = funnelProgress?.l1Model || funnelProgress?.model || funnelCfg?.l1_model || "";
+    const reason =
+      funnelProgress?.l1Reason ||
+      (status === "disabled"
+        ? t("mrFunnelL1DisabledDefaultReason")
+        : status === "skipped"
+          ? t("mrFunnelL1SkippedDefaultReason")
+          : status === "error"
+            ? t("mrFunnelL1ErrorDefaultReason")
+            : "");
+
+    return {
+      status,
+      providerName,
+      model,
+      inputCount: funnelProgress?.l1InputCount,
+      cachedCount: funnelProgress?.l1CachedCount,
+      analyzedCount: funnelProgress?.l1AnalyzedCount,
+      reason,
+    };
+  }, [funnelProgress, funnelInspection.l1Files.length, configData, t]);
+
+  const applySidebarStageFilter = useCallback(
+    (stage: FunnelStageFilter) => {
+      setFunnelStageFilter(stage);
+      if (stage === "l0" && (hideFunnelFiltered || hidePureMove)) {
+        updateViewPref({ hideFunnelFiltered: false, hidePureMove: false });
+      } else if ((stage === "l1" || stage === "all") && hideFunnelFiltered) {
+        updateViewPref({ hideFunnelFiltered: false });
+      }
+      setActivePopover(null);
+      setSubView("review");
+    },
+    [hideFunnelFiltered, hidePureMove, updateViewPref],
+  );
+
+  const handleLocalPullRebase = useCallback(async () => {
+    const snap = snapshotRef.current;
+    if (!snap || localSyncBusy) return;
+    setLocalSyncBusy(true);
+    setLocalSyncError(null);
+    try {
+      const res = await syncMrLocalRepo(token, {
+        canonicalUrl: snap.canonicalUrl,
+        action: "pull_rebase",
+      });
+      if (res.localRepoStatus) {
+        const nextStatus: MrLocalRepoStatus = res.localRepoStatus;
+        setSnapshot((prev) => {
+          if (!prev || prev.canonicalUrl !== snap.canonicalUrl) return prev;
+          const updated = { ...prev, localRepoStatus: nextStatus };
+          snapshotRef.current = updated;
+          return updated;
+        });
+      }
+      if (res.ok) {
+        setInfoNotice(t("mrLocalSyncSuccess"));
+        void executeLoadMr(snap.canonicalUrl, true);
+        return;
+      }
+      const errText = res.dirty
+        ? t("mrLocalSyncErrDirty")
+        : res.conflicted
+          ? t("mrLocalSyncErrConflict", { detail: res.error || res.output || "" })
+          : res.error || res.output || t("mrLocalSyncErrGeneric");
+      setLocalSyncError(errText);
+    } catch (err) {
+      setLocalSyncError(err instanceof Error ? err.message : t("mrLocalSyncErrGeneric"));
+    } finally {
+      setLocalSyncBusy(false);
+    }
+  }, [token, localSyncBusy, executeLoadMr, t]);
+
+  const localSyncKey = snapshot
+    ? `${snapshot.canonicalUrl}@${snapshot.localRepoStatus?.remoteHeadSha || snapshot.head.sha}`
+    : null;
+  const showLocalSyncBar = Boolean(
+    snapshot?.localRepoStatus?.state === "behind_or_diverged" &&
+      localSyncKey &&
+      dismissedSyncKey !== localSyncKey,
+  );
 
   const reviewableCount = funnelStats.deepCrFiles;
 
@@ -2728,6 +2948,77 @@ export function MrWorkspace({
                           {repoFound ? t("mrRepoFound") : t("mrRepoNotFound")}
                         </span>
                       </div>
+                      {/* Compact 1-line Local Repo Alignment Status */}
+                      <div class="mr-popover-local-status">
+                        {(() => {
+                          const ls = snapshot.localRepoStatus;
+                          const effectiveState =
+                            ls?.state ?? (repoFound ? "aligned" : "not_found");
+                          if (effectiveState === "aligned") {
+                            return (
+                              <span class="mr-local-status-text is-aligned">
+                                ✓{" "}
+                                {t("mrLocalStatusAligned", {
+                                  branch:
+                                    ls?.currentBranch ||
+                                    ls?.sourceBranch ||
+                                    snapshot.head.ref ||
+                                    "HEAD",
+                                })}
+                              </span>
+                            );
+                          }
+                          if (effectiveState === "behind_or_diverged") {
+                            return (
+                              <>
+                                <span class="mr-local-status-text is-warn">
+                                  ⚠ {t("mrLocalStatusBehind")}
+                                </span>
+                                <button
+                                  type="button"
+                                  class="btn btn-sm"
+                                  disabled={localSyncBusy || Boolean(ls?.dirty)}
+                                  title={
+                                    ls?.dirty ? t("mrLocalSyncDirtyTooltip") : undefined
+                                  }
+                                  onClick={() => void handleLocalPullRebase()}
+                                >
+                                  {localSyncBusy
+                                    ? t("mrLocalSyncingBtn")
+                                    : t("mrLocalPullRebaseShortBtn")}
+                                </button>
+                              </>
+                            );
+                          }
+                          if (effectiveState === "other_branch") {
+                            return (
+                              <span class="mr-local-status-text is-info">
+                                🔀{" "}
+                                {t("mrLocalStatusOtherBranch", {
+                                  branch: ls?.currentBranch || "HEAD",
+                                })}
+                              </span>
+                            );
+                          }
+                          return (
+                            <>
+                              <span class="mr-local-status-text is-muted">
+                                ☁ {t("mrLocalStatusNotFound")}
+                              </span>
+                              <button
+                                type="button"
+                                class="btn btn-sm"
+                                onClick={() => {
+                                  setActivePopover(null);
+                                  setSubView("settings");
+                                }}
+                              >
+                                {t("mrGoToSettingsBtn")}
+                              </button>
+                            </>
+                          );
+                        })()}
+                      </div>
                     </div>
 
                     <form
@@ -2842,27 +3133,280 @@ export function MrWorkspace({
                       </span>
                     </div>
 
-                    {/* 3-Layer Funnel Breakdown */}
-                    <div class="mr-funnel-breakdown">
-                      <span class="badge mono">
-                        {t("mrFunnelStatTotal", { count: funnelStats.total })}
-                      </span>
+                    {/* Interactive 4-Stage Funnel Breakdown Pills */}
+                    <div class="mr-funnel-breakdown" role="tablist" aria-label={t("mrPopoverFunnelTitle")}>
+                      <button
+                        type="button"
+                        id="btn-funnel-stage-all"
+                        role="tab"
+                        aria-selected={activeFunnelStageTab === "all"}
+                        class={`mr-funnel-stage-pill ${activeFunnelStageTab === "all" ? "active" : ""}`}
+                        onClick={() =>
+                          setActiveFunnelStageTab((prev) => (prev === "all" ? null : "all"))
+                        }
+                      >
+                        <span class="mono">{t("mrFunnelStatTotal", { count: funnelStats.total })}</span>
+                      </button>
                       <span class="mr-funnel-arrow">→</span>
-                      <span class="badge mono">
-                        {t("mrFunnelStatL0", { count: funnelStats.l0Filtered })}
-                      </span>
+                      <button
+                        type="button"
+                        id="btn-funnel-stage-l0"
+                        role="tab"
+                        aria-selected={activeFunnelStageTab === "l0"}
+                        class={`mr-funnel-stage-pill ${activeFunnelStageTab === "l0" ? "active" : ""}`}
+                        onClick={() =>
+                          setActiveFunnelStageTab((prev) => (prev === "l0" ? null : "l0"))
+                        }
+                      >
+                        <span class="mono">{t("mrFunnelStatL0", { count: funnelStats.l0Filtered })}</span>
+                      </button>
                       <span class="mr-funnel-arrow">→</span>
-                      <span class="badge mono">
-                        {t("mrFunnelStatL1", { count: funnelStats.l1Filtered })}
-                      </span>
+                      <button
+                        type="button"
+                        id="btn-funnel-stage-l1"
+                        role="tab"
+                        aria-selected={activeFunnelStageTab === "l1"}
+                        class={`mr-funnel-stage-pill ${
+                          activeFunnelStageTab === "l1" ? "active" : ""
+                        } ${
+                          resolvedL1Diagnostics.status === "error"
+                            ? "is-error"
+                            : resolvedL1Diagnostics.status === "skipped"
+                              ? "is-warn"
+                              : ""
+                        }`}
+                        onClick={() =>
+                          setActiveFunnelStageTab((prev) => (prev === "l1" ? null : "l1"))
+                        }
+                      >
+                        {(resolvedL1Diagnostics.status === "error" ||
+                          resolvedL1Diagnostics.status === "skipped") && (
+                          <span aria-hidden="true">⚠ </span>
+                        )}
+                        <span class="mono">{t("mrFunnelStatL1", { count: funnelStats.l1Filtered })}</span>
+                      </button>
                       <span class="mr-funnel-arrow">→</span>
-                      <span class="badge custom mono">
-                        {t("mrFunnelStatL2", {
-                          done: reviewedCount,
-                          total: funnelStats.deepCrFiles,
-                        })}
-                      </span>
+                      <button
+                        type="button"
+                        id="btn-funnel-stage-l2"
+                        role="tab"
+                        aria-selected={activeFunnelStageTab === "l2"}
+                        class={`mr-funnel-stage-pill is-l2 ${activeFunnelStageTab === "l2" ? "active" : ""}`}
+                        onClick={() =>
+                          setActiveFunnelStageTab((prev) => (prev === "l2" ? null : "l2"))
+                        }
+                      >
+                        <span class="mono">
+                          {t("mrFunnelStatL2", {
+                            done: reviewedCount,
+                            total: funnelStats.deepCrFiles,
+                          })}
+                        </span>
+                      </button>
                     </div>
+
+                    {/* Stage Inspector Panel */}
+                    {activeFunnelStageTab === "all" && (
+                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-all">
+                        <div class="mr-funnel-inspector-desc">
+                          {t("mrFunnelAllInspectorDesc", { total: funnelStats.total })}
+                        </div>
+                        <div class="mr-funnel-inspector-chips">
+                          <span class="badge mono">
+                            {t("mrFunnelStatL0", { count: funnelStats.l0Filtered })}
+                          </span>
+                          <span class="badge mono">
+                            {t("mrFunnelStatL1", { count: funnelStats.l1Filtered })}
+                          </span>
+                          <span class="badge custom mono">
+                            {t("mrFunnelStatL2", {
+                              done: reviewedCount,
+                              total: funnelStats.deepCrFiles,
+                            })}
+                          </span>
+                        </div>
+                        <div class="mr-funnel-inspector-footer">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onClick={() => applySidebarStageFilter("all")}
+                          >
+                            {t("mrFunnelFilterSidebarAll")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {activeFunnelStageTab === "l0" && (
+                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-l0">
+                        <div class="mr-funnel-inspector-desc">{t("mrFunnelL0InspectorDesc")}</div>
+                        {funnelInspection.l0Breakdown.length > 0 && (
+                          <div class="mr-funnel-inspector-chips">
+                            {funnelInspection.l0Breakdown.map((b) => (
+                              <span key={b.key} class="badge mono">
+                                {t(`mrFunnelL0Bucket_${b.key}`)} · {b.count}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {funnelInspection.l0Files.length === 0 ? (
+                          <div class="mr-funnel-inspector-empty">{t("mrFunnelL0Empty")}</div>
+                        ) : (
+                          <div class="mr-funnel-file-list">
+                            {funnelInspection.l0Files.map((item) => (
+                              <button
+                                key={item.file.path}
+                                type="button"
+                                class="mr-funnel-file-row"
+                                onClick={() => {
+                                  setSelectedPath(item.file.path);
+                                  setFocusedCommentId(null);
+                                  setActivePopover(null);
+                                  setSubView("review");
+                                }}
+                              >
+                                <span class="mr-funnel-file-path mono">{item.file.path}</span>
+                                <span class="mr-funnel-file-reason">{item.reason}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div class="mr-funnel-inspector-footer">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onClick={() => applySidebarStageFilter("l0")}
+                          >
+                            {t("mrFunnelFilterSidebarL0")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {activeFunnelStageTab === "l1" && (
+                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-l1">
+                        <div class="mr-funnel-l1-meta-row">
+                          <span
+                            class={`badge ${
+                              resolvedL1Diagnostics.status === "completed"
+                                ? "enabled"
+                                : resolvedL1Diagnostics.status === "running"
+                                  ? "custom"
+                                  : resolvedL1Diagnostics.status === "error"
+                                    ? "danger"
+                                    : resolvedL1Diagnostics.status === "skipped"
+                                      ? "warn"
+                                      : ""
+                            }`}
+                          >
+                            {t(`mrFunnelL1Status_${resolvedL1Diagnostics.status}`)}
+                          </span>
+                          {(resolvedL1Diagnostics.providerName || resolvedL1Diagnostics.model) && (
+                            <span class="badge mono">
+                              {[resolvedL1Diagnostics.providerName, resolvedL1Diagnostics.model]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          )}
+                          {resolvedL1Diagnostics.inputCount !== undefined && (
+                            <span class="badge mono">
+                              {t("mrFunnelL1Counts", {
+                                input: resolvedL1Diagnostics.inputCount,
+                                cached: resolvedL1Diagnostics.cachedCount ?? 0,
+                                analyzed: resolvedL1Diagnostics.analyzedCount ?? 0,
+                              })}
+                            </span>
+                          )}
+                        </div>
+
+                        {(resolvedL1Diagnostics.status === "disabled" ||
+                          resolvedL1Diagnostics.status === "skipped" ||
+                          resolvedL1Diagnostics.status === "error") && (
+                          <div
+                            class={`notice ${
+                              resolvedL1Diagnostics.status === "error" ? "error" : "warning"
+                            } mr-funnel-l1-reason-box`}
+                          >
+                            <span>{resolvedL1Diagnostics.reason}</span>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              onClick={() => {
+                                setActivePopover(null);
+                                setSubView("settings");
+                              }}
+                            >
+                              {t("mrGoToSettingsBtn")}
+                            </button>
+                          </div>
+                        )}
+
+                        {funnelInspection.l1Files.length === 0 ? (
+                          <div class="mr-funnel-inspector-empty">{t("mrFunnelL1Empty")}</div>
+                        ) : (
+                          <div class="mr-funnel-file-list">
+                            {funnelInspection.l1Files.map((item) => (
+                              <button
+                                key={item.file.path}
+                                type="button"
+                                class="mr-funnel-file-row"
+                                onClick={() => {
+                                  setSelectedPath(item.file.path);
+                                  setFocusedCommentId(null);
+                                  setActivePopover(null);
+                                  setSubView("review");
+                                }}
+                              >
+                                <div class="mr-funnel-file-row-top">
+                                  <span class="mr-funnel-file-path mono">{item.file.path}</span>
+                                  {item.triage?.category && (
+                                    <span class="badge">
+                                      {t(`mrFunnelCat_${item.triage.category}`)}
+                                    </span>
+                                  )}
+                                </div>
+                                {item.reason && (
+                                  <span class="mr-funnel-file-reason">{item.reason}</span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <div class="mr-funnel-inspector-footer">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onClick={() => applySidebarStageFilter("l1")}
+                          >
+                            {t("mrFunnelFilterSidebarL1")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {activeFunnelStageTab === "l2" && (
+                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-l2">
+                        <div class="mr-funnel-inspector-desc">
+                          {t("mrFunnelL2InspectorDesc", {
+                            done: reviewedCount,
+                            total: funnelStats.deepCrFiles,
+                            engines:
+                              enabledEngines.length > 0
+                                ? enabledEngines.map((e) => e.name).join(" / ")
+                                : t("mrPopoverNoActiveEngines"),
+                          })}
+                        </div>
+                        <div class="mr-funnel-inspector-footer">
+                          <button
+                            type="button"
+                            class="btn btn-sm"
+                            onClick={() => applySidebarStageFilter("l2")}
+                          >
+                            {t("mrFunnelFilterSidebarL2")}
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {funnelProgress?.message && isFunnelL1Running && (
                       <div class="field-hint" style={{ marginBottom: "8px" }}>
@@ -3146,6 +3690,73 @@ export function MrWorkspace({
             </div>
           )}
 
+          {showLocalSyncBar && snapshot?.localRepoStatus && (
+            <div class="mr-local-sync-bar" id="mr-local-sync-bar" role="status">
+              <div class="mr-local-sync-text">
+                <span aria-hidden="true">⚠</span>
+                <span>
+                  {t("mrLocalSyncPrompt", {
+                    branch:
+                      snapshot.localRepoStatus.currentBranch ||
+                      snapshot.localRepoStatus.sourceBranch ||
+                      snapshot.head.ref ||
+                      "HEAD",
+                    localSha: (snapshot.localRepoStatus.localHeadSha || "").slice(0, 7) || "—",
+                    remoteSha:
+                      (snapshot.localRepoStatus.remoteHeadSha || snapshot.head.sha || "").slice(
+                        0,
+                        7,
+                      ) || "—",
+                  })}
+                </span>
+              </div>
+              <div class="mr-local-sync-actions">
+                <button
+                  type="button"
+                  id="btn-mr-local-pull-rebase"
+                  class="btn btn-sm btn-primary"
+                  disabled={localSyncBusy || Boolean(snapshot.localRepoStatus.dirty)}
+                  title={
+                    snapshot.localRepoStatus.dirty
+                      ? t("mrLocalSyncDirtyTooltip")
+                      : undefined
+                  }
+                  onClick={() => void handleLocalPullRebase()}
+                >
+                  {localSyncBusy && <span class="mr-mini-spinner" aria-hidden="true" />}
+                  <span>
+                    {localSyncBusy ? t("mrLocalSyncingBtn") : t("mrLocalPullRebaseBtn")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  id="btn-mr-local-sync-dismiss"
+                  class="btn btn-sm"
+                  disabled={localSyncBusy}
+                  onClick={() => {
+                    if (localSyncKey) setDismissedSyncKey(localSyncKey);
+                    setLocalSyncError(null);
+                  }}
+                >
+                  {t("mrLocalSyncDismissBtn")}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {localSyncError && (
+            <div class="notice error mr-top-banner" id="mr-local-sync-error">
+              <span>{localSyncError}</span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => setLocalSyncError(null)}
+              >
+                {t("dismiss")}
+              </button>
+            </div>
+          )}
+
           {configData?.config.enabled && enabledEngines.length === 0 && (
             <div class="notice warning mr-top-banner">
               <span>{t("mrNoEngineEnabledWarn")}</span>
@@ -3248,6 +3859,7 @@ export function MrWorkspace({
                 unreadOnly={unreadOnly}
                 hidePureMove={hidePureMove}
                 hideFunnelFiltered={hideFunnelFiltered}
+                funnelStageFilter={funnelStageFilter}
                 sortByChurn={sortByChurn}
                 viewMode={viewMode}
                 sidebarWidth={sidebarWidth}
@@ -3262,6 +3874,7 @@ export function MrWorkspace({
                 onUnreadOnlyChange={(val) => updateViewPref({ unreadOnly: val })}
                 onHidePureMoveChange={(val) => updateViewPref({ hidePureMove: val })}
                 onHideFunnelFilteredChange={(val) => updateViewPref({ hideFunnelFiltered: val })}
+                onFunnelStageFilterChange={setFunnelStageFilter}
                 onSortByChurnChange={(val) => updateViewPref({ sortByChurn: val })}
                 onViewModeChange={(mode) => updateViewPref({ viewMode: mode })}
                 onSidebarWidthChange={(width) => updateViewPref({ sidebarWidth: width })}

@@ -4,7 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import type { CliId } from "../../adapters/contract.js";
 import { isRecord } from "../../types.js";
-import type { Config } from "../config.js";
+import {
+  getGlobalThirdPartyDisclaimerAcceptedAt,
+  getUnifiedCloudAllowedHosts,
+  type Config,
+} from "../config.js";
 import { assertProviderHostAllowed } from "../providers/registry.js";
 import {
   applyProxyEnv,
@@ -426,17 +430,20 @@ export function resolveAvailableEngines(
     });
   }
 
+  const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(config);
+  const unifiedHosts = getUnifiedCloudAllowedHosts(config);
+
   if (config.plugins?.coderabbit !== undefined) {
     const cr = config.plugins.coderabbit;
-    const enabled = Boolean(
-      cr.enabled && cr.disclaimer_accepted_at && cr.allowed_hosts.length > 0,
-    );
+    const effectiveDisclaimer = Boolean(cr.disclaimer_accepted_at?.trim() || globalDisclaimer);
+    const hasAllowedHosts = cr.allowed_hosts.length > 0 || unifiedHosts.length > 0;
+    const enabled = Boolean(cr.enabled && effectiveDisclaimer && hasAllowedHosts);
     const missingParts: string[] = [];
     if (!cr.enabled) missingParts.push("CodeRabbit plugin is disabled");
-    if (!cr.disclaimer_accepted_at) {
+    if (!effectiveDisclaimer) {
       missingParts.push("CodeRabbit disclaimer has not been accepted");
     }
-    if (cr.allowed_hosts.length === 0) {
+    if (!hasAllowedHosts) {
       missingParts.push("No allowed Git hosts configured");
     }
     results.push({
@@ -459,13 +466,17 @@ export function resolveAvailableEngines(
         ? secretsData.engineApiKeys[engineId]?.trim()
         : resolveApiKeyForEngine(engineId, secrets),
     );
+    const effectiveDisclaimer = Boolean(
+      provider.disclaimer_accepted_at?.trim() || globalDisclaimer,
+    );
+    const hasAllowedHosts = provider.allowed_hosts.length > 0 || unifiedHosts.length > 0;
     const candidateModels = [...provider.review_models];
     const model = candidateModels[0] ?? "";
     const missingParts: string[] = [];
-    if (!provider.disclaimer_accepted_at) {
+    if (!effectiveDisclaimer) {
       missingParts.push("Provider disclaimer has not been accepted");
     }
-    if (provider.allowed_hosts.length === 0) {
+    if (!hasAllowedHosts) {
       missingParts.push("No allowed Git hosts configured");
     }
     if (!hasApiKey) missingParts.push("Missing API key");
@@ -485,8 +496,8 @@ export function resolveAvailableEngines(
       candidateModels,
       hasApiKey,
       available:
-        Boolean(provider.disclaimer_accepted_at) &&
-        provider.allowed_hosts.length > 0 &&
+        effectiveDisclaimer &&
+        hasAllowedHosts &&
         hasApiKey &&
         Boolean(provider.base_url) &&
         Boolean(model),
@@ -2494,6 +2505,7 @@ async function invokeApiKeyEngine(
       provider,
       canonicalUrl: options.canonicalUrl,
       repoDir: options.repoDir,
+      config,
     });
   }
 

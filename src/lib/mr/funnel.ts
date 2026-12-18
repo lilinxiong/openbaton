@@ -62,7 +62,11 @@ export interface RunFunnelL1TriageOptions {
     batchIndex: number;
     totalBatches: number;
     providerId?: string;
+    providerName?: string;
     model?: string;
+    inputCount?: number;
+    cachedCount?: number;
+    analyzedCount?: number;
     message: string;
   }) => void | Promise<void>;
 }
@@ -70,7 +74,11 @@ export interface RunFunnelL1TriageOptions {
 export interface RunFunnelL1TriageResult {
   triages: FileTriageEntry[];
   providerId?: string;
+  providerName?: string;
   model?: string;
+  inputCount?: number;
+  cachedCount?: number;
+  analyzedCount?: number;
   error?: string;
 }
 
@@ -180,6 +188,7 @@ function resolveProviderKeyFromSecrets(
 function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
   engine: ResolvedReviewEngine | null;
   providerId?: string;
+  providerName?: string;
   model?: string;
   error?: string;
 } {
@@ -202,6 +211,7 @@ function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
       provider: globalProvider,
       canonicalUrl: options.canonicalUrl,
       repoDir: options.repoDir,
+      config: options.config,
     });
 
     const model = resolveProviderModelForMode(
@@ -213,6 +223,7 @@ function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
       return {
         engine: null,
         providerId: globalProvider.id,
+        providerName: globalProvider.name,
         error: `Provider "${globalProvider.id}" has no triage_models or l1_model configured; failing open to Deep CR`,
       };
     }
@@ -222,6 +233,7 @@ function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
       return {
         engine: null,
         providerId: globalProvider.id,
+        providerName: globalProvider.name,
         model,
         error: `Missing API key for provider "${globalProvider.id}"; failing open to Deep CR`,
       };
@@ -231,6 +243,7 @@ function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
       return {
         engine: null,
         providerId: globalProvider.id,
+        providerName: globalProvider.name,
         model,
         error: `Missing base_url for provider "${globalProvider.id}"; failing open to Deep CR`,
       };
@@ -253,6 +266,7 @@ function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
     return {
       engine: syntheticEngine,
       providerId: globalProvider.id,
+      providerName: globalProvider.name,
       model,
     };
   }
@@ -265,6 +279,7 @@ function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
     return {
       engine: null,
       providerId: rawId,
+      providerName: rawId,
       error: `L1 triage engine "${rawId}" not found; failing open to Deep CR`,
     };
   }
@@ -272,6 +287,7 @@ function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
     return {
       engine: null,
       providerId: found.id,
+      providerName: found.name,
       error:
         found.unavailableReason ??
         `L1 triage engine "${found.id}" is unavailable; failing open to Deep CR`,
@@ -291,6 +307,7 @@ function resolveL1TriageEngine(options: RunFunnelL1TriageOptions): {
   return {
     engine: effectiveEngine,
     providerId: found.id,
+    providerName: found.name,
     model: effectiveModel || undefined,
   };
 }
@@ -360,14 +377,30 @@ export async function runFunnelL1Triage(
     dirty.push(item);
   }
 
+  const inputCount = options.items.length;
+  const cachedCount = inputCount - dirty.length;
+
   if (dirty.length === 0) {
     const first = options.items
       .map((it) => resultsByPath.get(it.file.path))
       .find((entry) => entry?.providerId || entry?.model);
+    const cachedProviderId = first?.providerId;
+    const cachedProviderName =
+      cachedProviderId
+        ? options.config.providers?.[
+            cachedProviderId.startsWith("provider:")
+              ? cachedProviderId.slice("provider:".length)
+              : cachedProviderId
+          ]?.name ?? cachedProviderId
+        : undefined;
     return {
       triages: options.items.map((it) => resultsByPath.get(it.file.path)!),
-      ...(first?.providerId ? { providerId: first.providerId } : {}),
+      ...(cachedProviderId ? { providerId: cachedProviderId } : {}),
+      ...(cachedProviderName ? { providerName: cachedProviderName } : {}),
       ...(first?.model ? { model: first.model } : {}),
+      inputCount,
+      cachedCount,
+      analyzedCount: 0,
     };
   }
 
@@ -383,13 +416,18 @@ export async function runFunnelL1Triage(
     return {
       triages: options.items.map((it) => resultsByPath.get(it.file.path)!),
       ...(resolved.providerId ? { providerId: resolved.providerId } : {}),
+      ...(resolved.providerName ? { providerName: resolved.providerName } : {}),
       ...(resolved.model ? { model: resolved.model } : {}),
+      inputCount,
+      cachedCount,
+      analyzedCount: 0,
       error: errMsg,
     };
   }
 
   const engine = resolved.engine;
   const providerId = resolved.providerId;
+  const providerName = resolved.providerName;
   let effectiveModel = resolved.model;
   const batches = buildL1Batches(dirty);
   const timeoutMs =
@@ -397,6 +435,7 @@ export async function runFunnelL1Triage(
     (options.config.mr?.timeout_sec ? options.config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
   const errors: string[] = [];
   let doneCount = 0;
+  let analyzedCount = 0;
 
   for (let batchIdx = 0; batchIdx < batches.length; batchIdx += 1) {
     if (options.signal?.aborted) {
@@ -513,6 +552,7 @@ export async function runFunnelL1Triage(
       if (validToCache.length > 0) {
         options.store?.saveFileTriages(options.canonicalUrl, validToCache);
       }
+      analyzedCount += validToCache.length;
     } catch (error) {
       if (isAbortError(error)) {
         throw error;
@@ -540,7 +580,11 @@ export async function runFunnelL1Triage(
       batchIndex: batchIdx + 1,
       totalBatches: batches.length,
       ...(providerId ? { providerId } : {}),
+      ...(providerName ? { providerName } : {}),
       ...(effectiveModel ? { model: effectiveModel } : {}),
+      inputCount,
+      cachedCount,
+      analyzedCount,
       message: `L1 triage batch ${batchIdx + 1}/${batches.length} (${doneCount}/${dirty.length} files)`,
     });
   }
@@ -548,7 +592,11 @@ export async function runFunnelL1Triage(
   return {
     triages: options.items.map((it) => resultsByPath.get(it.file.path)!),
     ...(providerId ? { providerId } : {}),
+    ...(providerName ? { providerName } : {}),
     ...(effectiveModel ? { model: effectiveModel } : {}),
+    inputCount,
+    cachedCount,
+    analyzedCount,
     ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
   };
 }

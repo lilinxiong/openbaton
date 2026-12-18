@@ -13,7 +13,7 @@ import {
   type Config,
   type MrConfig,
 } from "../lib/config.js";
-import { MrAuthRequiredError } from "../lib/mr/auth.js";
+import { MrAuthRequiredError, resolveHostAuth } from "../lib/mr/auth.js";
 import {
   API_ENGINE_PRESETS,
   resolveAgyBinary,
@@ -32,6 +32,7 @@ import {
   fetchFileBlob,
   getCachedMrSnapshot,
   invalidateMrCacheForHost,
+  invalidateMrSnapshotCache,
   loadMrSnapshot,
   type LoadMrSnapshotResult,
   type MrLoadFilesChunkInfo,
@@ -39,7 +40,11 @@ import {
   type MrLoadProgressInfo,
 } from "../lib/mr/export.js";
 import { computeFileFingerprint } from "../lib/mr/fingerprint.js";
-import { findLocalRepo } from "../lib/mr/git-diff.js";
+import {
+  findLocalRepo,
+  inspectLocalRepoAlignment,
+  pullRebaseLocalBranch,
+} from "../lib/mr/git-diff.js";
 import { resolveCodeRabbitBinary } from "../lib/plugins/coderabbit.js";
 import {
   getMrReviewMarkdownPath,
@@ -692,6 +697,109 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
         throw new HttpError(400, error instanceof Error ? error.message : String(error));
       }
       sendJson(res, 200, { ok: true, sessions: listHostAuthSummaries({ env }) });
+      return true;
+    }
+
+    if (pathname === "/api/mr/local-sync") {
+      assertMethod(method, "POST");
+      if (isClosing?.()) {
+        throw new HttpError(503, "Server is shutting down");
+      }
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      const rawUrl = requireNonEmptyString(body.canonicalUrl ?? body.url, "canonicalUrl");
+      if (body.action !== "pull_rebase") {
+        throw new HttpError(400, 'action must be "pull_rebase"');
+      }
+      const parsed = safeParseMrUrl(rawUrl);
+      const cached = getCachedMrSnapshot(parsed.canonicalUrl);
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const repoDir =
+        cached?.repoDir ??
+        findLocalRepo(
+          parsed.host,
+          parsed.projectPath,
+          savedConfig?.mr?.workspace_dirs ?? [],
+          cwd,
+          { env },
+        );
+      if (!repoDir) {
+        throw new HttpError(400, `Local repository not found for MR "${parsed.canonicalUrl}"`);
+      }
+      const sourceBranch =
+        cached?.snapshot.head.ref?.trim() ||
+        (typeof body.sourceBranch === "string" && body.sourceBranch.trim()
+          ? body.sourceBranch.trim()
+          : "");
+      if (!sourceBranch) {
+        throw new HttpError(400, "MR source branch is unknown; reload the MR before syncing");
+      }
+      const remoteHeadSha =
+        cached?.snapshot.head.sha?.trim() ||
+        (typeof body.remoteHeadSha === "string" && body.remoteHeadSha.trim()
+          ? body.remoteHeadSha.trim()
+          : undefined);
+
+      const alignment = inspectLocalRepoAlignment({
+        repoDir,
+        sourceBranch,
+        remoteHeadSha,
+        env,
+      });
+      if (alignment.state === "not_found") {
+        throw new HttpError(400, `Local repository not found at "${repoDir}"`);
+      }
+      if (alignment.currentBranch !== sourceBranch) {
+        throw new HttpError(
+          400,
+          `Local repository is on "${alignment.currentBranch ?? "detached HEAD"}", expected "${sourceBranch}"`,
+        );
+      }
+      if (alignment.dirty) {
+        sendJson(res, 409, {
+          ok: false,
+          dirty: true,
+          error:
+            "Local repository has uncommitted changes; commit or stash them before running git pull --rebase",
+        });
+        return true;
+      }
+
+      const auth =
+        cached?.auth ??
+        resolveHostAuth(parsed.host, parsed.platform, { env, skipCli: true });
+      const pullResult = await pullRebaseLocalBranch({
+        repoDir,
+        sourceBranch,
+        platform: parsed.platform,
+        auth,
+        env,
+        timeoutMs: 60_000,
+      });
+
+      if (!pullResult.ok) {
+        sendJson(res, 409, {
+          ok: false,
+          conflicted: pullResult.conflicted !== false,
+          error: pullResult.error ?? "git pull --rebase failed",
+        });
+        return true;
+      }
+
+      invalidateMrSnapshotCache(parsed.canonicalUrl);
+      const localRepoStatus = inspectLocalRepoAlignment({
+        repoDir,
+        sourceBranch,
+        remoteHeadSha,
+        env,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        localRepoStatus,
+        ...(pullResult.output ? { output: pullResult.output } : {}),
+      });
       return true;
     }
 
@@ -1435,6 +1543,9 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
             secrets: { env },
             store,
             repoDir: repoDir ?? undefined,
+            auth: cached?.auth,
+            sourceBranch: cached?.snapshot.head.ref,
+            targetBranch: cached?.snapshot.base.ref,
             fetchRemoteBlob: async (sha, sidePath) =>
               await fetchFileBlob(snapshotMeta, sha, sidePath, {
                 repoDir,
@@ -1472,6 +1583,9 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
             secrets: { env },
             store,
             repoDir: repoDir ?? undefined,
+            auth: cached?.auth,
+            sourceBranch: cached?.snapshot.head.ref,
+            targetBranch: cached?.snapshot.base.ref,
             fetchRemoteBlob: async (sha, sidePath) =>
               await fetchFileBlob(snapshotMeta, sha, sidePath, {
                 repoDir,

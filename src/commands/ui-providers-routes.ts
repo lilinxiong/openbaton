@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   getGlobalThirdPartyDisclaimerAcceptedAt,
+  getUnifiedCloudAllowedHosts,
   normalizeAllowedGitHost,
   normalizeApiProviderConfig,
   normalizeConfig,
@@ -66,11 +67,18 @@ function buildProviderSummaries(
 ): ProviderSummary[] {
   const providers = config?.providers ?? {};
   const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(config ?? undefined);
+  const unifiedHosts = getUnifiedCloudAllowedHosts(config ?? undefined);
   return Object.values(providers).map((provider) =>
     summarizeProvider(
-      globalDisclaimer && !provider.disclaimer_accepted_at
-        ? { ...provider, disclaimer_accepted_at: globalDisclaimer }
-        : provider,
+      {
+        ...provider,
+        ...(globalDisclaimer && !provider.disclaimer_accepted_at
+          ? { disclaimer_accepted_at: globalDisclaimer }
+          : {}),
+        ...(provider.allowed_hosts.length === 0 && unifiedHosts.length > 0
+          ? { allowed_hosts: unifiedHosts }
+          : {}),
+      },
       getProviderApiKey(provider.id, { env }),
     ),
   );
@@ -209,7 +217,7 @@ export function createProvidersRouteHandler(
         const savedConfig = loadSavedConfigOptional(cwd, env);
         const baseConfig = savedConfig ?? normalizeConfig({});
         const current = baseConfig.providers?.[id];
-        const globalDisclaimer = baseConfig.third_party_disclaimer_accepted_at?.trim();
+        const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(baseConfig);
 
         let disclaimerAcceptedAt = current?.disclaimer_accepted_at ?? globalDisclaimer;
         if (body.acceptDisclaimer === true && !disclaimerAcceptedAt) {
@@ -224,9 +232,7 @@ export function createProvidersRouteHandler(
           disclaimerAcceptedAt = undefined;
         }
 
-        const inheritedHosts = baseConfig.cloud_allowed_hosts?.length
-          ? [...baseConfig.cloud_allowed_hosts]
-          : [];
+        const inheritedHosts = getUnifiedCloudAllowedHosts(baseConfig);
 
         const rawProvider = {
           ...(current ?? {}),
@@ -250,7 +256,10 @@ export function createProvidersRouteHandler(
           ...(body.triage_models !== undefined ? { triage_models: body.triage_models } : {}),
           disclaimer_accepted_at: disclaimerAcceptedAt ?? null,
           ...(current?.mr_enabled !== undefined ? { mr_enabled: current.mr_enabled } : {}),
-          allowed_hosts: current?.allowed_hosts ?? inheritedHosts,
+          allowed_hosts:
+            current?.allowed_hosts && current.allowed_hosts.length > 0
+              ? current.allowed_hosts
+              : inheritedHosts,
         };
 
         let normalizedProvider: ApiProviderConfig;
@@ -544,7 +553,7 @@ export function createProvidersRouteHandler(
         throw new HttpError(404, `Provider "${id}" not found`);
       }
 
-      const globalDisclaimer = savedConfig?.third_party_disclaimer_accepted_at?.trim();
+      const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(savedConfig);
       let disclaimerAcceptedAt = current.disclaimer_accepted_at ?? globalDisclaimer;
       if (body.acceptDisclaimer === true && !disclaimerAcceptedAt) {
         disclaimerAcceptedAt = new Date().toISOString();
@@ -580,6 +589,8 @@ export function createProvidersRouteHandler(
       }
 
       let nextHosts = [...current.allowed_hosts];
+      let nextCloudHosts = [...(savedConfig?.cloud_allowed_hosts ?? [])];
+      let hasHostMutation = false;
 
       if (isRecord(body.addHost)) {
         if (body.addHost.confirmRiskAccepted !== true) {
@@ -612,6 +623,10 @@ export function createProvidersRouteHandler(
         if (!nextHosts.includes(normalizedHost)) {
           nextHosts.push(normalizedHost);
         }
+        if (!nextCloudHosts.includes(normalizedHost)) {
+          nextCloudHosts.push(normalizedHost);
+        }
+        hasHostMutation = true;
       }
 
       if (isRecord(body.importFromCodeRabbit)) {
@@ -655,14 +670,21 @@ export function createProvidersRouteHandler(
             if (!nextHosts.includes(normalized)) {
               nextHosts.push(normalized);
             }
+            if (!nextCloudHosts.includes(normalized)) {
+              nextCloudHosts.push(normalized);
+            }
           }
         } else {
           for (const authorized of authorizedCrHosts) {
             if (!nextHosts.includes(authorized)) {
               nextHosts.push(authorized);
             }
+            if (!nextCloudHosts.includes(authorized)) {
+              nextCloudHosts.push(authorized);
+            }
           }
         }
+        hasHostMutation = true;
       }
 
       if (typeof body.removeHost === "string") {
@@ -676,9 +698,11 @@ export function createProvidersRouteHandler(
         } catch {
           // Allow removing a raw host string even if it was hand-edited
         }
-        nextHosts = nextHosts.filter(
-          (h) => h.toLowerCase() !== normalizedRemove && h.toLowerCase() !== rawRemove,
-        );
+        const matchesRemove = (h: string) =>
+          h.toLowerCase() !== normalizedRemove && h.toLowerCase() !== rawRemove;
+        nextHosts = nextHosts.filter(matchesRemove);
+        nextCloudHosts = nextCloudHosts.filter(matchesRemove);
+        hasHostMutation = true;
       }
 
       const nextProvider: ApiProviderConfig = {
@@ -700,6 +724,7 @@ export function createProvidersRouteHandler(
         disclaimerAcceptedAt
           ? { third_party_disclaimer_accepted_at: disclaimerAcceptedAt }
           : {}),
+        ...(hasHostMutation ? { cloud_allowed_hosts: nextCloudHosts } : {}),
         providers: {
           ...(savedConfig?.providers ?? {}),
           [id]: nextProvider,

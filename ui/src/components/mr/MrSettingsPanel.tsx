@@ -9,6 +9,7 @@ import {
   fetchProviders,
   isNativeAuthBridgeAvailable,
   openNativeHostLogin,
+  pickDirectory,
   saveMrAuthCookies,
   saveMrAuthToken,
   saveMrConfig,
@@ -248,11 +249,13 @@ export function MrSettingsPanel({
   const [recordingAction, setRecordingAction] = useState<MrShortcutAction | null>(null);
   const [workspaceDirs, setWorkspaceDirs] = useState<string[]>([]);
   const [newWorkspaceDir, setNewWorkspaceDir] = useState<string>("");
+  const [pickingDir, setPickingDir] = useState<boolean>(false);
+  const [dirPickNotice, setDirPickNotice] = useState<string | null>(null);
   const [engines, setEngines] = useState<DraftEngineRow[]>([]);
 
   // 3-Layer Funnel Pipeline state
   const [funnelL0Enabled, setFunnelL0Enabled] = useState<boolean>(true);
-  const [funnelL1Enabled, setFunnelL1Enabled] = useState<boolean>(true);
+  const [funnelL1Enabled, setFunnelL1Enabled] = useState<boolean>(false);
   const [funnelL1ProviderId, setFunnelL1ProviderId] = useState<string>("");
   const [funnelL1Model, setFunnelL1Model] = useState<string>("");
   const [funnelCategories, setFunnelCategories] = useState<FunnelNoiseCategory[]>(
@@ -362,7 +365,7 @@ export function MrSettingsPanel({
 
     const funnel = cfg.funnel;
     setFunnelL0Enabled(funnel?.l0_enabled !== false);
-    setFunnelL1Enabled(funnel?.l1_enabled !== false);
+    setFunnelL1Enabled(Boolean(funnel?.l1_enabled));
     setFunnelL1ProviderId(funnel?.l1_provider_id ?? "");
     setFunnelL1Model(funnel?.l1_model ?? "");
     setFunnelCategories(
@@ -418,13 +421,15 @@ export function MrSettingsPanel({
       id: string;
       label: string;
       resolvedModel: string;
+      isProvider: boolean;
     }> = [];
     for (const p of providers) {
-      const resolved = p.triage_models?.[0] || p.models?.[0] || "";
+      const resolved = p.triage_models?.[0] || "";
       opts.push({
         id: p.id,
         label: `${p.name} (${p.protocol})`,
         resolvedModel: resolved,
+        isProvider: true,
       });
     }
     for (const e of builtinEngines) {
@@ -433,6 +438,7 @@ export function MrSettingsPanel({
         id: e.id,
         label: `${e.name} (${e.cli || e.id})`,
         resolvedModel: resolved,
+        isProvider: false,
       });
     }
     for (const e of localCliEngines) {
@@ -440,6 +446,7 @@ export function MrSettingsPanel({
         id: e.id,
         label: `${e.name} (CLI)`,
         resolvedModel: e.model || "",
+        isProvider: false,
       });
     }
     return opts;
@@ -795,6 +802,35 @@ export function MrSettingsPanel({
       setWorkspaceDirs((prev) => [...prev, trimmed]);
     }
     setNewWorkspaceDir("");
+    setDirPickNotice(null);
+  };
+
+  const handlePickWorkspaceDir = async () => {
+    if (pickingDir) return;
+    setPickingDir(true);
+    setDirPickNotice(null);
+    try {
+      const res = await pickDirectory(token, { prompt: t("mrPickDirPrompt") });
+      if (res.cancelled) {
+        return;
+      }
+      if (res.ok && res.path) {
+        const chosen = res.path.trim();
+        if (chosen) {
+          setWorkspaceDirs((prev) => (prev.includes(chosen) ? prev : [...prev, chosen]));
+        }
+        return;
+      }
+      setDirPickNotice(
+        res.supported === false
+          ? t("mrPickDirUnsupported")
+          : res.error || t("mrPickDirFailed"),
+      );
+    } catch (err) {
+      setDirPickNotice(err instanceof Error ? err.message : t("mrPickDirFailed"));
+    } finally {
+      setPickingDir(false);
+    }
   };
 
   const handleSaveSettings = async () => {
@@ -1149,6 +1185,21 @@ export function MrSettingsPanel({
                     }
                   />
                 </div>
+
+                {selectedL1Option && !selectedL1Option.resolvedModel && !funnelL1Model.trim() && (
+                  <div class="notice warning mr-l1-triage-warn">
+                    <span>{t("mrFunnelL1NoTriageModel")}</span>
+                    {selectedL1Option.isProvider && onOpenProviders && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={onOpenProviders}
+                      >
+                        {t("mrGlobalProvidersManageBtn")}
+                      </button>
+                    )}
+                  </div>
+                )}
               </>
             )}
 
@@ -1829,7 +1880,22 @@ export function MrSettingsPanel({
                 <button type="button" class="btn" onClick={handleAddWorkspaceDir}>
                   {t("mrAddDirBtn")}
                 </button>
+                <button
+                  type="button"
+                  id="btn-mr-pick-workspace-dir"
+                  class="btn"
+                  disabled={pickingDir}
+                  onClick={() => void handlePickWorkspaceDir()}
+                >
+                  {pickingDir && <span class="mr-mini-spinner" aria-hidden="true" />}
+                  <span>{pickingDir ? t("mrPickingDirBtn") : t("mrPickDirBtn")}</span>
+                </button>
               </div>
+              {dirPickNotice && (
+                <div class="notice warning" style={{ marginTop: "8px" }}>
+                  <span>{dirPickNotice}</span>
+                </div>
+              )}
               {workspaceDirs.length > 0 && (
                 <div class="mr-dir-list">
                   {workspaceDirs.map((dir) => (

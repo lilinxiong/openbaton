@@ -204,22 +204,6 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
   it("(b) supports /api/providers CRUD, secret redaction, mocked /models & /test, and strict /mr-access validation with CodeRabbit import", async () => {
     const { cwd, env } = isolatedEnv();
 
-    saveConfig(
-      cwd,
-      {
-        schema_version: CONFIG_SCHEMA_VERSION,
-        cli: {},
-        plugins: {
-          coderabbit: {
-            enabled: true,
-            disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
-            allowed_hosts: ["github.com", "gitlab.internal.org"],
-          },
-        },
-      },
-      { env },
-    );
-
     const providerFetchOverride: ReviewFetchLike = async (url, init) => {
       const headers = new Headers(init?.headers);
       if (url === "https://api.xiaomimimo.com/v1/models") {
@@ -392,6 +376,22 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
       }),
     });
     assert.equal(mismatchConfirm.status, 400);
+
+    // Seed CodeRabbit plugin whitelist before testing importFromCodeRabbit
+    saveConfig(
+      cwd,
+      {
+        ...loadConfig(cwd, { env }),
+        plugins: {
+          coderabbit: {
+            enabled: true,
+            disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
+            allowed_hosts: ["github.com", "gitlab.internal.org"],
+          },
+        },
+      },
+      { env },
+    );
 
     // importFromCodeRabbit rejects unauthorized host not in coderabbit.allowed_hosts
     const badImport = await fetch(`${ui.origin}/api/providers/mimo/mr-access`, {
@@ -2081,5 +2081,351 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
     assert.ok(seenUrls.includes("https://api.kimi.com/coding/v1/usages"));
     assert.ok(seenUrls.includes("https://api.moonshot.cn/v1/users/me/balance"));
     assert.ok(seenUrls.includes("https://api.xiaomimimo.com/v1/platform/token_plan"));
+  });
+
+  it("inherits unified cloud whitelist and disclaimer across global providers (Kimi) and L1 triage when only coderabbit has the host", async () => {
+    const { env } = isolatedEnv();
+    const repoDir = initTempGitRepo("https://gitlab.example.com/team/app.git");
+    setProviderApiKey("kimi", "sk-kimi-unified-test", { env });
+
+    const config: Config = {
+      schema_version: CONFIG_SCHEMA_VERSION,
+      cli: {},
+      plugins: {
+        coderabbit: {
+          enabled: true,
+          disclaimer_accepted_at: "2026-12-18T00:00:00.000Z",
+          allowed_hosts: ["gitlab.example.com"],
+        },
+      },
+      providers: {
+        kimi: {
+          id: "kimi",
+          name: "Kimi",
+          preset: "kimi",
+          protocol: "openai-compatible",
+          base_url: "https://api.kimi.com/coding/v1",
+          models: ["kimi-k2"],
+          execution_models: ["kimi-k2"],
+          implementation_models: [],
+          investigation_models: [],
+          review_models: ["kimi-k2"],
+          triage_models: ["kimi-k2"],
+          mr_enabled: true,
+          allowed_hosts: [],
+        },
+      },
+      mr: {
+        ...normalizeMrConfig({
+          enabled: true,
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            l1_provider_id: "kimi",
+            filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+          },
+        }),
+      },
+    };
+
+    // resolveAvailableEngines inherits global disclaimer and unified allowed_hosts
+    const engines = resolveAvailableEngines(config, { env });
+    const kimiEngine = engines.find((e) => e.id === "provider:kimi");
+    assert.ok(kimiEngine);
+    assert.equal(kimiEngine.available, true, kimiEngine.unavailableReason);
+
+    // assertProviderHostAllowed accepts host inherited from plugins.coderabbit.allowed_hosts and still denies unlisted hosts
+    assert.doesNotThrow(() =>
+      assertProviderHostAllowed({
+        provider: config.providers!.kimi,
+        canonicalUrl: "https://gitlab.example.com/team/app/-/merge_requests/9",
+        repoDir,
+        config,
+      }),
+    );
+    assert.throws(
+      () =>
+        assertProviderHostAllowed({
+          provider: config.providers!.kimi,
+          canonicalUrl: "https://unlisted.example.org/team/app/-/merge_requests/9",
+          config,
+        }),
+      /not in provider "kimi" allowed_hosts/,
+    );
+
+    // L1 triage + Deep CR both succeed with inherited whitelist
+    const codeFile: MrFileDiff = {
+      path: "src/app.ts",
+      oldPath: "src/app.ts",
+      status: "M",
+      plus: 1,
+      minus: 0,
+      patch: "@@ -1,1 +1,2 @@\n export const a = 1;\n+export const b = 2;",
+    };
+    const l1Res = await runFunnelL1Triage({
+      canonicalUrl: "https://gitlab.example.com/team/app/-/merge_requests/9",
+      repoDir,
+      items: [{ file: codeFile, fingerprint: "fp-1" }],
+      funnelConfig: config.mr!.funnel!,
+      config,
+      secrets: { env },
+      fetchOverride: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    files: [
+                      {
+                        path: "src/app.ts",
+                        category: "real_code",
+                        priority: "high",
+                        reason: "业务逻辑变更",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    assert.equal(l1Res.error, undefined);
+    assert.equal(l1Res.triages[0]?.category, "real_code");
+
+    const { invokeReviewEngine } = await import("../src/lib/mr/engines.js");
+    const l2Res = await invokeReviewEngine({
+      engine: kimiEngine,
+      config,
+      secrets: { env },
+      systemPrompt: "Review",
+      userPrompt: "Diff",
+      jsonSchema: { type: "object" },
+      canonicalUrl: "https://gitlab.example.com/team/app/-/merge_requests/9",
+      repoDir,
+      fetchOverride: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ items: [] }) } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    assert.equal(l2Res.model, "kimi-k2");
+  });
+
+  it("emits rich funnel_stage diagnostics (entries, l1Status, l1Reason) and preserves L1 diagnostics on l2_start", async () => {
+    const { env } = isolatedEnv();
+    setProviderApiKey("deepseek", "sk-ds-diag-test", { env });
+
+    const baseProvider: ApiProviderConfig = {
+      id: "deepseek",
+      name: "DeepSeek",
+      preset: "deepseek",
+      protocol: "openai-compatible",
+      base_url: "https://api.deepseek.com/v1",
+      models: ["deepseek-chat"],
+      execution_models: [],
+      implementation_models: [],
+      investigation_models: [],
+      review_models: ["deepseek-chat"],
+      triage_models: ["deepseek-chat"],
+      disclaimer_accepted_at: "2026-12-18T00:00:00.000Z",
+      mr_enabled: true,
+      allowed_hosts: ["github.com"],
+    };
+
+    const docFile: MrFileDiff = {
+      path: "README.md",
+      oldPath: "README.md",
+      status: "M",
+      plus: 1,
+      minus: 0,
+      patch: "@@ -1,1 +1,2 @@\n # Title\n+Docs",
+    };
+    const bannerFile: MrFileDiff = {
+      path: "src/banner.ts",
+      oldPath: "src/banner.ts",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch: "@@ -1,1 +1,1 @@\n-// old\n+// new",
+    };
+    const codeFile: MrFileDiff = {
+      path: "src/main.ts",
+      oldPath: "src/main.ts",
+      status: "M",
+      plus: 1,
+      minus: 0,
+      patch: "@@ -1,1 +1,2 @@\n export const x = 1;\n+export const y = 2;",
+    };
+
+    // 1. L1 enabled & completed: entries emitted on l0 & l1_done, and L1 diagnostics preserved on l2_start
+    const enabledCfg: Config = {
+      schema_version: CONFIG_SCHEMA_VERSION,
+      cli: {},
+      providers: { deepseek: baseProvider },
+      mr: {
+        ...normalizeMrConfig({
+          enabled: true,
+          synthesizer_enabled: false,
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            l1_provider_id: "deepseek",
+            l1_model: "deepseek-chat",
+            filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+          },
+        }),
+      },
+    };
+
+    const okFetch: ReviewFetchLike = async (_url, init) => {
+      const bodyStr = String(init?.body ?? "");
+      if (bodyStr.includes("Fast Diff Triage Classifier")) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    files: [
+                      { path: "src/banner.ts", category: "doc_only", priority: "skip", reason: "仅注释改动" },
+                      { path: "src/main.ts", category: "real_code", priority: "high", reason: "逻辑修改" },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        `${JSON.stringify({ type: "file_done", path: "src/main.ts", items: [] })}\n`,
+        { status: 200, headers: { "Content-Type": "application/x-ndjson" } },
+      );
+    };
+
+    const okEvents: Extract<ReviewStreamEvent, { type: "funnel_stage" }>[] = [];
+    for await (const ev of streamReviewMr({
+      canonicalUrl: "https://github.com/org/repo/pull/301",
+      baseSha: "1".repeat(40),
+      headSha: "2".repeat(40),
+      files: [docFile, bannerFile, codeFile],
+      config: enabledCfg,
+      secrets: { env },
+      engineIds: ["provider:deepseek"],
+      fetchOverride: okFetch,
+      env,
+    })) {
+      if (ev.type === "funnel_stage") okEvents.push(ev);
+    }
+
+    const l0Ev = okEvents.find((e) => e.stage === "l0");
+    const l1DoneEv = okEvents.find((e) => e.stage === "l1_done");
+    const l2StartEv = okEvents.find((e) => e.stage === "l2_start");
+    assert.ok(l0Ev?.entries?.some((e) => e.path === "README.md" && e.skipDeepCr));
+    assert.equal(l1DoneEv?.l1Status, "completed");
+    assert.equal(l1DoneEv?.l1ProviderName, "DeepSeek");
+    assert.equal(l1DoneEv?.l1Model, "deepseek-chat");
+    assert.equal(l1DoneEv?.l1InputCount, 2);
+    assert.equal(l1DoneEv?.l1CachedCount, 0);
+    assert.equal(l1DoneEv?.l1AnalyzedCount, 2);
+    assert.equal(l1DoneEv?.entries?.length, 2);
+    // l2_start MUST preserve L1 diagnostics
+    assert.equal(l2StartEv?.l1Status, "completed");
+    assert.equal(l2StartEv?.l1ProviderName, "DeepSeek");
+    assert.equal(l2StartEv?.l1Model, "deepseek-chat");
+    assert.equal(l2StartEv?.l1InputCount, 2);
+    assert.equal(l2StartEv?.l1CachedCount, 0);
+    assert.equal(l2StartEv?.l1AnalyzedCount, 2);
+
+    // 2. L1 disabled -> explicit l1Status: 'disabled' & l1Reason on l2_start
+    const disabledCfg: Config = {
+      ...enabledCfg,
+      mr: {
+        ...enabledCfg.mr!,
+        funnel: { ...enabledCfg.mr!.funnel!, l1_enabled: false },
+      },
+    };
+    const disabledEvents: Extract<ReviewStreamEvent, { type: "funnel_stage" }>[] = [];
+    for await (const ev of streamReviewMr({
+      canonicalUrl: "https://github.com/org/repo/pull/302",
+      baseSha: "1".repeat(40),
+      headSha: "2".repeat(40),
+      files: [codeFile],
+      config: disabledCfg,
+      secrets: { env },
+      engineIds: ["provider:deepseek"],
+      fetchOverride: okFetch,
+      env,
+    })) {
+      if (ev.type === "funnel_stage") disabledEvents.push(ev);
+    }
+    const disabledL2 = disabledEvents.find((e) => e.stage === "l2_start");
+    assert.equal(disabledL2?.l1Status, "disabled");
+    assert.ok(disabledL2?.l1Reason?.includes("disabled"));
+
+    // 3. L1 skipped when l1_provider_id is missing
+    const noProvCfg: Config = {
+      ...enabledCfg,
+      mr: {
+        ...enabledCfg.mr!,
+        funnel: { ...enabledCfg.mr!.funnel!, l1_enabled: true, l1_provider_id: undefined },
+      },
+    };
+    const skippedEvents: Extract<ReviewStreamEvent, { type: "funnel_stage" }>[] = [];
+    for await (const ev of streamReviewMr({
+      canonicalUrl: "https://github.com/org/repo/pull/303",
+      baseSha: "1".repeat(40),
+      headSha: "2".repeat(40),
+      files: [codeFile],
+      config: noProvCfg,
+      secrets: { env },
+      engineIds: ["provider:deepseek"],
+      fetchOverride: okFetch,
+      env,
+    })) {
+      if (ev.type === "funnel_stage") skippedEvents.push(ev);
+    }
+    const skippedL2 = skippedEvents.find((e) => e.stage === "l2_start");
+    assert.equal(skippedL2?.l1Status, "skipped");
+    assert.ok(skippedL2?.l1Reason?.includes("l1_provider_id"));
+
+    // 4. L1 error -> preserves l1Status: 'error', l1Reason, and message on l2_start
+    const errFetch: ReviewFetchLike = async (_url, init) => {
+      const bodyStr = String(init?.body ?? "");
+      if (bodyStr.includes("Fast Diff Triage Classifier")) {
+        return new Response("Upstream 500", { status: 500 });
+      }
+      return new Response(
+        `${JSON.stringify({ type: "file_done", path: "src/main.ts", items: [] })}\n`,
+        { status: 200, headers: { "Content-Type": "application/x-ndjson" } },
+      );
+    };
+    const errEvents: Extract<ReviewStreamEvent, { type: "funnel_stage" }>[] = [];
+    for await (const ev of streamReviewMr({
+      canonicalUrl: "https://github.com/org/repo/pull/304",
+      baseSha: "1".repeat(40),
+      headSha: "2".repeat(40),
+      files: [codeFile],
+      config: enabledCfg,
+      secrets: { env },
+      engineIds: ["provider:deepseek"],
+      fetchOverride: errFetch,
+      env,
+    })) {
+      if (ev.type === "funnel_stage") errEvents.push(ev);
+    }
+    const errL1Done = errEvents.find((e) => e.stage === "l1_done");
+    const errL2Start = errEvents.find((e) => e.stage === "l2_start");
+    assert.equal(errL1Done?.l1Status, "error");
+    assert.ok(errL1Done?.l1Reason);
+    assert.equal(errL2Start?.l1Status, "error");
+    assert.equal(errL2Start?.l1Reason, errL1Done?.l1Reason);
+    assert.equal(errL2Start?.message, errL1Done?.message);
   });
 });

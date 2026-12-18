@@ -676,6 +676,24 @@ export interface MrCommitRef {
   ref?: string;
 }
 
+export type MrLocalRepoAlignmentState =
+  | "not_found"
+  | "aligned"
+  | "behind_or_diverged"
+  | "other_branch";
+
+export interface MrLocalRepoStatus {
+  state: MrLocalRepoAlignmentState;
+  repoDir?: string;
+  currentBranch?: string;
+  sourceBranch?: string;
+  localHeadSha?: string;
+  remoteHeadSha?: string;
+  dirty?: boolean;
+  behindCount?: number;
+  aheadCount?: number;
+}
+
 export interface MrSnapshot {
   url: string;
   canonicalUrl: string;
@@ -690,6 +708,7 @@ export interface MrSnapshot {
   files: MrFileDiff[];
   fetchedAt: number;
   source: "local-git" | "remote-api" | "hybrid";
+  localRepoStatus?: MrLocalRepoStatus;
 }
 
 export type ReviewRisk = "none" | "unknown" | "low" | "medium" | "high";
@@ -1028,6 +1047,7 @@ export interface MrLoadMeta {
   head: MrCommitRef;
   repoFound: boolean;
   source: MrSnapshot["source"];
+  localRepoStatus?: MrLocalRepoStatus;
 }
 
 export interface MrStateSnapshot {
@@ -1123,6 +1143,35 @@ export interface MrLfsResponse {
   fingerprint: string;
 }
 
+export interface PickDirectoryRequest {
+  prompt?: string;
+  defaultPath?: string;
+}
+
+export interface PickDirectoryResponse {
+  ok: boolean;
+  cancelled?: boolean;
+  supported?: boolean;
+  path: string | null;
+  error?: string;
+}
+
+export interface MrLocalSyncRequest {
+  canonicalUrl: string;
+  action: "pull_rebase";
+}
+
+export interface MrLocalSyncResponse {
+  ok: boolean;
+  localRepoStatus?: MrLocalRepoStatus;
+  output?: string;
+  dirty?: boolean;
+  conflicted?: boolean;
+  error?: string;
+}
+
+export type MrFunnelL1Status = "running" | "completed" | "skipped" | "disabled" | "error";
+
 export type ReviewStreamEvent =
   | { type: "ping" }
   | {
@@ -1133,9 +1182,17 @@ export type ReviewStreamEvent =
       l1Filtered: number;
       deepCrFiles: number;
       triages?: FileTriageEntry[];
+      entries?: FileTriageEntry[];
       message?: string;
       providerId?: string;
       model?: string;
+      l1Status?: MrFunnelL1Status;
+      l1ProviderName?: string;
+      l1Model?: string;
+      l1InputCount?: number;
+      l1CachedCount?: number;
+      l1AnalyzedCount?: number;
+      l1Reason?: string;
     }
   | {
       type: "engine_start";

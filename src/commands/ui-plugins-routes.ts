@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   defaultCodeRabbitPluginConfig,
   getGlobalThirdPartyDisclaimerAcceptedAt,
+  getUnifiedCloudAllowedHosts,
   normalizeAllowedGitHost,
   normalizeConfig,
   saveConfig,
@@ -94,10 +95,16 @@ export function createPluginsRouteHandler(
       subprocessRunner,
     });
     const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(saved);
-    const effectiveConfig =
-      globalDisclaimer && !base.config.disclaimer_accepted_at
-        ? { ...base.config, disclaimer_accepted_at: globalDisclaimer }
-        : base.config;
+    const unifiedHosts = getUnifiedCloudAllowedHosts(saved);
+    const effectiveConfig: CodeRabbitPluginConfig = {
+      ...base.config,
+      ...(globalDisclaimer && !base.config.disclaimer_accepted_at
+        ? { disclaimer_accepted_at: globalDisclaimer }
+        : {}),
+      ...(base.config.allowed_hosts.length === 0 && unifiedHosts.length > 0
+        ? { allowed_hosts: unifiedHosts }
+        : {}),
+    };
     const currentJob = snapshotPluginJob(activeJob ?? lastJob);
     return {
       ...base,
@@ -180,7 +187,12 @@ export function createPluginsRouteHandler(
         );
       }
 
-      let nextHosts = [...currentCr.allowed_hosts];
+      const unifiedHosts = getUnifiedCloudAllowedHosts(baseConfig);
+      let nextHosts = baseConfig.plugins?.coderabbit
+        ? [...currentCr.allowed_hosts]
+        : [...unifiedHosts];
+      let nextCloudHosts = [...(baseConfig.cloud_allowed_hosts ?? [])];
+      let hasHostMutation = false;
 
       if (isRecord(body.addHost)) {
         if (body.addHost.confirmRiskAccepted !== true) {
@@ -213,6 +225,10 @@ export function createPluginsRouteHandler(
         if (!nextHosts.includes(normalizedHost)) {
           nextHosts.push(normalizedHost);
         }
+        if (!nextCloudHosts.includes(normalizedHost)) {
+          nextCloudHosts.push(normalizedHost);
+        }
+        hasHostMutation = true;
       }
 
       if (typeof body.removeHost === "string") {
@@ -226,9 +242,11 @@ export function createPluginsRouteHandler(
         } catch {
           // Allow removing a raw host string even if it was hand-edited
         }
-        nextHosts = nextHosts.filter(
-          (h) => h.toLowerCase() !== normalizedRemove && h.toLowerCase() !== rawRemove,
-        );
+        const matchesRemove = (h: string) =>
+          h.toLowerCase() !== normalizedRemove && h.toLowerCase() !== rawRemove;
+        nextHosts = nextHosts.filter(matchesRemove);
+        nextCloudHosts = nextCloudHosts.filter(matchesRemove);
+        hasHostMutation = true;
       }
 
       if (body.enabled === true) {
@@ -254,6 +272,7 @@ export function createPluginsRouteHandler(
         disclaimerAcceptedAt
           ? { third_party_disclaimer_accepted_at: disclaimerAcceptedAt }
           : {}),
+        ...(hasHostMutation ? { cloud_allowed_hosts: nextCloudHosts } : {}),
         plugins: {
           ...(baseConfig.plugins ?? {}),
           coderabbit: nextCr,

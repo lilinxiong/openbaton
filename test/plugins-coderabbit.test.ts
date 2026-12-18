@@ -17,6 +17,7 @@ import { resolveAvailableEngines } from "../src/lib/mr/engines.js";
 import { diffFileFingerprints } from "../src/lib/mr/fingerprint.js";
 import { reconcileMrCommentsOnRefresh } from "../src/lib/mr/reconcile.js";
 import { reviewMr, streamReviewMr, streamReviewMrFile, type ReviewStreamEvent } from "../src/lib/mr/reviewer.js";
+import { setHostToken } from "../src/lib/mr/secrets.js";
 import { openMrStore } from "../src/lib/mr/store.js";
 import type { MrFileDiff } from "../src/lib/mr/types.js";
 import { configPath } from "../src/lib/paths.js";
@@ -1003,5 +1004,115 @@ describe("CodeRabbit Plugin & MR Integration", () => {
     } finally {
       store.close();
     }
+  });
+
+  it("fetches missing MR commit from origin remote into temp bare repo without mutating repoDir and scrubs credentials before worktree", async () => {
+    const { env } = isolatedEnv();
+    const originBareDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-cr-origin-"));
+    const seedCloneDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-cr-seed-"));
+    const localRepoDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-cr-local-"));
+    tempDirs.push(originBareDir, seedCloneDir, localRepoDir);
+
+    runGit(originBareDir, ["init", "--bare", "-b", "main"]);
+    runGit(seedCloneDir, ["init", "-b", "main"]);
+    runGit(seedCloneDir, ["config", "user.name", "Tester"]);
+    runGit(seedCloneDir, ["config", "user.email", "tester@example.com"]);
+    runGit(seedCloneDir, ["remote", "add", "origin", originBareDir]);
+
+    const filePath = path.join(seedCloneDir, "src", "feature.ts");
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, "export const v = 1;\n", "utf8");
+    runGit(seedCloneDir, ["add", "."]);
+    runGit(seedCloneDir, ["commit", "-m", "base"]);
+    const baseSha = runGit(seedCloneDir, ["rev-parse", "HEAD"]);
+    runGit(seedCloneDir, ["push", "origin", "main"]);
+
+    // Local repo only has baseSha (it does NOT have the MR headSha commit)
+    runGit(localRepoDir, ["init", "-b", "temp-init"]);
+    runGit(localRepoDir, ["remote", "add", "origin", "https://gitlab.example.com/team/app.git"]);
+    runGit(localRepoDir, ["config", "http.extraheader", "PRIVATE-TOKEN: local-config-secret"]);
+    runGit(localRepoDir, ["fetch", originBareDir, "main:refs/heads/main"]);
+    runGit(localRepoDir, ["checkout", "main"]);
+
+    // Push a new MR commit solely to originBareDir under refs/merge-requests/88/head
+    runGit(seedCloneDir, ["checkout", "-b", "feat/remote-only"]);
+    fs.writeFileSync(filePath, "export const v = 2;\nexport const remoteOnly = true;\n", "utf8");
+    runGit(seedCloneDir, ["add", "."]);
+    runGit(seedCloneDir, ["commit", "-m", "mr head commit"]);
+    const headSha = runGit(seedCloneDir, ["rev-parse", "HEAD"]);
+    runGit(seedCloneDir, ["push", "origin", `${headSha}:refs/merge-requests/88/head`]);
+
+    // Verify localRepoDir does NOT have headSha locally
+    const hasHeadLocally = spawnSync("git", ["-C", localRepoDir, "cat-file", "-e", `${headSha}^{commit}`], {
+      encoding: "utf8",
+    });
+    assert.notEqual(hasHeadLocally.status, 0);
+
+    setHostToken("gitlab.example.com", "glpat-mr-fetch-secret", { env });
+    const config: Config = {
+      schema_version: 4,
+      cli: {},
+      plugins: {
+        coderabbit: {
+          enabled: true,
+          disclaimer_accepted_at: "2026-12-18T00:00:00.000Z",
+          allowed_hosts: ["gitlab.example.com"],
+        },
+      },
+    };
+
+    const fetchEnv: NodeJS.ProcessEnv = {
+      ...env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: `url.file://${originBareDir}.insteadOf`,
+      GIT_CONFIG_VALUE_0: "https://gitlab.example.com/team/app.git",
+    };
+
+    let bareConfigDuringRun = "";
+    let worktreeFileContent = "";
+    const results = await runCodeRabbitMrReview({
+      canonicalUrl: "https://gitlab.example.com/team/app/-/merge_requests/88",
+      baseSha,
+      headSha,
+      files: [
+        {
+          path: "src/feature.ts",
+          oldPath: "src/feature.ts",
+          status: "M",
+          plus: 2,
+          minus: 1,
+          patch: "@@ -1,1 +1,2 @@\n-export const v = 1;\n+export const v = 2;\n+export const remoteOnly = true;",
+        },
+      ],
+      repoDir: localRepoDir,
+      config,
+      sourceBranch: "feat/remote-only",
+      targetBranch: "main",
+      env: fetchEnv,
+      cliRunnerOverride: async (req) => {
+        const bareDir = runGit(req.cwd!, ["rev-parse", "--git-common-dir"]);
+        bareConfigDuringRun = fs.readFileSync(path.join(bareDir, "config"), "utf8");
+        worktreeFileContent = fs.readFileSync(path.join(req.cwd!, "src", "feature.ts"), "utf8");
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ type: "complete" }) + "\n",
+          stderr: "",
+        };
+      },
+    });
+
+    assert.equal(results.length, 1);
+    assert.ok(worktreeFileContent.includes("remoteOnly = true"));
+    assert.equal(bareConfigDuringRun.includes("extraheader"), false);
+    assert.equal(bareConfigDuringRun.includes("glpat-mr-fetch-secret"), false);
+    assert.equal(bareConfigDuringRun.includes("local-config-secret"), false);
+    assert.equal(bareConfigDuringRun.includes("[remote"), false);
+
+    // localRepoDir stays untouched (HEAD is still baseSha, headSha not stored in localRepoDir)
+    assert.equal(runGit(localRepoDir, ["rev-parse", "HEAD"]), baseSha);
+    const stillMissingLocally = spawnSync("git", ["-C", localRepoDir, "cat-file", "-e", `${headSha}^{commit}`], {
+      encoding: "utf8",
+    });
+    assert.notEqual(stillMissingLocally.status, 0);
   });
 });

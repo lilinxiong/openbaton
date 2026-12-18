@@ -3835,3 +3835,216 @@
       gap: 6px;
       flex-wrap: wrap;
     }
+
+    /* Interactive 4-stage Funnel Inspector */
+    .mr-popover-status {
+      width: min(500px, 94vw);
+    }
+    .mr-funnel-stage-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    .mr-funnel-stage-pill:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+      border-color: var(--accent);
+    }
+    .mr-funnel-stage-pill.active {
+      background: var(--bg-active);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .mr-funnel-stage-pill.is-l2 {
+      border-color: var(--info-border);
+      color: var(--accent);
+    }
+    .mr-funnel-stage-pill.is-l2.active {
+      background: var(--info-bg);
+      border-color: var(--accent);
+    }
+    .mr-funnel-stage-pill.is-warn {
+      border-color: var(--warning);
+      color: var(--warning);
+    }
+    .mr-funnel-stage-pill.is-error {
+      border-color: var(--danger);
+      color: var(--danger);
+    }
+
+    .mr-funnel-inspector {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 9px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+    }
+    .mr-funnel-inspector-desc {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+    .mr-funnel-inspector-chips {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .mr-funnel-l1-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .mr-funnel-l1-reason-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      font-size: 11.5px;
+      flex-wrap: wrap;
+    }
+    .mr-funnel-file-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+    .mr-funnel-file-row {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      width: 100%;
+      text-align: left;
+      padding: 5px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .mr-funnel-file-row:hover {
+      background: var(--bg-hover);
+      border-color: var(--accent);
+    }
+    .mr-funnel-file-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
+    }
+    .mr-funnel-file-path {
+      font-size: 11.5px;
+      font-weight: 500;
+      word-break: break-all;
+    }
+    .mr-funnel-file-reason {
+      font-size: 11px;
+      color: var(--text-secondary);
+      line-height: 1.35;
+    }
+    .mr-funnel-inspector-empty {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      padding: 4px 0;
+    }
+    .mr-funnel-inspector-footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+    }
+
+    /* Sidebar Funnel Stage Filter Pill */
+    .mr-chip.mr-sidebar-stage-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .mr-chip-close {
+      font-weight: 700;
+      font-size: 12px;
+      line-height: 1;
+      opacity: 0.8;
+    }
+
+    /* L1 triage missing warning in MR Settings */
+    .mr-l1-triage-warn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 4px;
+      margin-bottom: 6px;
+      padding: 8px 10px;
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+
+    /* Local Repo Alignment Status & Sync Bar */
+    .mr-popover-local-status {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 4px;
+      border-top: 1px dashed var(--border);
+      font-size: 12px;
+      flex-wrap: wrap;
+    }
+    .mr-local-status-text {
+      font-weight: 500;
+    }
+    .mr-local-status-text.is-aligned {
+      color: var(--success);
+    }
+    .mr-local-status-text.is-warn {
+      color: var(--warning);
+    }
+    .mr-local-status-text.is-info {
+      color: var(--accent);
+    }
+    .mr-local-status-text.is-muted {
+      color: var(--text-secondary);
+    }
+
+    .mr-local-sync-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 14px;
+      background: var(--warning-bg);
+      border-bottom: 1px solid color-mix(in srgb, var(--warning) 35%, var(--border));
+      color: var(--text-primary);
+      font-size: 12px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .mr-local-sync-text {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .mr-local-sync-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }

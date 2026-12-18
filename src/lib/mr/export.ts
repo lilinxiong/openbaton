@@ -8,7 +8,11 @@ import {
 } from "./auth.js";
 import type { CliRunnerOverride, ReviewFetchLike } from "./engines.js";
 import { computeFileFingerprint, diffFileFingerprints } from "./fingerprint.js";
-import { collectLocalGitDiff, findLocalRepo } from "./git-diff.js";
+import {
+  collectLocalGitDiff,
+  findLocalRepo,
+  inspectLocalRepoAlignment,
+} from "./git-diff.js";
 import { expandLfsFile } from "./lfs.js";
 import {
   fetchGitHubPrMetadata,
@@ -140,6 +144,11 @@ const expandedLfsCache = new Map<string, MrFileDiff>();
 export function clearMrSnapshotCache(): void {
   snapshotCache.clear();
   expandedLfsCache.clear();
+}
+
+/** Evict a single cached MR snapshot by canonical URL (e.g. after local git sync). */
+export function invalidateMrSnapshotCache(canonicalUrl: string): boolean {
+  return snapshotCache.delete(canonicalUrl);
 }
 
 /** Evict cached snapshots and expanded LFS entries for a specific host after auth changes. */
@@ -313,30 +322,41 @@ export async function loadMrSnapshot(
   if (!options?.refresh) {
     const cached = getCachedMrSnapshot(parsed.canonicalUrl, nowMs, ttlMs);
     if (cached) {
+      const freshLocalRepoStatus = inspectLocalRepoAlignment({
+        repoDir: cached.repoDir,
+        sourceBranch: cached.snapshot.head.ref,
+        remoteHeadSha: cached.snapshot.head.sha,
+        env: options?.env,
+      });
+      const freshSnapshot: MrSnapshot = {
+        ...cached.snapshot,
+        localRepoStatus: freshLocalRepoStatus,
+      };
+      cached.snapshot = freshSnapshot;
       options?.onProgress?.({
         stage: "hydrating",
         message: "Loading cached MR snapshot...",
-        loadedCount: cached.snapshot.files.length,
-        totalCount: cached.snapshot.files.length,
+        loadedCount: freshSnapshot.files.length,
+        totalCount: freshSnapshot.files.length,
       });
       options?.onMeta?.({
-        url: cached.snapshot.url,
-        canonicalUrl: cached.snapshot.canonicalUrl,
-        platform: cached.snapshot.platform,
-        host: cached.snapshot.host,
-        projectPath: cached.snapshot.projectPath,
-        iid: cached.snapshot.iid,
-        title: cached.snapshot.title,
-        webUrl: cached.snapshot.webUrl,
-        base: cached.snapshot.base,
-        head: cached.snapshot.head,
+        url: freshSnapshot.url,
+        canonicalUrl: freshSnapshot.canonicalUrl,
+        platform: freshSnapshot.platform,
+        host: freshSnapshot.host,
+        projectPath: freshSnapshot.projectPath,
+        iid: freshSnapshot.iid,
+        title: freshSnapshot.title,
+        webUrl: freshSnapshot.webUrl,
+        base: freshSnapshot.base,
+        head: freshSnapshot.head,
         repoFound: Boolean(cached.repoDir),
-        source: cached.snapshot.source,
+        source: freshSnapshot.source,
       });
-      await emitFilesInChunks(cached.snapshot.canonicalUrl, cached.snapshot.files, options);
+      await emitFilesInChunks(freshSnapshot.canonicalUrl, freshSnapshot.files, options);
       checkAborted(options?.signal);
       return {
-        snapshot: cached.snapshot,
+        snapshot: freshSnapshot,
         repoDir: cached.repoDir,
         auth: cached.auth,
         refreshStats: null,
@@ -438,6 +458,10 @@ export async function loadMrSnapshot(
         {
           extraHeaders: buildGitFetchExtraHeaders(parsed.platform, auth),
           fallbackRefs,
+          sourceBranch: meta.head.ref,
+          targetBranch: meta.base.ref,
+          platform: parsed.platform,
+          auth,
           env: options?.env,
         },
       );
@@ -512,6 +536,13 @@ export async function loadMrSnapshot(
     totalCount: files.length,
   });
 
+  const localRepoStatus = inspectLocalRepoAlignment({
+    repoDir,
+    sourceBranch: meta.head.ref,
+    remoteHeadSha: meta.head.sha,
+    env: options?.env,
+  });
+
   const snapshot: MrSnapshot = {
     url: url.trim(),
     canonicalUrl: parsed.canonicalUrl,
@@ -526,6 +557,7 @@ export async function loadMrSnapshot(
     files,
     fetchedAt: nowMs,
     source,
+    localRepoStatus,
   };
 
   let refreshStats: MrRefreshStats | null = null;

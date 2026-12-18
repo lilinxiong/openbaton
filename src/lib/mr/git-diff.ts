@@ -1,11 +1,17 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { hostHome } from "../paths.js";
-import { stripHostPort } from "./auth.js";
+import { redactProxyCredentials } from "../proxy.js";
+import { stripHostPort, type ResolvedHostAuth } from "./auth.js";
 import { isLfsPointerPatch } from "./lfs.js";
-import type { MrFileDiff, MrFileStatus } from "./types.js";
+import type {
+  MrFileDiff,
+  MrFileStatus,
+  MrLocalRepoStatus,
+  MrPlatform,
+} from "./types.js";
 
 export interface NormalizedGitRemote {
   host: string;
@@ -560,10 +566,277 @@ function gitObjectExists(
   return res.status === 0;
 }
 
+function buildGitExtraHeadersForAuth(
+  platform?: MrPlatform,
+  auth?: ResolvedHostAuth,
+): string[] {
+  if (!auth?.token) return [];
+  if (platform === "gitlab") {
+    return [`PRIVATE-TOKEN: ${auth.token}`];
+  }
+  return [`Authorization: Bearer ${auth.token}`];
+}
+
+function buildGitLabBasicAuthHeader(token: string): string {
+  const encoded = Buffer.from(`oauth2:${token}`, "utf8").toString("base64");
+  return `Authorization: Basic ${encoded}`;
+}
+
+function sanitizeExtraHeaders(headers?: readonly string[]): string[] {
+  return (headers ?? [])
+    .map((h) => h.trim())
+    .filter((h) => h.length > 0 && !/[\r\n\0]/.test(h));
+}
+
+function resolveHttpOrigin(remoteUrl: string): string | null {
+  try {
+    const parsedRemote = new URL(remoteUrl);
+    if (parsedRemote.protocol === "http:" || parsedRemote.protocol === "https:") {
+      return parsedRemote.origin;
+    }
+  } catch {
+    // Non-HTTP(S) remotes (SSH / local path) do not use http.extraHeader
+  }
+  return null;
+}
+
+function stripHttpSectionsFromGitConfig(rawConfig: string): string {
+  const lines = rawConfig.split(/\r?\n/);
+  const kept: string[] = [];
+  let skipSection = false;
+  for (const line of lines) {
+    const sectionMatch = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+    if (sectionMatch) {
+      const header = sectionMatch[1].trim().toLowerCase();
+      skipSection = header.startsWith("http") || header.startsWith("https");
+      if (!skipSection) kept.push(line);
+      continue;
+    }
+    if (skipSection) continue;
+    if (/^\s*extraheader\s*=/i.test(line)) continue;
+    kept.push(line);
+  }
+  const trimmed = kept.join("\n").trimEnd();
+  return trimmed ? `${trimmed}\n` : "";
+}
+
+function injectBareHttpExtraHeaders(
+  bareDir: string,
+  remoteUrl: string,
+  headers: readonly string[],
+): void {
+  const sanitized = sanitizeExtraHeaders(headers);
+  const httpOrigin = resolveHttpOrigin(remoteUrl);
+  if (!httpOrigin) return;
+
+  const bareConfigPath = path.join(bareDir, "config");
+  const existing = fs.existsSync(bareConfigPath)
+    ? fs.readFileSync(bareConfigPath, "utf8")
+    : "";
+  const cleaned = stripHttpSectionsFromGitConfig(existing);
+
+  if (sanitized.length === 0) {
+    fs.writeFileSync(bareConfigPath, cleaned, { encoding: "utf8", mode: 0o600 });
+  } else {
+    const escapeGitConfigValue = (val: string) =>
+      val.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const configBlock = [
+      `[http "${escapeGitConfigValue(httpOrigin)}"]`,
+      ...sanitized.map((h) => `\textraHeader = "${escapeGitConfigValue(h)}"`),
+    ].join("\n");
+    fs.writeFileSync(bareConfigPath, `${cleaned}\n${configBlock}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+  }
+  if (process.platform !== "win32") {
+    fs.chmodSync(bareConfigPath, 0o600);
+  }
+}
+
+export interface EnsureCommitsInBareRepoOptions {
+  bareDir: string;
+  sourceRepoDir?: string;
+  baseSha: string;
+  headSha: string;
+  remoteUrl?: string;
+  platform?: MrPlatform;
+  auth?: ResolvedHostAuth;
+  extraHeaders?: string[];
+  fallbackRefs?: string[];
+  sourceBranch?: string;
+  targetBranch?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+export interface EnsureCommitsInBareRepoResult {
+  fetched: boolean;
+  remoteUrl?: string;
+}
+
+/**
+ * Ensure `baseSha` and `headSha` exist as commit objects in `bareDir`, fetching from
+ * `origin` (with 0o600 http.extraHeader auth injection, per-SHA retry, MR/PR fallback refs,
+ * GitLab HTTPS Basic oauth2 fallback, and branch deepening for non-tip base commits).
+ */
+export function ensureCommitsInBareRepo(
+  options: EnsureCommitsInBareRepoOptions,
+): EnsureCommitsInBareRepoResult {
+  const safeBase = validateGitRef(options.baseSha, "baseSha");
+  const safeHead = validateGitRef(options.headSha, "headSha");
+  const env = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? 60_000;
+
+  const hasCommits = () =>
+    gitObjectExists(options.bareDir, `${safeBase}^{commit}`, env) &&
+    gitObjectExists(options.bareDir, `${safeHead}^{commit}`, env);
+
+  if (hasCommits()) {
+    return { fetched: false };
+  }
+
+  let remoteUrl = options.remoteUrl?.trim();
+  if (!remoteUrl && options.sourceRepoDir) {
+    const originRes = runGit(
+      ["-C", options.sourceRepoDir, "remote", "get-url", "origin"],
+      { env, timeoutMs: 5000 },
+    );
+    if (originRes.status === 0) {
+      remoteUrl = originRes.stdout.trim();
+    }
+  }
+  if (!remoteUrl) {
+    throw new Error(
+      `Missing commits (${safeBase}, ${safeHead}) locally and no origin remote configured${
+        options.sourceRepoDir ? ` in "${options.sourceRepoDir}"` : ""
+      }`,
+    );
+  }
+
+  const normalizeBranchRef = (branch?: string): string | null => {
+    const trimmed = branch?.trim();
+    if (!trimmed || trimmed.startsWith("-") || /[\s\0]/.test(trimmed)) return null;
+    return trimmed.startsWith("refs/") ? trimmed : `refs/heads/${trimmed}`;
+  };
+
+  const fallbackRefSet = new Set<string>();
+  for (const ref of options.fallbackRefs ?? []) {
+    const trimmed = ref.trim();
+    if (trimmed && !trimmed.startsWith("-") && !/[\s\0]/.test(trimmed)) {
+      fallbackRefSet.add(trimmed);
+    }
+  }
+  const sourceRef = normalizeBranchRef(options.sourceBranch);
+  const targetRef = normalizeBranchRef(options.targetBranch);
+  if (sourceRef) fallbackRefSet.add(sourceRef);
+  if (targetRef) fallbackRefSet.add(targetRef);
+  const allFallbackRefs = Array.from(fallbackRefSet);
+
+  const tryFetchWithHeaders = (headers: readonly string[]) => {
+    injectBareHttpExtraHeaders(options.bareDir, remoteUrl!, headers);
+
+    const missingShas: string[] = [];
+    if (!gitObjectExists(options.bareDir, `${safeBase}^{commit}`, env)) {
+      missingShas.push(safeBase);
+    }
+    if (
+      safeHead !== safeBase &&
+      !gitObjectExists(options.bareDir, `${safeHead}^{commit}`, env)
+    ) {
+      missingShas.push(safeHead);
+    }
+    if (missingShas.length === 0) return;
+
+    const fetchCombined = runGit(
+      [
+        "-C",
+        options.bareDir,
+        "fetch",
+        "--no-tags",
+        "--depth=1",
+        remoteUrl!,
+        ...missingShas,
+      ],
+      { env, timeoutMs },
+    );
+
+    if (fetchCombined.status !== 0 || !hasCommits()) {
+      for (const sha of missingShas) {
+        if (!gitObjectExists(options.bareDir, `${sha}^{commit}`, env)) {
+          runGit(
+            ["-C", options.bareDir, "fetch", "--no-tags", "--depth=1", remoteUrl!, sha],
+            { env, timeoutMs },
+          );
+        }
+      }
+      if (!hasCommits() && allFallbackRefs.length > 0) {
+        runGit(
+          [
+            "-C",
+            options.bareDir,
+            "fetch",
+            "--no-tags",
+            "--depth=1",
+            remoteUrl!,
+            ...allFallbackRefs,
+          ],
+          { env, timeoutMs },
+        );
+      }
+      if (!hasCommits() && allFallbackRefs.length > 0) {
+        for (const depth of [50, 250]) {
+          runGit(
+            [
+              "-C",
+              options.bareDir,
+              "fetch",
+              "--no-tags",
+              `--depth=${depth}`,
+              remoteUrl!,
+              ...allFallbackRefs,
+            ],
+            { env, timeoutMs },
+          );
+          if (hasCommits()) break;
+        }
+      }
+    }
+  };
+
+  const primaryHeaders =
+    options.extraHeaders && options.extraHeaders.length > 0
+      ? options.extraHeaders
+      : buildGitExtraHeadersForAuth(options.platform, options.auth);
+
+  tryFetchWithHeaders(primaryHeaders);
+
+  if (
+    !hasCommits() &&
+    options.platform === "gitlab" &&
+    options.auth?.token &&
+    resolveHttpOrigin(remoteUrl)
+  ) {
+    tryFetchWithHeaders([buildGitLabBasicAuthHeader(options.auth.token)]);
+  }
+
+  if (!hasCommits()) {
+    throw new Error(
+      `Failed to fetch missing commits (${safeBase}, ${safeHead}) into temp bare repo`,
+    );
+  }
+
+  return { fetched: true, remoteUrl };
+}
+
 export interface CollectLocalGitDiffOptions {
   remoteUrl?: string;
   extraHeaders?: string[];
   fallbackRefs?: string[];
+  sourceBranch?: string;
+  targetBranch?: string;
+  platform?: MrPlatform;
+  auth?: ResolvedHostAuth;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -635,102 +908,21 @@ export function collectLocalGitDiff(
       fs.mkdirSync(path.dirname(altFile), { recursive: true });
       fs.writeFileSync(altFile, `${absObjDir}\n`, "utf8");
 
-      const sanitizedHeaders = (options?.extraHeaders ?? [])
-        .map((h) => h.trim())
-        .filter((h) => h.length > 0 && !/[\r\n\0]/.test(h));
-      if (sanitizedHeaders.length > 0) {
-        let httpOrigin: string | null = null;
-        try {
-          const parsedRemote = new URL(remoteUrl);
-          if (parsedRemote.protocol === "http:" || parsedRemote.protocol === "https:") {
-            httpOrigin = parsedRemote.origin;
-          }
-        } catch {
-          // Non-HTTP(S) remotes (SSH / local path) do not use http.extraHeader
-        }
-        if (httpOrigin) {
-          const bareConfigPath = path.join(tmpBareDir, "config");
-          const escapeGitConfigValue = (val: string) =>
-            val.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-          const configBlock = [
-            `[http "${escapeGitConfigValue(httpOrigin)}"]`,
-            ...sanitizedHeaders.map(
-              (h) => `\textraHeader = "${escapeGitConfigValue(h)}"`,
-            ),
-          ].join("\n");
-          fs.appendFileSync(bareConfigPath, `\n${configBlock}\n`, {
-            encoding: "utf8",
-            mode: 0o600,
-          });
-          if (process.platform !== "win32") {
-            fs.chmodSync(bareConfigPath, 0o600);
-          }
-        }
-      }
-
-      const missingShas: string[] = [];
-      if (!hasBase) missingShas.push(safeBase);
-      if (!hasHead && safeHead !== safeBase) missingShas.push(safeHead);
-
-      const fetchCombined = runGit(
-        [
-          "-C",
-          tmpBareDir,
-          "fetch",
-          "--no-tags",
-          "--depth=1",
-          remoteUrl,
-          ...missingShas,
-        ],
-        { env, timeoutMs: 60_000 },
-      );
-
-      if (fetchCombined.status !== 0) {
-        // Retry individually and optionally fallback refs if raw SHA fetch failed
-        for (const sha of missingShas) {
-          if (!gitObjectExists(tmpBareDir, sha, env)) {
-            runGit(
-              [
-                "-C",
-                tmpBareDir,
-                "fetch",
-                "--no-tags",
-                "--depth=1",
-                remoteUrl,
-                sha,
-              ],
-              { env, timeoutMs: 60_000 },
-            );
-          }
-        }
-        if (
-          (!gitObjectExists(tmpBareDir, safeBase, env) ||
-            !gitObjectExists(tmpBareDir, safeHead, env)) &&
-          options?.fallbackRefs?.length
-        ) {
-          runGit(
-            [
-              "-C",
-              tmpBareDir,
-              "fetch",
-              "--no-tags",
-              "--depth=1",
-              remoteUrl,
-              ...options.fallbackRefs,
-            ],
-            { env, timeoutMs: 60_000 },
-          );
-        }
-      }
-
-      if (
-        !gitObjectExists(tmpBareDir, safeBase, env) ||
-        !gitObjectExists(tmpBareDir, safeHead, env)
-      ) {
-        throw new Error(
-          `Failed to fetch missing commits (${safeBase}, ${safeHead}) into temp bare repo`,
-        );
-      }
+      ensureCommitsInBareRepo({
+        bareDir: tmpBareDir,
+        sourceRepoDir: repoDir,
+        baseSha: safeBase,
+        headSha: safeHead,
+        remoteUrl,
+        platform: options?.platform,
+        auth: options?.auth,
+        extraHeaders: options?.extraHeaders,
+        fallbackRefs: options?.fallbackRefs,
+        sourceBranch: options?.sourceBranch,
+        targetBranch: options?.targetBranch,
+        env,
+        timeoutMs: 60_000,
+      });
 
       diffDir = tmpBareDir;
     }
@@ -827,4 +1019,302 @@ export function collectLocalGitDiff(
       fs.rmSync(tmpBareDir, { recursive: true, force: true });
     }
   }
+}
+
+export interface InspectLocalRepoAlignmentOptions {
+  repoDir: string | null | undefined;
+  sourceBranch?: string | null;
+  remoteHeadSha?: string | null;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Fast local-only inspection of whether the matched local repository is checked out on
+ * the MR's source branch and aligned with `remoteHeadSha` (never runs network commands).
+ */
+export function inspectLocalRepoAlignment(
+  options: InspectLocalRepoAlignmentOptions,
+): MrLocalRepoStatus {
+  const sourceBranch = options.sourceBranch?.trim() || undefined;
+  const remoteHeadSha = options.remoteHeadSha?.trim() || undefined;
+  const repoDir = options.repoDir?.trim() || undefined;
+  const env = options.env ?? process.env;
+
+  if (!repoDir || !fs.existsSync(repoDir)) {
+    return {
+      state: "not_found",
+      ...(sourceBranch ? { sourceBranch } : {}),
+      ...(remoteHeadSha ? { remoteHeadSha } : {}),
+    };
+  }
+
+  const branchRes = runGit(["-C", repoDir, "symbolic-ref", "--short", "-q", "HEAD"], {
+    env,
+    timeoutMs: 3000,
+  });
+  const currentBranch =
+    branchRes.status === 0 && branchRes.stdout.trim()
+      ? branchRes.stdout.trim()
+      : undefined;
+
+  const headRes = runGit(["-C", repoDir, "rev-parse", "HEAD"], {
+    env,
+    timeoutMs: 3000,
+  });
+  const localHeadSha =
+    headRes.status === 0 && headRes.stdout.trim() ? headRes.stdout.trim() : undefined;
+
+  const statusRes = runGit(["-C", repoDir, "status", "--porcelain"], {
+    env,
+    timeoutMs: 3000,
+  });
+  const dirty = statusRes.status === 0 ? statusRes.stdout.trim().length > 0 : undefined;
+
+  if (!sourceBranch || currentBranch !== sourceBranch) {
+    return {
+      state: "other_branch",
+      repoDir,
+      ...(currentBranch ? { currentBranch } : {}),
+      ...(sourceBranch ? { sourceBranch } : {}),
+      ...(localHeadSha ? { localHeadSha } : {}),
+      ...(remoteHeadSha ? { remoteHeadSha } : {}),
+      ...(dirty !== undefined ? { dirty } : {}),
+    };
+  }
+
+  if (
+    localHeadSha &&
+    remoteHeadSha &&
+    localHeadSha.toLowerCase() === remoteHeadSha.toLowerCase()
+  ) {
+    return {
+      state: "aligned",
+      repoDir,
+      currentBranch,
+      sourceBranch,
+      localHeadSha,
+      remoteHeadSha,
+      ...(dirty !== undefined ? { dirty } : {}),
+      behindCount: 0,
+      aheadCount: 0,
+    };
+  }
+
+  if (localHeadSha && remoteHeadSha) {
+    let aheadCount: number | undefined;
+    let behindCount: number | undefined;
+    if (
+      !/[\s\0]/.test(remoteHeadSha) &&
+      !remoteHeadSha.startsWith("-") &&
+      gitObjectExists(repoDir, `${remoteHeadSha}^{commit}`, env)
+    ) {
+      const countRes = runGit(
+        ["-C", repoDir, "rev-list", "--left-right", "--count", `${localHeadSha}...${remoteHeadSha}`],
+        { env, timeoutMs: 3000 },
+      );
+      if (countRes.status === 0) {
+        const parts = countRes.stdout.trim().split(/\s+/);
+        if (parts.length === 2) {
+          const ahead = Number.parseInt(parts[0], 10);
+          const behind = Number.parseInt(parts[1], 10);
+          if (Number.isFinite(ahead)) aheadCount = ahead;
+          if (Number.isFinite(behind)) behindCount = behind;
+        }
+      }
+    }
+    return {
+      state: "behind_or_diverged",
+      repoDir,
+      currentBranch,
+      sourceBranch,
+      localHeadSha,
+      remoteHeadSha,
+      ...(dirty !== undefined ? { dirty } : {}),
+      ...(behindCount !== undefined ? { behindCount } : {}),
+      ...(aheadCount !== undefined ? { aheadCount } : {}),
+    };
+  }
+
+  return {
+    state: "aligned",
+    repoDir,
+    currentBranch,
+    sourceBranch,
+    ...(localHeadSha ? { localHeadSha } : {}),
+    ...(remoteHeadSha ? { remoteHeadSha } : {}),
+    ...(dirty !== undefined ? { dirty } : {}),
+  };
+}
+
+function runGitAsync(
+  args: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  const baseEnv = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? 60_000;
+  return new Promise((resolve) => {
+    const child = spawn("git", args, {
+      cwd: options.cwd,
+      env: {
+        ...baseEnv,
+        GIT_TERMINAL_PROMPT: "0",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let settled = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }, timeoutMs);
+
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      if (stdout.length < 1024 * 1024) stdout += chunk;
+    });
+    child.stderr?.on("data", (chunk: string) => {
+      if (stderr.length < 1024 * 1024) stderr += chunk;
+    });
+
+    child.once("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status: 1, stdout, stderr: err.message, timedOut });
+    });
+
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status: code, stdout, stderr, timedOut });
+    });
+  });
+}
+
+function hasActiveGitRebase(repoDir: string, env?: NodeJS.ProcessEnv): boolean {
+  for (const marker of ["rebase-merge", "rebase-apply"]) {
+    const res = runGit(["-C", repoDir, "rev-parse", "--git-path", marker], {
+      env,
+      timeoutMs: 3000,
+    });
+    if (res.status === 0 && res.stdout.trim()) {
+      const target = path.isAbsolute(res.stdout.trim())
+        ? res.stdout.trim()
+        : path.resolve(repoDir, res.stdout.trim());
+      if (fs.existsSync(target)) return true;
+    }
+  }
+  return false;
+}
+
+export interface PullRebaseLocalBranchOptions {
+  repoDir: string;
+  sourceBranch: string;
+  platform?: MrPlatform;
+  auth?: ResolvedHostAuth;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+export interface PullRebaseLocalBranchResult {
+  ok: boolean;
+  output?: string;
+  conflicted?: boolean;
+  error?: string;
+}
+
+/**
+ * Run `git -C <repoDir> pull --rebase origin <sourceBranch>` on a verified clean repo,
+ * automatically aborting any failed/conflicted rebase so the working tree is never left half-rebased.
+ */
+export async function pullRebaseLocalBranch(
+  options: PullRebaseLocalBranchOptions,
+): Promise<PullRebaseLocalBranchResult> {
+  const safeBranch = validateGitRef(options.sourceBranch, "sourceBranch");
+  const env = options.env ?? process.env;
+  const timeoutMs = options.timeoutMs ?? 60_000;
+
+  const originRes = runGit(["-C", options.repoDir, "remote", "get-url", "origin"], {
+    env,
+    timeoutMs: 5000,
+  });
+  const remoteUrl = originRes.status === 0 ? originRes.stdout.trim() : "";
+  const httpOrigin = remoteUrl ? resolveHttpOrigin(remoteUrl) : null;
+
+  const runPullWithHeader = async (header?: string) => {
+    const args: string[] = [];
+    if (httpOrigin && header && !/[\r\n\0]/.test(header)) {
+      args.push("-c", `http.${httpOrigin}.extraHeader=${header}`);
+    }
+    args.push("-C", options.repoDir, "pull", "--rebase", "origin", safeBranch);
+    return await runGitAsync(args, { env, timeoutMs });
+  };
+
+  const primaryHeader = buildGitExtraHeadersForAuth(options.platform, options.auth)[0];
+  let pullRes = await runPullWithHeader(primaryHeader);
+
+  if (
+    pullRes.status !== 0 &&
+    !pullRes.timedOut &&
+    !hasActiveGitRebase(options.repoDir, env) &&
+    options.platform === "gitlab" &&
+    options.auth?.token &&
+    httpOrigin
+  ) {
+    const combinedLower = `${pullRes.stderr}\n${pullRes.stdout}`.toLowerCase();
+    if (
+      combinedLower.includes("authentication") ||
+      combinedLower.includes("401") ||
+      combinedLower.includes("403") ||
+      combinedLower.includes("http basic")
+    ) {
+      pullRes = await runPullWithHeader(buildGitLabBasicAuthHeader(options.auth.token));
+    }
+  }
+
+  const redact = (text: string): string => {
+    let out = redactProxyCredentials(text);
+    if (options.auth?.token) {
+      out = out.split(options.auth.token).join("***");
+    }
+    return out;
+  };
+
+  if (pullRes.status === 0) {
+    const combined = redact([pullRes.stdout.trim(), pullRes.stderr.trim()].filter(Boolean).join("\n"));
+    return {
+      ok: true,
+      ...(combined ? { output: combined } : {}),
+    };
+  }
+
+  const rebaseActive = hasActiveGitRebase(options.repoDir, env);
+  const rawErr = redact(
+    [pullRes.stderr.trim(), pullRes.stdout.trim()].filter(Boolean).join("\n") ||
+      (pullRes.timedOut
+        ? `git pull --rebase timed out after ${Math.round(timeoutMs / 1000)}s`
+        : "git pull --rebase failed"),
+  );
+  const looksLikeConflict =
+    rebaseActive ||
+    /\b(conflict|could not apply|rebase|merge failed)\b/i.test(rawErr);
+
+  if (rebaseActive || looksLikeConflict) {
+    runGit(["-C", options.repoDir, "rebase", "--abort"], { env, timeoutMs: 10_000 });
+  }
+
+  return {
+    ok: false,
+    conflicted: true,
+    error: rawErr,
+  };
 }

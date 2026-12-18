@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { isRecord } from "../../types.js";
 import {
   getGlobalThirdPartyDisclaimerAcceptedAt,
+  getUnifiedCloudAllowedHosts,
   type ApiProviderConfig,
   type ApiProviderPresetId,
   type ApiProviderProtocol,
@@ -1334,8 +1335,9 @@ export function assertProviderHostAllowed(options: {
     throw new Error(`Provider "${provider.id}" disclaimer has not been accepted`);
   }
 
+  const unifiedHosts = options.config ? getUnifiedCloudAllowedHosts(options.config) : [];
   const allowed = new Set(
-    [...provider.allowed_hosts, ...(options.config?.cloud_allowed_hosts ?? [])]
+    [...provider.allowed_hosts, ...unifiedHosts]
       .map((h) => h.trim().toLowerCase())
       .filter(Boolean),
   );

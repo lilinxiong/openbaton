@@ -8,6 +8,7 @@ import {
   collectAllDirPaths,
   getRiskBadgeClass,
   isTrivialMoveFile,
+  parseUnifiedDiffHunks,
   riskLabel,
   type FileTreeNode,
 } from "./diffUtils";
@@ -22,6 +23,21 @@ import {
 } from "./viewPrefs";
 
 export type FileTreeViewMode = "tree" | "flat";
+export type FunnelStageFilter = "all" | "l0" | "l1" | "l2";
+
+export function classifyFileFunnelStage(
+  file: MrFileDiff,
+  triageByPath?: ReadonlyMap<string, FileTriageEntry>,
+): "l0" | "l1" | "l2" {
+  const triage = triageByPath?.get(file.path);
+  if (triage?.skipDeepCr) {
+    return triage.layer === "l0" ? "l0" : "l1";
+  }
+  if (isTrivialMoveFile(file) || parseUnifiedDiffHunks(file.patch).length === 0) {
+    return "l0";
+  }
+  return "l2";
+}
 
 export interface FileTreeSidebarProps {
   files: readonly MrFileDiff[];
@@ -35,6 +51,7 @@ export interface FileTreeSidebarProps {
   unreadOnly: boolean;
   hidePureMove: boolean;
   hideFunnelFiltered?: boolean;
+  funnelStageFilter?: FunnelStageFilter;
   sortByChurn: boolean;
   viewMode: FileTreeViewMode;
   sidebarWidth?: number;
@@ -46,6 +63,7 @@ export interface FileTreeSidebarProps {
   onUnreadOnlyChange: (val: boolean) => void;
   onHidePureMoveChange: (val: boolean) => void;
   onHideFunnelFilteredChange?: (val: boolean) => void;
+  onFunnelStageFilterChange?: (stage: FunnelStageFilter) => void;
   onSortByChurnChange: (val: boolean) => void;
   onViewModeChange: (mode: FileTreeViewMode) => void;
   onSidebarWidthChange?: (width: number) => void;
@@ -63,6 +81,7 @@ export function filterAndSortMrFiles(params: {
   unreadOnly: boolean;
   hidePureMove: boolean;
   hideFunnelFiltered?: boolean;
+  funnelStageFilter?: FunnelStageFilter;
   triageByPath?: ReadonlyMap<string, FileTriageEntry>;
   sortByChurn: boolean;
   viewMode: FileTreeViewMode;
@@ -73,10 +92,14 @@ export function filterAndSortMrFiles(params: {
   movedFiles: MrFileDiff[];
 } {
   const q = params.searchQuery.trim().toLowerCase();
+  const stageFilter = params.funnelStageFilter ?? "all";
   const filtered = params.files.filter((file) => {
     if (params.unreadOnly && params.readPaths.has(file.path)) return false;
     if (params.hidePureMove && isTrivialMoveFile(file)) return false;
     if (params.hideFunnelFiltered && params.triageByPath?.get(file.path)?.skipDeepCr) {
+      return false;
+    }
+    if (stageFilter !== "all" && classifyFileFunnelStage(file, params.triageByPath) !== stageFilter) {
       return false;
     }
     if (
@@ -137,6 +160,7 @@ export function FileTreeSidebar({
   unreadOnly,
   hidePureMove,
   hideFunnelFiltered = false,
+  funnelStageFilter = "all",
   sortByChurn,
   viewMode,
   sidebarWidth,
@@ -148,6 +172,7 @@ export function FileTreeSidebar({
   onUnreadOnlyChange,
   onHidePureMoveChange,
   onHideFunnelFilteredChange,
+  onFunnelStageFilterChange,
   onSortByChurnChange,
   onViewModeChange,
   onSidebarWidthChange,
@@ -175,6 +200,7 @@ export function FileTreeSidebar({
         unreadOnly,
         hidePureMove,
         hideFunnelFiltered,
+        funnelStageFilter,
         triageByPath,
         sortByChurn,
         viewMode,
@@ -186,6 +212,7 @@ export function FileTreeSidebar({
       unreadOnly,
       hidePureMove,
       hideFunnelFiltered,
+      funnelStageFilter,
       triageByPath,
       sortByChurn,
       viewMode,
@@ -453,6 +480,18 @@ export function FileTreeSidebar({
             >
               {t("mrFilterSortByChurn")}
             </button>
+            {funnelStageFilter !== "all" && onFunnelStageFilterChange && (
+              <button
+                type="button"
+                id="btn-mr-filter-funnel-stage-pill"
+                class="mr-chip active mr-sidebar-stage-pill"
+                title={t("mrFunnelFilterClearTitle")}
+                onClick={() => onFunnelStageFilterChange("all")}
+              >
+                <span>{t(`mrFunnelFilterPill_${funnelStageFilter}`)}</span>
+                <span class="mr-chip-close" aria-hidden="true">×</span>
+              </button>
+            )}
           </div>
           <div class="mr-filter-summary mono">
             {t("mrFilterSummary", { shown: filtered.length, total: files.length })}

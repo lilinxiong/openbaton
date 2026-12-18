@@ -18,6 +18,24 @@ export interface MrCommitRef {
   ref?: string;
 }
 
+export type MrLocalRepoAlignmentState =
+  | "not_found"
+  | "aligned"
+  | "behind_or_diverged"
+  | "other_branch";
+
+export interface MrLocalRepoStatus {
+  state: MrLocalRepoAlignmentState;
+  repoDir?: string;
+  currentBranch?: string;
+  sourceBranch?: string;
+  localHeadSha?: string;
+  remoteHeadSha?: string;
+  dirty?: boolean;
+  behindCount?: number;
+  aheadCount?: number;
+}
+
 export interface MrSnapshot {
   url: string;
   canonicalUrl: string;
@@ -32,6 +50,7 @@ export interface MrSnapshot {
   files: MrFileDiff[];
   fetchedAt: number;
   source: "local-git" | "remote-api" | "hybrid";
+  localRepoStatus?: MrLocalRepoStatus;
 }
 
 export type ReviewRisk = "none" | "unknown" | "low" | "medium" | "high";
@@ -78,6 +97,13 @@ export type MrTriageCategory =
 export type MrTriageLayer = "l0" | "l1";
 
 export type MrTriagePriority = "high" | "medium" | "low" | "skip";
+
+export type MrFunnelL1Status =
+  | "running"
+  | "completed"
+  | "skipped"
+  | "disabled"
+  | "error";
 
 export interface FileTriageEntry {
   canonicalUrl?: string;
