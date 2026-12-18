@@ -1,0 +1,661 @@
+import { loadConfig, type Config } from "../../config.js";
+import {
+  resolveHostAuth,
+  type CliTokenRunner,
+  type ResolvedHostAuth,
+} from "../auth.js";
+import type { CliRunnerOverride, ReviewFetchLike } from "../engines.js";
+import { computeFileFingerprint, diffFileFingerprints } from "../fingerprint.js";
+import {
+  collectLocalGitDiff,
+  findLocalRepo,
+  inspectLocalRepoAlignment,
+} from "../git-diff.js";
+import {
+  fetchGitHubPrMetadata,
+  fetchGitHubRemoteDiffs,
+} from "../providers/github.js";
+import {
+  fetchGitLabMrMetadata,
+  fetchGitLabRemoteDiffs,
+} from "../providers/gitlab.js";
+import { reconcileMrCommentsOnRefresh } from "../reconcile.js";
+import type { MrSecretsTarget } from "../secrets.js";
+import {
+  openMrStore,
+  type MrFileIndexEntry,
+  type MrStore,
+  type MrStoreTarget,
+} from "../store.js";
+import type {
+  MrCommitRef,
+  MrFileDiff,
+  MrPlatform,
+  MrSnapshot,
+} from "../types.js";
+import { parseMrUrl, type ParsedMrUrl } from "../url.js";
+import {
+  getCachedMrSnapshot,
+  MR_SNAPSHOT_CACHE_TTL_MS,
+  setCachedMrSnapshot,
+} from "./snapshot-cache.js";
+
+export const MR_FILES_CHUNK_SIZE = 40;
+
+export type MrLoadStage =
+  | "auth"
+  | "metadata"
+  | "local_repo"
+  | "fetching_refs"
+  | "computing_diff"
+  | "fetching_remote_diffs"
+  | "hydrating"
+  | "verifying_comments";
+
+export interface MrLoadProgressInfo {
+  stage: MrLoadStage;
+  message: string;
+  loadedCount?: number;
+  totalCount?: number;
+}
+
+export interface MrLoadMetaInfo {
+  url: string;
+  canonicalUrl: string;
+  platform: MrPlatform;
+  host: string;
+  projectPath: string;
+  iid: number | string;
+  title: string;
+  webUrl: string;
+  base: MrCommitRef;
+  head: MrCommitRef;
+  repoFound: boolean;
+  source: MrSnapshot["source"];
+}
+
+export interface MrLoadFilesChunkInfo {
+  files: MrFileDiff[];
+  fingerprints: Record<string, string>;
+  loadedCount: number;
+  totalCount?: number;
+}
+
+export type MrLoadProgressEvent =
+  | ({ type: "progress" } & MrLoadProgressInfo)
+  | { type: "meta"; meta: MrLoadMetaInfo }
+  | ({ type: "files_chunk" } & MrLoadFilesChunkInfo);
+
+export interface MrRefreshStats {
+  retainedRead: number;
+  unchangedCount: number;
+  modifiedCount: number;
+  addedCount: number;
+  removedCount: number;
+  prunedCommentsCount?: number;
+  retainedCommentsCount?: number;
+  prunedCommentIds?: string[];
+}
+
+export interface LoadMrSnapshotOptions {
+  refresh?: boolean;
+  workspaceDirs?: string[];
+  cwd?: string;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+  secretsTarget?: MrSecretsTarget;
+  storeTarget?: MrStoreTarget;
+  store?: MrStore;
+  config?: Config;
+  auth?: ResolvedHostAuth;
+  fetchImpl?: typeof fetch;
+  cliRunner?: CliTokenRunner;
+  cliRunnerOverride?: CliRunnerOverride;
+  reviewFetchOverride?: ReviewFetchLike;
+  skipCliAuth?: boolean;
+  persist?: boolean;
+  nowMs?: number;
+  ttlMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (info: MrLoadProgressInfo) => void;
+  onMeta?: (meta: MrLoadMetaInfo) => void;
+  onFilesChunk?: (chunk: MrLoadFilesChunkInfo) => void;
+}
+
+export interface LoadMrSnapshotResult {
+  snapshot: MrSnapshot;
+  repoDir: string | null;
+  auth: ResolvedHostAuth;
+  refreshStats: MrRefreshStats | null;
+  fromCache: boolean;
+}
+
+/** Resolve the secrets storage target from snapshot/blob options. */
+export function resolveSecretsTarget(options?: {
+  secretsTarget?: MrSecretsTarget;
+  homeDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): MrSecretsTarget | undefined {
+  if (options?.secretsTarget) return options.secretsTarget;
+  if (options?.homeDir) return options.homeDir;
+  if (options?.env) return { env: options.env };
+  return undefined;
+}
+
+function resolveStoreTarget(options?: LoadMrSnapshotOptions): MrStoreTarget | undefined {
+  if (options?.storeTarget) return options.storeTarget;
+  if (options?.homeDir) return options.homeDir;
+  if (options?.env) return { env: options.env };
+  return undefined;
+}
+
+function resolveOptionalConfig(options?: LoadMrSnapshotOptions): Config | undefined {
+  if (options?.config) return options.config;
+  try {
+    return loadConfig(options?.cwd ?? process.cwd(), { env: options?.env });
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveConfiguredWorkspaceDirs(options?: LoadMrSnapshotOptions): string[] {
+  if (options?.workspaceDirs !== undefined) {
+    return options.workspaceDirs;
+  }
+  return resolveOptionalConfig(options)?.mr?.workspace_dirs ?? [];
+}
+
+function buildGitFetchExtraHeaders(
+  platform: "gitlab" | "github",
+  auth: ResolvedHostAuth,
+): string[] {
+  if (!auth.token) return [];
+  if (platform === "gitlab") {
+    return [`PRIVATE-TOKEN: ${auth.token}`];
+  }
+  return [`Authorization: Bearer ${auth.token}`];
+}
+
+function checkAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  if (signal.reason instanceof Error) {
+    throw signal.reason;
+  }
+  const err = new Error(typeof signal.reason === "string" ? signal.reason : "Aborted");
+  err.name = "AbortError";
+  throw err;
+}
+
+function isAbortError(error: unknown, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted) || (error instanceof Error && error.name === "AbortError");
+}
+
+function buildChunkFingerprints(
+  canonicalUrl: string,
+  files: readonly MrFileDiff[],
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const file of files) {
+    out[file.path] = computeFileFingerprint(canonicalUrl, file);
+  }
+  return out;
+}
+
+async function emitFilesInChunks(
+  canonicalUrl: string,
+  files: readonly MrFileDiff[],
+  options?: Pick<LoadMrSnapshotOptions, "signal" | "onFilesChunk">,
+): Promise<void> {
+  if (!options?.onFilesChunk || files.length === 0) return;
+  const totalCount = files.length;
+  for (let i = 0; i < files.length; i += MR_FILES_CHUNK_SIZE) {
+    checkAborted(options.signal);
+    const slice = files.slice(i, i + MR_FILES_CHUNK_SIZE);
+    options.onFilesChunk({
+      files: slice,
+      fingerprints: buildChunkFingerprints(canonicalUrl, slice),
+      loadedCount: Math.min(i + slice.length, totalCount),
+      totalCount,
+    });
+    if (i + MR_FILES_CHUNK_SIZE < files.length) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+}
+
+async function tryLoadFromCache(
+  canonicalUrl: string,
+  nowMs: number,
+  ttlMs: number,
+  options?: LoadMrSnapshotOptions,
+): Promise<LoadMrSnapshotResult | null> {
+  const cached = getCachedMrSnapshot(canonicalUrl, nowMs, ttlMs);
+  if (!cached) return null;
+
+  const freshLocalRepoStatus = inspectLocalRepoAlignment({
+    repoDir: cached.repoDir,
+    sourceBranch: cached.snapshot.head.ref,
+    remoteHeadSha: cached.snapshot.head.sha,
+    env: options?.env,
+  });
+  const freshSnapshot: MrSnapshot = {
+    ...cached.snapshot,
+    localRepoStatus: freshLocalRepoStatus,
+  };
+  cached.snapshot = freshSnapshot;
+  options?.onProgress?.({
+    stage: "hydrating",
+    message: "Loading cached MR snapshot...",
+    loadedCount: freshSnapshot.files.length,
+    totalCount: freshSnapshot.files.length,
+  });
+  options?.onMeta?.({
+    url: freshSnapshot.url,
+    canonicalUrl: freshSnapshot.canonicalUrl,
+    platform: freshSnapshot.platform,
+    host: freshSnapshot.host,
+    projectPath: freshSnapshot.projectPath,
+    iid: freshSnapshot.iid,
+    title: freshSnapshot.title,
+    webUrl: freshSnapshot.webUrl,
+    base: freshSnapshot.base,
+    head: freshSnapshot.head,
+    repoFound: Boolean(cached.repoDir),
+    source: freshSnapshot.source,
+  });
+  await emitFilesInChunks(freshSnapshot.canonicalUrl, freshSnapshot.files, options);
+  checkAborted(options?.signal);
+  return {
+    snapshot: freshSnapshot,
+    repoDir: cached.repoDir,
+    auth: cached.auth,
+    refreshStats: null,
+    fromCache: true,
+  };
+}
+
+async function fetchRemoteDiffFiles(
+  parsed: ParsedMrUrl,
+  auth: ResolvedHostAuth,
+  usedWebCookies: boolean | undefined,
+  options?: LoadMrSnapshotOptions,
+): Promise<MrFileDiff[]> {
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "fetching_remote_diffs",
+    message: "Fetching file diffs from remote API...",
+  });
+  if (parsed.platform === "gitlab") {
+    return await fetchGitLabRemoteDiffs(parsed, auth, {
+      fetchImpl: options?.fetchImpl,
+      signal: options?.signal,
+      onFilesPage: (pageFiles, info) => {
+        checkAborted(options?.signal);
+        options?.onProgress?.({
+          stage: "fetching_remote_diffs",
+          message: info.totalCount
+            ? `Fetched ${info.loadedCount} / ${info.totalCount} files...`
+            : `Fetched ${info.loadedCount} files...`,
+          loadedCount: info.loadedCount,
+          ...(info.totalCount !== undefined ? { totalCount: info.totalCount } : {}),
+        });
+        if (options?.onFilesChunk && pageFiles.length > 0) {
+          const pageStart = info.loadedCount - pageFiles.length;
+          for (let i = 0; i < pageFiles.length; i += MR_FILES_CHUNK_SIZE) {
+            const slice = pageFiles.slice(i, i + MR_FILES_CHUNK_SIZE);
+            options.onFilesChunk({
+              files: slice,
+              fingerprints: buildChunkFingerprints(parsed.canonicalUrl, slice),
+              loadedCount: pageStart + i + slice.length,
+              ...(info.totalCount !== undefined ? { totalCount: info.totalCount } : {}),
+            });
+          }
+        }
+      },
+    });
+  }
+
+  const files = await fetchGitHubRemoteDiffs(parsed, auth, {
+    fetchImpl: options?.fetchImpl,
+    preferWebDiff: usedWebCookies,
+  });
+  checkAborted(options?.signal);
+  await emitFilesInChunks(parsed.canonicalUrl, files, options);
+  return files;
+}
+
+async function persistAndReconcileSnapshot(
+  parsed: ParsedMrUrl,
+  snapshot: MrSnapshot,
+  nowMs: number,
+  secretsTarget: MrSecretsTarget | undefined,
+  options?: LoadMrSnapshotOptions,
+): Promise<MrRefreshStats | null> {
+  const store = options?.store ?? (await openMrStore(resolveStoreTarget(options)));
+  try {
+    const prevIndex = store.getFileIndex(parsed.canonicalUrl);
+    const indexedFiles: MrFileIndexEntry[] = snapshot.files.map((file) => ({
+      ...file,
+      fingerprint: computeFileFingerprint(parsed.canonicalUrl, file),
+    }));
+
+    store.upsertHistory({
+      canonicalUrl: parsed.canonicalUrl,
+      platform: parsed.platform,
+      host: parsed.host,
+      projectPath: parsed.projectPath,
+      iid: parsed.iid,
+      title: snapshot.title,
+      baseSha: snapshot.base.sha,
+      headSha: snapshot.head.sha,
+      lastOpenedAt: nowMs,
+    });
+
+    const fingerprintEntries = indexedFiles.map((f) => ({
+      path: f.path,
+      fingerprint: f.fingerprint!,
+    }));
+    const retained = store.retainReadFilesByFingerprint(parsed.canonicalUrl, fingerprintEntries);
+    store.retainReviewsByFingerprint(parsed.canonicalUrl, fingerprintEntries);
+    store.retainTriagesByFingerprint(parsed.canonicalUrl, fingerprintEntries);
+
+    const fpDiff = prevIndex
+      ? diffFileFingerprints(prevIndex.files, indexedFiles, parsed.canonicalUrl)
+      : null;
+
+    let reconcileResult: Awaited<ReturnType<typeof reconcileMrCommentsOnRefresh>> | null = null;
+    const existingComments = store.listMrComments(parsed.canonicalUrl);
+    const anyFileChanged = fpDiff
+      ? fpDiff.modified.length > 0 || fpDiff.added.length > 0 || fpDiff.removed.length > 0
+      : false;
+    const shaChanged = prevIndex
+      ? prevIndex.headSha !== snapshot.head.sha || prevIndex.baseSha !== snapshot.base.sha
+      : false;
+
+    if (
+      prevIndex &&
+      existingComments.length > 0 &&
+      fpDiff &&
+      (shaChanged || anyFileChanged)
+    ) {
+      checkAborted(options?.signal);
+      options?.onProgress?.({
+        stage: "verifying_comments",
+        message: `Verifying ${existingComments.length} review comments against updated diff...`,
+      });
+      reconcileResult = await reconcileMrCommentsOnRefresh({
+        canonicalUrl: parsed.canonicalUrl,
+        prevHeadSha: prevIndex.headSha,
+        nextHeadSha: snapshot.head.sha,
+        prevFiles: prevIndex.files,
+        nextFiles: indexedFiles,
+        fpDiff,
+        comments: existingComments,
+        config: resolveOptionalConfig(options),
+        secrets: secretsTarget,
+        env: options?.env,
+        cliRunnerOverride: options?.cliRunnerOverride,
+        fetchOverride: options?.reviewFetchOverride,
+        signal: options?.signal,
+      });
+
+      if (reconcileResult.prunedIds.length > 0) {
+        store.deleteMrComments(parsed.canonicalUrl, reconcileResult.prunedIds);
+      }
+      const existingById = new Map(existingComments.map((c) => [c.id, c]));
+      for (const upd of reconcileResult.updatedComments) {
+        const orig = existingById.get(upd.id);
+        if (!orig) continue;
+        store.upsertMrComment({
+          id: orig.id,
+          canonicalUrl: orig.canonicalUrl,
+          path: orig.path,
+          hunkIndex: upd.hunkIndex,
+          side: upd.side,
+          oldLine: upd.oldLine,
+          newLine: upd.newLine,
+          codeSnippet: upd.codeSnippet ?? orig.codeSnippet,
+          body: orig.body,
+          sourceEngine: orig.sourceEngine,
+          sourceModel: orig.sourceModel,
+          risk: orig.risk,
+          headSha: upd.headSha,
+          fileFingerprint: upd.fileFingerprint,
+          createdAt: orig.createdAt,
+        });
+      }
+    }
+
+    store.saveFileIndex({
+      canonicalUrl: parsed.canonicalUrl,
+      baseSha: snapshot.base.sha,
+      headSha: snapshot.head.sha,
+      files: indexedFiles,
+      updatedAt: nowMs,
+    });
+
+    if (prevIndex && fpDiff) {
+      return {
+        retainedRead: retained.length,
+        unchangedCount: fpDiff.unchanged.length,
+        modifiedCount: fpDiff.modified.length,
+        addedCount: fpDiff.added.length,
+        removedCount: fpDiff.removed.length,
+        ...(reconcileResult
+          ? {
+              prunedCommentsCount: reconcileResult.prunedIds.length,
+              retainedCommentsCount: reconcileResult.retainedCount,
+              prunedCommentIds: reconcileResult.prunedIds,
+            }
+          : {}),
+      };
+    }
+    return null;
+  } finally {
+    if (!options?.store) {
+      store.close();
+    }
+  }
+}
+
+/**
+ * Load an MR/PR snapshot: check LRU cache, resolve host auth, fetch metadata,
+ * prefer local Git exact diff (with temp bare-repo fetch fallback) when local repo exists,
+ * fall back to remote API/web diff, persist history + file index to SQLite, and compute
+ * incremental refresh statistics when a previous index exists.
+ */
+export async function loadMrSnapshot(
+  url: string,
+  options?: LoadMrSnapshotOptions,
+): Promise<LoadMrSnapshotResult> {
+  checkAborted(options?.signal);
+  const parsed = parseMrUrl(url);
+  const nowMs = options?.nowMs ?? Date.now();
+  const ttlMs = options?.ttlMs ?? MR_SNAPSHOT_CACHE_TTL_MS;
+
+  if (!options?.refresh) {
+    const cachedResult = await tryLoadFromCache(parsed.canonicalUrl, nowMs, ttlMs, options);
+    if (cachedResult) return cachedResult;
+  }
+
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "auth",
+    message: `Resolving authentication for ${parsed.host}...`,
+  });
+
+  const secretsTarget = resolveSecretsTarget(options);
+  const auth =
+    options?.auth ??
+    resolveHostAuth(parsed.host, parsed.platform, {
+      target: secretsTarget,
+      homeDir: options?.homeDir,
+      env: options?.env,
+      skipCli: options?.skipCliAuth,
+      cliRunner: options?.cliRunner,
+      nowMs,
+    });
+
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "metadata",
+    message: `Fetching metadata for ${parsed.projectPath} !${parsed.iid}...`,
+  });
+
+  const gitlabMeta =
+    parsed.platform === "gitlab"
+      ? await fetchGitLabMrMetadata(parsed, auth, {
+          fetchImpl: options?.fetchImpl,
+          signal: options?.signal,
+        })
+      : null;
+  const githubMeta =
+    parsed.platform === "github"
+      ? await fetchGitHubPrMetadata(parsed, auth, { fetchImpl: options?.fetchImpl })
+      : null;
+  const meta = (gitlabMeta ?? githubMeta)!;
+
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "local_repo",
+    message: `Checking local repository for ${parsed.projectPath}...`,
+  });
+
+  const workspaceDirs = resolveConfiguredWorkspaceDirs(options);
+  const repoDir = findLocalRepo(
+    parsed.host,
+    parsed.projectPath,
+    workspaceDirs,
+    options?.cwd,
+    {
+      env: options?.env,
+      sourceBranch: meta.head.ref,
+      headSha: meta.head.sha,
+    },
+  );
+
+  checkAborted(options?.signal);
+  const initialSource: MrSnapshot["source"] =
+    repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api";
+  options?.onMeta?.({
+    url: url.trim(),
+    canonicalUrl: parsed.canonicalUrl,
+    platform: parsed.platform,
+    host: parsed.host,
+    projectPath: parsed.projectPath,
+    iid: parsed.iid,
+    title: meta.title,
+    webUrl: meta.webUrl,
+    base: meta.base,
+    head: meta.head,
+    repoFound: Boolean(repoDir),
+    source: initialSource,
+  });
+
+  let files: MrFileDiff[] | null = null;
+  let source: MrSnapshot["source"] = "remote-api";
+
+  if (repoDir && meta.base.sha && meta.head.sha) {
+    checkAborted(options?.signal);
+    options?.onProgress?.({
+      stage: "fetching_refs",
+      message: "Preparing local Git commits and diff...",
+    });
+    try {
+      const fallbackRefs =
+        parsed.platform === "gitlab"
+          ? [`refs/merge-requests/${parsed.iid}/head`]
+          : [`refs/pull/${parsed.iid}/head`];
+      const localResult = collectLocalGitDiff(
+        repoDir,
+        parsed.host,
+        parsed.projectPath,
+        meta.base.sha,
+        meta.head.sha,
+        {
+          extraHeaders: buildGitFetchExtraHeaders(parsed.platform, auth),
+          fallbackRefs,
+          sourceBranch: meta.head.ref,
+          targetBranch: meta.base.ref,
+          platform: parsed.platform,
+          auth,
+          env: options?.env,
+        },
+      );
+      files = localResult.files;
+      source = "hybrid";
+      checkAborted(options?.signal);
+      options?.onProgress?.({
+        stage: "computing_diff",
+        message: `Parsed ${files.length} changed files`,
+        loadedCount: files.length,
+        totalCount: files.length,
+      });
+      await emitFilesInChunks(parsed.canonicalUrl, files, options);
+    } catch (error) {
+      if (isAbortError(error, options?.signal)) {
+        throw error;
+      }
+      files = null;
+    }
+  }
+
+  if (!files) {
+    files = await fetchRemoteDiffFiles(parsed, auth, githubMeta?.usedWebCookies, options);
+    source = "remote-api";
+  }
+
+  checkAborted(options?.signal);
+  options?.onProgress?.({
+    stage: "hydrating",
+    message: "Hydrating review state & file index...",
+    loadedCount: files.length,
+    totalCount: files.length,
+  });
+
+  const localRepoStatus = inspectLocalRepoAlignment({
+    repoDir,
+    sourceBranch: meta.head.ref,
+    remoteHeadSha: meta.head.sha,
+    env: options?.env,
+  });
+
+  const snapshot: MrSnapshot = {
+    url: url.trim(),
+    canonicalUrl: parsed.canonicalUrl,
+    platform: parsed.platform,
+    host: parsed.host,
+    projectPath: parsed.projectPath,
+    iid: parsed.iid,
+    title: meta.title,
+    webUrl: meta.webUrl,
+    base: meta.base,
+    head: meta.head,
+    files,
+    fetchedAt: nowMs,
+    source,
+    localRepoStatus,
+  };
+
+  const refreshStats =
+    options?.persist !== false
+      ? await persistAndReconcileSnapshot(parsed, snapshot, nowMs, secretsTarget, options)
+      : null;
+
+  setCachedMrSnapshot(parsed.canonicalUrl, {
+    snapshot,
+    repoDir,
+    auth,
+    origin: parsed.origin,
+    loginUrl: parsed.loginUrl,
+    cachedAt: nowMs,
+  });
+
+  return {
+    snapshot,
+    repoDir,
+    auth,
+    refreshStats,
+    fromCache: false,
+  };
+}

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import picomatch from "picomatch";
 import { resolveTrustedExecutable } from "./fs-utils.js";
 
 export type GuardViolationType =
@@ -58,42 +59,7 @@ function normalizePosixPath(value: string): string {
   return normalized;
 }
 
-function globToRegExp(pattern: string, dirPrefixOnly: boolean): RegExp {
-  let regex = "^";
-  let i = 0;
-  while (i < pattern.length) {
-    const ch = pattern[i]!;
-    if (ch === "*") {
-      if (pattern[i + 1] === "*") {
-        const prevIsSlashOrStart = i === 0 || pattern[i - 1] === "/";
-        const nextIsSlash = pattern[i + 2] === "/";
-        if (prevIsSlashOrStart && nextIsSlash) {
-          regex += "(?:.*/)?";
-          i += 3;
-          continue;
-        }
-        regex += ".*";
-        i += 2;
-        continue;
-      }
-      regex += "[^/]*";
-      i += 1;
-      continue;
-    }
-    if (ch === "?") {
-      regex += "[^/]";
-      i += 1;
-      continue;
-    }
-    regex += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-    i += 1;
-  }
-  if (dirPrefixOnly && !regex.endsWith(".*") && !regex.endsWith("/)?")) {
-    regex += "/.*";
-  }
-  regex += "$";
-  return new RegExp(regex);
-}
+const PICOMATCH_OPTIONS = { dot: true, nonegate: true } as const;
 
 /** Checks whether a repository-relative path falls within any entry in scope. */
 export function matchesScope(relativePath: string, scope: readonly string[]): boolean {
@@ -110,16 +76,19 @@ export function matchesScope(relativePath: string, scope: readonly string[]): bo
       continue;
     }
 
-    if (pattern.includes("*") || pattern.includes("?")) {
-      if (globToRegExp(pattern, hadTrailingSlash).test(normalizedPath)) {
+    if (pattern === ".") {
+      return true;
+    }
+
+    if (picomatch.scan(pattern, { nonegate: true }).isGlob) {
+      const globPattern =
+        hadTrailingSlash && !pattern.endsWith("**") ? `${pattern}/**` : pattern;
+      if (picomatch(globPattern, PICOMATCH_OPTIONS)(normalizedPath)) {
         return true;
       }
       continue;
     }
 
-    if (pattern === ".") {
-      return true;
-    }
     if (hadTrailingSlash) {
       if (normalizedPath.startsWith(`${pattern}/`)) {
         return true;

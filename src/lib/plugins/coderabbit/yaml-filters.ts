@@ -1,21 +1,24 @@
-function parseYamlScalarItem(raw: string): string {
-  const trimmed = raw.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    if (trimmed.startsWith('"')) {
-      try {
-        return JSON.parse(trimmed) as string;
-      } catch {
-        return trimmed.slice(1, -1);
-      }
-    }
-    return trimmed.slice(1, -1).replace(/''/g, "'");
-  }
-  return trimmed;
+import {
+  Document,
+  isMap,
+  isScalar,
+  isSeq,
+  parseDocument,
+  Scalar,
+  YAMLMap,
+  YAMLSeq,
+} from "yaml";
+
+function makeDoubleQuotedScalar(value: string): Scalar<string> {
+  const node = new Scalar(value);
+  node.type = Scalar.QUOTE_DOUBLE;
+  return node;
 }
 
+/**
+ * Merge exclude globs into `.coderabbit.yaml`'s `reviews.path_filters` while
+ * preserving existing comments, formatting, and quoted globs containing commas.
+ */
 export function mergeCodeRabbitYamlPathFilters(
   existingText: string | null,
   excludeFilters: readonly string[],
@@ -25,119 +28,59 @@ export function mergeCodeRabbitYamlPathFilters(
     return existingText ?? "";
   }
 
-  if (!existingText || !existingText.trim()) {
-    const items = cleanFilters.map((f) => `    - ${JSON.stringify(f)}`).join("\n");
-    return `reviews:\n  path_filters:\n${items}\n`;
-  }
+  const normalized = existingText ? existingText.replace(/\r\n/g, "\n") : "";
+  const doc = normalized.trim() ? parseDocument(normalized) : new Document();
 
-  const normalizedNewlines = existingText.replace(/\r\n/g, "\n");
-  const lines = normalizedNewlines.split("\n");
-  const reviewsIdx = lines.findIndex((line) => /^reviews\s*:\s*(#.*)?$/.test(line));
-
-  if (reviewsIdx === -1) {
-    const prefix = normalizedNewlines.endsWith("\n")
-      ? normalizedNewlines
-      : `${normalizedNewlines}\n`;
-    const items = cleanFilters.map((f) => `    - ${JSON.stringify(f)}`).join("\n");
-    return `${prefix}reviews:\n  path_filters:\n${items}\n`;
-  }
-
-  let reviewsEnd = lines.length;
-  for (let i = reviewsIdx + 1; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (!line.trim() || /^\s*#/.test(line)) continue;
-    if (!/^\s/.test(line)) {
-      reviewsEnd = i;
-      break;
+  if (doc.errors.length > 0 || (doc.contents !== null && !isMap(doc.contents))) {
+    const fallbackDoc = new Document(new YAMLMap());
+    const reviewsMap = new YAMLMap();
+    const pathFiltersSeq = new YAMLSeq();
+    for (const filter of cleanFilters) {
+      pathFiltersSeq.add(makeDoubleQuotedScalar(filter));
     }
-  }
-
-  let childIndent = "  ";
-  for (let i = reviewsIdx + 1; i < reviewsEnd; i += 1) {
-    const match = lines[i].match(/^(\s+)\S/);
-    if (match) {
-      childIndent = match[1];
-      break;
-    }
-  }
-
-  let pathFiltersIdx = -1;
-  let pathFiltersIndent = childIndent;
-  for (let i = reviewsIdx + 1; i < reviewsEnd; i += 1) {
-    const match = lines[i].match(/^(\s+)path_filters\s*:\s*(.*)$/);
-    if (match && match[1].length === childIndent.length) {
-      pathFiltersIdx = i;
-      pathFiltersIndent = match[1];
-      break;
-    }
-  }
-
-  const itemIndent = `${pathFiltersIndent}  `;
-
-  if (pathFiltersIdx === -1) {
-    const newBlock = [
-      `${childIndent}path_filters:`,
-      ...cleanFilters.map((f) => `${itemIndent}- ${JSON.stringify(f)}`),
-    ];
-    lines.splice(reviewsIdx + 1, 0, ...newBlock);
-    const out = lines.join("\n");
+    reviewsMap.set("path_filters", pathFiltersSeq);
+    fallbackDoc.set("reviews", reviewsMap);
+    const out = fallbackDoc.toString();
     return out.endsWith("\n") ? out : `${out}\n`;
   }
 
-  const afterColon = (lines[pathFiltersIdx].match(/^(\s+)path_filters\s*:\s*(.*)$/)?.[2] ?? "").trim();
-  if (afterColon.startsWith("[")) {
-    const endBracket = afterColon.lastIndexOf("]");
-    const inner = endBracket >= 0 ? afterColon.slice(1, endBracket) : afterColon.slice(1);
-    const existingItems = inner
-      .split(",")
-      .map((part) => parseYamlScalarItem(part))
-      .filter(Boolean);
-    const merged = [...existingItems];
-    for (const f of cleanFilters) {
-      if (!merged.includes(f)) merged.push(f);
-    }
-    const replacement = [
-      `${pathFiltersIndent}path_filters:`,
-      ...merged.map((f) => `${itemIndent}- ${JSON.stringify(f)}`),
-    ];
-    lines.splice(pathFiltersIdx, 1, ...replacement);
-    const out = lines.join("\n");
-    return out.endsWith("\n") ? out : `${out}\n`;
+  if (!doc.contents) {
+    doc.contents = new YAMLMap();
   }
 
-  let listEnd = pathFiltersIdx + 1;
+  const existingReviews = doc.get("reviews", true);
+  let reviews: YAMLMap;
+  if (isMap(existingReviews)) {
+    reviews = existingReviews;
+  } else {
+    reviews = new YAMLMap();
+    doc.set("reviews", reviews);
+  }
+
+  const existingPathFilters = reviews.get("path_filters", true);
+  let pathFilters: YAMLSeq;
+  if (isSeq(existingPathFilters)) {
+    pathFilters = existingPathFilters;
+  } else {
+    pathFilters = new YAMLSeq();
+    reviews.set("path_filters", pathFilters);
+  }
+
   const existingValues = new Set<string>();
-  let detectedItemIndent = itemIndent;
-  for (let i = pathFiltersIdx + 1; i < reviewsEnd; i += 1) {
-    const line = lines[i];
-    if (!line.trim() || /^\s*#/.test(line)) {
-      listEnd = i + 1;
-      continue;
+  for (const item of pathFilters.items) {
+    if (isScalar(item) && item.value !== null && item.value !== undefined) {
+      const val = String(item.value).trim();
+      if (val) existingValues.add(val);
     }
-    const indentMatch = line.match(/^(\s*)/);
-    const indentLen = indentMatch ? indentMatch[1].length : 0;
-    const trimmed = line.trim();
-    if (indentLen <= pathFiltersIndent.length && !trimmed.startsWith("-")) {
-      break;
-    }
-    if (trimmed.startsWith("-")) {
-      if (indentMatch && indentMatch[1]) {
-        detectedItemIndent = indentMatch[1];
-      }
-      const itemVal = parseYamlScalarItem(trimmed.slice(1));
-      if (itemVal) existingValues.add(itemVal);
-      listEnd = i + 1;
-      continue;
-    }
-    break;
   }
 
-  const additions = cleanFilters
-    .filter((f) => !existingValues.has(f))
-    .map((f) => `${detectedItemIndent}- ${JSON.stringify(f)}`);
-  if (additions.length > 0) {
-    lines.splice(listEnd, 0, ...additions);
+  for (const filter of cleanFilters) {
+    if (!existingValues.has(filter)) {
+      pathFilters.add(makeDoubleQuotedScalar(filter));
+      existingValues.add(filter);
+    }
   }
-  const out = lines.join("\n");
+
+  const out = doc.toString();
   return out.endsWith("\n") ? out : `${out}\n`;
 }

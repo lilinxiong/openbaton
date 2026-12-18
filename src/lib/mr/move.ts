@@ -1,47 +1,23 @@
+import { parsePatchHunks, parsePatchLines, type ParsedPatchLine } from "./context/patch-lines.js";
 import type { FileTriageEntry, MrFileDiff, MrTriageCategory } from "./types.js";
 
 export type MoveClassification = "pure_move" | "mechanical_move" | "edited_move";
 
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
-
 const IMPORT_OR_COMMENT_LINE_RE =
   /^\s*(package\s+|import\s+|from\s+[\w."']|export\s+.*\s+from\s+|#include\s+|#import\s+|using\s+|namespace\s+|\/\/|\/\*|\*)/;
 
-interface SimpleDiffLine {
-  type: "context" | "add" | "del" | "no_newline";
-  content: string;
-}
-
-function parseSimpleDiffHunks(patch: string): SimpleDiffLine[][] {
-  if (!patch) return [];
-  const hunks: SimpleDiffLine[][] = [];
-  let current: SimpleDiffLine[] | null = null;
-
-  for (const raw of patch.split("\n")) {
-    const clean = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    if (HUNK_HEADER_RE.test(clean)) {
-      if (current) hunks.push(current);
-      current = [];
-      continue;
-    }
-    if (!current) continue;
-    if (clean.startsWith("diff --git ")) {
-      hunks.push(current);
-      current = null;
-      continue;
-    }
-    if (clean.startsWith("\\")) {
-      current.push({ type: "no_newline", content: clean });
-    } else if (clean.startsWith("+")) {
-      current.push({ type: "add", content: clean.slice(1) });
-    } else if (clean.startsWith("-")) {
-      current.push({ type: "del", content: clean.slice(1) });
-    } else if (clean.startsWith(" ")) {
-      current.push({ type: "context", content: clean.slice(1) });
-    }
+function groupPatchLinesByHunk(patch: string): ParsedPatchLine[][] {
+  const hunks = parsePatchHunks(patch);
+  if (hunks.length === 0) return [];
+  const grouped = new Map<number, ParsedPatchLine[]>();
+  for (const hunk of hunks) {
+    grouped.set(hunk.index, []);
   }
-  if (current) hunks.push(current);
-  return hunks;
+  for (const line of parsePatchLines(patch)) {
+    const arr = grouped.get(line.hunkIndex);
+    if (arr) arr.push(line);
+  }
+  return Array.from(grouped.values());
 }
 
 function escapeRegExp(text: string): string {
@@ -154,7 +130,7 @@ export function classifyMoveFile(file: MrFileDiff): MoveClassification | null {
     return "pure_move";
   }
 
-  const hunks = parseSimpleDiffHunks(file.patch);
+  const hunks = groupPatchLinesByHunk(file.patch);
   if (hunks.length === 0) {
     return file.plus === 0 && file.minus === 0 ? "pure_move" : "edited_move";
   }
@@ -164,7 +140,7 @@ export function classifyMoveFile(file: MrFileDiff): MoveClassification | null {
   for (const lines of hunks) {
     let i = 0;
     while (i < lines.length) {
-      if (lines[i].type !== "del" && lines[i].type !== "add") {
+      if (lines[i].kind !== "del" && lines[i].kind !== "add") {
         i += 1;
         continue;
       }
@@ -172,15 +148,15 @@ export function classifyMoveFile(file: MrFileDiff): MoveClassification | null {
       const adds: string[] = [];
       while (
         i < lines.length &&
-        (lines[i].type === "del" || lines[i].type === "add" || lines[i].type === "no_newline")
+        (lines[i].kind === "del" || lines[i].kind === "add" || lines[i].kind === "no_newline")
       ) {
         const line = lines[i];
         i += 1;
-        if (line.type === "no_newline") continue;
+        if (line.kind === "no_newline") continue;
         const trimmed = line.content.trim();
         if (!trimmed) continue;
         if (IMPORT_OR_COMMENT_LINE_RE.test(line.content)) continue;
-        if (line.type === "del") dels.push(line.content);
+        if (line.kind === "del") dels.push(line.content);
         else adds.push(line.content);
       }
 
@@ -283,11 +259,7 @@ const DOC_TEXT_BASENAMES = new Set([
 ]);
 
 function hasDiffHunk(patch: string): boolean {
-  if (!patch) return false;
-  for (const line of patch.split("\n")) {
-    if (HUNK_HEADER_RE.test(line)) return true;
-  }
-  return false;
+  return parsePatchHunks(patch).length > 0;
 }
 
 function isBinaryPatch(patch: string): boolean {

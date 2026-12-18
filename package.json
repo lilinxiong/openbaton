@@ -31,7 +31,8 @@
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "build:ui": "vite build",
     "build": "npm run clean && tsc -p tsconfig.json && vite build && node -e \"require('node:fs').chmodSync('dist/bin/baton.js',0o755)\"",
-    "check": "tsc -p tsconfig.json --noEmit && tsc -p ui/tsconfig.json --noEmit",
+    "check:lines": "node scripts/check-file-lines.mjs",
+    "check": "tsc -p tsconfig.json --noEmit && tsc -p ui/tsconfig.json --noEmit && node scripts/check-file-lines.mjs",
     "test": "npm run check && npm run build:ui && bun test --timeout 30000 test/*.test.ts",
     "baton": "bun bin/baton.ts",
     "prepack": "npm run build",
@@ -61,7 +62,9 @@
   "license": "MIT",
   "devDependencies": {
     "@preact/signals": "^2.12.0",
+    "@types/diff": "^7.0.2",
     "@types/node": "^26.2.0",
+    "@types/picomatch": "^4.0.3",
     "gitdiff-parser": "^0.3.1",
     "preact": "^11.3.0",
     "typescript": "^7.0.2",
@@ -74,8 +77,11 @@
     "@ai-sdk/openai-compatible": "^3.0.109",
     "@hono/node-server": "^2.1.13",
     "ai": "^7.1.14",
+    "diff": "^9.0.0",
     "hono": "^5.0.3",
+    "picomatch": "^4.0.7",
     "smol-toml": "^1.9.1",
-    "valibot": "^1.6.0"
+    "valibot": "^1.6.0",
+    "yaml": "^2.9.1"
   }
 }
