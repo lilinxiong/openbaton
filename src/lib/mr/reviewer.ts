@@ -25,6 +25,7 @@ import {
 } from "./engines.js";
 import { computeFileFingerprint } from "./fingerprint.js";
 import { isTrivialMoveFile } from "./move.js";
+import { runCodeRabbitMrReview } from "../plugins/coderabbit.js";
 import type { MrSecretsData, MrSecretsTarget } from "./secrets.js";
 import type { MrStore } from "./store.js";
 import type {
@@ -958,6 +959,9 @@ async function runSynthesis(options: {
 }
 
 function isEngineUsableForSynthesis(engine: ResolvedReviewEngine): boolean {
+  if (engine.kind === "plugin") {
+    return false;
+  }
   if (engine.kind === "builtin-cli") {
     return engine.candidateModels.length > 0;
   }
@@ -965,6 +969,10 @@ function isEngineUsableForSynthesis(engine: ResolvedReviewEngine): boolean {
     return engine.cliPreset === "gemini-api" || Boolean(engine.command?.trim());
   }
   return Boolean(engine.hasApiKey && engine.baseUrl && engine.model);
+}
+
+function isCodeRabbitPluginEngine(engine: ResolvedReviewEngine): boolean {
+  return engine.kind === "plugin" && engine.id === "coderabbit";
 }
 
 function toContextMeta(ctx: ExtractedHunkContexts): EngineReviewContextMeta {
@@ -1122,33 +1130,65 @@ export async function* streamReviewMrFile(
           continue;
         }
 
-        const { contextMeta, batches } = await ensureContextAndBatches();
-        sharedContextMeta = contextMeta;
-
         const queue = new AsyncEventQueue<ReviewStreamEvent>();
         const runPromise = (async () => {
+          let emittedEngineError = false;
           try {
-            const result = await runSingleEngineFileReview({
-              engine,
-              file: options.file,
-              batches,
-              contextMeta,
-              config: options.config,
-              secrets: options.secrets,
-              timeoutMs,
-              signal: options.signal,
-              cliRunnerOverride: options.cliRunnerOverride,
-              fetchOverride: options.fetchOverride,
-              env: options.env,
-              emit: (ev) => queue.push(ev),
-            });
-            options.store?.saveEngineReview({
-              canonicalUrl: options.canonicalUrl,
-              path: options.file.path,
-              fingerprint: options.fingerprint,
-              isLfs,
-              result,
-            });
+            let result: EngineReviewResult;
+            if (isCodeRabbitPluginEngine(engine)) {
+              const pluginResults = await runCodeRabbitMrReview({
+                canonicalUrl: options.canonicalUrl,
+                baseSha: options.baseSha,
+                headSha: options.headSha,
+                files: [options.file],
+                repoDir: options.repoDir,
+                config: options.config,
+                env: options.env,
+                signal: options.signal,
+                store: options.store,
+                fingerprintsByPath: new Map([
+                  [options.file.path, { fingerprint: options.fingerprint, isLfs }],
+                ]),
+                cliRunnerOverride: options.cliRunnerOverride,
+                onEvent: (ev) => {
+                  if (ev.type === "engine_error") emittedEngineError = true;
+                  queue.push(ev);
+                },
+              });
+              result = pluginResults[0] ?? {
+                engineId: engine.id,
+                engineName: engine.name,
+                engineKind: engine.kind,
+                model: engine.candidateModels[0] ?? engine.model ?? "coderabbit-cli",
+                items: [],
+                context: { mode: "coderabbit-cli", complete: true },
+                updatedAt: Date.now(),
+              };
+            } else {
+              const { contextMeta, batches } = await ensureContextAndBatches();
+              sharedContextMeta = contextMeta;
+              result = await runSingleEngineFileReview({
+                engine,
+                file: options.file,
+                batches,
+                contextMeta,
+                config: options.config,
+                secrets: options.secrets,
+                timeoutMs,
+                signal: options.signal,
+                cliRunnerOverride: options.cliRunnerOverride,
+                fetchOverride: options.fetchOverride,
+                env: options.env,
+                emit: (ev) => queue.push(ev),
+              });
+              options.store?.saveEngineReview({
+                canonicalUrl: options.canonicalUrl,
+                path: options.file.path,
+                fingerprint: options.fingerprint,
+                isLfs,
+                result,
+              });
+            }
             resultsByEngineId.set(engine.id, result);
             queue.push({ type: "engine_done", engineId: engine.id, result });
             return true;
@@ -1164,16 +1204,18 @@ export async function* streamReviewMrFile(
               engineKind: engine.kind,
               model: engine.candidateModels[0] ?? engine.model ?? "",
               items: [],
-              context: contextMeta,
+              ...(sharedContextMeta ? { context: sharedContextMeta } : {}),
               error: msg,
               updatedAt: Date.now(),
             });
-            queue.push({
-              type: "engine_error",
-              engineId: engine.id,
-              engineName: engine.name,
-              error: msg,
-            });
+            if (!emittedEngineError) {
+              queue.push({
+                type: "engine_error",
+                engineId: engine.id,
+                engineName: engine.name,
+                error: msg,
+              });
+            }
             return false;
           } finally {
             queue.finish();
@@ -1260,9 +1302,6 @@ export async function* streamReviewMrFile(
   }
 
   if (cacheMissEngines.length > 0) {
-    const { contextMeta, batches } = await ensureContextAndBatches();
-    sharedContextMeta = contextMeta;
-
     const queue = new AsyncEventQueue<ReviewStreamEvent>();
     const maxConcurrency = Math.max(
       1,
@@ -1282,28 +1321,63 @@ export async function* streamReviewMrFile(
         if (idx >= cacheMissEngines.length) return;
 
         const engine = cacheMissEngines[idx];
+        let emittedEngineError = false;
         try {
-          const result = await runSingleEngineFileReview({
-            engine,
-            file: options.file,
-            batches,
-            contextMeta,
-            config: options.config,
-            secrets: options.secrets,
-            timeoutMs,
-            signal: options.signal,
-            cliRunnerOverride: options.cliRunnerOverride,
-            fetchOverride: options.fetchOverride,
-            env: options.env,
-            emit: (ev) => queue.push(ev),
-          });
-          options.store?.saveEngineReview({
-            canonicalUrl: options.canonicalUrl,
-            path: options.file.path,
-            fingerprint: options.fingerprint,
-            isLfs,
-            result,
-          });
+          let result: EngineReviewResult;
+          if (isCodeRabbitPluginEngine(engine)) {
+            const pluginResults = await runCodeRabbitMrReview({
+              canonicalUrl: options.canonicalUrl,
+              baseSha: options.baseSha,
+              headSha: options.headSha,
+              files: [options.file],
+              repoDir: options.repoDir,
+              config: options.config,
+              env: options.env,
+              signal: options.signal,
+              store: options.store,
+              fingerprintsByPath: new Map([
+                [options.file.path, { fingerprint: options.fingerprint, isLfs }],
+              ]),
+              cliRunnerOverride: options.cliRunnerOverride,
+              onEvent: (ev) => {
+                if (ev.type === "engine_error") emittedEngineError = true;
+                queue.push(ev);
+              },
+            });
+            result = pluginResults[0] ?? {
+              engineId: engine.id,
+              engineName: engine.name,
+              engineKind: engine.kind,
+              model: engine.candidateModels[0] ?? engine.model ?? "coderabbit-cli",
+              items: [],
+              context: { mode: "coderabbit-cli", complete: true },
+              updatedAt: Date.now(),
+            };
+          } else {
+            const { contextMeta, batches } = await ensureContextAndBatches();
+            sharedContextMeta = contextMeta;
+            result = await runSingleEngineFileReview({
+              engine,
+              file: options.file,
+              batches,
+              contextMeta,
+              config: options.config,
+              secrets: options.secrets,
+              timeoutMs,
+              signal: options.signal,
+              cliRunnerOverride: options.cliRunnerOverride,
+              fetchOverride: options.fetchOverride,
+              env: options.env,
+              emit: (ev) => queue.push(ev),
+            });
+            options.store?.saveEngineReview({
+              canonicalUrl: options.canonicalUrl,
+              path: options.file.path,
+              fingerprint: options.fingerprint,
+              isLfs,
+              result,
+            });
+          }
           resultsByEngineId.set(engine.id, result);
           queue.push({ type: "engine_done", engineId: engine.id, result });
         } catch (error) {
@@ -1318,16 +1392,18 @@ export async function* streamReviewMrFile(
             engineKind: engine.kind,
             model: engine.candidateModels[0] ?? engine.model ?? "",
             items: [],
-            context: contextMeta,
+            ...(sharedContextMeta ? { context: sharedContextMeta } : {}),
             error: msg,
             updatedAt: Date.now(),
           });
-          queue.push({
-            type: "engine_error",
-            engineId: engine.id,
-            engineName: engine.name,
-            error: msg,
-          });
+          if (!emittedEngineError) {
+            queue.push({
+              type: "engine_error",
+              engineId: engine.id,
+              engineName: engine.name,
+              error: msg,
+            });
+          }
         }
       }
     });
@@ -1987,16 +2063,22 @@ export async function* streamReviewMr(
     return { engines: {}, syntheses: [], skippedFiles };
   }
 
-  const stageDir = stageHolisticReviewDir(
-    {
-      canonicalUrl: options.canonicalUrl,
-      title: options.title,
-      baseSha: options.baseSha,
-      headSha: options.headSha,
-      files: options.files,
-    },
-    reviewables,
-  );
+  let stageDir: string | null = null;
+  const ensureStageDir = (): string => {
+    if (!stageDir) {
+      stageDir = stageHolisticReviewDir(
+        {
+          canonicalUrl: options.canonicalUrl,
+          title: options.title,
+          baseSha: options.baseSha,
+          headSha: options.headSha,
+          files: options.files,
+        },
+        reviewables,
+      );
+    }
+    return stageDir;
+  };
 
   const resultsByPath = new Map<string, Map<string, EngineReviewResult>>();
   for (const item of reviewables) {
@@ -2065,37 +2147,64 @@ export async function* streamReviewMr(
 
         const queue = new AsyncEventQueue<ReviewStreamEvent>();
         const runPromise = (async () => {
+          let emittedEngineError = false;
           try {
-            const fileResults = await runHolisticEngineClusters({
-              engine,
-              mrMeta: {
-                canonicalUrl: options.canonicalUrl,
-                title: options.title,
-                baseSha: options.baseSha,
-                headSha: options.headSha,
-                files: options.files,
-              },
-              dirtyFiles: remaining,
-              priorityPath: options.priorityPath,
-              stageDir,
-              repoDir: options.repoDir,
-              config: options.config,
-              secrets: options.secrets,
-              store: options.store,
-              timeoutMs,
-              idleTimeoutMs,
-              totalTimeoutMs,
-              signal: options.signal,
-              cliRunnerOverride: options.cliRunnerOverride,
-              fetchOverride: options.fetchOverride,
-              env: options.env,
-              emit: (ev) => {
-                if (ev.type === "engine_file_done") {
-                  resultsByPath.get(ev.path)?.set(engine.id, ev.result);
-                }
-                queue.push(ev);
-              },
-            });
+            const fileResults = isCodeRabbitPluginEngine(engine)
+              ? await runCodeRabbitMrReview({
+                  canonicalUrl: options.canonicalUrl,
+                  baseSha: options.baseSha,
+                  headSha: options.headSha,
+                  files: remaining.map((item) => item.file),
+                  repoDir: options.repoDir,
+                  config: options.config,
+                  env: options.env,
+                  signal: options.signal,
+                  store: options.store,
+                  fingerprintsByPath: new Map(
+                    remaining.map((item) => [
+                      item.file.path,
+                      { fingerprint: item.fingerprint, isLfs: item.isLfs },
+                    ]),
+                  ),
+                  cliRunnerOverride: options.cliRunnerOverride,
+                  onEvent: (ev) => {
+                    if (ev.type === "engine_file_done") {
+                      resultsByPath.get(ev.path)?.set(engine.id, ev.result);
+                    }
+                    if (ev.type === "engine_error") emittedEngineError = true;
+                    queue.push(ev);
+                  },
+                })
+              : await runHolisticEngineClusters({
+                  engine,
+                  mrMeta: {
+                    canonicalUrl: options.canonicalUrl,
+                    title: options.title,
+                    baseSha: options.baseSha,
+                    headSha: options.headSha,
+                    files: options.files,
+                  },
+                  dirtyFiles: remaining,
+                  priorityPath: options.priorityPath,
+                  stageDir: ensureStageDir(),
+                  repoDir: options.repoDir,
+                  config: options.config,
+                  secrets: options.secrets,
+                  store: options.store,
+                  timeoutMs,
+                  idleTimeoutMs,
+                  totalTimeoutMs,
+                  signal: options.signal,
+                  cliRunnerOverride: options.cliRunnerOverride,
+                  fetchOverride: options.fetchOverride,
+                  env: options.env,
+                  emit: (ev) => {
+                    if (ev.type === "engine_file_done") {
+                      resultsByPath.get(ev.path)?.set(engine.id, ev.result);
+                    }
+                    queue.push(ev);
+                  },
+                });
             const list = resultsByEngineId.get(engine.id) ?? [];
             list.push(...fileResults);
             resultsByEngineId.set(engine.id, list);
@@ -2115,12 +2224,14 @@ export async function* streamReviewMr(
               (item) => !resultsByPath.get(item.file.path)?.has(engine.id),
             );
             const msg = error instanceof Error ? error.message : String(error);
-            queue.push({
-              type: "engine_error",
-              engineId: engine.id,
-              engineName: engine.name,
-              error: msg,
-            });
+            if (!emittedEngineError) {
+              queue.push({
+                type: "engine_error",
+                engineId: engine.id,
+                engineName: engine.name,
+                error: msg,
+              });
+            }
             return false;
           } finally {
             queue.finish();
@@ -2218,37 +2329,64 @@ export async function* streamReviewMr(
 
             const engine = activeEngines[idx];
             const dirty = dirtyByEngine.get(engine.id) ?? [];
+            let emittedEngineError = false;
             try {
-              const fileResults = await runHolisticEngineClusters({
-                engine,
-                mrMeta: {
-                  canonicalUrl: options.canonicalUrl,
-                  title: options.title,
-                  baseSha: options.baseSha,
-                  headSha: options.headSha,
-                  files: options.files,
-                },
-                dirtyFiles: dirty,
-                priorityPath: options.priorityPath,
-                stageDir,
-                repoDir: options.repoDir,
-                config: options.config,
-                secrets: options.secrets,
-                store: options.store,
-                timeoutMs,
-                idleTimeoutMs,
-                totalTimeoutMs,
-                signal: options.signal,
-                cliRunnerOverride: options.cliRunnerOverride,
-                fetchOverride: options.fetchOverride,
-                env: options.env,
-                emit: (ev) => {
-                  if (ev.type === "engine_file_done") {
-                    resultsByPath.get(ev.path)?.set(engine.id, ev.result);
-                  }
-                  queue.push(ev);
-                },
-              });
+              const fileResults = isCodeRabbitPluginEngine(engine)
+                ? await runCodeRabbitMrReview({
+                    canonicalUrl: options.canonicalUrl,
+                    baseSha: options.baseSha,
+                    headSha: options.headSha,
+                    files: dirty.map((item) => item.file),
+                    repoDir: options.repoDir,
+                    config: options.config,
+                    env: options.env,
+                    signal: options.signal,
+                    store: options.store,
+                    fingerprintsByPath: new Map(
+                      dirty.map((item) => [
+                        item.file.path,
+                        { fingerprint: item.fingerprint, isLfs: item.isLfs },
+                      ]),
+                    ),
+                    cliRunnerOverride: options.cliRunnerOverride,
+                    onEvent: (ev) => {
+                      if (ev.type === "engine_file_done") {
+                        resultsByPath.get(ev.path)?.set(engine.id, ev.result);
+                      }
+                      if (ev.type === "engine_error") emittedEngineError = true;
+                      queue.push(ev);
+                    },
+                  })
+                : await runHolisticEngineClusters({
+                    engine,
+                    mrMeta: {
+                      canonicalUrl: options.canonicalUrl,
+                      title: options.title,
+                      baseSha: options.baseSha,
+                      headSha: options.headSha,
+                      files: options.files,
+                    },
+                    dirtyFiles: dirty,
+                    priorityPath: options.priorityPath,
+                    stageDir: ensureStageDir(),
+                    repoDir: options.repoDir,
+                    config: options.config,
+                    secrets: options.secrets,
+                    store: options.store,
+                    timeoutMs,
+                    idleTimeoutMs,
+                    totalTimeoutMs,
+                    signal: options.signal,
+                    cliRunnerOverride: options.cliRunnerOverride,
+                    fetchOverride: options.fetchOverride,
+                    env: options.env,
+                    emit: (ev) => {
+                      if (ev.type === "engine_file_done") {
+                        resultsByPath.get(ev.path)?.set(engine.id, ev.result);
+                      }
+                      queue.push(ev);
+                    },
+                  });
               const combined = [...(resultsByEngineId.get(engine.id) ?? []), ...fileResults];
               resultsByEngineId.set(engine.id, combined);
               queue.push({
@@ -2262,12 +2400,14 @@ export async function* streamReviewMr(
                 return;
               }
               const msg = error instanceof Error ? error.message : String(error);
-              queue.push({
-                type: "engine_error",
-                engineId: engine.id,
-                engineName: engine.name,
-                error: msg,
-              });
+              if (!emittedEngineError) {
+                queue.push({
+                  type: "engine_error",
+                  engineId: engine.id,
+                  engineName: engine.name,
+                  error: msg,
+                });
+              }
             }
           }
         });
@@ -2483,7 +2623,7 @@ export async function* streamReviewMr(
                     timeoutMs,
                     idleTimeoutMs,
                     totalTimeoutMs,
-                    cwd: stageDir,
+                    cwd: ensureStageDir(),
                     repoDir: options.repoDir,
                     outputMode: "ndjson",
                     onTextChunk: (chunk) => {
@@ -2556,10 +2696,12 @@ export async function* streamReviewMr(
       skippedFiles,
     };
   } finally {
-    try {
-      fs.rmSync(stageDir, { recursive: true, force: true });
-    } catch {
-      // ignore stage dir cleanup errors
+    if (stageDir) {
+      try {
+        fs.rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // ignore stage dir cleanup errors
+      }
     }
   }
 }

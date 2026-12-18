@@ -57,12 +57,13 @@ type UiDaemonIpcMessage =
 
 const UI_TAB_ALIASES: Record<string, string> = {
   mr: "__mr__",
+  plugins: "__plugins__",
   insights: "__insights__",
   settings: "__settings__",
   about: "__about__",
 };
 
-/** Normalize friendly CLI/bootstrap tab names (`mr`, `insights`, `settings`, `about`) to internal tab IDs. */
+/** Normalize friendly CLI/bootstrap tab names (`mr`, `plugins`, `insights`, `settings`, `about`) to internal tab IDs. */
 export function normalizeUiTabAlias(raw: string): string {
   const trimmed = raw.trim();
   return UI_TAB_ALIASES[trimmed.toLowerCase()] ?? trimmed;

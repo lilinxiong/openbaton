@@ -92,11 +92,120 @@ export interface CliProfileSettings {
   proxy?: CliProxySettings;
 }
 
+export interface CodeRabbitPluginConfig {
+  enabled: boolean;
+  disclaimer_accepted_at?: string;
+  allowed_hosts: string[];
+}
+
+export interface PluginsConfig {
+  coderabbit?: CodeRabbitPluginConfig;
+}
+
+export type PluginJobAction =
+  | "install"
+  | "update"
+  | "uninstall"
+  | "doctor"
+  | "auth_login"
+  | "auth_api_key"
+  | "auth_logout";
+
+export interface PluginJobState {
+  id: string;
+  pluginId: string;
+  action: PluginJobAction;
+  status: "running" | "succeeded" | "completed" | "failed";
+  startedAt: string;
+  finishedAt: string | null;
+  exitCode?: number | null;
+  logs: string[];
+  message?: string;
+  error?: string | null;
+}
+
+export type CodeRabbitInstallSource = "official-script" | "homebrew" | "path" | "none";
+
+export interface CodeRabbitAuthStatus {
+  authenticated: boolean;
+  user?: string | null;
+  currentOrg?: string | null;
+  region?: string | null;
+  provider?: string | null;
+  error?: string | null;
+}
+
+export interface CodeRabbitPluginStatus {
+  installed: boolean;
+  binaryPath?: string | null;
+  installSource: CodeRabbitInstallSource;
+  version?: string | null;
+  auth: CodeRabbitAuthStatus | null;
+  config: CodeRabbitPluginConfig;
+  doctor?: {
+    ok: boolean;
+    summary?: string;
+    checkedAt?: string;
+  } | null;
+  job: PluginJobState | null;
+}
+
+export interface PluginsStatusResponse {
+  ok?: boolean;
+  plugins: {
+    coderabbit: CodeRabbitPluginStatus;
+  };
+}
+
+export interface UpdateCodeRabbitAddHostRequest {
+  host: string;
+  confirmRiskAccepted: boolean;
+  confirmHostMatch: string;
+}
+
+export interface UpdateCodeRabbitConfigRequest {
+  enabled?: boolean;
+  acceptDisclaimer?: boolean;
+  addHost?: UpdateCodeRabbitAddHostRequest;
+  removeHost?: string;
+}
+
+export interface UpdateCodeRabbitConfigResponse {
+  ok: boolean;
+  plugin: CodeRabbitPluginStatus;
+}
+
+export interface RunCodeRabbitActionRequest {
+  action: PluginJobAction;
+  apiKey?: string;
+  region?: "us" | "eu";
+  purgeData?: boolean;
+}
+
+export interface StartPluginActionResponse {
+  ok?: boolean;
+  started: boolean;
+  job: PluginJobState;
+}
+
+export interface PluginJobSseEvent {
+  type: "started" | "log" | "done";
+  pluginId?: string;
+  job: PluginJobState;
+  line?: string;
+  stream?: "stdout" | "stderr" | "info";
+  plugin?: CodeRabbitPluginStatus;
+  timestamp?: string;
+}
+
 export interface BatonConfig {
   schema_version: number;
   proxy?: GlobalProxySettings;
   cli: Record<string, CliProfileSettings>;
+  plugins?: PluginsConfig;
 }
+
+export type Config = BatonConfig;
 
 /** Normalized UI form draft types (controlled input fields). */
 export interface UiGlobalProxy {
@@ -396,7 +505,7 @@ export interface ReviewHunkItem {
   suggestion: string;
 }
 
-export type MrReviewEngineKind = "builtin-cli" | "local-cli" | "api-key";
+export type MrReviewEngineKind = "builtin-cli" | "local-cli" | "api-key" | "plugin";
 
 export type MrLocalCliPreset = "gemini-api" | "custom";
 

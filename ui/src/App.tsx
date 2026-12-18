@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks"
 import {
   connectBatonEvents,
   discoverModels,
+  fetchPlugins,
   fetchState,
   initBaton,
   saveConfig,
@@ -11,6 +12,7 @@ import { AboutView } from "./components/AboutView";
 import InsightsView from "./components/InsightsView";
 import { MrWorkspace } from "./components/mr/MrWorkspace";
 import { readMrViewPrefs, writeMrViewPrefs } from "./components/mr/viewPrefs";
+import { PluginsView } from "./components/PluginsView";
 import { resolveTabSwitchAction, UnsavedChangesModal } from "./components/UnsavedChangesModal";
 import WorkspaceView, {
   isDraftDirty,
@@ -28,7 +30,9 @@ import {
   type BannerState,
   type BannerType,
   type BootstrapConfig,
+  type CodeRabbitPluginStatus,
   type ModelCatalogState,
+  type PluginJobSseEvent,
   type SseStatus,
   type SubagentProbeState,
   type SubagentTestEventPayload,
@@ -65,6 +69,8 @@ function normalizeTabAlias(raw: string): string {
   switch (trimmed.toLowerCase()) {
     case "mr":
       return "__mr__";
+    case "plugins":
+      return "__plugins__";
     case "insights":
       return "__insights__";
     case "settings":
@@ -211,6 +217,8 @@ export default function App() {
   const [sseStatus, setSseStatus] = useState<SseStatus>("connecting");
   const [modelsByCli, setModelsByCli] = useState<Record<string, ModelCatalogState>>({});
   const [probeByCli, setProbeByCli] = useState<Record<string, SubagentProbeState>>({});
+  const [codeRabbitStatus, setCodeRabbitStatus] = useState<CodeRabbitPluginStatus | null>(null);
+  const [pluginJobEvent, setPluginJobEvent] = useState<PluginJobSseEvent | null>(null);
   const pendingCheckUpdatesRef = useRef(false);
   const {
     updateInfo,
@@ -412,6 +420,7 @@ export default function App() {
       const resolvedTab =
         candidate === "__insights__" ||
         candidate === "__mr__" ||
+        candidate === "__plugins__" ||
         candidate === "__settings__" ||
         candidate === "__about__" ||
         nextAdapters.some((a) => a.id === candidate)
@@ -423,13 +432,19 @@ export default function App() {
         payload.initialized &&
         resolvedTab !== "__insights__" &&
         resolvedTab !== "__mr__" &&
+        resolvedTab !== "__plugins__" &&
         resolvedTab !== "__settings__" &&
         resolvedTab !== "__about__"
       ) {
         loadCliModels(resolvedTab, { nextDraft: normalized, nextSaved: normalized, nextAdapters });
       }
+      if (payload.initialized) {
+        void fetchPlugins(token)
+          .then((res) => setCodeRabbitStatus(res.plugins.coderabbit))
+          .catch(() => {});
+      }
     },
-    [bootstrap.version, loadCliModels],
+    [bootstrap.version, loadCliModels, token],
   );
 
   const loadInitialState = useCallback(async () => {
@@ -485,6 +500,20 @@ export default function App() {
     [],
   );
 
+  const handlePluginJobEvent = useCallback(
+    (event: PluginJobSseEvent) => {
+      setPluginJobEvent(event);
+      if (event.plugin) {
+        setCodeRabbitStatus(event.plugin);
+      } else if (event.type === "done") {
+        void fetchPlugins(token)
+          .then((res) => setCodeRabbitStatus(res.plugins.coderabbit))
+          .catch(() => {});
+      }
+    },
+    [token],
+  );
+
   const loadInitialStateRef = useRef(loadInitialState);
   loadInitialStateRef.current = loadInitialState;
 
@@ -493,13 +522,14 @@ export default function App() {
       onStatusChange: setSseStatus,
       onSubagentTest: handleSubagentEvent,
       onUpdate: handleUpdateSseEvent,
+      onPluginJob: handlePluginJobEvent,
     });
     void loadInitialStateRef.current();
     return () => {
       closeSse();
       clearBannerTimer();
     };
-  }, [token, handleSubagentEvent, handleUpdateSseEvent, clearBannerTimer]);
+  }, [token, handleSubagentEvent, handleUpdateSseEvent, handlePluginJobEvent, clearBannerTimer]);
 
   const handleSaveConfig = useCallback(async (): Promise<boolean> => {
     const currentDraft = draftRef.current;
@@ -548,7 +578,13 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-        if (!initialized || activeTabRef.current === "__mr__") return;
+        if (
+          !initialized ||
+          activeTabRef.current === "__mr__" ||
+          activeTabRef.current === "__plugins__"
+        ) {
+          return;
+        }
         e.preventDefault();
         if (saving) return;
         const errors = validateDraftConfig(draftRef.current, t);
@@ -583,6 +619,7 @@ export default function App() {
       if (
         tab !== "__insights__" &&
         tab !== "__mr__" &&
+        tab !== "__plugins__" &&
         tab !== "__settings__" &&
         tab !== "__about__"
       ) {
@@ -758,6 +795,12 @@ export default function App() {
   const hasUpdateAvailable = Boolean(updateInfo?.updateAvailable && !restartPending);
 
   const isMainSidebarCollapsed = activeTab === "__mr__" && mrSidebarCollapsed;
+  const codeRabbitActive = Boolean(
+    codeRabbitStatus?.installed && codeRabbitStatus?.config.enabled,
+  );
+  const pluginJobRunning =
+    pluginJobEvent?.job?.status === "running" ||
+    (pluginJobEvent === null && codeRabbitStatus?.job?.status === "running");
 
   return (
     <div class={`app-shell ${isMainSidebarCollapsed ? "sidebar-collapsed" : ""}`}>
@@ -886,6 +929,33 @@ export default function App() {
             </span>
             <span class="nav-badges">
               {draftConfig?.proxy?.enabled && <span class="badge enabled">Proxy</span>}
+            </span>
+          </button>
+          <button
+            type="button"
+            class={`nav-item ${activeTab === "__plugins__" ? "active" : ""}`}
+            data-nav="__plugins__"
+            onClick={() => handleSelectTab("__plugins__")}
+          >
+            <span class="nav-item-main">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+                <path
+                  d="M6.2 2.5C6.2 1.95 6.65 1.5 7.2 1.5C7.75 1.5 8.2 1.95 8.2 2.5V3.5H11C11.83 3.5 12.5 4.17 12.5 5V7.8H13.5C14.05 7.8 14.5 8.25 14.5 8.8C14.5 9.35 14.05 9.8 13.5 9.8H12.5V12.5C12.5 13.33 11.83 14 11 14H8.2V13C8.2 12.45 7.75 12 7.2 12C6.65 12 6.2 12.45 6.2 13V14H3.5C2.67 14 2 13.33 2 12.5V9.8H3C3.55 9.8 4 9.35 4 8.8C4 8.25 3.55 7.8 3 7.8H2V5C2 4.17 2.67 3.5 3.5 3.5H6.2V2.5Z"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linejoin="round"
+                  opacity="0.88"
+                />
+              </svg>
+              <span class="nav-item-label">{t("navPlugins")}</span>
+            </span>
+            <span class="nav-badges">
+              {codeRabbitActive && (
+                <span class="dot on" title={t("enabled")} />
+              )}
+              {pluginJobRunning && (
+                <span class="badge custom">{t("pluginJobRunningBadge")}</span>
+              )}
             </span>
           </button>
           <button
@@ -1023,6 +1093,18 @@ export default function App() {
                   void fetchState(token).then(applyServerState).catch(() => {});
                 }
               }}
+              onOpenPlugins={() => handleSelectTab("__plugins__")}
+            />
+          ) : activeTab === "__plugins__" ? (
+            <PluginsView
+              token={token}
+              lang={lang}
+              t={t}
+              initialStatus={codeRabbitStatus}
+              pluginJobEvent={pluginJobEvent}
+              onStatusChange={setCodeRabbitStatus}
+              onOpenMr={() => handleSelectTab("__mr__")}
+              onBanner={showBanner}
             />
           ) : activeTab === "__about__" ? (
             <AboutView
@@ -1065,7 +1147,7 @@ export default function App() {
           ) : null}
         </main>
 
-        {activeTab !== "__about__" && activeTab !== "__mr__" && (
+        {activeTab !== "__about__" && activeTab !== "__mr__" && activeTab !== "__plugins__" && (
         <footer class="sticky-footer">
           <div class="footer-status">
             {dirty ? (

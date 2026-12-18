@@ -69,6 +69,7 @@ export interface MrWorkspaceProps {
   onToggleMainSidebar: () => void;
   onHydrateMainSidebarCollapsed?: (collapsed: boolean) => void;
   onConfigInitialized?: () => void;
+  onOpenPlugins?: () => void;
 }
 
 interface PendingAuthRetry {
@@ -310,6 +311,7 @@ export function MrWorkspace({
   onToggleMainSidebar,
   onHydrateMainSidebarCollapsed,
   onConfigInitialized,
+  onOpenPlugins,
 }: MrWorkspaceProps) {
   const initialViewPrefs = useMemo(() => readMrViewPrefs(), []);
   const [subView, setSubView] = useState<MrSubView>("review");
@@ -2468,6 +2470,7 @@ export function MrWorkspace({
             writeMrViewPrefs({ diffFontSize: nextSize });
           }}
           onConfigSaved={onConfigInitialized}
+          onOpenPlugins={onOpenPlugins}
         />
       ) : (
         <div class="mr-review-shell">

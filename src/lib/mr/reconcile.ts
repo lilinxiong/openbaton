@@ -184,7 +184,9 @@ function selectFastestAvailableEngine(
   config: Config,
   secrets?: MrSecretsData | MrSecretsTarget,
 ): ResolvedReviewEngine | null {
-  const engines = resolveAvailableEngines(config, secrets).filter((e) => e.available);
+  const engines = resolveAvailableEngines(config, secrets).filter(
+    (e) => e.available && e.kind !== "plugin",
+  );
   if (engines.length === 0) return null;
 
   const rank = (engine: ResolvedReviewEngine): number => {

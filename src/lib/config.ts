@@ -92,18 +92,27 @@ export interface CliProfileSettings {
   proxy?: CliProxySettings;
 }
 export type CliProfiles = Partial<Record<CliId, CliProfileSettings>>;
+export interface CodeRabbitPluginConfig {
+  enabled: boolean;
+  disclaimer_accepted_at?: string;
+  allowed_hosts: string[];
+}
+export interface PluginsConfig {
+  coderabbit?: CodeRabbitPluginConfig;
+}
 export interface Config {
   schema_version: number;
   proxy?: GlobalProxySettings;
   cli: CliProfiles;
   mr?: MrConfig;
+  plugins?: PluginsConfig;
 }
 export interface ConfigEnvOptions {
   env?: NodeJS.ProcessEnv;
 }
 
 export const MR_COLLABORATION_MODES = ["cross_review", "load_balance"] as const;
-export const MR_ENGINE_KINDS = ["builtin-cli", "local-cli", "api-key"] as const;
+export const MR_ENGINE_KINDS = ["builtin-cli", "local-cli", "api-key", "plugin"] as const;
 export const MR_LOCAL_CLI_PRESETS = ["gemini-api", "custom"] as const;
 export const MR_API_PROTOCOLS = ["openai-compatible", "gemini", "anthropic"] as const;
 export const MR_API_PRESETS = [
@@ -464,6 +473,136 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
   };
 }
 
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+const IPV6_BRACKET_RE = /^\[[0-9a-f:]+\]$/i;
+
+/**
+ * Normalize and validate an allowed Git host entry (`hostname` or `hostname:port`).
+ * Rejects wildcards, URL schemes, userinfo, paths, whitespace, and malformed hostnames.
+ */
+export function normalizeAllowedGitHost(raw: unknown): string {
+  if (typeof raw !== "string") {
+    throw new Error("Allowed git host must be a string");
+  }
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) {
+    throw new Error("Allowed git host cannot be empty");
+  }
+  if (/[\s\r\n]/.test(trimmed)) {
+    throw new Error(`Invalid git host "${raw}": whitespace is not allowed`);
+  }
+  if (trimmed.includes("*")) {
+    throw new Error(`Invalid git host "${raw}": wildcards are not allowed`);
+  }
+  if (trimmed.includes("://")) {
+    throw new Error(`Invalid git host "${raw}": URL scheme is not allowed`);
+  }
+  if (/[/?#@\\]/.test(trimmed)) {
+    throw new Error(`Invalid git host "${raw}": paths, query strings, and credentials are not allowed`);
+  }
+  if (trimmed.endsWith(":")) {
+    throw new Error(`Invalid git host "${raw}": missing port after ':'`);
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(`https://${trimmed}`);
+  } catch {
+    throw new Error(`Invalid git host "${raw}": malformed hostname or port`);
+  }
+
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== "/" ||
+    parsed.search ||
+    parsed.hash ||
+    !parsed.hostname
+  ) {
+    throw new Error(`Invalid git host "${raw}": expected hostname or hostname:port`);
+  }
+
+  if (parsed.port) {
+    const portNum = Number(parsed.port);
+    if (!Number.isSafeInteger(portNum) || portNum < 1 || portNum > 65_535) {
+      throw new Error(`Invalid git host "${raw}": port out of range`);
+    }
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  if (
+    hostname.startsWith(".") ||
+    hostname.endsWith(".") ||
+    hostname.includes("..") ||
+    (!DNS_LABEL_RE.test(hostname) && !IPV6_BRACKET_RE.test(hostname))
+  ) {
+    throw new Error(`Invalid git host "${raw}": invalid hostname`);
+  }
+
+  return parsed.host.toLowerCase();
+}
+
+export function defaultCodeRabbitPluginConfig(): CodeRabbitPluginConfig {
+  return {
+    enabled: false,
+    allowed_hosts: [],
+  };
+}
+
+export function normalizeCodeRabbitPluginConfig(raw: unknown): CodeRabbitPluginConfig {
+  if (!isRecord(raw)) {
+    throw new Error("Invalid plugins.coderabbit config: expected table");
+  }
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+    throw new Error("plugins.coderabbit.enabled must be a boolean");
+  }
+  let disclaimer_accepted_at: string | undefined;
+  if (raw.disclaimer_accepted_at !== undefined && raw.disclaimer_accepted_at !== null) {
+    if (typeof raw.disclaimer_accepted_at !== "string") {
+      throw new Error("plugins.coderabbit.disclaimer_accepted_at must be a string");
+    }
+    const trimmed = raw.disclaimer_accepted_at.trim();
+    if (trimmed) {
+      disclaimer_accepted_at = trimmed;
+    }
+  }
+  if (raw.allowed_hosts !== undefined && raw.allowed_hosts !== null && !Array.isArray(raw.allowed_hosts)) {
+    throw new Error("Invalid plugins.coderabbit.allowed_hosts: expected array");
+  }
+  const rawHosts = Array.isArray(raw.allowed_hosts) ? raw.allowed_hosts : [];
+  const allowed_hosts: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of rawHosts) {
+    const normalized = normalizeAllowedGitHost(entry);
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      allowed_hosts.push(normalized);
+    }
+  }
+  return {
+    enabled: raw.enabled === true,
+    ...(disclaimer_accepted_at ? { disclaimer_accepted_at } : {}),
+    allowed_hosts,
+  };
+}
+
+export function normalizePluginsConfig(raw: unknown): PluginsConfig | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (!isRecord(raw)) {
+    throw new Error("Invalid plugins config: expected table");
+  }
+  const coderabbit =
+    raw.coderabbit !== undefined && raw.coderabbit !== null
+      ? normalizeCodeRabbitPluginConfig(raw.coderabbit)
+      : undefined;
+  if (!coderabbit) {
+    return undefined;
+  }
+  return { coderabbit };
+}
+
 export function normalizeConfig(raw: unknown): Config {
   const source = isRecord(raw) ? raw : {};
   const rawProxy = isRecord(source.proxy)
@@ -483,11 +622,16 @@ export function normalizeConfig(raw: unknown): Config {
     source.mr !== undefined && source.mr !== null
       ? normalizeMrConfig(source.mr)
       : undefined;
+  const plugins =
+    source.plugins !== undefined && source.plugins !== null
+      ? normalizePluginsConfig(source.plugins)
+      : undefined;
   return {
     schema_version: CONFIG_SCHEMA_VERSION,
     ...(proxy ? { proxy } : {}),
     cli: profiles,
     ...(mr ? { mr } : {}),
+    ...(plugins ? { plugins } : {}),
   };
 }
 export function cliProfileForHost(
@@ -537,6 +681,18 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
   };
 }
 
+function serializePluginsConfig(plugins: PluginsConfig): UnknownRecord | undefined {
+  if (!plugins.coderabbit) return undefined;
+  const cr = plugins.coderabbit;
+  return {
+    coderabbit: {
+      enabled: cr.enabled,
+      ...(cr.disclaimer_accepted_at ? { disclaimer_accepted_at: cr.disclaimer_accepted_at } : {}),
+      allowed_hosts: cr.allowed_hosts,
+    },
+  };
+}
+
 function serializeConfig(config: Config): UnknownRecord {
   const proxy =
     config.proxy && (config.proxy.enabled || hasProxyFields(config.proxy))
@@ -583,11 +739,13 @@ function serializeConfig(config: Config): UnknownRecord {
             }
           : {}),
       };
+  const plugins = config.plugins ? serializePluginsConfig(config.plugins) : undefined;
   return {
     schema_version: CONFIG_SCHEMA_VERSION,
     ...(proxy ? { proxy } : {}),
     cli,
     ...(config.mr ? { mr: serializeMrConfig(config.mr) } : {}),
+    ...(plugins ? { plugins } : {}),
   };
 }
 export function loadConfig(

@@ -54,7 +54,7 @@ export interface ReviewHunkItem {
   suggestion: string;
 }
 
-export type MrReviewEngineKind = "builtin-cli" | "local-cli" | "api-key";
+export type MrReviewEngineKind = "builtin-cli" | "local-cli" | "api-key" | "plugin";
 
 export type MrLocalCliPreset = "gemini-api" | "custom";
 

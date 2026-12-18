@@ -313,6 +313,10 @@ export function resolveAvailableEngines(
   const coveredBuiltinClis = new Set<string>();
 
   for (const engine of configured) {
+    if (engine.kind === "plugin") {
+      continue;
+    }
+
     if (engine.kind === "builtin-cli") {
       const cliId = (engine.cli || engine.id).trim();
       coveredBuiltinClis.add(cliId);
@@ -412,10 +416,35 @@ export function resolveAvailableEngines(
     });
   }
 
+  if (config.plugins?.coderabbit !== undefined) {
+    const cr = config.plugins.coderabbit;
+    const enabled = Boolean(
+      cr.enabled && cr.disclaimer_accepted_at && cr.allowed_hosts.length > 0,
+    );
+    const missingParts: string[] = [];
+    if (!cr.enabled) missingParts.push("CodeRabbit plugin is disabled");
+    if (!cr.disclaimer_accepted_at) {
+      missingParts.push("CodeRabbit disclaimer has not been accepted");
+    }
+    if (cr.allowed_hosts.length === 0) {
+      missingParts.push("No allowed Git hosts configured");
+    }
+    results.push({
+      id: "coderabbit",
+      name: "CodeRabbit Review",
+      kind: "plugin",
+      enabled,
+      model: "coderabbit-cli",
+      candidateModels: ["coderabbit-cli"],
+      available: enabled,
+      ...(missingParts.length ? { unavailableReason: missingParts.join("; ") } : {}),
+    });
+  }
+
   return results;
 }
 
-function isExecutableFile(filePath: string): boolean {
+export function isExecutableFile(filePath: string): boolean {
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return false;
@@ -426,7 +455,7 @@ function isExecutableFile(filePath: string): boolean {
   }
 }
 
-function canonicalPath(filePath: string): string {
+export function canonicalPath(filePath: string): string {
   try {
     return fs.realpathSync(filePath);
   } catch {
@@ -434,7 +463,7 @@ function canonicalPath(filePath: string): string {
   }
 }
 
-function pathExecutableCandidates(
+export function pathExecutableCandidates(
   env: NodeJS.ProcessEnv,
   names: readonly string[],
 ): string[] {
@@ -876,7 +905,7 @@ function resolveEffectiveTotalTimeoutMs(
   return Math.max(timeoutMs * 4, 360_000);
 }
 
-function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
+export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
   if (req.signal?.aborted) {
     return Promise.reject(makeAbortError(req.signal.reason));
   }
@@ -1490,7 +1519,7 @@ function unwrapAgyOutput(stdout: string): string {
   return trimmed;
 }
 
-function createLineBuffer(onLine: (line: string) => void): {
+export function createLineBuffer(onLine: (line: string) => void): {
   push: (chunk: string) => void;
   flush: () => void;
 } {
@@ -2869,6 +2898,12 @@ export async function invokeReviewEngine(
       return invokeGeminiApiCli(options);
     }
     return invokeCustomLocalCli(options);
+  }
+
+  if (engine.kind === "plugin") {
+    throw new Error(
+      `Plugin review engine "${engine.id}" must be invoked through the plugin runner`,
+    );
   }
 
   return invokeApiKeyEngine(options);

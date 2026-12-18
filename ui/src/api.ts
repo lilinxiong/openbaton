@@ -19,19 +19,25 @@ import type {
   MrPlatform,
   MrReadResponse,
   OpenNativeHostLoginResult,
+  PluginJobSseEvent,
+  PluginsStatusResponse,
   RestartServerResponse,
   ReviewStreamEvent,
+  RunCodeRabbitActionRequest,
   SaveConfigResponse,
   SaveMrCommentRequest,
   SaveMrCommentResponse,
   SaveUiPrefsResponse,
   SseStatus,
+  StartPluginActionResponse,
   StartProbeResponse,
   StartUpdateResponse,
   SubagentTestEventPayload,
   UiPrefs,
   UiStatePayload,
   UpdateCheckResponse,
+  UpdateCodeRabbitConfigRequest,
+  UpdateCodeRabbitConfigResponse,
   UpdateSseEventPayload,
 } from "./types";
 
@@ -224,10 +230,37 @@ export function restartUiServer(token: string): Promise<RestartServerResponse> {
   });
 }
 
+/* ---------- Plugins API ---------- */
+
+export function fetchPlugins(token: string): Promise<PluginsStatusResponse> {
+  return apiFetch<PluginsStatusResponse>(token, "/api/plugins");
+}
+
+export function updateCodeRabbitPluginConfig(
+  token: string,
+  body: UpdateCodeRabbitConfigRequest,
+): Promise<UpdateCodeRabbitConfigResponse> {
+  return apiFetch<UpdateCodeRabbitConfigResponse>(token, "/api/plugins/coderabbit/config", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function runCodeRabbitPluginAction(
+  token: string,
+  body: RunCodeRabbitActionRequest,
+): Promise<StartPluginActionResponse> {
+  return apiFetch<StartPluginActionResponse>(token, "/api/plugins/coderabbit/action", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
 export interface BatonEventHandlers {
   onStatusChange: (status: SseStatus) => void;
   onSubagentTest: (payload: SubagentTestEventPayload) => void;
   onUpdate?: (payload: UpdateSseEventPayload) => void;
+  onPluginJob?: (event: PluginJobSseEvent) => void;
 }
 
 export function connectBatonEvents(token: string, handlers: BatonEventHandlers): () => void {
@@ -283,6 +316,15 @@ export function connectBatonEvents(token: string, handlers: BatonEventHandlers):
     try {
       const payload = JSON.parse(event.data) as UpdateSseEventPayload;
       handlers.onUpdate?.(payload);
+    } catch {
+      // ignore malformed payload
+    }
+  });
+
+  es.addEventListener("plugin_job", (event) => {
+    try {
+      const payload = JSON.parse(event.data) as PluginJobSseEvent;
+      handlers.onPluginJob?.(payload);
     } catch {
       // ignore malformed payload
     }

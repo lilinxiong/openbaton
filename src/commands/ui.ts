@@ -46,7 +46,9 @@ import {
 import { renderUiPage, uiDistDir } from "../ui/page.js";
 import { initProject } from "./init.js";
 import { createMrRouteHandler } from "./ui-mr-routes.js";
+import { createPluginsRouteHandler } from "./ui-plugins-routes.js";
 import type { CliRunnerOverride, ReviewFetchLike } from "../lib/mr/engines.js";
+import type { PluginSubprocessRunner } from "../lib/plugins/coderabbit.js";
 import {
   buildStatePayload,
   HttpError,
@@ -261,6 +263,7 @@ export interface StartUiServerOptions {
   mrFetchImpl?: typeof fetch;
   mrCliRunnerOverride?: CliRunnerOverride;
   mrReviewFetchOverride?: ReviewFetchLike;
+  pluginSubprocessRunner?: PluginSubprocessRunner;
 }
 
 export interface UiServer {
@@ -306,6 +309,14 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     fetchImpl: options.mrFetchImpl,
     cliRunnerOverride: options.mrCliRunnerOverride,
     reviewFetchOverride: options.mrReviewFetchOverride,
+  });
+  const handlePluginsApiRoute = createPluginsRouteHandler({
+    cwd,
+    env,
+    broadcastSse: (eventName, data) => broadcastSse(eventName, data),
+    activeAbortControllers: activeMrAbortControllers,
+    isClosing: () => closing,
+    subprocessRunner: options.pluginSubprocessRunner,
   });
 
   let boundPort = requestedPort;
@@ -687,10 +698,13 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         throw new HttpError(400, "Invalid request body: expected { config }");
       }
       const existing = loadSavedConfigOptional(cwd, env);
-      const nextRawConfig =
-        existing?.mr !== undefined && body.config.mr === undefined
-          ? { ...body.config, mr: existing.mr }
-          : body.config;
+      const nextRawConfig = {
+        ...body.config,
+        ...(existing?.mr !== undefined && body.config.mr === undefined ? { mr: existing.mr } : {}),
+        ...(existing?.plugins !== undefined && body.config.plugins === undefined
+          ? { plugins: existing.plugins }
+          : {}),
+      };
       let normalized: Config;
       try {
         normalized = normalizeConfig(nextRawConfig);
@@ -1072,6 +1086,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     if (await handleCoreApiRoute(pathname, method, url, req, res, expectedOrigin)) return;
     if (await handleCliApiRoute(pathname, method, req, res)) return;
     if (await handleMrApiRoute(pathname, method, req, res)) return;
+    if (await handlePluginsApiRoute(pathname, method, req, res)) return;
     if (await handleUpdateApiRoute(pathname, method, url, req, res)) return;
 
     throw new HttpError(404, "Not found");

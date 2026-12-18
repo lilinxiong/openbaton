@@ -36,6 +36,7 @@ import {
 } from "../lib/mr/export.js";
 import { computeFileFingerprint } from "../lib/mr/fingerprint.js";
 import { findLocalRepo } from "../lib/mr/git-diff.js";
+import { resolveCodeRabbitBinary } from "../lib/plugins/coderabbit.js";
 import {
   getMrReviewMarkdownPath,
   syncMrReviewMarkdown,
@@ -276,7 +277,9 @@ async function buildMrConfigPayload(
           ? engine.cliPreset === "gemini-api"
             ? Boolean(resolveGeminiApiBinary(env, engine.command))
             : Boolean(engine.command && resolveLocalCliCommand(engine.command, env))
-          : false;
+          : engine.kind === "plugin" && engine.id === "coderabbit"
+            ? Boolean(resolveCodeRabbitBinary(env))
+            : false;
     return {
       id: engine.id,
       name: engine.name,

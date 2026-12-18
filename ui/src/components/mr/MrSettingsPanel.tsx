@@ -21,6 +21,7 @@ import type {
   MrLocalCliPreset,
   MrPlatform,
   MrReviewEngineConfig,
+  MrReviewEngineKind,
   MrShortcutAction,
   MrShortcutsConfig,
   ResolvedEngineSummary,
@@ -41,12 +42,13 @@ export interface MrSettingsPanelProps {
   t: TranslateFn;
   onConfigUpdated: (next: MrConfigResponse) => void;
   onConfigSaved?: () => void;
+  onOpenPlugins?: () => void;
 }
 
 interface DraftEngineRow {
   id: string;
   name: string;
-  kind: "builtin-cli" | "local-cli" | "api-key";
+  kind: MrReviewEngineKind;
   enabled: boolean;
   cli?: string;
   cliPreset?: MrLocalCliPreset;
@@ -247,6 +249,7 @@ export function MrSettingsPanel({
   t,
   onConfigUpdated,
   onConfigSaved,
+  onOpenPlugins,
 }: MrSettingsPanelProps) {
   const [enabled, setEnabled] = useState<boolean>(false);
   const [autoReview, setAutoReview] = useState<boolean>(true);
@@ -403,6 +406,11 @@ export function MrSettingsPanel({
     [engines],
   );
   const apiEngines = useMemo(() => engines.filter((e) => e.kind === "api-key"), [engines]);
+  const pluginEngines = useMemo(() => engines.filter((e) => e.kind === "plugin"), [engines]);
+  const synthesizableEngines = useMemo(
+    () => engines.filter((e) => e.kind !== "plugin"),
+    [engines],
+  );
 
   const toggleEngineEnabled = (engineId: string, nextVal: boolean) => {
     setEngines((prev) =>
@@ -696,47 +704,55 @@ export function MrSettingsPanel({
     setSaving(true);
     setSaveNotice(null);
     try {
-      const serializedEngines: MrReviewEngineConfig[] = engines.map((e) =>
-        e.kind === "builtin-cli"
-          ? {
-              id: e.id,
-              name: e.name,
-              kind: "builtin-cli",
-              enabled: e.enabled,
-              ...(e.cli ? { cli: e.cli } : {}),
-              ...(e.model ? { model: e.model } : {}),
-            }
-          : e.kind === "local-cli"
+      const serializedEngines: MrReviewEngineConfig[] = engines
+        .filter((e) => e.kind !== "plugin")
+        .map((e) =>
+          e.kind === "builtin-cli"
             ? {
                 id: e.id,
                 name: e.name,
-                kind: "local-cli",
+                kind: "builtin-cli",
                 enabled: e.enabled,
-                ...(e.cliPreset ? { cliPreset: e.cliPreset } : {}),
-                ...(e.command ? { command: e.command } : {}),
-                ...(e.args?.length ? { args: e.args } : {}),
+                ...(e.cli ? { cli: e.cli } : {}),
                 ...(e.model ? { model: e.model } : {}),
-                ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
               }
-            : {
-                id: e.id,
-                name: e.name,
-                kind: "api-key",
-                enabled: e.enabled,
-                ...(e.protocol ? { protocol: e.protocol } : {}),
-                ...(e.preset ? { preset: e.preset } : {}),
-                ...(e.baseUrl ? { baseUrl: e.baseUrl } : {}),
-                ...(e.model ? { model: e.model } : {}),
-                ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
-              },
-      );
+            : e.kind === "local-cli"
+              ? {
+                  id: e.id,
+                  name: e.name,
+                  kind: "local-cli",
+                  enabled: e.enabled,
+                  ...(e.cliPreset ? { cliPreset: e.cliPreset } : {}),
+                  ...(e.command ? { command: e.command } : {}),
+                  ...(e.args?.length ? { args: e.args } : {}),
+                  ...(e.model ? { model: e.model } : {}),
+                  ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
+                }
+              : {
+                  id: e.id,
+                  name: e.name,
+                  kind: "api-key",
+                  enabled: e.enabled,
+                  ...(e.protocol ? { protocol: e.protocol } : {}),
+                  ...(e.preset ? { preset: e.preset } : {}),
+                  ...(e.baseUrl ? { baseUrl: e.baseUrl } : {}),
+                  ...(e.model ? { model: e.model } : {}),
+                  ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
+                },
+        );
+
+      const safeSynthesizerId = synthesizableEngines.some(
+        (e) => e.id === synthesizerEngineId,
+      )
+        ? synthesizerEngineId
+        : synthesizableEngines[0]?.id || "codex";
 
       const mrPayload: MrConfig = {
         enabled,
         auto_review: autoReview,
         mode,
         synthesizer_enabled: synthesizerEnabled,
-        synthesizer_engine_id: synthesizerEngineId || "codex",
+        synthesizer_engine_id: safeSynthesizerId,
         max_concurrency: parsedConcurrency,
         timeout_sec: parsedTimeout,
         diff_font_size: clampDiffFontSize(diffFontSize),
@@ -1138,7 +1154,7 @@ export function MrSettingsPanel({
                   setSynthesizerEngineId((e.currentTarget as HTMLSelectElement).value)
                 }
               >
-                {engines.map((eng) => (
+                {synthesizableEngines.map((eng) => (
                   <option key={eng.id} value={eng.id}>
                     {eng.name} ({eng.id})
                   </option>
@@ -1155,6 +1171,43 @@ export function MrSettingsPanel({
               <h3 class="card-title">{t("mrEnginesSection")}</h3>
             </div>
           </div>
+
+          {pluginEngines.length > 0 && (
+            <div class="mr-plugin-notice-row" id="mr-plugin-engines-notice">
+              <div class="mr-plugin-notice-info">
+                <div class="mr-engine-group-title" style={{ marginBottom: 0 }}>
+                  {t("mrPluginEnginesTitle")}
+                </div>
+                <div class="field-hint">{t("mrPluginEnginesHint")}</div>
+                <div class="mr-plugin-notice-chips">
+                  {pluginEngines.map((eng) => (
+                    <span key={eng.id} class="mr-engine-card-info">
+                      <strong>{eng.name}</strong>
+                      <span class="badge mono">{eng.id}</span>
+                      <span class={`badge ${eng.enabled && eng.available ? "enabled" : "warn"}`}>
+                        {eng.enabled && eng.available
+                          ? t("mrPluginEngineActive")
+                          : t("mrPluginEngineInactive")}
+                      </span>
+                      {eng.unavailableReason && (
+                        <span class="field-hint">{eng.unavailableReason}</span>
+                      )}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              {onOpenPlugins && (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  id="btn-mr-open-plugins"
+                  onClick={onOpenPlugins}
+                >
+                  {t("mrPluginEnginesManageBtn")}
+                </button>
+              )}
+            </div>
+          )}
 
           <div class="mr-engine-group-title">{t("mrBuiltinClisTitle")}</div>
           <div class="mr-engine-cards">
