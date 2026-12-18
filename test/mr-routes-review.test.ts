@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "bun:test";
@@ -598,38 +599,37 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
 
     // Test client disconnect aborts in-flight review cleanly
     holdMode = true;
-    const disconnectController = new AbortController();
-    let disconnectReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
-    const disconnectPromise = fetch(`${ui.origin}/api/mr/review`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Baton-Token": ui.token,
+    const disconnectBody = JSON.stringify({
+      canonicalUrl: mrUrl,
+      baseSha,
+      headSha,
+      path: "src/app.ts",
+      force: true,
+    });
+    let disconnectRes: http.IncomingMessage | null = null;
+    const disconnectReq = http.request(
+      new URL("/api/mr/review", ui.origin),
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(disconnectBody),
+          "X-Baton-Token": ui.token,
+        },
       },
-      body: JSON.stringify({
-        canonicalUrl: mrUrl,
-        baseSha,
-        headSha,
-        path: "src/app.ts",
-        force: true,
-      }),
-      signal: disconnectController.signal,
-    })
-      .then(async (res) => {
-        const reader = res.body?.getReader();
-        if (!reader) return;
-        disconnectReader = reader;
-        try {
-          while (true) {
-            const { done } = await reader.read();
-            if (done) break;
-          }
-        } finally {
-          disconnectReader = null;
-          reader.releaseLock();
-        }
-      })
-      .catch(() => null);
+      (res) => {
+        disconnectRes = res;
+        res.on("error", () => {
+          // Ignore expected stream error after destroy
+        });
+        res.resume();
+      },
+    );
+    const disconnectClosed = new Promise<void>((resolve) => {
+      disconnectReq.on("error", () => resolve());
+      disconnectReq.on("close", () => resolve());
+    });
+    disconnectReq.end(disconnectBody);
 
     for (let i = 0; i < 200 && !holdAbortSignal; i += 1) {
       await new Promise((r) => setTimeout(r, 15));
@@ -637,9 +637,9 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
     assert.ok(holdAbortSignal, "expected in-flight review fetch to start for disconnect test");
     assert.equal(holdAbortSignal.aborted, false);
     const firstHoldSignal = holdAbortSignal;
-    disconnectController.abort();
-    await (disconnectReader as ReadableStreamDefaultReader<Uint8Array> | null)?.cancel().catch(() => null);
-    await disconnectPromise;
+    disconnectReq.destroy();
+    (disconnectRes as http.IncomingMessage | null)?.destroy();
+    await disconnectClosed;
     for (let i = 0; i < 200 && !firstHoldSignal.aborted; i += 1) {
       await new Promise((r) => setTimeout(r, 15));
     }
