@@ -1,18 +1,13 @@
 /** @jsxImportSource preact */
 import { batch } from "@preact/signals";
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { MrSnapshot, SynthesizedReviewResult, TranslateFn } from "../../../types";
-import { getFileSummaryRisk } from "../diffUtils";
-import type { FunnelStageFilter } from "../FileTreeSidebar";
+import type { MrSnapshot, TranslateFn } from "../../../types";
 import type { MrViewPrefsLocal } from "../viewPrefs";
-import {
-  basenameOfPath,
-  computeFunnelInspection,
-  formatMrReviewDriftSummary,
-  resolveL1Diagnostics,
-  shouldShowMrUpdateReview,
-} from "./helpers";
+import { FunnelDeepReviewTab } from "./FunnelDeepReviewTab";
+import { FunnelPrefilterTab } from "./FunnelPrefilterTab";
+import { FunnelSynthesisTab } from "./FunnelSynthesisTab";
+import { basenameOfPath } from "./helpers";
 import { canRunWholeMrReview, useMrStore } from "./mrSignals";
+import { formatEngineStatusLabel, useFunnelPopoverStats } from "./useFunnelPopoverStats";
 
 export interface MrFunnelPopoverProps {
   t: TranslateFn;
@@ -41,244 +36,43 @@ export function MrFunnelPopover({
   onNextRiskJump,
 }: MrFunnelPopoverProps) {
   const store = useMrStore();
-  const configData = store.configData.value;
-  const readPaths = store.readPaths.value;
-  const activeFunnelStageTab = store.activeFunnelStageTab.value;
-  const funnelStats = store.funnelStats.value;
-  const funnelProgress = store.funnelProgress.value;
-  const triageByPath = store.triageByPath.value;
-  const mrReviewSession = store.mrReviewSession.value;
-  const reviewProgress = store.reviewProgress.value;
-  const canResumeReview = store.canResumeReview.value;
-  const reviewedCount = store.reviewedCount.value;
-  const enabledEngines = store.enabledEngines.value;
-  const activeFocusFile = store.activeFocusFile.value;
-  const engineEntries = store.engineEntries.value;
-  const reviewsByPath = store.reviewsByPath.value;
-  const riskByPath = store.riskByPath.value;
-  const hideFunnelFiltered = store.hideFunnelFiltered.value;
-  const hidePureMove = store.hidePureMove.value;
-  const reviewDrift = store.reviewDrift.value;
-  const lastReviewConfigSnapshot = store.lastReviewConfigSnapshot.value;
-
-  const synthStats = useMemo(() => {
-    let synthesizedCount = 0;
-    let deepRiskyCount = 0;
-    let p0 = 0;
-    let p1 = 0;
-    let p2 = 0;
-    let clean = 0;
-    let firstSynth: SynthesizedReviewResult | null = null;
-    for (const state of Object.values(reviewsByPath)) {
-      const hasDeepRisk = state.engineStates.some(
-        (e) => e.result && !e.result.error && e.result.items.some((it) => it.risk !== "none"),
-      );
-      if (hasDeepRisk) deepRiskyCount += 1;
-      if (state.synthesis) {
-        if (!firstSynth) firstSynth = state.synthesis;
-        synthesizedCount += 1;
-        const risk = getFileSummaryRisk([], state.synthesis);
-        if (risk === "high") p0 += 1;
-        else if (risk === "medium") p1 += 1;
-        else if (risk === "low") p2 += 1;
-        else if (risk === "none") clean += 1;
-      }
-    }
-    return { synthesizedCount, deepRiskyCount, p0, p1, p2, clean, firstSynth };
-  }, [reviewsByPath]);
-
-  const showSynthesisStage = Boolean(
-    configData?.config.synthesizer_enabled ||
-      synthStats.synthesizedCount > 0 ||
-      mrReviewSession?.synthesizing ||
-      mrReviewSession?.synthesisError,
-  );
-
-  useEffect(() => {
-    if (!showSynthesisStage && activeFunnelStageTab === "synthesis") {
-      store.activeFunnelStageTab.value = "deep";
-    }
-  }, [showSynthesisStage, activeFunnelStageTab, store]);
-
-  const configuredSynthEngine = useMemo(() => {
-    const id = configData?.config.synthesizer_engine_id;
-    if (!id) return undefined;
-    return configData?.engines.find((e) => e.id === id);
-  }, [configData]);
-
-  const synthEngineName =
-    mrReviewSession?.synthesizing?.engineName ||
-    configuredSynthEngine?.name ||
-    synthStats.firstSynth?.synthesizerName ||
-    configData?.config.synthesizer_engine_id ||
-    "";
-  const synthModel =
-    synthStats.firstSynth?.model ||
-    configuredSynthEngine?.model ||
-    configuredSynthEngine?.batonReviewModels?.[0] ||
-    "";
-
-  const synthStatus: "waiting" | "running" | "done" | "error" = mrReviewSession?.synthesizing
-    ? "running"
-    : mrReviewSession?.synthesisError
-      ? "error"
-      : !mrReviewSession?.running && synthStats.synthesizedCount > 0
-        ? "done"
-        : "waiting";
-
-  const synthesisPillLabel = (() => {
-    if (synthStatus === "running") {
-      const total = mrReviewSession?.synthesizing?.totalFiles;
-      if (total !== undefined && total > 0) {
-        return t("mrFunnelStatSynthesisProgress", {
-          done: mrReviewSession?.synthesizing?.doneFiles ?? 0,
-          total,
-        });
-      }
-      return t("mrFunnelStatSynthesisRunning");
-    }
-    if (synthStatus === "error") {
-      return t("mrFunnelStatSynthesisError");
-    }
-    if (synthStatus === "done") {
-      return t("mrFunnelStatSynthesisDone", { count: synthStats.synthesizedCount });
-    }
-    return t("mrFunnelStatSynthesisWaiting");
-  })();
-
-  const synthRunningTotal = mrReviewSession?.synthesizing?.totalFiles ?? 0;
-  const synthRunningDone = mrReviewSession?.synthesizing?.doneFiles ?? 0;
-  const synthPct =
-    synthRunningTotal > 0
-      ? Math.min(100, Math.round((synthRunningDone / synthRunningTotal) * 100))
-      : 0;
-
-  const fileRiskCounts = useMemo(() => {
-    let high = 0;
-    let medium = 0;
-    let low = 0;
-    let none = 0;
-    for (const risk of riskByPath.values()) {
-      if (risk === "high") high += 1;
-      else if (risk === "medium") medium += 1;
-      else if (risk === "low") low += 1;
-      else if (risk === "none") none += 1;
-    }
-    return { high, medium, low, none };
-  }, [riskByPath]);
-
-  const funnelInspection = useMemo(
-    () => computeFunnelInspection(snapshot, triageByPath, t),
-    [snapshot, triageByPath, t],
-  );
-
-  const scopedReadCount = useMemo(
-    () => funnelInspection.l2Files.filter((f) => readPaths.has(f.path)).length,
-    [funnelInspection.l2Files, readPaths],
-  );
-
-  const userPickedSubtabRef = useRef(false);
-  const [prefilterSubtab, setPrefilterSubtab] = useState<"l1" | "l0" | "all">(() =>
-    funnelInspection.l1Files.length > 0 ? "l1" : "all",
-  );
-
-  useEffect(() => {
-    if (!userPickedSubtabRef.current && funnelInspection.l1Files.length > 0) {
-      setPrefilterSubtab("l1");
-    }
-  }, [funnelInspection.l1Files.length]);
-
-  const resolvedL1Diagnostics = useMemo(
-    () =>
-      resolveL1Diagnostics({
-        funnelProgress,
-        l1FilteredCount: funnelInspection.l1Files.length,
-        triageByPath,
-        mrReviewSession,
-        configData,
-        t,
-      }),
-    [
-      funnelProgress,
-      funnelInspection.l1Files.length,
-      triageByPath,
-      mrReviewSession,
-      configData,
-      t,
-    ],
-  );
-
-  const applySidebarStageFilter = useCallback(
-    (stage: FunnelStageFilter) => {
-      batch(() => {
-        store.funnelStageFilter.value = stage;
-        store.activePopover.value = null;
-        store.subView.value = "review";
-      });
-      if (
-        (stage === "prefilter" || stage === "l1" || stage === "l0") &&
-        (hideFunnelFiltered || hidePureMove)
-      ) {
-        onUpdateViewPref({ hideFunnelFiltered: false, hidePureMove: false });
-      } else if (stage === "all" && hideFunnelFiltered) {
-        onUpdateViewPref({ hideFunnelFiltered: false });
-      }
-    },
-    [store, hideFunnelFiltered, hidePureMove, onUpdateViewPref],
-  );
-
-  const reviewableCount = funnelStats.deepCrFiles;
-  const displayedPrefilterFiles =
-    prefilterSubtab === "l1"
-      ? funnelInspection.l1PreviewItems
-      : prefilterSubtab === "l0"
-        ? funnelInspection.l0PreviewItems
-        : funnelInspection.prefilterFiles;
-
-  const showCancelledResume = Boolean(
-    !mrReviewSession?.running &&
-      ((canResumeReview && reviewProgress) ||
-        (mrReviewSession?.scope === "mr" &&
-          mrReviewSession?.cancelled &&
-          canRunWholeMrReview(configData))),
-  );
-  const hasReviewedFiles = (reviewProgress?.reviewedPaths.length ?? 0) > 0;
-  const resumeRemaining =
-    reviewProgress && reviewProgress.remainingCount > 0
-      ? reviewProgress.remainingCount
-      : reviewableCount;
-  const showUpdateReview = shouldShowMrUpdateReview({
-    snapshot,
+  const {
     configData,
-    reviewDrift,
-    lastReviewConfigSnapshot,
+    readPaths,
+    activeFunnelStageTab,
+    funnelStats,
+    funnelProgress,
     mrReviewSession,
+    reviewProgress,
+    canResumeReview,
     reviewedCount,
-    canRunWholeMr: canRunWholeMrReview(configData),
-  });
-  const driftSummaryText =
-    showUpdateReview && reviewDrift ? formatMrReviewDriftSummary(reviewDrift, t) : "";
-
-  const engineStatusLabel = (eng: (typeof engineEntries)[number]) => {
-    switch (eng.status) {
-      case "running":
-        return t("mrEngineStatusRunning", {
-          done: eng.doneFiles ?? 0,
-          total: eng.totalFiles ?? 0,
-        });
-      case "done":
-        return t("mrEngineStatusDone");
-      case "error":
-        return t("mrEngineStatusError");
-      case "cancelled":
-        return t("mrEngineStatusCancelled");
-      case "skipped":
-        return t("mrEngineStatusSkipped");
-      case "pending":
-      default:
-        return t("mrEngineStatusPending");
-    }
-  };
+    enabledEngines,
+    activeFocusFile,
+    engineEntries,
+    synthStats,
+    showSynthesisStage,
+    synthEngineName,
+    synthModel,
+    synthStatus,
+    synthesisPillLabel,
+    synthRunningTotal,
+    synthRunningDone,
+    synthPct,
+    fileRiskCounts,
+    funnelInspection,
+    scopedReadCount,
+    prefilterSubtab,
+    selectPrefilterSubtab,
+    resolvedL1Diagnostics,
+    applySidebarStageFilter,
+    reviewableCount,
+    displayedPrefilterFiles,
+    showCancelledResume,
+    hasReviewedFiles,
+    resumeRemaining,
+    showUpdateReview,
+    driftSummaryText,
+  } = useFunnelPopoverStats({ store, snapshot, t, onUpdateViewPref });
 
   return (
     <div
@@ -440,406 +234,56 @@ export function MrFunnelPopover({
         )}
 
         {activeFunnelStageTab === "prefilter" && (
-          <div class="mr-funnel-inspector" id="mr-funnel-inspector-prefilter">
-            <div class="mr-funnel-prefilter-section">
-              <div class="mr-funnel-prefilter-head">
-                <span class="mr-funnel-prefilter-title">{t("mrFunnelPrefilterRuleTitle")}</span>
-                <span class="badge mono">-{funnelStats.l0Filtered}</span>
-              </div>
-              <div class="mr-funnel-inspector-desc">{t("mrFunnelPrefilterRuleDesc")}</div>
-              {funnelInspection.l0Breakdown.length > 0 && (
-                <div class="mr-funnel-inspector-chips">
-                  {funnelInspection.l0Breakdown.map((b) => (
-                    <span key={b.key} class="badge mono">
-                      {t(`mrFunnelL0Bucket_${b.key}`)} · {b.count}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div class="mr-funnel-prefilter-section">
-              <div class="mr-funnel-prefilter-head">
-                <span class="mr-funnel-prefilter-title">{t("mrFunnelPrefilterAiTitle")}</span>
-                <span class="badge mono">-{funnelStats.l1Filtered}</span>
-                <span
-                  class={`badge ${
-                    resolvedL1Diagnostics.status === "completed"
-                      ? "enabled"
-                      : resolvedL1Diagnostics.status === "running"
-                        ? "custom"
-                        : resolvedL1Diagnostics.status === "error"
-                          ? "danger"
-                          : resolvedL1Diagnostics.status === "skipped"
-                            ? "warn"
-                            : ""
-                  }`}
-                >
-                  {t(`mrFunnelL1Status_${resolvedL1Diagnostics.status}`)}
-                </span>
-              </div>
-              {(resolvedL1Diagnostics.providerName ||
-                resolvedL1Diagnostics.model ||
-                resolvedL1Diagnostics.inputCount !== undefined) && (
-                <div class="mr-funnel-l1-meta-row">
-                  {(resolvedL1Diagnostics.providerName || resolvedL1Diagnostics.model) && (
-                    <span class="badge mono">
-                      {[resolvedL1Diagnostics.providerName, resolvedL1Diagnostics.model]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
-                  )}
-                  {resolvedL1Diagnostics.inputCount !== undefined && (
-                    <span class="badge mono">
-                      {t("mrFunnelL1Counts", {
-                        input: resolvedL1Diagnostics.inputCount,
-                        cached: resolvedL1Diagnostics.cachedCount ?? 0,
-                        analyzed: resolvedL1Diagnostics.analyzedCount ?? 0,
-                      })}
-                    </span>
-                  )}
-                </div>
-              )}
-              {resolvedL1Diagnostics.status === "running" &&
-                resolvedL1Diagnostics.total !== undefined &&
-                resolvedL1Diagnostics.total > 0 && (
-                  <div class="mr-l1-progress-block">
-                    <div class="mr-progress-meta field-hint mono">
-                      <span>
-                        {t("mrFunnelL1RunningDetail", {
-                          done: resolvedL1Diagnostics.done ?? 0,
-                          total: resolvedL1Diagnostics.total,
-                          batch: resolvedL1Diagnostics.batchIndex ?? 0,
-                          batches: resolvedL1Diagnostics.totalBatches ?? 0,
-                        })}
-                      </span>
-                      <span>
-                        {Math.min(
-                          100,
-                          Math.round(
-                            ((resolvedL1Diagnostics.done ?? 0) / resolvedL1Diagnostics.total) * 100,
-                          ),
-                        )}
-                        %
-                      </span>
-                    </div>
-                    <div class="mr-progress-track">
-                      <div
-                        class="mr-progress-fill"
-                        style={{
-                          width: `${Math.min(
-                            100,
-                            Math.round(
-                              ((resolvedL1Diagnostics.done ?? 0) / resolvedL1Diagnostics.total) * 100,
-                            ),
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-              {funnelInspection.l1Breakdown.length > 0 && (
-                <div class="mr-funnel-inspector-chips">
-                  {funnelInspection.l1Breakdown.map((b) => (
-                    <span key={b.key} class="badge custom mono">
-                      {t(`mrFunnelCat_${b.key}`)} · {b.count}
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              {(resolvedL1Diagnostics.status === "disabled" ||
-                resolvedL1Diagnostics.status === "skipped" ||
-                resolvedL1Diagnostics.status === "error") && (
-                <div
-                  class={`notice ${
-                    resolvedL1Diagnostics.status === "error" ? "error" : "warning"
-                  } mr-funnel-l1-reason-box`}
-                >
-                  <span class="mr-funnel-l1-reason-text" title={resolvedL1Diagnostics.reason}>
-                    {resolvedL1Diagnostics.reason}
-                  </span>
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    onClick={() => {
-                      batch(() => {
-                        store.activePopover.value = null;
-                        store.subView.value = "settings";
-                      });
-                    }}
-                  >
-                    {t("mrFunnelGoToSettingsBtn")}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {funnelInspection.prefilterFiles.length > 0 && (
-              <div class="mr-funnel-subtabs" role="tablist">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={prefilterSubtab === "l1"}
-                  class={`mr-chip ${prefilterSubtab === "l1" ? "active" : ""}`}
-                  onClick={() => {
-                    userPickedSubtabRef.current = true;
-                    setPrefilterSubtab("l1");
-                  }}
-                >
-                  {t("mrFunnelSubtabL1", { count: funnelInspection.l1Files.length })}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={prefilterSubtab === "l0"}
-                  class={`mr-chip ${prefilterSubtab === "l0" ? "active" : ""}`}
-                  onClick={() => {
-                    userPickedSubtabRef.current = true;
-                    setPrefilterSubtab("l0");
-                  }}
-                >
-                  {t("mrFunnelSubtabL0", { count: funnelInspection.l0Files.length })}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={prefilterSubtab === "all"}
-                  class={`mr-chip ${prefilterSubtab === "all" ? "active" : ""}`}
-                  onClick={() => {
-                    userPickedSubtabRef.current = true;
-                    setPrefilterSubtab("all");
-                  }}
-                >
-                  {t("mrFunnelSubtabAll", { count: funnelInspection.prefilterFiles.length })}
-                </button>
-              </div>
-            )}
-
-            {displayedPrefilterFiles.length === 0 ? (
-              <div class="mr-funnel-inspector-empty">{t("mrFunnelPrefilterEmpty")}</div>
-            ) : (
-              <div class="mr-funnel-file-list">
-                {displayedPrefilterFiles.map((item) => (
-                  <button
-                    key={item.file.path}
-                    type="button"
-                    class="mr-funnel-file-row"
-                    onClick={() => {
-                      batch(() => {
-                        store.selectedPath.value = item.file.path;
-                        store.focusedCommentId.value = null;
-                        store.activePopover.value = null;
-                        store.subView.value = "review";
-                      });
-                    }}
-                  >
-                    <div class="mr-funnel-file-row-top">
-                      <span class="mr-funnel-file-path mono">{item.file.path}</span>
-                      <span class="mr-funnel-file-badges">
-                        <span
-                          class={`badge mr-funnel-source-badge ${
-                            item.source === "ai" ? "is-ai" : "is-rule"
-                          }`}
-                        >
-                          {item.source === "ai" ? t("mrFunnelSourceAi") : t("mrFunnelSourceRule")}
-                        </span>
-                        {item.categoryLabel && (
-                          <span
-                            class={`badge${item.category === "custom_exclusion" ? " custom" : ""}`}
-                          >
-                            {item.categoryLabel}
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                    {item.reason && <span class="mr-funnel-file-reason">{item.reason}</span>}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div class="mr-funnel-inspector-footer">
-              {funnelInspection.l1Files.length > 0 && (
-                <button
-                  type="button"
-                  id="btn-funnel-filter-only-l1"
-                  class="btn btn-sm btn-primary"
-                  onClick={() => applySidebarStageFilter("l1")}
-                >
-                  {t("mrFunnelFilterOnlyL1", { count: funnelInspection.l1Files.length })}
-                </button>
-              )}
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => applySidebarStageFilter("prefilter")}
-              >
-                {t("mrFunnelFilterSidebarPrefilter")}
-              </button>
-            </div>
-          </div>
+          <FunnelPrefilterTab
+            t={t}
+            l0Filtered={funnelStats.l0Filtered}
+            l1Filtered={funnelStats.l1Filtered}
+            funnelInspection={funnelInspection}
+            resolvedL1Diagnostics={resolvedL1Diagnostics}
+            prefilterSubtab={prefilterSubtab}
+            displayedPrefilterFiles={displayedPrefilterFiles}
+            onSelectSubtab={selectPrefilterSubtab}
+            onGoToSettings={() => {
+              batch(() => {
+                store.activePopover.value = null;
+                store.subView.value = "settings";
+              });
+            }}
+            onSelectFile={(filePath) => {
+              batch(() => {
+                store.selectedPath.value = filePath;
+                store.focusedCommentId.value = null;
+                store.activePopover.value = null;
+                store.subView.value = "review";
+              });
+            }}
+            onApplySidebarStageFilter={applySidebarStageFilter}
+          />
         )}
 
         {activeFunnelStageTab === "deep" && (
-          <div class="mr-funnel-inspector" id="mr-funnel-inspector-deep">
-            <div class="mr-funnel-inspector-desc">
-              {t("mrFunnelL2InspectorDesc", {
-                done: reviewedCount,
-                total: funnelStats.deepCrFiles,
-                engines:
-                  enabledEngines.length > 0
-                    ? enabledEngines.map((e) => e.name).join(" / ")
-                    : t("mrPopoverNoActiveEngines"),
-              })}
-            </div>
-            <div class="mr-funnel-inspector-chips mr-deep-risk-summary">
-              <span class="mr-risk-pill mr-risk-pill-p0 mono" title={t("mrRiskTitleP0")}>
-                {t("mrRiskBadgeP0")} {fileRiskCounts.high}
-              </span>
-              <span class="mr-risk-pill mr-risk-pill-p1 mono" title={t("mrRiskTitleP1")}>
-                {t("mrRiskBadgeP1")} {fileRiskCounts.medium}
-              </span>
-              <span class="mr-risk-pill mr-risk-pill-p2 mono" title={t("mrRiskTitleP2")}>
-                {t("mrRiskBadgeP2")} {fileRiskCounts.low}
-              </span>
-              <span class="mr-risk-pill mr-risk-pill-clean mono">
-                {t("mrRiskNone")} {fileRiskCounts.none}
-              </span>
-            </div>
-            <div class="mr-funnel-inspector-footer">
-              <button
-                type="button"
-                class="btn btn-sm"
-                onClick={() => applySidebarStageFilter("deep")}
-              >
-                {t("mrFunnelFilterSidebarDeep")}
-              </button>
-            </div>
-          </div>
+          <FunnelDeepReviewTab
+            t={t}
+            reviewedCount={reviewedCount}
+            deepCrFiles={funnelStats.deepCrFiles}
+            enabledEngines={enabledEngines}
+            fileRiskCounts={fileRiskCounts}
+            onApplySidebarStageFilter={applySidebarStageFilter}
+          />
         )}
 
         {showSynthesisStage && activeFunnelStageTab === "synthesis" && (
-          <div class="mr-funnel-inspector" id="mr-funnel-inspector-synthesis">
-            <div class="mr-funnel-prefilter-head">
-              <span class="mr-funnel-prefilter-title">{t("mrFunnelSynthesisTitle")}</span>
-              <span
-                class={`badge ${
-                  synthStatus === "done"
-                    ? "enabled"
-                    : synthStatus === "running"
-                      ? "custom"
-                      : synthStatus === "error"
-                        ? "danger"
-                        : ""
-                }`}
-              >
-                {synthStatus === "running" && <span class="mr-mini-spinner" aria-hidden="true" />}{" "}
-                {t(`mrFunnelSynthStatus_${synthStatus}`)}
-              </span>
-            </div>
-
-            <div class="mr-funnel-l1-meta-row">
-              <span class="badge mono">
-                {[synthEngineName, synthModel].filter(Boolean).join(" · ") ||
-                  t("mrFunnelSynthNoEngine")}
-              </span>
-              <span class="badge mono">
-                {mrReviewSession?.synthesizing
-                  ? t("mrFunnelSynthInputRunning", {
-                      risky: synthStats.deepRiskyCount,
-                      queued: synthRunningTotal,
-                      verified: synthStats.synthesizedCount,
-                    })
-                  : t("mrFunnelSynthInputSummary", {
-                      risky: synthStats.deepRiskyCount,
-                      verified: synthStats.synthesizedCount,
-                    })}
-              </span>
-              {mrReviewSession?.synthesizing &&
-                (mrReviewSession.synthesizing.cachedFiles !== undefined ||
-                  mrReviewSession.synthesizing.cleanFiles !== undefined) && (
-                  <span class="badge mono">
-                    {t("mrFunnelSynthCacheCleanCounts", {
-                      cached: mrReviewSession.synthesizing.cachedFiles ?? 0,
-                      clean: mrReviewSession.synthesizing.cleanFiles ?? 0,
-                    })}
-                  </span>
-                )}
-            </div>
-
-            <div class="mr-funnel-inspector-desc">
-              {synthStatus === "running"
-                ? t("mrFunnelSynthDescRunning", {
-                    engine: synthEngineName || t("mrFunnelSynthesisTitle"),
-                  })
-                : synthStatus === "done"
-                  ? t("mrFunnelSynthDescDone", {
-                      verified: synthStats.synthesizedCount,
-                      risky: synthStats.deepRiskyCount,
-                    })
-                  : synthStatus === "error"
-                    ? t("mrFunnelSynthDescError")
-                    : t("mrFunnelSynthDescWaiting", {
-                        engine: synthEngineName || t("mrFunnelSynthesisTitle"),
-                      })}
-            </div>
-
-            {mrReviewSession?.synthesizing && (
-              <div class="mr-l1-progress-block">
-                <div class="mr-progress-meta field-hint mono">
-                  <span
-                    class="mr-synth-current-path"
-                    title={mrReviewSession.synthesizing.currentPath || ""}
-                  >
-                    {synthRunningTotal > 0
-                      ? t("mrSynthesisProgress", {
-                          done: synthRunningDone,
-                          total: synthRunningTotal,
-                        })
-                      : t("mrFunnelSynthStatus_running")}
-                    {mrReviewSession.synthesizing.currentPath
-                      ? ` · ${mrReviewSession.synthesizing.currentPath}`
-                      : ""}
-                  </span>
-                  {synthRunningTotal > 0 && <span>{synthPct}%</span>}
-                </div>
-                {synthRunningTotal > 0 && (
-                  <div class="mr-progress-track">
-                    <div class="mr-progress-fill" style={{ width: `${synthPct}%` }} />
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div class="mr-funnel-synth-breakdown-row">
-              <span class="mr-funnel-synth-breakdown-label">
-                {t("mrFunnelSynthBreakdownLabel")}
-              </span>
-              <div class="mr-funnel-inspector-chips mr-deep-risk-summary">
-                <span class="mr-risk-pill mr-risk-pill-p0 mono" title={t("mrRiskTitleP0")}>
-                  {t("mrRiskBadgeP0")} {synthStats.p0}
-                </span>
-                <span class="mr-risk-pill mr-risk-pill-p1 mono" title={t("mrRiskTitleP1")}>
-                  {t("mrRiskBadgeP1")} {synthStats.p1}
-                </span>
-                <span class="mr-risk-pill mr-risk-pill-p2 mono" title={t("mrRiskTitleP2")}>
-                  {t("mrRiskBadgeP2")} {synthStats.p2}
-                </span>
-                <span class="mr-risk-pill mr-risk-pill-clean mono">
-                  {t("mrRiskNone")} {synthStats.clean}
-                </span>
-              </div>
-            </div>
-
-            {mrReviewSession?.synthesisError && (
-              <div class="notice error mr-funnel-l1-reason-box">
-                <span class="mr-funnel-l1-reason-text" title={mrReviewSession.synthesisError}>
-                  {mrReviewSession.synthesisError}
-                </span>
-              </div>
-            )}
-          </div>
+          <FunnelSynthesisTab
+            t={t}
+            synthStatus={synthStatus}
+            synthEngineName={synthEngineName}
+            synthModel={synthModel}
+            synthStats={synthStats}
+            synthRunningTotal={synthRunningTotal}
+            synthRunningDone={synthRunningDone}
+            synthPct={synthPct}
+            mrReviewSession={mrReviewSession}
+          />
         )}
 
         {funnelProgress?.message && isFunnelL1Running && (
@@ -884,7 +328,7 @@ export function MrFunnelPopover({
                         {eng.status === "running" && (
                           <span class="mr-mini-spinner" aria-hidden="true" />
                         )}{" "}
-                        {engineStatusLabel(eng)}
+                        {formatEngineStatusLabel(eng, t)}
                       </span>
                     </div>
                     <div class="mr-popover-engine-meta">

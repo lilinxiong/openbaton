@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { fetchMrConfig, pickDirectory, saveMrConfig } from "../../../api";
+import { fetchMrConfig } from "../../../api";
 import type {
   MrCollaborationMode,
   MrConfigResponse,
-  MrLocalCliPreset,
   MrShortcutAction,
   MrShortcutsConfig,
   ResolvedEngineSummary,
@@ -17,25 +16,17 @@ import {
 } from "../shortcuts";
 import type { L1TriageOption } from "./FunnelConfigSection";
 import {
-  buildMrSettingsPayload,
   clampDiffFontSize,
   DEFAULT_DIFF_FONT_SIZE,
   DEFAULT_FUNNEL_CATEGORIES,
-  DEFAULT_MR_CUSTOM_PROMPT,
-  isMrSettingsDirty,
-  isMrSettingsValid,
-  joinCliArgs,
-  makeInitialLocalCliForm,
-  splitCliArgs,
   type DraftEngineRow,
   type FunnelNoiseCategory,
-  type LocalCliFormState,
-  type MrAutoSaveStatus,
 } from "./types";
-
-const AUTO_SAVE_DISCRETE_DELAY_MS = 150;
-const AUTO_SAVE_TEXT_DELAY_MS = 600;
+import { useMrAutoSave } from "./useMrAutoSave";
 import { useMrCloudAndAuth } from "./useMrCloudAndAuth";
+import { useMrCustomPromptDraft } from "./useMrCustomPromptDraft";
+import { useMrLocalCliDraft } from "./useMrLocalCliDraft";
+import { useMrWorkspaceDirs } from "./useMrWorkspaceDirs";
 import { useShortcutRecorder } from "./useShortcutRecorder";
 
 export interface UseMrSettingsStateOptions {
@@ -63,10 +54,6 @@ export function useMrSettingsState({
     ...DEFAULT_MR_SHORTCUTS,
   }));
   const [recordingAction, setRecordingAction] = useState<MrShortcutAction | null>(null);
-  const [workspaceDirs, setWorkspaceDirs] = useState<string[]>([]);
-  const [newWorkspaceDir, setNewWorkspaceDir] = useState<string>("");
-  const [pickingDir, setPickingDir] = useState<boolean>(false);
-  const [dirPickNotice, setDirPickNotice] = useState<string | null>(null);
   const [engines, setEngines] = useState<DraftEngineRow[]>([]);
 
   const [funnelL0Enabled, setFunnelL0Enabled] = useState<boolean>(true);
@@ -79,42 +66,16 @@ export function useMrSettingsState({
   );
   const [hydrated, setHydrated] = useState<boolean>(false);
 
-  const [customPrompt, setCustomPrompt] = useState<string>(DEFAULT_MR_CUSTOM_PROMPT);
-  const [customPromptDraft, setCustomPromptDraft] = useState<string>(DEFAULT_MR_CUSTOM_PROMPT);
-  const [customPromptEditing, setCustomPromptEditing] = useState<boolean>(false);
-  const [customPromptSaving, setCustomPromptSaving] = useState<boolean>(false);
-  const [customPromptNotice, setCustomPromptNotice] = useState<{
-    type: "success" | "error";
-    text: string;
-  } | null>(null);
-
-  const [showLocalCliForm, setShowLocalCliForm] = useState<boolean>(false);
-  const [localCliForm, setLocalCliForm] = useState<LocalCliFormState>(() =>
-    makeInitialLocalCliForm(configData?.localCliPresets),
-  );
-  const [localCliFormError, setLocalCliFormError] = useState<string | null>(null);
-
-  const [saving, setSaving] = useState<boolean>(false);
-  const [autoSaveStatus, setAutoSaveStatus] = useState<MrAutoSaveStatus>("idle");
-  const [saveError, setSaveError] = useState<string | null>(null);
-
   const skipNextConfigHydrateRef = useRef(false);
-  const justHydratedRef = useRef(false);
   const mountedRef = useRef(true);
-  const debounceTimerRef = useRef<number | null>(null);
-  const inFlightSaveRef = useRef<Promise<boolean> | null>(null);
-  const queuedSaveRef = useRef(false);
   const pendingCustomPromptOverrideRef = useRef<string | null>(null);
-  const editVersionRef = useRef(0);
-  const lastFlushedVersionRef = useRef(-1);
-  const autoSaveStatusRef = useRef<MrAutoSaveStatus>("idle");
-  autoSaveStatusRef.current = autoSaveStatus;
-  const prevContinuousRef = useRef<{
-    funnelL1Model: string;
-    funnelCustomPrompt: string;
-    diffFontSize: number;
-  } | null>(null);
-  const prevEditableSignatureRef = useRef<string | null>(null);
+  const isDirtyRef = useRef(false);
+  const runUnifiedSaveRef = useRef<
+    (options?: { customPromptOverride?: string }) => Promise<boolean>
+  >(async () => false);
+  const markConfigHydratedRef = useRef<
+    (continuous: { funnelL1Model: string; funnelCustomPrompt: string; diffFontSize: number }) => void
+  >(() => {});
 
   const syncMrConfigFromServer = useCallback(async () => {
     try {
@@ -136,6 +97,17 @@ export function useMrSettingsState({
   });
 
   const { hydrateCloudAndSessionsFromConfig, providers } = cloudAndAuth;
+  const workspaceDirsState = useMrWorkspaceDirs({ token, t });
+  const { hydrateWorkspaceDirs } = workspaceDirsState;
+  const customPromptState = useMrCustomPromptDraft({
+    configData,
+    t,
+    mountedRef,
+    pendingCustomPromptOverrideRef,
+    isDirtyRef,
+    runUnifiedSaveRef,
+  });
+  const { hydrateCustomPrompt } = customPromptState;
 
   useEffect(() => {
     if (!configData) return;
@@ -149,15 +121,15 @@ export function useMrSettingsState({
     setMode(cfg.mode);
     setSynthesizerEnabled(cfg.synthesizer_enabled);
     setSynthesizerEngineId(cfg.synthesizer_engine_id || "codex");
-    setDiffFontSize(clampDiffFontSize(cfg.diff_font_size));
+    const nextDiffFontSize = clampDiffFontSize(cfg.diff_font_size);
+    setDiffFontSize(nextDiffFontSize);
     setShortcuts(resolveShortcuts(cfg.shortcuts));
     setRecordingAction(null);
-    setWorkspaceDirs([...(cfg.workspace_dirs ?? [])]);
+    hydrateWorkspaceDirs(cfg.workspace_dirs);
 
     const funnel = cfg.funnel;
     const nextFunnelL1Model = funnel?.l1_model ?? "";
     const nextFunnelCustomPrompt = funnel?.custom_prompt ?? "";
-    const nextDiffFontSize = clampDiffFontSize(cfg.diff_font_size);
 
     setFunnelL0Enabled(funnel?.l0_enabled !== false);
     setFunnelL1Enabled(Boolean(funnel?.l1_enabled));
@@ -170,12 +142,7 @@ export function useMrSettingsState({
         : [...DEFAULT_FUNNEL_CATEGORIES],
     );
 
-    const hydratedPrompt =
-      cfg.custom_prompt === undefined ? DEFAULT_MR_CUSTOM_PROMPT : cfg.custom_prompt;
-    setCustomPrompt(hydratedPrompt);
-    setCustomPromptDraft(hydratedPrompt);
-    setCustomPromptEditing(false);
-    setCustomPromptNotice(null);
+    hydrateCustomPrompt(cfg.custom_prompt);
 
     setEngines(
       configData.engines.map((e: ResolvedEngineSummary) => ({
@@ -199,17 +166,13 @@ export function useMrSettingsState({
       })),
     );
     hydrateCloudAndSessionsFromConfig(configData);
-    prevContinuousRef.current = {
+    markConfigHydratedRef.current({
       funnelL1Model: nextFunnelL1Model,
       funnelCustomPrompt: nextFunnelCustomPrompt,
       diffFontSize: nextDiffFontSize,
-    };
-    prevEditableSignatureRef.current = null;
-    justHydratedRef.current = true;
-    setAutoSaveStatus("idle");
-    setSaveError(null);
+    });
     setHydrated(true);
-  }, [configData, hydrateCloudAndSessionsFromConfig]);
+  }, [configData, hydrateCloudAndSessionsFromConfig, hydrateCustomPrompt, hydrateWorkspaceDirs]);
 
   const enabledProviders = useMemo(
     () => providers.filter((p) => p.enabled !== false),
@@ -382,209 +345,17 @@ export function useMrSettingsState({
     );
   };
 
-  const nextUniqueEngineId = (base: string, existingCount: number): string => {
-    if (!engines.some((e) => e.id === base)) return base;
-    let idx = existingCount + 1;
-    while (engines.some((e) => e.id === `${base}-${idx}`)) {
-      idx += 1;
-    }
-    return `${base}-${idx}`;
-  };
-
-  const handleOpenAddLocalCliForm = () => {
-    setLocalCliFormError(null);
-    const base = makeInitialLocalCliForm(configData?.localCliPresets, "gemini-api");
-    base.id = nextUniqueEngineId("gemini-api", localCliEngines.length);
-    setLocalCliForm(base);
-    setShowLocalCliForm(true);
-  };
-
-  const handleSelectLocalCliPreset = (cliPreset: MrLocalCliPreset) => {
-    const meta = configData?.localCliPresets?.[cliPreset];
-    setLocalCliFormError(null);
-    setLocalCliForm((prev) => {
-      const baseId = cliPreset === "gemini-api" ? "gemini-api" : "local-cli";
-      const nextId =
-        prev.editingId !== null ? prev.id : nextUniqueEngineId(baseId, localCliEngines.length);
-      return {
-        ...prev,
-        id: nextId,
-        name:
-          meta?.label ?? (cliPreset === "gemini-api" ? "Gemini API CLI" : "Custom CLI / Skill"),
-        cliPreset,
-        command: meta?.command ?? (cliPreset === "gemini-api" ? "gemini-api" : ""),
-        argsText: cliPreset === "gemini-api" ? "" : prev.argsText,
-        model: meta?.defaultModel ?? (cliPreset === "gemini-api" ? "gemini-4-hydrogen" : ""),
-      };
-    });
-  };
-
-  const handleEditLocalCliEngine = (engine: DraftEngineRow) => {
-    setLocalCliFormError(null);
-    setLocalCliForm({
-      editingId: engine.id,
-      id: engine.id,
-      name: engine.name,
-      cliPreset: engine.cliPreset ?? (engine.command === "gemini-api" ? "gemini-api" : "custom"),
-      command: engine.command ?? "",
-      argsText: joinCliArgs(engine.args),
-      model: engine.model ?? "",
-      useProxy: engine.useProxy !== false,
-    });
-    setShowLocalCliForm(true);
-  };
-
-  const handleDeleteLocalCliEngine = (engineId: string) => {
-    setEngines((prev) => prev.filter((e) => e.id !== engineId));
-    if (synthesizerEngineId === engineId) {
-      setSynthesizerEngineId("codex");
-    }
-  };
-
-  const handleSubmitLocalCliForm = () => {
-    const cleanId = localCliForm.id.trim();
-    const cleanName = localCliForm.name.trim() || cleanId;
-    const isGemini = localCliForm.cliPreset === "gemini-api";
-    const cleanCommand = localCliForm.command.trim() || (isGemini ? "gemini-api" : "");
-    const cleanModel = localCliForm.model.trim() || (isGemini ? "gemini-4-hydrogen" : "");
-    const parsedArgs = isGemini ? [] : splitCliArgs(localCliForm.argsText);
-
-    if (!cleanId || !cleanCommand) {
-      setLocalCliFormError(t("mrLocalCliInvalid"));
-      return;
-    }
-
-    if (localCliForm.editingId === null && engines.some((e) => e.id === cleanId)) {
-      setLocalCliFormError(`Duplicate engine ID "${cleanId}"`);
-      return;
-    }
-
-    const geminiDetected =
-      configData?.localCliPresets?.["gemini-api"]?.detectedAvailable ?? false;
-
-    if (localCliForm.editingId !== null) {
-      setEngines((prev) =>
-        prev.map((e) =>
-          e.id === localCliForm.editingId
-            ? {
-                ...e,
-                name: cleanName,
-                cliPreset: localCliForm.cliPreset,
-                command: cleanCommand,
-                args: parsedArgs.length > 0 ? parsedArgs : undefined,
-                model: cleanModel || undefined,
-                useProxy: localCliForm.useProxy,
-                cliAvailable:
-                  isGemini && cleanCommand === "gemini-api" ? geminiDetected : e.cliAvailable,
-                available: e.enabled,
-              }
-            : e,
-        ),
-      );
-    } else {
-      const nextEngine: DraftEngineRow = {
-        id: cleanId,
-        name: cleanName,
-        kind: "local-cli",
-        enabled: true,
-        cliPreset: localCliForm.cliPreset,
-        command: cleanCommand,
-        ...(parsedArgs.length > 0 ? { args: parsedArgs } : {}),
-        ...(cleanModel ? { model: cleanModel } : {}),
-        useProxy: localCliForm.useProxy,
-        hasApiKey: false,
-        maskedApiKey: "",
-        batonReviewModels: [],
-        fallbackModels: [],
-        cliAvailable: isGemini && cleanCommand === "gemini-api" ? geminiDetected : false,
-        available: true,
-      };
-      setEngines((prev) => [...prev, nextEngine]);
-    }
-
-    setShowLocalCliForm(false);
-    setLocalCliFormError(null);
-  };
-
-  const handleAddWorkspaceDir = () => {
-    const trimmed = newWorkspaceDir.trim();
-    if (!trimmed) return;
-    if (!workspaceDirs.includes(trimmed)) {
-      setWorkspaceDirs((prev) => [...prev, trimmed]);
-    }
-    setNewWorkspaceDir("");
-    setDirPickNotice(null);
-  };
-
-  const handlePickWorkspaceDir = async () => {
-    if (pickingDir) return;
-    setPickingDir(true);
-    setDirPickNotice(null);
-    try {
-      const res = await pickDirectory(token, { prompt: t("mrPickDirPrompt") });
-      if (res.cancelled) return;
-      if (res.ok && res.path) {
-        const chosen = res.path.trim();
-        if (chosen) {
-          setWorkspaceDirs((prev) => (prev.includes(chosen) ? prev : [...prev, chosen]));
-        }
-        return;
-      }
-      setDirPickNotice(
-        res.supported === false ? t("mrPickDirUnsupported") : res.error || t("mrPickDirFailed"),
-      );
-    } catch (err) {
-      setDirPickNotice(err instanceof Error ? err.message : t("mrPickDirFailed"));
-    } finally {
-      setPickingDir(false);
-    }
-  };
-
-  const handleStartEditCustomPrompt = () => {
-    setCustomPromptDraft(customPrompt);
-    setCustomPromptEditing(true);
-    setCustomPromptNotice(null);
-  };
-
-  const handleResetDefaultCustomPrompt = () => {
-    setCustomPromptDraft(DEFAULT_MR_CUSTOM_PROMPT);
-  };
-
-  const handleCancelEditCustomPrompt = () => {
-    if (pendingCustomPromptOverrideRef.current !== null && !customPromptSaving) {
-      pendingCustomPromptOverrideRef.current = null;
-    }
-    setCustomPromptDraft(customPrompt);
-    setCustomPromptEditing(false);
-    setCustomPromptNotice(null);
-  };
-
-  const snapshotRef = useRef({
-    token,
-    hydrated,
+  const localCliState = useMrLocalCliDraft({
     configData,
-    enabled,
-    autoReview,
-    mode,
-    synthesizerEnabled,
-    synthesizerEngineId,
-    diffFontSize,
-    shortcuts,
-    workspaceDirs,
     engines,
-    synthesizableEngines,
-    providers,
-    funnelL0Enabled,
-    funnelL1Enabled,
-    funnelL1ProviderId,
-    funnelL1Model,
-    funnelCustomPrompt,
-    funnelCategories,
-    customPrompt,
-    customPromptDraft,
-    customPromptEditing,
+    localCliEngines,
+    setEngines,
+    synthesizerEngineId,
+    setSynthesizerEngineId,
+    t,
   });
-  snapshotRef.current = {
+
+  const autoSave = useMrAutoSave({
     token,
     hydrated,
     configData,
@@ -595,7 +366,7 @@ export function useMrSettingsState({
     synthesizerEngineId,
     diffFontSize,
     shortcuts,
-    workspaceDirs,
+    workspaceDirs: workspaceDirsState.workspaceDirs,
     engines,
     synthesizableEngines,
     providers,
@@ -605,577 +376,33 @@ export function useMrSettingsState({
     funnelL1Model,
     funnelCustomPrompt,
     funnelCategories,
-    customPrompt,
-    customPromptDraft,
-    customPromptEditing,
-  };
+    customPrompt: customPromptState.customPrompt,
+    customPromptDraft: customPromptState.customPromptDraft,
+    customPromptEditing: customPromptState.customPromptEditing,
+    t,
+    mountedRef,
+    skipNextConfigHydrateRef,
+    pendingCustomPromptOverrideRef,
+    setCustomPrompt: customPromptState.setCustomPrompt,
+    setCustomPromptDraft: customPromptState.setCustomPromptDraft,
+    setCustomPromptEditing: customPromptState.setCustomPromptEditing,
+    setCustomPromptNotice: customPromptState.setCustomPromptNotice,
+    setSynthesizerEngineId,
+    setEngines,
+    onConfigUpdated,
+    onConfigSaved,
+  });
 
-  const runUnifiedSave = useCallback(
-    async (options?: { customPromptOverride?: string }): Promise<boolean> => {
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-
-      if (options?.customPromptOverride !== undefined) {
-        pendingCustomPromptOverrideRef.current = options.customPromptOverride;
-      }
-
-      if (inFlightSaveRef.current) {
-        queuedSaveRef.current = true;
-        return inFlightSaveRef.current;
-      }
-
-      const execute = async (): Promise<boolean> => {
-        let lastSuccess = true;
-        while (true) {
-          queuedSaveRef.current = false;
-          const snap = snapshotRef.current;
-          if (!snap.hydrated || !snap.configData) {
-            break;
-          }
-          if (!isMrSettingsValid({ diffFontSize: snap.diffFontSize, engines: snap.engines })) {
-            break;
-          }
-
-          const hasPromptOverride = pendingCustomPromptOverrideRef.current !== null;
-          const effectiveCustomPrompt = hasPromptOverride
-            ? pendingCustomPromptOverrideRef.current!
-            : snap.customPrompt;
-
-          const dirtyNow = isMrSettingsDirty({
-            enabled: snap.enabled,
-            autoReview: snap.autoReview,
-            mode: snap.mode,
-            synthesizerEnabled: snap.synthesizerEnabled,
-            synthesizerEngineId: snap.synthesizerEngineId,
-            diffFontSize: snap.diffFontSize,
-            shortcuts: snap.shortcuts,
-            workspaceDirs: snap.workspaceDirs,
-            engines: snap.engines,
-            providers: snap.providers,
-            funnelL0Enabled: snap.funnelL0Enabled,
-            funnelL1Enabled: snap.funnelL1Enabled,
-            funnelL1ProviderId: snap.funnelL1ProviderId,
-            funnelL1Model: snap.funnelL1Model,
-            funnelCustomPrompt: snap.funnelCustomPrompt,
-            funnelCategories: snap.funnelCategories,
-            customPrompt: effectiveCustomPrompt,
-            customPromptDraft: snap.customPromptDraft,
-            customPromptEditing: false,
-            configData: snap.configData,
-          });
-
-          if (!dirtyNow && !hasPromptOverride) {
-            if (mountedRef.current) {
-              setSaving(false);
-              if (autoSaveStatusRef.current !== "saved") {
-                setAutoSaveStatus("idle");
-              }
-              setSaveError(null);
-            }
-            break;
-          }
-
-          const sentVersion = editVersionRef.current;
-          const sentPromptOverride = pendingCustomPromptOverrideRef.current;
-          lastFlushedVersionRef.current = sentVersion;
-
-          if (mountedRef.current) {
-            setSaving(true);
-            setAutoSaveStatus("saving");
-            setSaveError(null);
-          }
-
-          try {
-            const mrPayload = buildMrSettingsPayload({
-              enabled: snap.enabled,
-              autoReview: snap.autoReview,
-              mode: snap.mode,
-              synthesizerEnabled: snap.synthesizerEnabled,
-              synthesizerEngineId: snap.synthesizerEngineId,
-              diffFontSize: snap.diffFontSize,
-              shortcuts: snap.shortcuts,
-              workspaceDirs: snap.workspaceDirs,
-              engines: snap.engines,
-              synthesizableEngines: snap.synthesizableEngines,
-              providers: snap.providers,
-              funnelL0Enabled: snap.funnelL0Enabled,
-              funnelL1Enabled: snap.funnelL1Enabled,
-              funnelL1ProviderId: snap.funnelL1ProviderId,
-              funnelL1Model: snap.funnelL1Model,
-              funnelCustomPrompt: snap.funnelCustomPrompt,
-              funnelCategories: snap.funnelCategories,
-              customPrompt: effectiveCustomPrompt,
-              configData: snap.configData,
-            });
-
-            const updated = await saveMrConfig(snap.token, { mr: mrPayload });
-            if (
-              hasPromptOverride &&
-              pendingCustomPromptOverrideRef.current === sentPromptOverride
-            ) {
-              pendingCustomPromptOverrideRef.current = null;
-            }
-
-            const persistedPrompt =
-              updated.config.custom_prompt === undefined
-                ? effectiveCustomPrompt
-                : updated.config.custom_prompt;
-
-            snapshotRef.current = {
-              ...snapshotRef.current,
-              configData: updated,
-              ...(hasPromptOverride
-                ? {
-                    customPrompt: persistedPrompt,
-                    customPromptDraft: persistedPrompt,
-                    customPromptEditing: false,
-                  }
-                : {
-                    customPrompt: persistedPrompt,
-                  }),
-            };
-
-            if (mountedRef.current) {
-              if (hasPromptOverride) {
-                setCustomPrompt(persistedPrompt);
-                setCustomPromptDraft(persistedPrompt);
-                setCustomPromptEditing(false);
-                setCustomPromptNotice({ type: "success", text: t("mrPromptSaved") });
-              } else if (persistedPrompt !== snap.customPrompt) {
-                setCustomPrompt(persistedPrompt);
-              }
-              if (editVersionRef.current === sentVersion) {
-                const normalizedSynthId = updated.config.synthesizer_engine_id || "codex";
-                if (normalizedSynthId !== snap.synthesizerEngineId) {
-                  setSynthesizerEngineId(normalizedSynthId);
-                }
-                const serverById = new Map(updated.engines.map((e) => [e.id, e]));
-                setEngines((prev) => {
-                  let changed = false;
-                  const next = prev.map((row) => {
-                    const srv = serverById.get(row.id);
-                    if (!srv) return row;
-                    if (
-                      row.cliAvailable === srv.cliAvailable &&
-                      row.available === srv.available &&
-                      row.unavailableReason === srv.unavailableReason
-                    ) {
-                      return row;
-                    }
-                    changed = true;
-                    return {
-                      ...row,
-                      cliAvailable: srv.cliAvailable,
-                      available: srv.available,
-                      unavailableReason: srv.unavailableReason,
-                    };
-                  });
-                  return changed ? next : prev;
-                });
-              }
-            }
-
-            skipNextConfigHydrateRef.current = true;
-            onConfigUpdated(updated);
-            onConfigSaved?.();
-            lastSuccess = true;
-
-            if (queuedSaveRef.current || pendingCustomPromptOverrideRef.current !== null) {
-              continue;
-            }
-
-            if (mountedRef.current) {
-              const latest = snapshotRef.current;
-              const stillDirtyAfterSave = isMrSettingsDirty({
-                enabled: latest.enabled,
-                autoReview: latest.autoReview,
-                mode: latest.mode,
-                synthesizerEnabled: latest.synthesizerEnabled,
-                synthesizerEngineId: latest.synthesizerEngineId,
-                diffFontSize: latest.diffFontSize,
-                shortcuts: latest.shortcuts,
-                workspaceDirs: latest.workspaceDirs,
-                engines: latest.engines,
-                providers: latest.providers,
-                funnelL0Enabled: latest.funnelL0Enabled,
-                funnelL1Enabled: latest.funnelL1Enabled,
-                funnelL1ProviderId: latest.funnelL1ProviderId,
-                funnelL1Model: latest.funnelL1Model,
-                funnelCustomPrompt: latest.funnelCustomPrompt,
-                funnelCategories: latest.funnelCategories,
-                customPrompt: latest.customPrompt,
-                customPromptDraft: latest.customPromptDraft,
-                customPromptEditing: false,
-                configData: updated,
-              });
-              setSaving(false);
-              setAutoSaveStatus(stillDirtyAfterSave ? "pending" : "saved");
-              setSaveError(null);
-            }
-            break;
-          } catch (err) {
-            const errMsg = err instanceof Error ? err.message : String(err);
-            lastSuccess = false;
-            if (mountedRef.current) {
-              setSaving(false);
-              setAutoSaveStatus("error");
-              setSaveError(errMsg);
-              if (hasPromptOverride) {
-                setCustomPromptNotice({
-                  type: "error",
-                  text: t("mrPromptSaveFailed", { err: errMsg }),
-                });
-              }
-            }
-            break;
-          }
-        }
-        return lastSuccess;
-      };
-
-      const promise = execute().finally(() => {
-        if (inFlightSaveRef.current === promise) {
-          inFlightSaveRef.current = null;
-        }
-      });
-      inFlightSaveRef.current = promise;
-      return promise;
-    },
-    [onConfigSaved, onConfigUpdated, t],
-  );
-
-  const handleSaveCustomPrompt = async () => {
-    if (customPromptSaving || !configData) return;
-    const savedPrompt =
-      configData.config.custom_prompt === undefined
-        ? DEFAULT_MR_CUSTOM_PROMPT
-        : configData.config.custom_prompt;
-    if (customPromptDraft === savedPrompt && !isDirty) {
-      setCustomPrompt(savedPrompt);
-      setCustomPromptDraft(savedPrompt);
-      setCustomPromptEditing(false);
-      setCustomPromptNotice({ type: "success", text: t("mrPromptSaved") });
-      return;
-    }
-    setCustomPromptSaving(true);
-    setCustomPromptNotice(null);
-    try {
-      await runUnifiedSave({ customPromptOverride: customPromptDraft });
-    } finally {
-      if (mountedRef.current) {
-        setCustomPromptSaving(false);
-      }
-    }
-  };
-
-  const handleRetrySave = () => {
-    void runUnifiedSave();
-  };
-
-  const isDirty = useMemo(
-    () =>
-      hydrated &&
-      isMrSettingsDirty({
-        enabled,
-        autoReview,
-        mode,
-        synthesizerEnabled,
-        synthesizerEngineId,
-        diffFontSize,
-        shortcuts,
-        workspaceDirs,
-        engines,
-        providers,
-        funnelL0Enabled,
-        funnelL1Enabled,
-        funnelL1ProviderId,
-        funnelL1Model,
-        funnelCustomPrompt,
-        funnelCategories,
-        customPrompt,
-        customPromptDraft,
-        customPromptEditing,
-        includeCustomPromptDraft: false,
-        configData,
-      }),
-    [
-      hydrated,
-      enabled,
-      autoReview,
-      mode,
-      synthesizerEnabled,
-      synthesizerEngineId,
-      diffFontSize,
-      shortcuts,
-      workspaceDirs,
-      engines,
-      providers,
-      funnelL0Enabled,
-      funnelL1Enabled,
-      funnelL1ProviderId,
-      funnelL1Model,
-      funnelCustomPrompt,
-      funnelCategories,
-      customPrompt,
-      customPromptDraft,
-      customPromptEditing,
-      configData,
-    ],
-  );
-
-  const editableSignature = useMemo(
-    () =>
-      JSON.stringify({
-        enabled,
-        autoReview,
-        mode,
-        synthesizerEnabled,
-        synthesizerEngineId,
-        diffFontSize,
-        shortcuts,
-        workspaceDirs,
-        engines: engines.map((e) => ({
-          id: e.id,
-          name: e.name,
-          kind: e.kind,
-          enabled: e.enabled,
-          cli: e.cli,
-          cliPreset: e.cliPreset,
-          command: e.command,
-          args: e.args,
-          model: e.model,
-          useProxy: e.useProxy,
-        })),
-        funnelL0Enabled,
-        funnelL1Enabled,
-        funnelL1ProviderId,
-        funnelL1Model,
-        funnelCustomPrompt,
-        funnelCategories,
-        customPrompt,
-      }),
-    [
-      enabled,
-      autoReview,
-      mode,
-      synthesizerEnabled,
-      synthesizerEngineId,
-      diffFontSize,
-      shortcuts,
-      workspaceDirs,
-      engines,
-      funnelL0Enabled,
-      funnelL1Enabled,
-      funnelL1ProviderId,
-      funnelL1Model,
-      funnelCustomPrompt,
-      funnelCategories,
-      customPrompt,
-    ],
-  );
-
-  useEffect(() => {
-    if (!hydrated || !configData) return;
-
-    if (justHydratedRef.current) {
-      justHydratedRef.current = false;
-      prevEditableSignatureRef.current = editableSignature;
-      prevContinuousRef.current = { funnelL1Model, funnelCustomPrompt, diffFontSize };
-      return;
-    }
-
-    const editableChanged =
-      prevEditableSignatureRef.current !== null &&
-      prevEditableSignatureRef.current !== editableSignature;
-    prevEditableSignatureRef.current = editableSignature;
-
-    if (!isDirty) {
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-      if (
-        !inFlightSaveRef.current &&
-        (autoSaveStatusRef.current === "pending" || autoSaveStatusRef.current === "error")
-      ) {
-        setAutoSaveStatus("idle");
-        setSaveError(null);
-      }
-      prevContinuousRef.current = { funnelL1Model, funnelCustomPrompt, diffFontSize };
-      return;
-    }
-
-    if (!isMrSettingsValid({ diffFontSize, engines })) {
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-      return;
-    }
-
-    if (!editableChanged && debounceTimerRef.current !== null) {
-      return;
-    }
-
-    if (editableChanged) {
-      editVersionRef.current += 1;
-    }
-
-    const prevCont = prevContinuousRef.current;
-    const isContinuousEdit =
-      prevCont !== null &&
-      (prevCont.funnelL1Model !== funnelL1Model ||
-        prevCont.funnelCustomPrompt !== funnelCustomPrompt ||
-        prevCont.diffFontSize !== diffFontSize);
-    prevContinuousRef.current = { funnelL1Model, funnelCustomPrompt, diffFontSize };
-
-    const delayMs = isContinuousEdit ? AUTO_SAVE_TEXT_DELAY_MS : AUTO_SAVE_DISCRETE_DELAY_MS;
-    if (!inFlightSaveRef.current) {
-      setAutoSaveStatus("pending");
-      setSaveError(null);
-    }
-
-    if (debounceTimerRef.current !== null) {
-      window.clearTimeout(debounceTimerRef.current);
-    }
-    debounceTimerRef.current = window.setTimeout(() => {
-      debounceTimerRef.current = null;
-      void runUnifiedSave();
-    }, delayMs);
-  }, [
-    hydrated,
-    configData,
-    isDirty,
-    editableSignature,
-    diffFontSize,
-    engines,
-    funnelL1Model,
-    funnelCustomPrompt,
-    runUnifiedSave,
-  ]);
-
-  useEffect(() => {
-    const handleBeforeUnload = () => {
-      const snap = snapshotRef.current;
-      if (!snap.hydrated || !snap.configData) return;
-      if (!isMrSettingsValid({ diffFontSize: snap.diffFontSize, engines: snap.engines })) return;
-      const dirtyNow = isMrSettingsDirty({
-        enabled: snap.enabled,
-        autoReview: snap.autoReview,
-        mode: snap.mode,
-        synthesizerEnabled: snap.synthesizerEnabled,
-        synthesizerEngineId: snap.synthesizerEngineId,
-        diffFontSize: snap.diffFontSize,
-        shortcuts: snap.shortcuts,
-        workspaceDirs: snap.workspaceDirs,
-        engines: snap.engines,
-        providers: snap.providers,
-        funnelL0Enabled: snap.funnelL0Enabled,
-        funnelL1Enabled: snap.funnelL1Enabled,
-        funnelL1ProviderId: snap.funnelL1ProviderId,
-        funnelL1Model: snap.funnelL1Model,
-        funnelCustomPrompt: snap.funnelCustomPrompt,
-        funnelCategories: snap.funnelCategories,
-        customPrompt: snap.customPrompt,
-        customPromptDraft: snap.customPromptDraft,
-        customPromptEditing: false,
-        configData: snap.configData,
-      });
-      if (!dirtyNow || lastFlushedVersionRef.current === editVersionRef.current) return;
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-      lastFlushedVersionRef.current = editVersionRef.current;
-      const mrPayload = buildMrSettingsPayload({
-        enabled: snap.enabled,
-        autoReview: snap.autoReview,
-        mode: snap.mode,
-        synthesizerEnabled: snap.synthesizerEnabled,
-        synthesizerEngineId: snap.synthesizerEngineId,
-        diffFontSize: snap.diffFontSize,
-        shortcuts: snap.shortcuts,
-        workspaceDirs: snap.workspaceDirs,
-        engines: snap.engines,
-        synthesizableEngines: snap.synthesizableEngines,
-        providers: snap.providers,
-        funnelL0Enabled: snap.funnelL0Enabled,
-        funnelL1Enabled: snap.funnelL1Enabled,
-        funnelL1ProviderId: snap.funnelL1ProviderId,
-        funnelL1Model: snap.funnelL1Model,
-        funnelCustomPrompt: snap.funnelCustomPrompt,
-        funnelCategories: snap.funnelCategories,
-        customPrompt: snap.customPrompt,
-        configData: snap.configData,
-      });
-      try {
-        void fetch("/api/mr/config", {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/json",
-            ...(snap.token ? { "X-Baton-Token": snap.token } : {}),
-          },
-          body: JSON.stringify({ mr: mrPayload }),
-          keepalive: true,
-        });
-      } catch {
-        // ignore unload flush errors
-      }
-    };
-    window.addEventListener("beforeunload", handleBeforeUnload);
-    return () => {
-      window.removeEventListener("beforeunload", handleBeforeUnload);
-    };
-  }, []);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      const hadPendingTimer = debounceTimerRef.current !== null;
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current);
-        debounceTimerRef.current = null;
-      }
-      const snap = snapshotRef.current;
-      if (!snap.hydrated || !snap.configData) return;
-      if (!isMrSettingsValid({ diffFontSize: snap.diffFontSize, engines: snap.engines })) return;
-      const dirtyNow = isMrSettingsDirty({
-        enabled: snap.enabled,
-        autoReview: snap.autoReview,
-        mode: snap.mode,
-        synthesizerEnabled: snap.synthesizerEnabled,
-        synthesizerEngineId: snap.synthesizerEngineId,
-        diffFontSize: snap.diffFontSize,
-        shortcuts: snap.shortcuts,
-        workspaceDirs: snap.workspaceDirs,
-        engines: snap.engines,
-        providers: snap.providers,
-        funnelL0Enabled: snap.funnelL0Enabled,
-        funnelL1Enabled: snap.funnelL1Enabled,
-        funnelL1ProviderId: snap.funnelL1ProviderId,
-        funnelL1Model: snap.funnelL1Model,
-        funnelCustomPrompt: snap.funnelCustomPrompt,
-        funnelCategories: snap.funnelCategories,
-        customPrompt: snap.customPrompt,
-        customPromptDraft: snap.customPromptDraft,
-        customPromptEditing: false,
-        configData: snap.configData,
-      });
-      if ((hadPendingTimer || dirtyNow) && lastFlushedVersionRef.current !== editVersionRef.current) {
-        void runUnifiedSave();
-      }
-    };
-  }, [runUnifiedSave]);
+  isDirtyRef.current = autoSave.isDirty;
+  runUnifiedSaveRef.current = autoSave.runUnifiedSave;
+  markConfigHydratedRef.current = autoSave.markConfigHydrated;
 
   return {
     ...cloudAndAuth,
     enabledProviders,
     disabledProviders,
     selectedDisabledL1Provider,
-    isDirty,
+    isDirty: autoSave.isDirty,
     enabled,
     setEnabled,
     autoReview,
@@ -1192,12 +419,12 @@ export function useMrSettingsState({
     setShortcuts,
     recordingAction,
     setRecordingAction,
-    workspaceDirs,
-    setWorkspaceDirs,
-    newWorkspaceDir,
-    setNewWorkspaceDir,
-    pickingDir,
-    dirPickNotice,
+    workspaceDirs: workspaceDirsState.workspaceDirs,
+    setWorkspaceDirs: workspaceDirsState.setWorkspaceDirs,
+    newWorkspaceDir: workspaceDirsState.newWorkspaceDir,
+    setNewWorkspaceDir: workspaceDirsState.setNewWorkspaceDir,
+    pickingDir: workspaceDirsState.pickingDir,
+    dirPickNotice: workspaceDirsState.dirPickNotice,
     builtinEngines,
     localCliEngines,
     synthesizableEngines,
@@ -1212,41 +439,41 @@ export function useMrSettingsState({
     funnelCustomPrompt,
     setFunnelCustomPrompt,
     funnelCategories,
-    customPrompt,
-    customPromptDraft,
-    setCustomPromptDraft,
-    customPromptEditing,
-    customPromptSaving,
-    customPromptNotice,
-    setCustomPromptNotice,
-    handleStartEditCustomPrompt,
-    handleResetDefaultCustomPrompt,
-    handleCancelEditCustomPrompt,
-    handleSaveCustomPrompt,
+    customPrompt: customPromptState.customPrompt,
+    customPromptDraft: customPromptState.customPromptDraft,
+    setCustomPromptDraft: customPromptState.setCustomPromptDraft,
+    customPromptEditing: customPromptState.customPromptEditing,
+    customPromptSaving: customPromptState.customPromptSaving,
+    customPromptNotice: customPromptState.customPromptNotice,
+    setCustomPromptNotice: customPromptState.setCustomPromptNotice,
+    handleStartEditCustomPrompt: customPromptState.handleStartEditCustomPrompt,
+    handleResetDefaultCustomPrompt: customPromptState.handleResetDefaultCustomPrompt,
+    handleCancelEditCustomPrompt: customPromptState.handleCancelEditCustomPrompt,
+    handleSaveCustomPrompt: customPromptState.handleSaveCustomPrompt,
     l1TriageOptions,
     selectedL1Option,
-    showLocalCliForm,
-    setShowLocalCliForm,
-    localCliForm,
-    setLocalCliForm,
-    localCliFormError,
-    setLocalCliFormError,
-    saving,
-    autoSaveStatus,
-    saveError,
-    setSaveError,
-    handleRetrySave,
+    showLocalCliForm: localCliState.showLocalCliForm,
+    setShowLocalCliForm: localCliState.setShowLocalCliForm,
+    localCliForm: localCliState.localCliForm,
+    setLocalCliForm: localCliState.setLocalCliForm,
+    localCliFormError: localCliState.localCliFormError,
+    setLocalCliFormError: localCliState.setLocalCliFormError,
+    saving: autoSave.saving,
+    autoSaveStatus: autoSave.autoSaveStatus,
+    saveError: autoSave.saveError,
+    setSaveError: autoSave.setSaveError,
+    handleRetrySave: autoSave.handleRetrySave,
     shortcutConflicts,
     allShortcutsDefault,
     toggleEngineEnabled,
     toggleEngineProxy,
     toggleFunnelCategory,
-    handleOpenAddLocalCliForm,
-    handleSelectLocalCliPreset,
-    handleEditLocalCliEngine,
-    handleDeleteLocalCliEngine,
-    handleSubmitLocalCliForm,
-    handleAddWorkspaceDir,
-    handlePickWorkspaceDir,
+    handleOpenAddLocalCliForm: localCliState.handleOpenAddLocalCliForm,
+    handleSelectLocalCliPreset: localCliState.handleSelectLocalCliPreset,
+    handleEditLocalCliEngine: localCliState.handleEditLocalCliEngine,
+    handleDeleteLocalCliEngine: localCliState.handleDeleteLocalCliEngine,
+    handleSubmitLocalCliForm: localCliState.handleSubmitLocalCliForm,
+    handleAddWorkspaceDir: workspaceDirsState.handleAddWorkspaceDir,
+    handlePickWorkspaceDir: workspaceDirsState.handlePickWorkspaceDir,
   };
 }

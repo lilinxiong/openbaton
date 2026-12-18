@@ -1,0 +1,155 @@
+import type {
+  ApiProviderPresetId,
+  ApiProviderProtocol,
+  ApiProviderStatus,
+  SaveProviderRequest,
+} from "../../types";
+import type { NormalizedPreset } from "./presets";
+
+export interface ProviderDraft {
+  isNew: boolean;
+  id: string;
+  name: string;
+  preset: ApiProviderPresetId;
+  protocol: ApiProviderProtocol;
+  base_url: string;
+  models: string[];
+  execution_models: string[];
+  implementation_models: string[];
+  investigation_models: string[];
+  review_models: string[];
+  triage_models: string[];
+  apiKeyInput: string;
+  clearApiKey: boolean;
+  hasApiKey: boolean;
+  apiKeyHint: string;
+  disclaimer_accepted_at?: string;
+  enabled: boolean;
+  mr_enabled?: boolean;
+  allowed_hosts: string[];
+}
+
+export function formatCurrencyAmount(currency: string, amount: string): string {
+  const upper = currency.trim().toUpperCase();
+  if (upper === "CNY" || upper === "RMB") return `¥${amount}`;
+  if (upper === "USD") return `$${amount}`;
+  return `${amount} ${upper}`;
+}
+
+export function quotaSeverityClass(usedPercent: number): string {
+  if (usedPercent >= 95) return "is-danger";
+  if (usedPercent >= 75) return "is-warn";
+  return "is-ok";
+}
+
+export function formatQuotaWindowShortLabel(name: string): string {
+  const s = name.trim().toLowerCase();
+  const hourMatch = s.match(/^(\d+)\s*h(?:our|r)?s?$/);
+  if (hourMatch) return `${hourMatch[1]}h`;
+  const dayMatch = s.match(/^(\d+)\s*d(?:ay)?s?$/);
+  if (dayMatch) return `${dayMatch[1]}d`;
+  const minMatch = s.match(/^(\d+)\s*m(?:in(?:ute)?)?s?$/);
+  if (minMatch) return `${minMatch[1]}m`;
+  if (s === "month") return "1M";
+  return name.trim();
+}
+
+export function normalizeProvidersCollection(
+  raw: ApiProviderStatus[] | Record<string, ApiProviderStatus> | undefined | null,
+): ApiProviderStatus[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  return Object.values(raw);
+}
+
+export function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
+  return {
+    isNew: false,
+    id: provider.id,
+    name: provider.name,
+    preset: provider.preset,
+    protocol: provider.protocol,
+    base_url: provider.base_url,
+    models: [...(provider.models ?? [])],
+    execution_models: [...(provider.execution_models ?? [])],
+    implementation_models: [...(provider.implementation_models ?? [])],
+    investigation_models: [...(provider.investigation_models ?? [])],
+    review_models: [...(provider.review_models ?? [])],
+    triage_models: [...(provider.triage_models ?? [])],
+    apiKeyInput: "",
+    clearApiKey: false,
+    hasApiKey: Boolean(provider.hasApiKey),
+    apiKeyHint: provider.apiKeyHint || provider.maskedApiKey || "",
+    disclaimer_accepted_at: provider.disclaimer_accepted_at,
+    enabled: provider.enabled !== false,
+    mr_enabled: provider.mr_enabled,
+    allowed_hosts: [...(provider.allowed_hosts ?? [])],
+  };
+}
+
+function nextUniqueProviderId(
+  presetId: ApiProviderPresetId,
+  existing: readonly ApiProviderStatus[],
+): string {
+  const base = presetId === "custom" ? "custom-provider" : presetId;
+  if (!existing.some((p) => p.id === base)) return base;
+  let n = 2;
+  while (existing.some((p) => p.id === `${base}-${n}`)) {
+    n += 1;
+  }
+  return `${base}-${n}`;
+}
+
+export function draftFromPreset(
+  preset: NormalizedPreset,
+  existing: readonly ApiProviderStatus[],
+): ProviderDraft {
+  const id = nextUniqueProviderId(preset.id, existing);
+  const models = [...preset.defaultModels];
+  const primary = models[0];
+  const triageDefault = preset.defaultTriageModel || primary;
+  return {
+    isNew: true,
+    id,
+    name: preset.label,
+    preset: preset.id,
+    protocol: preset.protocol,
+    base_url: preset.baseUrl,
+    models,
+    execution_models: primary ? [primary] : [],
+    implementation_models: primary ? [primary] : [],
+    investigation_models: primary ? [primary] : [],
+    review_models: primary ? [primary] : [],
+    triage_models: triageDefault ? [triageDefault] : [],
+    apiKeyInput: "",
+    clearApiKey: false,
+    hasApiKey: false,
+    apiKeyHint: "",
+    disclaimer_accepted_at: undefined,
+    enabled: true,
+    mr_enabled: false,
+    allowed_hosts: [],
+  };
+}
+
+export function buildSavePayload(
+  current: ProviderDraft,
+  extra?: Partial<SaveProviderRequest>,
+): SaveProviderRequest {
+  return {
+    name: current.name.trim() || current.id.trim(),
+    preset: current.preset,
+    protocol: current.protocol,
+    base_url: current.base_url.trim(),
+    models: current.models,
+    execution_models: current.execution_models,
+    implementation_models: current.implementation_models,
+    investigation_models: current.investigation_models,
+    review_models: current.review_models,
+    triage_models: current.triage_models,
+    enabled: current.enabled,
+    ...(current.apiKeyInput.trim() ? { apiKey: current.apiKeyInput.trim() } : {}),
+    ...(current.clearApiKey ? { clearApiKey: true } : {}),
+    ...extra,
+  };
+}

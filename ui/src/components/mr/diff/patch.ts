@@ -1,3 +1,4 @@
+import { diffChars, diffWordsWithSpace, type Change } from "diff";
 import gitDiffParser from "gitdiff-parser";
 import type { MrCommentSide } from "../../../types";
 import {
@@ -176,64 +177,86 @@ export function parseUnifiedDiffHunks(patch: string): ParsedDiffHunk[] {
   return hunks;
 }
 
+const INTRALINE_MAX_CHARS = 2000;
+const INTRALINE_MAX_EDIT_LENGTH = 400;
+
+function pushMergedSegment(
+  segments: IntralineSegment[],
+  text: string,
+  changed: boolean,
+): void {
+  if (!text) return;
+  const last = segments[segments.length - 1];
+  if (last && last.changed === changed) {
+    last.text += text;
+  } else {
+    segments.push({ text, changed });
+  }
+}
+
+function segmentsFromChanges(
+  changes: readonly Change[] | undefined,
+): { left: IntralineSegment[]; right: IntralineSegment[]; hasCommon: boolean } | null {
+  if (!changes) return null;
+  const left: IntralineSegment[] = [];
+  const right: IntralineSegment[] = [];
+  let hasCommon = false;
+
+  for (const change of changes) {
+    if (change.removed) {
+      pushMergedSegment(left, change.value, true);
+    } else if (change.added) {
+      pushMergedSegment(right, change.value, true);
+    } else {
+      if (change.value.trim().length > 0) {
+        hasCommon = true;
+      }
+      pushMergedSegment(left, change.value, false);
+      pushMergedSegment(right, change.value, false);
+    }
+  }
+
+  return { left, right, hasCommon };
+}
+
 export function computeIntralineHighlight(
   oldText: string,
   newText: string,
 ): { left: IntralineSegment[]; right: IntralineSegment[] } {
+  const unhighlighted = () => ({
+    left: oldText ? [{ text: oldText, changed: false }] : [],
+    right: newText ? [{ text: newText, changed: false }] : [],
+  });
+
   if (oldText === newText) {
-    return {
-      left: oldText ? [{ text: oldText, changed: false }] : [],
-      right: newText ? [{ text: newText, changed: false }] : [],
-    };
+    return unhighlighted();
   }
-  if (oldText.length > 2000 || newText.length > 2000) {
-    return {
-      left: oldText ? [{ text: oldText, changed: false }] : [],
-      right: newText ? [{ text: newText, changed: false }] : [],
-    };
-  }
-
-  const minLen = Math.min(oldText.length, newText.length);
-  let prefix = 0;
-  while (prefix < minLen && oldText.charCodeAt(prefix) === newText.charCodeAt(prefix)) {
-    prefix += 1;
-  }
-
-  let suffix = 0;
-  while (
-    suffix < minLen - prefix &&
-    oldText.charCodeAt(oldText.length - 1 - suffix) ===
-      newText.charCodeAt(newText.length - 1 - suffix)
+  if (
+    !oldText ||
+    !newText ||
+    oldText.length > INTRALINE_MAX_CHARS ||
+    newText.length > INTRALINE_MAX_CHARS
   ) {
-    suffix += 1;
+    return unhighlighted();
   }
 
-  if (prefix + suffix === 0) {
-    return {
-      left: oldText ? [{ text: oldText, changed: false }] : [],
-      right: newText ? [{ text: newText, changed: false }] : [],
-    };
+  const wordResult = segmentsFromChanges(
+    diffWordsWithSpace(oldText, newText, { maxEditLength: INTRALINE_MAX_EDIT_LENGTH }),
+  );
+  if (wordResult && wordResult.hasCommon) {
+    return { left: wordResult.left, right: wordResult.right };
   }
 
-  const buildSegments = (text: string): IntralineSegment[] => {
-    const segs: IntralineSegment[] = [];
-    if (prefix > 0) {
-      segs.push({ text: text.slice(0, prefix), changed: false });
-    }
-    const mid = text.slice(prefix, text.length - suffix);
-    if (mid) {
-      segs.push({ text: mid, changed: true });
-    }
-    if (suffix > 0) {
-      segs.push({ text: text.slice(text.length - suffix), changed: false });
-    }
-    return segs;
-  };
+  // Fallback to character-level diff for single-identifier or punctuation-heavy edits
+  // where word tokens share no unchanged non-whitespace token.
+  const charResult = segmentsFromChanges(
+    diffChars(oldText, newText, { maxEditLength: INTRALINE_MAX_EDIT_LENGTH }),
+  );
+  if (charResult && charResult.hasCommon) {
+    return { left: charResult.left, right: charResult.right };
+  }
 
-  return {
-    left: buildSegments(oldText),
-    right: buildSegments(newText),
-  };
+  return unhighlighted();
 }
 
 export function buildSplitDiffRows(lines: readonly ParsedDiffLine[]): SplitDiffRow[] {
