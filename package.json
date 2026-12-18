@@ -60,13 +60,21 @@
   ],
   "license": "MIT",
   "devDependencies": {
+    "@preact/signals": "^2.12.0",
     "@types/node": "^26.2.0",
+    "gitdiff-parser": "^0.3.1",
     "preact": "^11.3.0",
     "typescript": "^7.0.2",
     "uplot": "^1.6.32",
     "vite": "^8.4.1"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.125",
+    "@ai-sdk/google": "^4.0.145",
+    "@ai-sdk/openai-compatible": "^3.0.109",
+    "@hono/node-server": "^2.1.13",
+    "ai": "^7.1.14",
+    "hono": "^5.0.3",
     "smol-toml": "^1.9.1",
     "valibot": "^1.6.0"
   }
