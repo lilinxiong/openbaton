@@ -304,6 +304,8 @@ export function applyMrReviewStreamEvent(
               currentPath: ev.path,
               doneFiles: 0,
               totalFiles: ev.totalFiles ?? (ev.path ? 1 : sess.totalFiles),
+              cachedFiles: ev.cachedFiles,
+              cleanFiles: ev.cleanFiles,
             },
             synthesisError: null,
           };

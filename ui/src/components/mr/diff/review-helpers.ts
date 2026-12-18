@@ -52,8 +52,12 @@ export function getFileSummaryRisk(
   engineReviews: readonly EngineReviewResult[],
   synthesis: SynthesizedReviewResult | null,
 ): ReviewRisk | null {
-  if (synthesis && synthesis.items.length > 0) {
-    return maxRisk(synthesis.items.map((item) => item.risk));
+  if (synthesis) {
+    const nonNoneRisks = synthesis.items
+      .map((item) => item.risk)
+      .filter((risk) => risk !== "none");
+    if (nonNoneRisks.length === 0) return "none";
+    return maxRisk(nonNoneRisks) ?? "none";
   }
   const allRisks: ReviewRisk[] = [];
   for (const eng of engineReviews) {

@@ -1,7 +1,8 @@
 /** @jsxImportSource preact */
 import { batch } from "@preact/signals";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { MrSnapshot, TranslateFn } from "../../../types";
+import type { MrSnapshot, SynthesizedReviewResult, TranslateFn } from "../../../types";
+import { getFileSummaryRisk } from "../diffUtils";
 import type { FunnelStageFilter } from "../FileTreeSidebar";
 import type { MrViewPrefsLocal } from "../viewPrefs";
 import { basenameOfPath, computeFunnelInspection, resolveL1Diagnostics } from "./helpers";
@@ -46,9 +47,102 @@ export function MrFunnelPopover({
   const enabledEngines = store.enabledEngines.value;
   const activeFocusFile = store.activeFocusFile.value;
   const engineEntries = store.engineEntries.value;
+  const reviewsByPath = store.reviewsByPath.value;
   const riskByPath = store.riskByPath.value;
   const hideFunnelFiltered = store.hideFunnelFiltered.value;
   const hidePureMove = store.hidePureMove.value;
+
+  const synthStats = useMemo(() => {
+    let synthesizedCount = 0;
+    let deepRiskyCount = 0;
+    let p0 = 0;
+    let p1 = 0;
+    let p2 = 0;
+    let clean = 0;
+    let firstSynth: SynthesizedReviewResult | null = null;
+    for (const state of Object.values(reviewsByPath)) {
+      const hasDeepRisk = state.engineStates.some(
+        (e) => e.result && !e.result.error && e.result.items.some((it) => it.risk !== "none"),
+      );
+      if (hasDeepRisk) deepRiskyCount += 1;
+      if (state.synthesis) {
+        if (!firstSynth) firstSynth = state.synthesis;
+        synthesizedCount += 1;
+        const risk = getFileSummaryRisk([], state.synthesis);
+        if (risk === "high") p0 += 1;
+        else if (risk === "medium") p1 += 1;
+        else if (risk === "low") p2 += 1;
+        else if (risk === "none") clean += 1;
+      }
+    }
+    return { synthesizedCount, deepRiskyCount, p0, p1, p2, clean, firstSynth };
+  }, [reviewsByPath]);
+
+  const showSynthesisStage = Boolean(
+    configData?.config.synthesizer_enabled ||
+      synthStats.synthesizedCount > 0 ||
+      mrReviewSession?.synthesizing ||
+      mrReviewSession?.synthesisError,
+  );
+
+  useEffect(() => {
+    if (!showSynthesisStage && activeFunnelStageTab === "synthesis") {
+      store.activeFunnelStageTab.value = "deep";
+    }
+  }, [showSynthesisStage, activeFunnelStageTab, store]);
+
+  const configuredSynthEngine = useMemo(() => {
+    const id = configData?.config.synthesizer_engine_id;
+    if (!id) return undefined;
+    return configData?.engines.find((e) => e.id === id);
+  }, [configData]);
+
+  const synthEngineName =
+    mrReviewSession?.synthesizing?.engineName ||
+    configuredSynthEngine?.name ||
+    synthStats.firstSynth?.synthesizerName ||
+    configData?.config.synthesizer_engine_id ||
+    "";
+  const synthModel =
+    synthStats.firstSynth?.model ||
+    configuredSynthEngine?.model ||
+    configuredSynthEngine?.batonReviewModels?.[0] ||
+    "";
+
+  const synthStatus: "waiting" | "running" | "done" | "error" = mrReviewSession?.synthesizing
+    ? "running"
+    : mrReviewSession?.synthesisError
+      ? "error"
+      : !mrReviewSession?.running && synthStats.synthesizedCount > 0
+        ? "done"
+        : "waiting";
+
+  const synthesisPillLabel = (() => {
+    if (synthStatus === "running") {
+      const total = mrReviewSession?.synthesizing?.totalFiles;
+      if (total !== undefined && total > 0) {
+        return t("mrFunnelStatSynthesisProgress", {
+          done: mrReviewSession?.synthesizing?.doneFiles ?? 0,
+          total,
+        });
+      }
+      return t("mrFunnelStatSynthesisRunning");
+    }
+    if (synthStatus === "error") {
+      return t("mrFunnelStatSynthesisError");
+    }
+    if (synthStatus === "done") {
+      return t("mrFunnelStatSynthesisDone", { count: synthStats.synthesizedCount });
+    }
+    return t("mrFunnelStatSynthesisWaiting");
+  })();
+
+  const synthRunningTotal = mrReviewSession?.synthesizing?.totalFiles ?? 0;
+  const synthRunningDone = mrReviewSession?.synthesizing?.doneFiles ?? 0;
+  const synthPct =
+    synthRunningTotal > 0
+      ? Math.min(100, Math.round((synthRunningDone / synthRunningTotal) * 100))
+      : 0;
 
   const fileRiskCounts = useMemo(() => {
     let high = 0;
@@ -268,6 +362,31 @@ export function MrFunnelPopover({
               })}
             </span>
           </button>
+          {showSynthesisStage && (
+            <>
+              <span class="mr-funnel-arrow">→</span>
+              <button
+                type="button"
+                id="btn-funnel-stage-synthesis"
+                role="tab"
+                aria-selected={activeFunnelStageTab === "synthesis"}
+                class={`mr-funnel-stage-pill is-synthesis ${
+                  activeFunnelStageTab === "synthesis" ? "active" : ""
+                } ${synthStatus === "error" ? "is-error" : ""}`}
+                onClick={() => {
+                  store.activeFunnelStageTab.value =
+                    activeFunnelStageTab === "synthesis" ? null : "synthesis";
+                }}
+              >
+                {synthStatus === "running" ? (
+                  <span class="mr-mini-spinner" aria-hidden="true" />
+                ) : synthStatus === "error" ? (
+                  <span class="mr-funnel-status-dot is-error" aria-hidden="true" />
+                ) : null}
+                <span class="mono">{synthesisPillLabel}</span>
+              </button>
+            </>
+          )}
         </div>
 
         {activeFunnelStageTab === "all" && (
@@ -287,6 +406,7 @@ export function MrFunnelPopover({
                   total: funnelStats.deepCrFiles,
                 })}
               </span>
+              {showSynthesisStage && <span class="badge mono">{synthesisPillLabel}</span>}
             </div>
             <div class="mr-funnel-inspector-footer">
               <button
@@ -574,6 +694,129 @@ export function MrFunnelPopover({
           </div>
         )}
 
+        {showSynthesisStage && activeFunnelStageTab === "synthesis" && (
+          <div class="mr-funnel-inspector" id="mr-funnel-inspector-synthesis">
+            <div class="mr-funnel-prefilter-head">
+              <span class="mr-funnel-prefilter-title">{t("mrFunnelSynthesisTitle")}</span>
+              <span
+                class={`badge ${
+                  synthStatus === "done"
+                    ? "enabled"
+                    : synthStatus === "running"
+                      ? "custom"
+                      : synthStatus === "error"
+                        ? "danger"
+                        : ""
+                }`}
+              >
+                {synthStatus === "running" && <span class="mr-mini-spinner" aria-hidden="true" />}{" "}
+                {t(`mrFunnelSynthStatus_${synthStatus}`)}
+              </span>
+            </div>
+
+            <div class="mr-funnel-l1-meta-row">
+              <span class="badge mono">
+                {[synthEngineName, synthModel].filter(Boolean).join(" · ") ||
+                  t("mrFunnelSynthNoEngine")}
+              </span>
+              <span class="badge mono">
+                {mrReviewSession?.synthesizing
+                  ? t("mrFunnelSynthInputRunning", {
+                      risky: synthStats.deepRiskyCount,
+                      queued: synthRunningTotal,
+                      verified: synthStats.synthesizedCount,
+                    })
+                  : t("mrFunnelSynthInputSummary", {
+                      risky: synthStats.deepRiskyCount,
+                      verified: synthStats.synthesizedCount,
+                    })}
+              </span>
+              {mrReviewSession?.synthesizing &&
+                (mrReviewSession.synthesizing.cachedFiles !== undefined ||
+                  mrReviewSession.synthesizing.cleanFiles !== undefined) && (
+                  <span class="badge mono">
+                    {t("mrFunnelSynthCacheCleanCounts", {
+                      cached: mrReviewSession.synthesizing.cachedFiles ?? 0,
+                      clean: mrReviewSession.synthesizing.cleanFiles ?? 0,
+                    })}
+                  </span>
+                )}
+            </div>
+
+            <div class="mr-funnel-inspector-desc">
+              {synthStatus === "running"
+                ? t("mrFunnelSynthDescRunning", {
+                    engine: synthEngineName || t("mrFunnelSynthesisTitle"),
+                  })
+                : synthStatus === "done"
+                  ? t("mrFunnelSynthDescDone", {
+                      verified: synthStats.synthesizedCount,
+                      risky: synthStats.deepRiskyCount,
+                    })
+                  : synthStatus === "error"
+                    ? t("mrFunnelSynthDescError")
+                    : t("mrFunnelSynthDescWaiting", {
+                        engine: synthEngineName || t("mrFunnelSynthesisTitle"),
+                      })}
+            </div>
+
+            {mrReviewSession?.synthesizing && (
+              <div class="mr-l1-progress-block">
+                <div class="mr-progress-meta field-hint mono">
+                  <span
+                    class="mr-synth-current-path"
+                    title={mrReviewSession.synthesizing.currentPath || ""}
+                  >
+                    {synthRunningTotal > 0
+                      ? t("mrSynthesisProgress", {
+                          done: synthRunningDone,
+                          total: synthRunningTotal,
+                        })
+                      : t("mrFunnelSynthStatus_running")}
+                    {mrReviewSession.synthesizing.currentPath
+                      ? ` · ${mrReviewSession.synthesizing.currentPath}`
+                      : ""}
+                  </span>
+                  {synthRunningTotal > 0 && <span>{synthPct}%</span>}
+                </div>
+                {synthRunningTotal > 0 && (
+                  <div class="mr-progress-track">
+                    <div class="mr-progress-fill" style={{ width: `${synthPct}%` }} />
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div class="mr-funnel-synth-breakdown-row">
+              <span class="mr-funnel-synth-breakdown-label">
+                {t("mrFunnelSynthBreakdownLabel")}
+              </span>
+              <div class="mr-funnel-inspector-chips mr-deep-risk-summary">
+                <span class="mr-risk-pill mr-risk-pill-p0 mono" title={t("mrRiskTitleP0")}>
+                  {t("mrRiskBadgeP0")} {synthStats.p0}
+                </span>
+                <span class="mr-risk-pill mr-risk-pill-p1 mono" title={t("mrRiskTitleP1")}>
+                  {t("mrRiskBadgeP1")} {synthStats.p1}
+                </span>
+                <span class="mr-risk-pill mr-risk-pill-p2 mono" title={t("mrRiskTitleP2")}>
+                  {t("mrRiskBadgeP2")} {synthStats.p2}
+                </span>
+                <span class="mr-risk-pill mr-risk-pill-clean mono">
+                  {t("mrRiskNone")} {synthStats.clean}
+                </span>
+              </div>
+            </div>
+
+            {mrReviewSession?.synthesisError && (
+              <div class="notice error mr-funnel-l1-reason-box">
+                <span class="mr-funnel-l1-reason-text" title={mrReviewSession.synthesisError}>
+                  {mrReviewSession.synthesisError}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
         {funnelProgress?.message && isFunnelL1Running && (
           <div class="field-hint">
             {funnelProgress.message}
@@ -694,45 +937,6 @@ export function MrFunnelPopover({
           </div>
         )}
 
-        {mrReviewSession?.synthesizing && (
-          <div class="notice info mr-synth-progress-notice">
-            <div class="mr-synth-progress-top">
-              <span>
-                <span class="mr-mini-spinner" aria-hidden="true" />{" "}
-                {t("mrStatusBarSynthesizing", {
-                  name: mrReviewSession.synthesizing.engineName,
-                })}
-              </span>
-              {mrReviewSession.synthesizing.totalFiles !== undefined &&
-                mrReviewSession.synthesizing.totalFiles > 0 && (
-                  <span class="mono">
-                    {t("mrSynthesisProgress", {
-                      done: mrReviewSession.synthesizing.doneFiles ?? 0,
-                      total: mrReviewSession.synthesizing.totalFiles,
-                    })}
-                  </span>
-                )}
-            </div>
-            {mrReviewSession.synthesizing.totalFiles !== undefined &&
-              mrReviewSession.synthesizing.totalFiles > 0 && (
-                <div class="mr-progress-track">
-                  <div
-                    class="mr-progress-fill"
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.round(
-                          ((mrReviewSession.synthesizing.doneFiles ?? 0) /
-                            mrReviewSession.synthesizing.totalFiles) *
-                            100,
-                        ),
-                      )}%`,
-                    }}
-                  />
-                </div>
-              )}
-          </div>
-        )}
         {(mrReviewSession?.synthesisError || mrReviewSession?.streamError) && (
           <div class="notice error mr-engine-error-msg">
             {mrReviewSession.synthesisError || mrReviewSession.streamError}

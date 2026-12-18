@@ -4030,24 +4030,27 @@
       gap: 6px;
       flex-wrap: wrap;
     }
-    .mr-l1-progress-block,
-    .mr-synth-progress-notice {
+    .mr-l1-progress-block {
       display: flex;
       flex-direction: column;
       gap: 4px;
     }
-    .mr-synth-progress-notice,
     .mr-checkpoint-notice {
       padding: 6px 8px;
       flex-shrink: 0;
     }
-    .mr-synth-progress-top,
     .mr-progress-meta {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
       font-size: 11px;
+    }
+    .mr-synth-current-path {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .mr-progress-track {
       width: 100%;
@@ -4132,11 +4135,25 @@
       background: var(--info-bg);
       border-color: var(--accent);
     }
+    .mr-funnel-stage-pill.is-synthesis {
+      border-color: rgba(110, 86, 207, 0.35);
+      color: var(--chart-purple);
+    }
+    .mr-funnel-stage-pill.is-synthesis.active {
+      background: rgba(110, 86, 207, 0.12);
+      border-color: var(--chart-purple);
+      color: var(--chart-purple);
+    }
     .mr-funnel-stage-pill.is-warn {
       border-color: var(--warning);
       color: var(--warning);
     }
     .mr-funnel-stage-pill.is-error {
+      border-color: var(--danger);
+      color: var(--danger);
+    }
+    .mr-funnel-stage-pill.is-error.active {
+      background: var(--danger-bg);
       border-color: var(--danger);
       color: var(--danger);
     }
@@ -4203,6 +4220,18 @@
       align-items: center;
       gap: 5px;
       flex-wrap: wrap;
+    }
+    .mr-funnel-synth-breakdown-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mr-funnel-synth-breakdown-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
     }
     .mr-funnel-l1-meta-row {
       display: flex;

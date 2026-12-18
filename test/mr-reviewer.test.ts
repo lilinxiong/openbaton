@@ -2212,6 +2212,218 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
       assert.ok(synthStart);
       // src/clean.ts has all risk === "none", so only 2 dirty files enter LLM synthesis
       assert.equal(synthStart.totalFiles, 2);
+      assert.equal(synthStart.cachedFiles, 0);
+      assert.equal(synthStart.cleanFiles, 1);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("synthesizes single-engine risky files when another engine fails and reports cachedFiles/cleanFiles on synthesis_start", async () => {
+    const home = makeTempDir("baton-mr-single-engine-synth-");
+    const store = await openMrStore(home);
+    const mrUrl = "https://github.com/octocat/hello/pull/203";
+    const cleanFile: MrFileDiff = {
+      path: "src/clean.ts",
+      oldPath: "src/clean.ts",
+      status: "M",
+      plus: 1,
+      minus: 0,
+      patch: "@@ -1,1 +1,2 @@\n export const ok = 1;\n+export const ok2 = 2;",
+    };
+    const cachedRiskyFile: MrFileDiff = {
+      path: "src/cached-risky.ts",
+      oldPath: "src/cached-risky.ts",
+      status: "M",
+      plus: 1,
+      minus: 0,
+      patch: "@@ -1,1 +1,2 @@\n export const c = 1;\n+export const c2 = 2;",
+    };
+    const singleRiskyFile: MrFileDiff = {
+      path: "src/single-risky.ts",
+      oldPath: "src/single-risky.ts",
+      status: "M",
+      plus: 1,
+      minus: 0,
+      patch: "@@ -1,1 +1,2 @@\n export const s = 1;\n+export const s2 = 2;",
+    };
+
+    const config = normalizeConfig({
+      cli: {
+        codex: { enabled: true, review_models: ["gpt-5.3-codex"] },
+        agy: { enabled: true, review_models: ["gemini-4-hydrogen"] },
+      },
+      mr: {
+        enabled: true,
+        mode: "cross_review",
+        synthesizer_enabled: true,
+        synthesizer_engine_id: "codex",
+        funnel: {
+          l0_enabled: false,
+          l1_enabled: false,
+          filter_categories: [],
+        },
+        engines: [
+          { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+          { id: "agy", name: "Agy", kind: "builtin-cli", cli: "agy", enabled: true },
+        ],
+      },
+    });
+
+    try {
+      // Pre-populate engine + synthesis cache for cachedRiskyFile (with agy failing).
+      await reviewMrFile({
+        canonicalUrl: mrUrl,
+        baseSha: "base-s1",
+        headSha: "head-s1",
+        file: cachedRiskyFile,
+        fingerprint: computeFileFingerprint(mrUrl, cachedRiskyFile),
+        config,
+        store,
+        cliRunnerOverride: async (req) => {
+          if (req.cli === "agy") {
+            return { exitCode: 1, stdout: "", stderr: "agy failed" };
+          }
+          const promptText = req.stdin ?? "";
+          if (promptText.includes("ENGINE FINDINGS")) {
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                items: [
+                  {
+                    hunk: 1,
+                    risk: "medium",
+                    reason: "verified cached finding",
+                    suggestion: "fix cached",
+                  },
+                ],
+              }),
+              stderr: "",
+            };
+          }
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              items: [
+                {
+                  hunk: 1,
+                  risk: "medium",
+                  reason: "codex cached risky",
+                  suggestion: "fix cached",
+                },
+              ],
+            }),
+            stderr: "",
+          };
+        },
+      });
+
+      const synthPromptPaths: string[][] = [];
+      const events: ReviewStreamEvent[] = [];
+      for await (const ev of streamReviewMr({
+        canonicalUrl: mrUrl,
+        baseSha: "base-s1",
+        headSha: "head-s1",
+        files: [cleanFile, cachedRiskyFile, singleRiskyFile],
+        config,
+        store,
+        cliRunnerOverride: async (req) => {
+          if (req.cli === "agy") {
+            return { exitCode: 1, stdout: "", stderr: "agy unavailable" };
+          }
+          const promptText = req.stdin ?? "";
+          if (promptText.includes("engineFindings")) {
+            const jsonStart = promptText.indexOf('{"canonicalUrl"');
+            assert.ok(jsonStart >= 0);
+            const payload = JSON.parse(promptText.slice(jsonStart)) as {
+              files: Array<{ path: string }>;
+            };
+            synthPromptPaths.push(payload.files.map((f) => f.path));
+            const lines = payload.files
+              .flatMap((f) => [
+                JSON.stringify({
+                  type: "finding",
+                  path: f.path,
+                  hunk: 1,
+                  risk: "high",
+                  reason: `verified ${f.path}`,
+                  suggestion: `patch ${f.path}`,
+                }),
+                JSON.stringify({
+                  type: "file_reviewed",
+                  path: f.path,
+                  risk: "high",
+                  summary: `synthesized ${f.path}`,
+                }),
+              ])
+              .join("\n") + "\n";
+            if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
+            return { exitCode: 0, stdout: lines, stderr: "" };
+          }
+
+          const lines = [
+            JSON.stringify({
+              type: "file_reviewed",
+              path: "src/clean.ts",
+              risk: "none",
+              summary: "clean",
+            }),
+            JSON.stringify({
+              type: "finding",
+              path: "src/single-risky.ts",
+              hunk: 1,
+              risk: "high",
+              reason: "single engine risky",
+              suggestion: "fix single risky",
+            }),
+            JSON.stringify({
+              type: "file_reviewed",
+              path: "src/single-risky.ts",
+              risk: "high",
+              summary: "risky",
+            }),
+          ].join("\n") + "\n";
+          if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
+          return { exitCode: 0, stdout: lines, stderr: "" };
+        },
+      })) {
+        events.push(ev);
+      }
+
+      // Only single-risky.ts (succeeded.length === 1, risk !== "none") should enter LLM synthesis
+      assert.deepEqual(synthPromptPaths, [["src/single-risky.ts"]]);
+
+      const synthStart = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "synthesis_start" }> =>
+          e.type === "synthesis_start",
+      );
+      assert.ok(synthStart);
+      assert.equal(synthStart.totalFiles, 1);
+      assert.equal(synthStart.cachedFiles, 1);
+      assert.equal(synthStart.cleanFiles, 1);
+
+      const cachedEvents = events.filter((e) => e.type === "synthesis_cached");
+      assert.equal(cachedEvents.length, 1);
+
+      const doneEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "done" }> => e.type === "done",
+      );
+      assert.ok(doneEv);
+      assert.equal(doneEv.syntheses?.length, 3);
+      const cleanSynth = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "synthesis_file_done" }> =>
+          e.type === "synthesis_file_done" && e.path === "src/clean.ts",
+      );
+      assert.ok(cleanSynth);
+      assert.deepEqual(cleanSynth.result.items, []);
+
+      const singleRiskySynth = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "synthesis_file_done" }> =>
+          e.type === "synthesis_file_done" && e.path === "src/single-risky.ts",
+      );
+      assert.ok(singleRiskySynth);
+      assert.equal(singleRiskySynth.result.items[0]?.risk, "high");
+      assert.equal(singleRiskySynth.result.items[0]?.reason, "verified src/single-risky.ts");
     } finally {
       store.close();
     }

@@ -4,8 +4,10 @@ import type {
   MrLoadStage,
   TranslateFn,
 } from "../../../types";
+import type { FunnelStageFilter } from "../FileTreeSidebar";
 
 export type MrSubView = "review" | "settings";
+export type FunnelInspectorTab = FunnelStageFilter | "synthesis";
 
 export interface MrWorkspaceProps {
   token: string;
@@ -84,6 +86,8 @@ export interface MrReviewSessionState {
     currentPath?: string;
     doneFiles?: number;
     totalFiles?: number;
+    cachedFiles?: number;
+    cleanFiles?: number;
   } | null;
   synthesisError: string | null;
   summary?: string;

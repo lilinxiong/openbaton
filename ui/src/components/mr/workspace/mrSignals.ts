@@ -32,6 +32,7 @@ import { resolveShortcuts } from "../shortcuts";
 import type { MrViewPrefsLocal } from "../viewPrefs";
 import { basenameOfPath, countNonNoneItems } from "./helpers";
 import type {
+  FunnelInspectorTab,
   MrFunnelProgress,
   MrLoadProgressState,
   MrReviewSessionState,
@@ -99,7 +100,7 @@ export interface MrWorkspaceStore {
   triageByPath: Signal<Map<string, FileTriageEntry>>;
   funnelProgress: Signal<MrFunnelProgress | null>;
   funnelStageFilter: Signal<FunnelStageFilter>;
-  activeFunnelStageTab: Signal<FunnelStageFilter | null>;
+  activeFunnelStageTab: Signal<FunnelInspectorTab | null>;
 
   localSyncBusy: Signal<boolean>;
   localSyncError: Signal<string | null>;
@@ -187,7 +188,7 @@ export function createMrWorkspaceStore(
   const triageByPath = signal<Map<string, FileTriageEntry>>(new Map());
   const funnelProgress = signal<MrFunnelProgress | null>(null);
   const funnelStageFilter = signal<FunnelStageFilter>("all");
-  const activeFunnelStageTab = signal<FunnelStageFilter | null>("deep");
+  const activeFunnelStageTab = signal<FunnelInspectorTab | null>("deep");
 
   const localSyncBusy = signal<boolean>(false);
   const localSyncError = signal<string | null>(null);
@@ -242,7 +243,7 @@ export function createMrWorkspaceStore(
   const totalFindingsCount = computed(() => {
     let total = 0;
     for (const state of Object.values(reviewsByPath.value)) {
-      if (state.synthesis && state.synthesis.items.length > 0) {
+      if (state.synthesis) {
         total += countNonNoneItems(state.synthesis.items);
       } else {
         const seen = new Set<string>();

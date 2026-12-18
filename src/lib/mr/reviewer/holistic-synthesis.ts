@@ -83,13 +83,15 @@ export async function* runHolisticSynthesisStage(params: {
     inputsHash: string;
   }
   const dirtySynthFiles: DirtySynthFile[] = [];
+  let cachedFiles = 0;
+  let cleanFiles = 0;
 
   for (const item of reviewables) {
     const perFileMap = resultsByPath.get(item.file.path);
     const succeeded = perFileMap
       ? Array.from(perFileMap.values()).filter((r) => !r.error)
       : [];
-    if (succeeded.length < 2) continue;
+    if (succeeded.length === 0) continue;
     const inputsHash = computeSynthesisInputsHash(synthesizer.id, succeeded);
     const cached =
       !options.forceRefresh && !options.forceSynthesis && options.store
@@ -103,6 +105,7 @@ export async function* runHolisticSynthesisStage(params: {
         : null;
 
     if (cached) {
+      cachedFiles += 1;
       syntheses.push(cached);
       const ev: ReviewStreamEvent = {
         type: "synthesis_cached",
@@ -112,6 +115,7 @@ export async function* runHolisticSynthesisStage(params: {
       await emitEvent(ev);
       yield ev;
     } else if (!succeeded.some((r) => r.items.some((it) => it.risk !== "none"))) {
+      cleanFiles += 1;
       const cleanResult: SynthesizedReviewResult = {
         synthesizerEngineId: synthesizer.id,
         synthesizerName: synthesizer.name,
@@ -149,6 +153,8 @@ export async function* runHolisticSynthesisStage(params: {
     synthesizerEngineId: synthesizer.id,
     synthesizerName: synthesizer.name,
     totalFiles: dirtySynthFiles.length,
+    cachedFiles,
+    cleanFiles,
   };
   await emitEvent(startEv);
   yield startEv;

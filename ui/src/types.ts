@@ -1277,6 +1277,8 @@ export type ReviewStreamEvent =
       synthesizerName: string;
       path?: string;
       totalFiles?: number;
+      cachedFiles?: number;
+      cleanFiles?: number;
     }
   | {
       type: "synthesis_file_done";
