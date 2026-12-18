@@ -22,13 +22,13 @@ work through the current host's native subagents.
   conditions) so workers pause early instead of burning tokens on drift, and run
   zero-token workspace checks with `baton guard --brief FILE --json`.
 - **Local UI & usage visibility:** run `baton ui` for visual model-pool routing,
-  proxy setup, concurrency probing, an Insights usage dashboard, and an About
-  diagnostics view; summarize host-reported observations with `observe`. Actual
-  savings depend on the workload, selected models, and context supplied by the
-  host.
+  proxy setup, concurrency probing, an Insights usage dashboard, centralized
+  **Providers** and **Plugins** management, and an About diagnostics view;
+  summarize host-reported observations with `observe`. Actual savings depend on
+  the workload, selected models, and context supplied by the host.
 - **Built-in MR/PR Code Review:** run `baton mr [url]` to review GitLab MRs and
-  GitHub PRs with multi-engine cross-review, optional local git exact diffs, and
-  configurable final synthesis.
+  GitHub PRs through a 4-stage multi-engine CR funnel, local git exact diffs,
+  and Markdown review-doc export.
 
 ## Install
 
@@ -165,7 +165,7 @@ coordinator spot-checks.
 Launch the local configuration and Insights dashboard:
 
 ```bash
-baton ui
+baton ui [--tab mr|providers|plugins|insights|settings|about] [--mr <url>]
 # or
 baton config --ui
 ```
@@ -179,6 +179,17 @@ baton config --ui
   work-mode pools (`execution`, `implementation`, `investigation`, `review`),
   `max_concurrent_subagents` with live concurrency probing, and per-host or
   inherited proxy settings.
+- **Providers (`--tab providers`):** configure third-party API providers
+  (**DeepSeek**, **Kimi (Moonshot)**, **Xiaomi MiMo**, **OpenAI**,
+  **Anthropic**, **Gemini**, and **Custom**), store API keys locally (`0o600`
+  in `~/.baton/mr-secrets.json`), test connections, fetch models, assign
+  priority-ordered models across 5 work modes (`execution`, `implementation`,
+  `investigation`, `review`, `triage`), toggle providers globally, and check
+  live balance/quota (DeepSeek, Kimi, Xiaomi MiMo).
+- **Plugins (`--tab plugins`):** manage external AI code review plugins—currently
+  **CodeRabbit Review** (`coderabbit --agent`)—including CLI install, update,
+  doctor, uninstall, OAuth / API key sign-in and account switching, disclaimer
+  acceptance, and a default-deny Git host whitelist with double confirmation.
 - **Settings & About:** switch appearance (Follow System / Light / Dark),
   language (`English` / `简体中文`), and global proxy; open **About** to inspect
   version, local config/log paths (with copy & open-in-Finder actions), `baton`
@@ -193,29 +204,49 @@ baton config --ui
 Launch the built-in Code Review workspace directly:
 
 ```bash
-baton mr [url]
+baton mr [url] [--browser PATH] [--port PORT] [--foreground] [--server-only] [--auto-shutdown]
 # or
 baton ui --tab mr --mr <url>
 ```
 
-- **GitLab & GitHub support:** works with GitLab MRs (`gitlab.com` and
+- **GitLab & GitHub workspace:** works with GitLab MRs (`gitlab.com` and
   self-hosted instances) and GitHub PRs (`github.com` and GitHub Enterprise),
-  with optional local git workspace exact-diff and LFS expansion, compressed
-  directory tree, Split/Unified diff with intraline highlights, and SHA-256
-  incremental refresh persisted in `~/.baton/mr-review.sqlite`.
+  featuring progressive NDJSON loading, optional local git matching (exact
+  diffs, on-demand LFS expansion, and `git pull --rebase` branch alignment),
+  Tree/Flat file explorer, Split/Unified diff with intraline highlights, diff
+  font size controls (`11–22px`), 10 customizable shortcuts, and SHA-256
+  incremental refresh & checkpoints persisted in `~/.baton/mr-review.sqlite`.
+- **Risk triage, comments & resumable runs:** includes `P0`/`P1`/`P2` risk
+  badges and filters (`All` / `Risky` / `No Risk`), **Next Risk** jump,
+  inline/hunk/file comments and one-click AI finding adoption auto-synced to a
+  local `.md` review doc with a copyable **Agent Fix Prompt**, plus true
+  cancellation, resumable checkpoints, and **Update Review** (incremental
+  re-review on config drift while auto-pruning fixed issues).
 - **Authentication:** `OpenBaton.app` provides an in-app browser login window
   (`WKWebView` + `WKHTTPCookieStore`) that captures per-host SSO/session cookies
   into `~/.baton/mr-secrets.json` (`0o600`, never written to `config.toml`),
   with fallback to `gh`, `glab`, or environment tokens.
-- **Multi-engine review & settings:** configure a master switch, select
-  multiple engines simultaneously—built-in **Antigravity** and **Codex**
-  (reusing Baton's `review_models` without altering their Agent rules),
-  on-demand local CLI / skill engines (including a 1-click **Gemini API CLI**
-  preset for `gemini-api` plus custom commands with automatic global/macOS
-  system proxy fallback), and custom API key engines (presets for **DeepSeek**,
-  **Kimi**, **Gemini**, **OpenAI**, and **Anthropic**)—and choose between
-  **cross-review** mode (per-hunk suggestions from each model plus a
-  configurable final synthesis, defaulting to Codex) and **load-balance** mode.
+- **4-stage multi-engine CR funnel:**
+  1. **Total:** full changed-file scope with a clickable 4-stage funnel and live
+     engine inspector.
+  2. **Pre-Filter (`L0` + `L1`):** **L0** deterministically filters pure moves,
+     path/import migrations, docs/comments-only, lockfiles/generated/binaries,
+     and 0-hunk diffs at zero token cost; **L1** optionally runs a lightweight
+     `triage` model (with optional custom exclusion instructions) incrementally
+     on L0 survivors and fails open so real code is never dropped (supports
+     pre-filter-only runs when all L2 engines are disabled).
+  3. **L2 Deep CR:** reviews surviving code files in **Cross-review** (parallel)
+     or **Load-balance / failover** mode with a configurable **Global Review
+     Prompt**, combining built-in **Antigravity** and **Codex** (`review_models`),
+     **Global API Providers**, the **CodeRabbit Review** plugin, and on-demand
+     **Local CLI & Skill** engines (**Gemini API CLI** preset for `gemini-api`
+     or custom commands with automatic proxy inheritance). Cloud engines
+     (CodeRabbit, L1 triage, and L2 API providers) share a **default-deny Git
+     host whitelist** and disclaimer guardrail.
+  4. **Final Synthesis:** optionally runs a configurable synthesizer (defaulting
+     to **Codex**, or any enabled engine/provider) across Deep CR risky files to
+     cross-check findings against diff context, filter false positives, and
+     produce the final `P0`/`P1`/`P2` verdict.
 
 ## Documentation
 
