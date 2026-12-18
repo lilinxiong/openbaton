@@ -1,0 +1,332 @@
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { generateText, streamText, type JSONSchema7, type LanguageModel } from "ai";
+import {
+  resolveEffectiveProxyFromParts,
+  type EffectiveProxy,
+} from "../../proxy.js";
+import { assertProviderHostAllowed } from "../../providers/registry.js";
+import type { MrApiEngineProtocol } from "../types.js";
+import {
+  createSdkFetch,
+  stripAdditionalPropertiesForGemini,
+  type AttemptFailureState,
+} from "./api-fetch.js";
+import { resolveApiEngineFields, resolveApiKeyForEngine } from "./discovery.js";
+import { isAbortError, makeAbortError, redactSecret } from "./env-proxy.js";
+import { parseJsonResponseText } from "./parser.js";
+import {
+  DEFAULT_ENGINE_TIMEOUT_MS,
+  type InvokeReviewEngineOptions,
+  type InvokeReviewEngineResult,
+} from "./types.js";
+
+const MAX_OPENAI_TEMP_COMPAT_CACHE_SIZE = 256;
+
+type OpenAiTemperatureCompatMode = { kind: "fixed"; value: number } | { kind: "omit" };
+const openAiTempCompatCache = new Map<string, OpenAiTemperatureCompatMode>();
+
+/** Clear the in-memory OpenAI-compatible temperature compatibility cache (intended for tests). */
+export function clearOpenAiTemperatureCompatCache(): void {
+  openAiTempCompatCache.clear();
+}
+
+function getOpenAiTemperatureCompatKey(baseUrl: string, model: string): string {
+  return `${baseUrl}\0${model}`;
+}
+
+function setOpenAiTemperatureCompatMode(
+  key: string,
+  mode: OpenAiTemperatureCompatMode,
+): void {
+  if (!openAiTempCompatCache.has(key) && openAiTempCompatCache.size >= MAX_OPENAI_TEMP_COMPAT_CACHE_SIZE) {
+    const oldestKey = openAiTempCompatCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      openAiTempCompatCache.delete(oldestKey);
+    }
+  }
+  openAiTempCompatCache.set(key, mode);
+}
+
+function resolveOpenAiTemperatureRetryMode(
+  errorText: string,
+  sentTemperature: number,
+): OpenAiTemperatureCompatMode | null {
+  if (!/temperature/i.test(errorText)) {
+    return null;
+  }
+  const match =
+    /only\s+(?:the\s+default\s*\(\s*)?([0-9]+(?:\.[0-9]+)?)(?:\s*\)\s*(?:value\s*)?)?\s*(?:is|are)\s+(?:allowed|supported)/i.exec(
+      errorText,
+    );
+  if (match) {
+    const allowed = Number(match[1]);
+    if (Number.isFinite(allowed) && allowed !== sentTemperature) {
+      return { kind: "fixed", value: allowed };
+    }
+  }
+  return { kind: "omit" };
+}
+
+function createLanguageModelForProtocol(params: {
+  protocol: MrApiEngineProtocol;
+  providerName: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  sdkFetch: typeof fetch;
+}): LanguageModel {
+  const { protocol, providerName, baseUrl, apiKey, model, sdkFetch } = params;
+  if (protocol === "openai-compatible") {
+    const provider = createOpenAICompatible({
+      name: providerName,
+      baseURL: baseUrl,
+      apiKey,
+      fetch: sdkFetch,
+    });
+    return provider.chatModel(model);
+  }
+  if (protocol === "gemini") {
+    const provider = createGoogleGenerativeAI({
+      baseURL: baseUrl,
+      apiKey,
+      fetch: sdkFetch,
+    });
+    return provider(model);
+  }
+  const provider = createAnthropic({
+    baseURL: baseUrl,
+    apiKey,
+    fetch: sdkFetch,
+  });
+  return provider(model);
+}
+
+type GenerateTextOutputSpec = NonNullable<Parameters<typeof generateText>[0]["output"]>;
+
+function createReviewOutputSpec(
+  protocol: MrApiEngineProtocol,
+  isNdjson: boolean,
+  jsonSchema: Record<string, unknown>,
+): GenerateTextOutputSpec {
+  const strippedSchema =
+    protocol === "gemini" && !isNdjson
+      ? (stripAdditionalPropertiesForGemini(jsonSchema) as JSONSchema7)
+      : undefined;
+  return {
+    name: !isNdjson && protocol !== "anthropic" ? "json" : "text",
+    responseFormat: Promise.resolve(
+      !isNdjson && protocol !== "anthropic"
+        ? protocol === "gemini"
+          ? { type: "json" as const, schema: strippedSchema }
+          : { type: "json" as const }
+        : { type: "text" as const },
+    ),
+    parseCompleteOutput: async ({ text }) => text,
+    parsePartialOutput: async ({ text }) => ({ partial: text }),
+    createElementStreamTransform: () => undefined,
+  };
+}
+
+function isMissingFinishReasonStreamError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /ended without a finish reason/i.test(message);
+}
+
+/** Invoke an API-key review engine via the Vercel AI SDK with temperature compatibility retry. */
+export async function invokeApiKeyEngine(
+  options: InvokeReviewEngineOptions,
+): Promise<InvokeReviewEngineResult> {
+  const { engine, config, secrets, systemPrompt, userPrompt, jsonSchema } = options;
+  const providerId =
+    "providerId" in engine && typeof engine.providerId === "string" && engine.providerId.trim()
+      ? engine.providerId.trim()
+      : engine.id.startsWith("provider:")
+        ? engine.id.slice("provider:".length)
+        : undefined;
+  if (providerId) {
+    const provider = config.providers?.[providerId];
+    if (!provider) {
+      throw new Error(`Global provider "${providerId}" was not found in config`);
+    }
+    if (!options.canonicalUrl) {
+      throw new Error(
+        `Missing MR canonicalUrl for global provider "${providerId}" host whitelist check`,
+      );
+    }
+    assertProviderHostAllowed({
+      provider,
+      canonicalUrl: options.canonicalUrl,
+      repoDir: options.repoDir,
+      config,
+    });
+  }
+
+  const apiKey = resolveApiKeyForEngine(engine.id, secrets);
+  if (!apiKey) {
+    throw new Error(`Missing API key for MR review engine "${engine.id}"`);
+  }
+
+  const { protocol, baseUrl, model } = resolveApiEngineFields(engine);
+  if (!baseUrl) {
+    throw new Error(`Missing baseUrl for MR review engine "${engine.id}"`);
+  }
+  if (!model) {
+    throw new Error(`Missing model for MR review engine "${engine.id}"`);
+  }
+
+  const timeoutMs =
+    options.timeoutMs ??
+    (config.mr?.timeout_sec ? config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
+  const effectiveProxy =
+    engine.useProxy === false
+      ? ({ source: "direct" } satisfies EffectiveProxy)
+      : resolveEffectiveProxyFromParts(config.proxy, undefined);
+
+  const isNdjson = options.outputMode === "ndjson";
+  const wantsStream = isNdjson || Boolean(options.onTextChunk);
+  const outputSpec = createReviewOutputSpec(protocol, isNdjson, jsonSchema);
+
+  const resolveAttemptTemperature = (tempMode?: OpenAiTemperatureCompatMode): number | undefined => {
+    if (protocol !== "openai-compatible") return 0.1;
+    if (!tempMode) return 0.1;
+    return tempMode.kind === "fixed" ? tempMode.value : undefined;
+  };
+
+  const executeAttempt = async (temperature: number | undefined): Promise<string> => {
+    const attemptState: AttemptFailureState = {};
+    const sdkFetch = createSdkFetch({
+      protocol,
+      model,
+      wantsStream,
+      effectiveProxy,
+      baseEnv: options.env ?? process.env,
+      timeoutMs,
+      idleTimeoutMs: options.idleTimeoutMs,
+      totalTimeoutMs: options.totalTimeoutMs,
+      externalSignal: options.signal,
+      fetchOverride: options.fetchOverride,
+      attemptState,
+    });
+
+    const languageModel = createLanguageModelForProtocol({
+      protocol,
+      providerName: providerId ?? engine.id,
+      baseUrl,
+      apiKey,
+      model,
+      sdkFetch,
+    });
+
+    try {
+      if (wantsStream) {
+        let streamedText = "";
+        const result = streamText({
+          model: languageModel,
+          system: systemPrompt,
+          prompt: userPrompt,
+          ...(temperature !== undefined ? { temperature } : {}),
+          ...(protocol === "anthropic" ? { maxOutputTokens: 4096 } : {}),
+          output: outputSpec,
+          abortSignal: options.signal,
+          maxRetries: 0,
+          onError: () => {},
+        });
+        for await (const part of result.fullStream) {
+          if (part.type === "text-delta") {
+            if (part.text) {
+              streamedText += part.text;
+              options.onTextChunk?.(part.text);
+            }
+          } else if (part.type === "error") {
+            if (streamedText && isMissingFinishReasonStreamError(part.error)) {
+              continue;
+            }
+            throw part.error instanceof Error ? part.error : new Error(String(part.error));
+          } else if (part.type === "abort") {
+            throw makeAbortError(options.signal?.reason ?? part.reason);
+          }
+        }
+        if (!streamedText) {
+          throw new Error(`Engine "${engine.id}" (${protocol}) returned empty SSE stream`);
+        }
+        return streamedText;
+      }
+
+      const result = await generateText({
+        model: languageModel,
+        system: systemPrompt,
+        prompt: userPrompt,
+        ...(temperature !== undefined ? { temperature } : {}),
+        ...(protocol === "anthropic" ? { maxOutputTokens: 4096 } : {}),
+        output: outputSpec,
+        abortSignal: options.signal,
+        maxRetries: 0,
+      });
+      return result.text;
+    } catch (error) {
+      if (options.signal?.aborted || isAbortError(error)) {
+        throw makeAbortError(options.signal?.reason ?? (error instanceof Error ? error.message : undefined));
+      }
+      if (attemptState.httpFailure) {
+        const failure = new Error(
+          `Engine "${engine.id}" (${protocol}) HTTP ${attemptState.httpFailure.status}${
+            attemptState.httpFailure.text.trim()
+              ? `: ${redactSecret(attemptState.httpFailure.text.trim().slice(0, 400), apiKey)}`
+              : ""
+          }`,
+        );
+        throw Object.assign(failure, {
+          httpStatus: attemptState.httpFailure.status,
+          httpText: attemptState.httpFailure.text,
+        });
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(redactSecret(message, apiKey));
+    }
+  };
+
+  const tempCacheKey =
+    protocol === "openai-compatible"
+      ? getOpenAiTemperatureCompatKey(baseUrl, model)
+      : "";
+  const cachedTempMode =
+    protocol === "openai-compatible"
+      ? openAiTempCompatCache.get(tempCacheKey)
+      : undefined;
+
+  const firstTemperature = resolveAttemptTemperature(cachedTempMode);
+  let rawText: string;
+  try {
+    rawText = await executeAttempt(firstTemperature);
+  } catch (error) {
+    const httpErr = error as Error & { httpStatus?: number; httpText?: string };
+    if (
+      protocol === "openai-compatible" &&
+      httpErr.httpStatus === 400 &&
+      typeof firstTemperature === "number"
+    ) {
+      const retryMode = resolveOpenAiTemperatureRetryMode(
+        httpErr.httpText ?? "",
+        firstTemperature,
+      );
+      if (retryMode) {
+        const retryTemp = resolveAttemptTemperature(retryMode);
+        rawText = await executeAttempt(retryTemp);
+        setOpenAiTemperatureCompatMode(tempCacheKey, retryMode);
+      } else {
+        throw error;
+      }
+    } else {
+      throw error;
+    }
+  }
+
+  if (isNdjson) {
+    return { model, rawText, parsed: { rawText } };
+  }
+
+  const parsed = parseJsonResponseText(rawText);
+  return { model, rawText, parsed };
+}
