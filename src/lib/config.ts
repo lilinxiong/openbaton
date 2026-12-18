@@ -521,6 +521,14 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
       ? normalizeMrFunnelConfig(raw.funnel)
       : undefined;
 
+  let custom_prompt: string | undefined;
+  if (raw.custom_prompt !== undefined && raw.custom_prompt !== null) {
+    if (typeof raw.custom_prompt !== "string") {
+      throw new Error("mr.custom_prompt must be a string");
+    }
+    custom_prompt = raw.custom_prompt;
+  }
+
   return {
     enabled: raw.enabled === true,
     auto_review,
@@ -535,6 +543,7 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
     workspace_dirs,
     engines,
     ...(funnel ? { funnel } : {}),
+    ...(custom_prompt !== undefined ? { custom_prompt } : {}),
   };
 }
 
@@ -1009,6 +1018,7 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
           },
         }
       : {}),
+    ...(mr.custom_prompt !== undefined ? { custom_prompt: mr.custom_prompt } : {}),
   };
 }
 

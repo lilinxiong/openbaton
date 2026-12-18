@@ -45,10 +45,13 @@ export type {
 } from "./reviewer/types.js";
 
 export {
+  DEFAULT_MR_CUSTOM_PROMPT,
   HOLISTIC_REVIEW_SYSTEM_PROMPT,
   HOLISTIC_SYNTHESIS_SYSTEM_PROMPT,
   REVIEW_SYSTEM_PROMPT,
   SYNTHESIS_SYSTEM_PROMPT,
+  appendCustomReviewPrompt,
+  resolveMrCustomPrompt,
 } from "./reviewer/prompts.js";
 
 export { buildReviewResponseSchema } from "./reviewer/helpers.js";

@@ -86,16 +86,20 @@ export function registerMrConfigRoutes(
     let normalizedMr: MrConfig | undefined;
     if (isRecord(body.mr)) {
       const baseMr = savedConfig?.mr ?? defaultMrConfig();
+      const { custom_prompt: _baseCustomPrompt, ...restBaseMr } = baseMr;
       const mergedViewPrefs = isRecord(body.mr.view_prefs)
         ? { ...(baseMr.view_prefs ?? {}), ...body.mr.view_prefs }
         : body.mr.view_prefs === undefined
           ? baseMr.view_prefs
           : body.mr.view_prefs;
+      const resolvedCustomPrompt =
+        body.mr.custom_prompt === undefined ? baseMr.custom_prompt : body.mr.custom_prompt;
       try {
         normalizedMr = normalizeMrConfig({
-          ...baseMr,
+          ...restBaseMr,
           ...body.mr,
           ...(mergedViewPrefs !== undefined ? { view_prefs: mergedViewPrefs } : {}),
+          ...(resolvedCustomPrompt !== undefined ? { custom_prompt: resolvedCustomPrompt } : {}),
         });
       } catch (error) {
         throw new HttpError(400, error instanceof Error ? error.message : String(error));

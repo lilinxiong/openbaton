@@ -22,7 +22,10 @@ import type {
   ReviewRisk,
 } from "../types.js";
 import { dirOfPath, normalizePosixPath, throwIfAborted } from "./helpers.js";
-import { HOLISTIC_REVIEW_SYSTEM_PROMPT } from "./prompts.js";
+import {
+  HOLISTIC_REVIEW_SYSTEM_PROMPT,
+  appendCustomReviewPrompt,
+} from "./prompts.js";
 import {
   HOLISTIC_CLUSTER_DIFF_BUDGET,
   type HolisticCluster,
@@ -375,7 +378,10 @@ export async function runHolisticEngineClusters(options: {
       engine,
       config,
       secrets,
-      systemPrompt: HOLISTIC_REVIEW_SYSTEM_PROMPT,
+      systemPrompt: appendCustomReviewPrompt(
+        HOLISTIC_REVIEW_SYSTEM_PROMPT,
+        config.mr?.custom_prompt,
+      ),
       userPrompt,
       jsonSchema: { type: "object" },
       timeoutMs,

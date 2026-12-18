@@ -1,6 +1,7 @@
 /** @jsxImportSource preact */
 import type { MrConfigResponse, TranslateFn } from "../../types";
 import { DEFAULT_MR_SHORTCUTS } from "./shortcuts";
+import { CustomPromptSection } from "./settings/CustomPromptSection";
 import { EnginesAndCloudSection } from "./settings/EnginesAndCloudSection";
 import { FunnelConfigSection } from "./settings/FunnelConfigSection";
 import { HostsAndWorkspaceSection } from "./settings/HostsAndWorkspaceSection";
@@ -96,6 +97,22 @@ export function MrSettingsPanel({
             </div>
           </div>
         </div>
+
+        <CustomPromptSection
+          t={t}
+          prompt={s.customPrompt}
+          draft={s.customPromptDraft}
+          editing={s.customPromptEditing}
+          saving={s.customPromptSaving || s.saving}
+          disabled={!configData}
+          notice={s.customPromptNotice}
+          onStartEdit={s.handleStartEditCustomPrompt}
+          onChangeDraft={s.setCustomPromptDraft}
+          onResetDefault={s.handleResetDefaultCustomPrompt}
+          onCancelEdit={s.handleCancelEditCustomPrompt}
+          onSavePrompt={() => void s.handleSaveCustomPrompt()}
+          onDismissNotice={() => s.setCustomPromptNotice(null)}
+        />
 
         <FunnelConfigSection
           t={t}

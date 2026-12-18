@@ -858,6 +858,7 @@ export interface MrConfig {
   workspace_dirs: string[];
   engines: MrReviewEngineConfig[];
   funnel?: MrFunnelConfig;
+  custom_prompt?: string;
 }
 
 export type MrCommentSide = "old" | "new" | "file";

@@ -27,11 +27,14 @@ import {
 import { computeFileFingerprint } from "../src/lib/mr/fingerprint.js";
 import { runFunnelL1Triage } from "../src/lib/mr/funnel.js";
 import {
+  DEFAULT_MR_CUSTOM_PROMPT,
+  appendCustomReviewPrompt,
   buildHunkBatches,
   computeSynthesisInputsHash,
   INPUT_BYTES,
   MAX_HUNKS_PER_BATCH,
   mergePartResults,
+  resolveMrCustomPrompt,
   reviewMr,
   reviewMrFile,
   streamReviewMr,
@@ -2427,5 +2430,211 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
     } finally {
       store.close();
     }
+  });
+});
+
+describe("MR custom review prompt resolution and injection", () => {
+  it("resolves default prompt when undefined, trims custom text, and disables on empty/whitespace", () => {
+    assert.ok(DEFAULT_MR_CUSTOM_PROMPT.includes("1. 聚焦真实风险，控制审阅噪声"));
+    assert.ok(DEFAULT_MR_CUSTOM_PROMPT.includes("4. 结论简洁，修复可执行"));
+    assert.equal(resolveMrCustomPrompt(undefined), DEFAULT_MR_CUSTOM_PROMPT);
+    assert.equal(resolveMrCustomPrompt(""), "");
+    assert.equal(resolveMrCustomPrompt("   \n\t "), "");
+    assert.equal(resolveMrCustomPrompt("  Check SQL injection  "), "Check SQL injection");
+
+    const base = "BASE SYSTEM PROMPT";
+    assert.equal(appendCustomReviewPrompt(base, ""), base);
+    assert.equal(appendCustomReviewPrompt(base, "   "), base);
+
+    const withDefault = appendCustomReviewPrompt(base, undefined);
+    assert.ok(withDefault.startsWith(base));
+    assert.ok(withDefault.includes("## Additional User Review Guidelines"));
+    assert.ok(withDefault.includes("JSON/NDJSON"));
+    assert.ok(withDefault.includes(DEFAULT_MR_CUSTOM_PROMPT));
+
+    const withCustom = appendCustomReviewPrompt(base, "  Verify auth boundaries  ");
+    assert.ok(withCustom.includes("## Additional User Review Guidelines"));
+    assert.ok(withCustom.includes("Verify auth boundaries"));
+    assert.equal(withCustom.includes(DEFAULT_MR_CUSTOM_PROMPT), false);
+  });
+
+  it("injects custom_prompt into single-file review and synthesis runners", async () => {
+    const file: MrFileDiff = {
+      path: "src/auth.ts",
+      oldPath: "src/auth.ts",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch: [
+        "diff --git a/src/auth.ts b/src/auth.ts",
+        "--- a/src/auth.ts",
+        "+++ b/src/auth.ts",
+        "@@ -1,2 +1,2 @@",
+        "-export const ok = false;",
+        "+export const ok = true;",
+      ].join("\n"),
+    };
+
+    const runCase = async (customPrompt: string | undefined) => {
+      const capturedPrompts: string[] = [];
+      const config: Config = normalizeConfig({
+        cli: {
+          codex: { enabled: true, review_models: ["gpt-5"] },
+        },
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: true,
+          synthesizer_engine_id: "codex",
+          ...(customPrompt !== undefined ? { custom_prompt: customPrompt } : {}),
+          engines: [
+            { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+          ],
+        },
+      });
+
+      await reviewMrFile({
+        canonicalUrl: "https://gitlab.example.com/team/app/-/merge_requests/901",
+        baseSha: "base-cp-1",
+        headSha: "head-cp-1",
+        file,
+        config,
+        cliRunnerOverride: async (req: CliRunRequest) => {
+          capturedPrompts.push(req.stdin ?? "");
+          const payload = JSON.stringify({
+            items: [
+              {
+                hunk: 1,
+                risk: "medium",
+                reason: "issue found",
+                suggestion: "fix it",
+              },
+            ],
+          });
+          if (req.outputFile) fs.writeFileSync(req.outputFile, payload, "utf8");
+          return { exitCode: 0, stdout: payload, stderr: "" };
+        },
+      });
+      return capturedPrompts;
+    };
+
+    const defaultPrompts = await runCase(undefined);
+    assert.equal(defaultPrompts.length, 2);
+    for (const p of defaultPrompts) {
+      assert.ok(p.includes("## Additional User Review Guidelines"));
+      assert.ok(p.includes(DEFAULT_MR_CUSTOM_PROMPT));
+    }
+
+    const customPrompts = await runCase("Check token expiry handling");
+    assert.equal(customPrompts.length, 2);
+    for (const p of customPrompts) {
+      assert.ok(p.includes("## Additional User Review Guidelines"));
+      assert.ok(p.includes("Check token expiry handling"));
+      assert.equal(p.includes(DEFAULT_MR_CUSTOM_PROMPT), false);
+    }
+
+    const disabledPrompts = await runCase("");
+    assert.equal(disabledPrompts.length, 2);
+    for (const p of disabledPrompts) {
+      assert.equal(p.includes("## Additional User Review Guidelines"), false);
+      assert.equal(p.includes(DEFAULT_MR_CUSTOM_PROMPT), false);
+    }
+  });
+
+  it("injects custom_prompt into holistic cluster review and holistic synthesis runners", async () => {
+    const file: MrFileDiff = {
+      path: "src/service.ts",
+      oldPath: "src/service.ts",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch: [
+        "diff --git a/src/service.ts b/src/service.ts",
+        "--- a/src/service.ts",
+        "+++ b/src/service.ts",
+        "@@ -1,2 +1,2 @@",
+        "-export const v = 1;",
+        "+export const v = 2;",
+      ].join("\n"),
+    };
+
+    const runHolisticCase = async (customPrompt: string | undefined) => {
+      const reviewPrompts: string[] = [];
+      const synthPrompts: string[] = [];
+      const config: Config = normalizeConfig({
+        cli: {
+          codex: { enabled: true, review_models: ["gpt-5"] },
+        },
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: true,
+          synthesizer_engine_id: "codex",
+          ...(customPrompt !== undefined ? { custom_prompt: customPrompt } : {}),
+          engines: [
+            { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
+          ],
+        },
+      });
+
+      for await (const _ev of streamReviewMr({
+        canonicalUrl: "https://gitlab.example.com/team/app/-/merge_requests/902",
+        baseSha: "base-hcp-1",
+        headSha: "head-hcp-1",
+        files: [file],
+        config,
+        cliRunnerOverride: async (req: CliRunRequest) => {
+          const stdin = req.stdin ?? "";
+          const isSynth = stdin.includes("engineFindings");
+          if (isSynth) synthPrompts.push(stdin);
+          else reviewPrompts.push(stdin);
+
+          const lines = [
+            JSON.stringify({
+              type: "finding",
+              path: "src/service.ts",
+              hunk: 1,
+              risk: "high",
+              reason: "risky change",
+              suggestion: "fix service",
+            }),
+            JSON.stringify({
+              type: "file_reviewed",
+              path: "src/service.ts",
+              risk: "high",
+              summary: "done",
+            }),
+          ].join("\n") + "\n";
+          if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
+          return { exitCode: 0, stdout: lines, stderr: "" };
+        },
+      })) {
+        // drain stream
+      }
+
+      return { reviewPrompts, synthPrompts };
+    };
+
+    const def = await runHolisticCase(undefined);
+    assert.equal(def.reviewPrompts.length, 1);
+    assert.equal(def.synthPrompts.length, 1);
+    assert.ok(def.reviewPrompts[0].includes("## Additional User Review Guidelines"));
+    assert.ok(def.reviewPrompts[0].includes(DEFAULT_MR_CUSTOM_PROMPT));
+    assert.ok(def.synthPrompts[0].includes("## Additional User Review Guidelines"));
+    assert.ok(def.synthPrompts[0].includes(DEFAULT_MR_CUSTOM_PROMPT));
+
+    const custom = await runHolisticCase("Ensure backward compatibility");
+    assert.equal(custom.reviewPrompts.length, 1);
+    assert.equal(custom.synthPrompts.length, 1);
+    assert.ok(custom.reviewPrompts[0].includes("Ensure backward compatibility"));
+    assert.equal(custom.reviewPrompts[0].includes(DEFAULT_MR_CUSTOM_PROMPT), false);
+    assert.ok(custom.synthPrompts[0].includes("Ensure backward compatibility"));
+    assert.equal(custom.synthPrompts[0].includes(DEFAULT_MR_CUSTOM_PROMPT), false);
+
+    const disabled = await runHolisticCase("");
+    assert.equal(disabled.reviewPrompts.length, 1);
+    assert.equal(disabled.synthPrompts.length, 1);
+    assert.equal(disabled.reviewPrompts[0].includes("## Additional User Review Guidelines"), false);
+    assert.equal(disabled.synthPrompts[0].includes("## Additional User Review Guidelines"), false);
   });
 });

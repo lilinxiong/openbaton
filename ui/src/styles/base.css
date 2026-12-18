@@ -4392,3 +4392,66 @@
       gap: 6px;
       flex-shrink: 0;
     }
+
+    /* Global Review Prompt Section */
+    .mr-prompt-readonly-box {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-subtle);
+      padding: 12px 14px;
+      max-height: 280px;
+      overflow-y: auto;
+    }
+    .mr-prompt-readonly-text {
+      margin: 0;
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 1.65;
+      color: var(--text-primary);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .mr-prompt-empty-hint {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      font-style: italic;
+      line-height: 1.5;
+    }
+    .mr-prompt-textarea {
+      width: 100%;
+      min-height: 240px;
+      max-height: 460px;
+      resize: vertical;
+      padding: 10px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 1.65;
+      outline: none;
+      transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    .mr-prompt-textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--info-bg);
+    }
+    .mr-prompt-textarea:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+    }
+    .mr-prompt-editor-footer {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .mr-prompt-editor-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }

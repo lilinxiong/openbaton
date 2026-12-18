@@ -5,6 +5,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, it } from "bun:test";
 import { initProject } from "../src/commands/init.js";
+import { startUiServer } from "../src/commands/ui.js";
 import {
   DEFAULT_MR_SHORTCUTS,
   loadConfig,
@@ -417,6 +418,96 @@ describe("MR config schema support", () => {
     assert.equal(formatShortcutLabel("c", true), "C");
     assert.equal(formatShortcutLabel("/", true), "/");
     assert.equal(formatShortcutLabel("", true), "");
+  });
+
+  it("normalizes, serializes, and validates mr.custom_prompt including explicit empty-string disable", async () => {
+    const { cwd, env } = isolated();
+
+    assert.throws(
+      () => normalizeConfig({ cli: {}, mr: { custom_prompt: 123 } }),
+      /mr\.custom_prompt/,
+    );
+
+    // Omitting custom_prompt leaves it undefined and does not emit custom_prompt in TOML
+    saveConfig(cwd, { cli: {}, mr: { enabled: true } }, { env });
+    const unsetToml = fs.readFileSync(configPath(cwd, { env }), "utf8");
+    assert.doesNotMatch(unsetToml, /custom_prompt/);
+    assert.equal(loadConfig(cwd, { env }).mr?.custom_prompt, undefined);
+
+    // Explicit empty string "" is preserved to disable the built-in default prompt
+    saveConfig(cwd, { cli: {}, mr: { enabled: true, custom_prompt: "" } }, { env });
+    const emptyToml = fs.readFileSync(configPath(cwd, { env }), "utf8");
+    assert.match(emptyToml, /custom_prompt = ""/);
+    assert.equal(loadConfig(cwd, { env }).mr?.custom_prompt, "");
+
+    // Multiline custom prompt round-trips cleanly in TOML
+    const multilinePrompt = "1. 检查并发安全\n2. 检查资源释放\n   - 关闭文件句柄";
+    saveConfig(
+      cwd,
+      { cli: {}, mr: { enabled: true, custom_prompt: multilinePrompt } },
+      { env },
+    );
+    assert.equal(loadConfig(cwd, { env }).mr?.custom_prompt, multilinePrompt);
+
+    // PUT /api/mr/config persists, preserves on partial update, disables on "", and resets on null
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0, autoShutdown: false });
+    try {
+      const headers = {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      };
+
+      const putCustom = await fetch(`${ui.origin}/api/mr/config`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mr: { custom_prompt: "Custom API prompt" } }),
+      });
+      assert.equal(putCustom.status, 200);
+      const customBody = (await putCustom.json()) as { config: { custom_prompt?: string } };
+      assert.equal(customBody.config.custom_prompt, "Custom API prompt");
+      assert.equal(loadConfig(cwd, { env }).mr?.custom_prompt, "Custom API prompt");
+
+      const putPartial = await fetch(`${ui.origin}/api/mr/config`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mr: { diff_font_size: 16 } }),
+      });
+      assert.equal(putPartial.status, 200);
+      const partialBody = (await putPartial.json()) as {
+        config: { custom_prompt?: string; diff_font_size?: number };
+      };
+      assert.equal(partialBody.config.diff_font_size, 16);
+      assert.equal(partialBody.config.custom_prompt, "Custom API prompt");
+
+      const putDisable = await fetch(`${ui.origin}/api/mr/config`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mr: { custom_prompt: "" } }),
+      });
+      assert.equal(putDisable.status, 200);
+      const disableBody = (await putDisable.json()) as { config: { custom_prompt?: string } };
+      assert.equal(disableBody.config.custom_prompt, "");
+      assert.equal(loadConfig(cwd, { env }).mr?.custom_prompt, "");
+
+      const putReset = await fetch(`${ui.origin}/api/mr/config`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mr: { custom_prompt: null } }),
+      });
+      assert.equal(putReset.status, 200);
+      const resetBody = (await putReset.json()) as { config: { custom_prompt?: string } };
+      assert.equal(resetBody.config.custom_prompt, undefined);
+      assert.equal(loadConfig(cwd, { env }).mr?.custom_prompt, undefined);
+
+      const putInvalid = await fetch(`${ui.origin}/api/mr/config`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mr: { custom_prompt: 42 } }),
+      });
+      assert.equal(putInvalid.status, 400);
+    } finally {
+      await ui.close();
+    }
   });
 });
 

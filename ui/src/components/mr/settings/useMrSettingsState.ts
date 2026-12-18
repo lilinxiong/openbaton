@@ -21,6 +21,7 @@ import {
   clampDiffFontSize,
   DEFAULT_DIFF_FONT_SIZE,
   DEFAULT_FUNNEL_CATEGORIES,
+  DEFAULT_MR_CUSTOM_PROMPT,
   joinCliArgs,
   makeInitialLocalCliForm,
   splitCliArgs,
@@ -69,6 +70,15 @@ export function useMrSettingsState({
   const [funnelCategories, setFunnelCategories] = useState<FunnelNoiseCategory[]>(
     DEFAULT_FUNNEL_CATEGORIES,
   );
+
+  const [customPrompt, setCustomPrompt] = useState<string>(DEFAULT_MR_CUSTOM_PROMPT);
+  const [customPromptDraft, setCustomPromptDraft] = useState<string>(DEFAULT_MR_CUSTOM_PROMPT);
+  const [customPromptEditing, setCustomPromptEditing] = useState<boolean>(false);
+  const [customPromptSaving, setCustomPromptSaving] = useState<boolean>(false);
+  const [customPromptNotice, setCustomPromptNotice] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
 
   const [showLocalCliForm, setShowLocalCliForm] = useState<boolean>(false);
   const [localCliForm, setLocalCliForm] = useState<LocalCliFormState>(() =>
@@ -131,6 +141,13 @@ export function useMrSettingsState({
         ? [...funnel.filter_categories]
         : [...DEFAULT_FUNNEL_CATEGORIES],
     );
+
+    const hydratedPrompt =
+      cfg.custom_prompt === undefined ? DEFAULT_MR_CUSTOM_PROMPT : cfg.custom_prompt;
+    setCustomPrompt(hydratedPrompt);
+    setCustomPromptDraft(hydratedPrompt);
+    setCustomPromptEditing(false);
+    setCustomPromptNotice(null);
 
     setEngines(
       configData.engines.map((e: ResolvedEngineSummary) => ({
@@ -409,9 +426,57 @@ export function useMrSettingsState({
     }
   };
 
+  const handleStartEditCustomPrompt = () => {
+    setCustomPromptDraft(customPrompt);
+    setCustomPromptEditing(true);
+    setCustomPromptNotice(null);
+  };
+
+  const handleResetDefaultCustomPrompt = () => {
+    setCustomPromptDraft(DEFAULT_MR_CUSTOM_PROMPT);
+  };
+
+  const handleCancelEditCustomPrompt = () => {
+    setCustomPromptDraft(customPrompt);
+    setCustomPromptEditing(false);
+    setCustomPromptNotice(null);
+  };
+
+  const handleSaveCustomPrompt = async () => {
+    if (customPromptSaving || !configData) return;
+    setCustomPromptSaving(true);
+    setCustomPromptNotice(null);
+    try {
+      const updated = await saveMrConfig(token, {
+        mr: { custom_prompt: customPromptDraft },
+      });
+      const persistedPrompt =
+        updated.config.custom_prompt === undefined
+          ? customPromptDraft
+          : updated.config.custom_prompt;
+      setCustomPrompt(persistedPrompt);
+      setCustomPromptDraft(persistedPrompt);
+      setCustomPromptEditing(false);
+      skipNextConfigHydrateRef.current = true;
+      onConfigUpdated(updated);
+      onConfigSaved?.();
+      setCustomPromptNotice({ type: "success", text: t("mrPromptSaved") });
+    } catch (err) {
+      setCustomPromptNotice({
+        type: "error",
+        text: t("mrPromptSaveFailed", {
+          err: err instanceof Error ? err.message : String(err),
+        }),
+      });
+    } finally {
+      setCustomPromptSaving(false);
+    }
+  };
+
   const handleSaveSettings = async () => {
     setSaving(true);
     setSaveNotice(null);
+    const effectiveCustomPrompt = customPromptEditing ? customPromptDraft : customPrompt;
     try {
       const mrPayload = buildMrSettingsPayload({
         enabled,
@@ -430,10 +495,15 @@ export function useMrSettingsState({
         funnelL1ProviderId,
         funnelL1Model,
         funnelCategories,
+        customPrompt: effectiveCustomPrompt,
         configData,
       });
 
       const updated = await saveMrConfig(token, { mr: mrPayload });
+      setCustomPrompt(effectiveCustomPrompt);
+      setCustomPromptDraft(effectiveCustomPrompt);
+      setCustomPromptEditing(false);
+      setCustomPromptNotice(null);
       onConfigUpdated(updated);
       onConfigSaved?.();
       setSaveNotice({ type: "success", text: t("mrSettingsSaved") });
@@ -485,6 +555,17 @@ export function useMrSettingsState({
     funnelL1Model,
     setFunnelL1Model,
     funnelCategories,
+    customPrompt,
+    customPromptDraft,
+    setCustomPromptDraft,
+    customPromptEditing,
+    customPromptSaving,
+    customPromptNotice,
+    setCustomPromptNotice,
+    handleStartEditCustomPrompt,
+    handleResetDefaultCustomPrompt,
+    handleCancelEditCustomPrompt,
+    handleSaveCustomPrompt,
     l1TriageOptions,
     selectedL1Option,
     showLocalCliForm,

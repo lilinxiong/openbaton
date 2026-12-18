@@ -21,7 +21,10 @@ import {
   normalizeSnappedFinding,
 } from "./holistic.js";
 import { computeSynthesisInputsHash } from "./merge.js";
-import { HOLISTIC_SYNTHESIS_SYSTEM_PROMPT } from "./prompts.js";
+import {
+  HOLISTIC_SYNTHESIS_SYSTEM_PROMPT,
+  appendCustomReviewPrompt,
+} from "./prompts.js";
 import type {
   ReviewableMrFile,
   ReviewMrOptions,
@@ -253,7 +256,10 @@ export async function* runHolisticSynthesisStage(params: {
             engine: synthesizer,
             config: options.config,
             secrets: options.secrets,
-            systemPrompt: HOLISTIC_SYNTHESIS_SYSTEM_PROMPT,
+            systemPrompt: appendCustomReviewPrompt(
+              HOLISTIC_SYNTHESIS_SYSTEM_PROMPT,
+              options.config.mr?.custom_prompt,
+            ),
             userPrompt: synthPrompt,
             jsonSchema: { type: "object" },
             timeoutMs,

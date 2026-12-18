@@ -25,7 +25,11 @@ import {
   validateReviewItems,
 } from "./helpers.js";
 import { buildSynthesisBatches, mergePartResults } from "./merge.js";
-import { REVIEW_SYSTEM_PROMPT, SYNTHESIS_SYSTEM_PROMPT } from "./prompts.js";
+import {
+  REVIEW_SYSTEM_PROMPT,
+  SYNTHESIS_SYSTEM_PROMPT,
+  appendCustomReviewPrompt,
+} from "./prompts.js";
 import type {
   HunkBatchItem,
   ReviewMrFileOptions,
@@ -89,7 +93,10 @@ export async function runSingleEngineFileReview(options: {
       engine,
       config,
       secrets,
-      systemPrompt: REVIEW_SYSTEM_PROMPT,
+      systemPrompt: appendCustomReviewPrompt(
+        REVIEW_SYSTEM_PROMPT,
+        config.mr?.custom_prompt,
+      ),
       userPrompt,
       jsonSchema: buildReviewResponseSchema(expectedHunks.size),
       timeoutMs,
@@ -189,7 +196,10 @@ export async function runSynthesis(options: {
       engine: synthesizer,
       config,
       secrets,
-      systemPrompt: SYNTHESIS_SYSTEM_PROMPT,
+      systemPrompt: appendCustomReviewPrompt(
+        SYNTHESIS_SYSTEM_PROMPT,
+        config.mr?.custom_prompt,
+      ),
       userPrompt,
       jsonSchema: buildReviewResponseSchema(expectedHunks.size),
       timeoutMs,
