@@ -422,6 +422,20 @@ function buildL1Batches(
   return batches;
 }
 
+function formatDeduplicatedBatchErrors(errors: readonly string[]): string {
+  const counts = new Map<string, number>();
+  for (const raw of errors) {
+    const msg = raw.trim();
+    if (!msg) continue;
+    counts.set(msg, (counts.get(msg) ?? 0) + 1);
+  }
+  const formatted: string[] = [];
+  for (const [msg, count] of counts) {
+    formatted.push(count > 1 ? `${msg} (×${count})` : msg);
+  }
+  return formatted.join("; ");
+}
+
 /**
  * Layer 1 fast semantic triage: classifies uncached non-L0 files in compact batches,
  * caches results by `(path, fingerprint)` in `mr_file_triage`, and fails open to `real_code`
@@ -679,6 +693,6 @@ export async function runFunnelL1Triage(
     inputCount,
     cachedCount,
     analyzedCount,
-    ...(errors.length > 0 ? { error: errors.join("; ") } : {}),
+    ...(errors.length > 0 ? { error: formatDeduplicatedBatchErrors(errors) } : {}),
   };
 }

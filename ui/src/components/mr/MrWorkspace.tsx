@@ -3361,7 +3361,12 @@ export function MrWorkspace({
                                 resolvedL1Diagnostics.status === "error" ? "error" : "warning"
                               } mr-funnel-l1-reason-box`}
                             >
-                              <span>{resolvedL1Diagnostics.reason}</span>
+                              <span
+                                class="mr-funnel-l1-reason-text"
+                                title={resolvedL1Diagnostics.reason}
+                              >
+                                {resolvedL1Diagnostics.reason}
+                              </span>
                               <button
                                 type="button"
                                 class="btn btn-sm"

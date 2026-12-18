@@ -36,6 +36,52 @@ import type {
 
 export const DEFAULT_ENGINE_TIMEOUT_MS = 90_000;
 const VERSION_PROBE_TIMEOUT_MS = 2_000;
+const MAX_OPENAI_TEMP_COMPAT_CACHE_SIZE = 256;
+
+type OpenAiTemperatureCompatMode = { kind: "fixed"; value: number } | { kind: "omit" };
+const openAiTempCompatCache = new Map<string, OpenAiTemperatureCompatMode>();
+
+/** Clear the in-memory OpenAI-compatible temperature compatibility cache (intended for tests). */
+export function clearOpenAiTemperatureCompatCache(): void {
+  openAiTempCompatCache.clear();
+}
+
+function getOpenAiTemperatureCompatKey(baseUrl: string, model: string): string {
+  return `${baseUrl}\0${model}`;
+}
+
+function setOpenAiTemperatureCompatMode(
+  key: string,
+  mode: OpenAiTemperatureCompatMode,
+): void {
+  if (!openAiTempCompatCache.has(key) && openAiTempCompatCache.size >= MAX_OPENAI_TEMP_COMPAT_CACHE_SIZE) {
+    const oldestKey = openAiTempCompatCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      openAiTempCompatCache.delete(oldestKey);
+    }
+  }
+  openAiTempCompatCache.set(key, mode);
+}
+
+function resolveOpenAiTemperatureRetryMode(
+  errorText: string,
+  sentTemperature: number,
+): OpenAiTemperatureCompatMode | null {
+  if (!/temperature/i.test(errorText)) {
+    return null;
+  }
+  const match =
+    /only\s+(?:the\s+default\s*\(\s*)?([0-9]+(?:\.[0-9]+)?)(?:\s*\)\s*(?:value\s*)?)?\s*(?:is|are)\s+(?:allowed|supported)/i.exec(
+      errorText,
+    );
+  if (match) {
+    const allowed = Number(match[1]);
+    if (Number.isFinite(allowed) && allowed !== sentTemperature) {
+      return { kind: "fixed", value: allowed };
+    }
+  }
+  return { kind: "omit" };
+}
 
 export const MR_AUTH_ENV_KEYS = [
   "GITLAB_TOKEN",
@@ -2535,23 +2581,64 @@ async function invokeApiKeyEngine(
 
   let url: string;
   let headers: Record<string, string>;
-  let bodyObj: Record<string, unknown>;
+
+  const buildRequestBody = (
+    tempMode?: OpenAiTemperatureCompatMode,
+  ): Record<string, unknown> => {
+    if (protocol === "openai-compatible") {
+      const body: Record<string, unknown> = {
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        ...(!isNdjson ? { response_format: { type: "json_object" } } : {}),
+        ...(wantsStream ? { stream: true } : {}),
+      };
+      if (!tempMode) {
+        body.temperature = 0.1;
+      } else if (tempMode.kind === "fixed") {
+        body.temperature = tempMode.value;
+      }
+      return body;
+    }
+    if (protocol === "gemini") {
+      return {
+        systemInstruction: {
+          parts: [{ text: systemPrompt }],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: userPrompt }],
+          },
+        ],
+        generationConfig: {
+          ...(!isNdjson
+            ? {
+                responseMimeType: "application/json",
+                responseSchema: stripAdditionalPropertiesForGemini(jsonSchema),
+              }
+            : {}),
+          temperature: 0.1,
+        },
+      };
+    }
+    return {
+      model,
+      max_tokens: 4096,
+      system: systemPrompt,
+      messages: [{ role: "user", content: userPrompt }],
+      ...(wantsStream ? { stream: true } : {}),
+      temperature: 0.1,
+    };
+  };
 
   if (protocol === "openai-compatible") {
     url = `${baseUrl}/chat/completions`;
     headers = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
-    };
-    bodyObj = {
-      model,
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userPrompt },
-      ],
-      ...(!isNdjson ? { response_format: { type: "json_object" } } : {}),
-      ...(wantsStream ? { stream: true } : {}),
-      temperature: 0.1,
     };
   } else if (protocol === "gemini") {
     url = wantsStream
@@ -2561,26 +2648,6 @@ async function invokeApiKeyEngine(
       "Content-Type": "application/json",
       "x-goog-api-key": apiKey,
     };
-    bodyObj = {
-      systemInstruction: {
-        parts: [{ text: systemPrompt }],
-      },
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: userPrompt }],
-        },
-      ],
-      generationConfig: {
-        ...(!isNdjson
-          ? {
-              responseMimeType: "application/json",
-              responseSchema: stripAdditionalPropertiesForGemini(jsonSchema),
-            }
-          : {}),
-        temperature: 0.1,
-      },
-    };
   } else {
     url = `${baseUrl}/messages`;
     headers = {
@@ -2588,43 +2655,71 @@ async function invokeApiKeyEngine(
       "x-api-key": apiKey,
       "anthropic-version": "2023-06-01",
     };
-    bodyObj = {
-      model,
-      max_tokens: 4096,
-      system: systemPrompt,
-      messages: [{ role: "user", content: userPrompt }],
-      ...(wantsStream ? { stream: true } : {}),
-      temperature: 0.1,
-    };
   }
 
-  let sseAccumulated = "";
-  const sseLineBuf = createLineBuffer((rawLine) => {
-    const trimmed = rawLine.replace(/\r$/, "");
-    if (!trimmed.startsWith("data:")) return;
-    const dataPayload = trimmed.slice(5).trim();
-    const delta = extractSseDeltaText(protocol, dataPayload);
-    if (delta) {
-      sseAccumulated += delta;
-      options.onTextChunk?.(delta);
-    }
-  });
+  const executeApiAttempt = async (payloadObj: Record<string, unknown>) => {
+    let attemptSseAccumulated = "";
+    const attemptSseLineBuf = createLineBuffer((rawLine) => {
+      const trimmed = rawLine.replace(/\r$/, "");
+      if (!trimmed.startsWith("data:")) return;
+      const dataPayload = trimmed.slice(5).trim();
+      const delta = extractSseDeltaText(protocol, dataPayload);
+      if (delta) {
+        attemptSseAccumulated += delta;
+        options.onTextChunk?.(delta);
+      }
+    });
 
-  const { status, text, contentType } = await httpJsonRequest({
-    method: "POST",
-    url,
-    headers,
-    body: JSON.stringify(bodyObj),
-    effectiveProxy,
-    baseEnv: options.env ?? process.env,
-    timeoutMs,
-    idleTimeoutMs: options.idleTimeoutMs,
-    totalTimeoutMs: options.totalTimeoutMs,
-    signal: options.signal,
-    fetchOverride: options.fetchOverride,
-    ...(wantsStream ? { onRawChunk: (chunk) => sseLineBuf.push(chunk) } : {}),
-  });
-  sseLineBuf.flush();
+    const response = await httpJsonRequest({
+      method: "POST",
+      url,
+      headers,
+      body: JSON.stringify(payloadObj),
+      effectiveProxy,
+      baseEnv: options.env ?? process.env,
+      timeoutMs,
+      idleTimeoutMs: options.idleTimeoutMs,
+      totalTimeoutMs: options.totalTimeoutMs,
+      signal: options.signal,
+      fetchOverride: options.fetchOverride,
+      ...(wantsStream ? { onRawChunk: (chunk) => attemptSseLineBuf.push(chunk) } : {}),
+    });
+    attemptSseLineBuf.flush();
+    return { ...response, sseAccumulated: attemptSseAccumulated };
+  };
+
+  const tempCacheKey =
+    protocol === "openai-compatible"
+      ? getOpenAiTemperatureCompatKey(baseUrl, model)
+      : "";
+  const cachedTempMode =
+    protocol === "openai-compatible"
+      ? openAiTempCompatCache.get(tempCacheKey)
+      : undefined;
+
+  let bodyObj = buildRequestBody(cachedTempMode);
+  let attempt = await executeApiAttempt(bodyObj);
+
+  if (
+    protocol === "openai-compatible" &&
+    attempt.status === 400 &&
+    typeof bodyObj.temperature === "number"
+  ) {
+    const retryMode = resolveOpenAiTemperatureRetryMode(
+      attempt.text,
+      bodyObj.temperature,
+    );
+    if (retryMode) {
+      bodyObj = buildRequestBody(retryMode);
+      attempt = await executeApiAttempt(bodyObj);
+      if (attempt.status >= 200 && attempt.status < 300) {
+        setOpenAiTemperatureCompatMode(tempCacheKey, retryMode);
+      }
+    }
+  }
+
+  const { status, text, contentType } = attempt;
+  let sseAccumulated = attempt.sseAccumulated;
 
   if (status < 200 || status >= 300) {
     const snippet = redactSecret(text.trim().slice(0, 400), apiKey);

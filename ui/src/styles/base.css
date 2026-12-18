@@ -3974,12 +3974,24 @@
     }
     .mr-funnel-l1-reason-box {
       display: flex;
-      align-items: center;
+      align-items: flex-start;
       justify-content: space-between;
       gap: 8px;
       padding: 7px 9px;
       font-size: 11.5px;
       flex-wrap: wrap;
+      max-height: 132px;
+      overflow-y: auto;
+      word-break: break-word;
+    }
+    .mr-funnel-l1-reason-text {
+      flex: 1 1 180px;
+      min-width: 0;
+      word-break: break-word;
+      overflow-wrap: anywhere;
+    }
+    .mr-funnel-l1-reason-box .btn {
+      flex-shrink: 0;
     }
     .mr-funnel-file-list {
       display: flex;
