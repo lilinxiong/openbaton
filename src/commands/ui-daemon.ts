@@ -360,16 +360,6 @@ async function runUiServerOnly(
     ...(initialMrUrl ? { initialMrUrl } : {}),
   });
 
-  const readyPayload = {
-    type: "baton_ui_ready",
-    origin: uiServer.origin,
-    url: uiServer.url,
-    port: uiServer.port,
-    token: uiServer.token,
-    pid: process.pid,
-  };
-  stdout.write(`${JSON.stringify(readyPayload)}\n`);
-
   const shutdown = () => {
     void uiServer.close();
   };
@@ -396,6 +386,16 @@ async function runUiServerOnly(
       shutdown();
     }
   }
+
+  const readyPayload = {
+    type: "baton_ui_ready",
+    origin: uiServer.origin,
+    url: uiServer.url,
+    port: uiServer.port,
+    token: uiServer.token,
+    pid: process.pid,
+  };
+  stdout.write(`${JSON.stringify(readyPayload)}\n`);
 
   try {
     await uiServer.waitForClose();
