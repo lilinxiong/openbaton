@@ -1,0 +1,87 @@
+import type {
+  MrAuthRequiredErrorPayload,
+  MrFunnelL1Status,
+  MrLoadStage,
+  TranslateFn,
+} from "../../../types";
+
+export type MrSubView = "review" | "settings";
+
+export interface MrWorkspaceProps {
+  token: string;
+  initialMrUrl?: string;
+  mainSidebarCollapsed: boolean;
+  t: TranslateFn;
+  onToggleMainSidebar: () => void;
+  onHydrateMainSidebarCollapsed?: (collapsed: boolean) => void;
+  onConfigInitialized?: () => void;
+  onOpenPlugins?: () => void;
+  onOpenProviders?: () => void;
+  openSettingsSignal?: number;
+}
+
+export interface MrFunnelProgress {
+  stage: "l0" | "l1_start" | "l1_progress" | "l1_done" | "l2_start";
+  totalFiles: number;
+  l0Filtered: number;
+  l1Filtered: number;
+  deepCrFiles: number;
+  message?: string;
+  providerId?: string;
+  model?: string;
+  l1Status?: MrFunnelL1Status;
+  l1ProviderName?: string;
+  l1Model?: string;
+  l1InputCount?: number;
+  l1CachedCount?: number;
+  l1AnalyzedCount?: number;
+  l1Reason?: string;
+}
+
+export interface PendingAuthRetry {
+  auth: MrAuthRequiredErrorPayload;
+  retry: () => Promise<void>;
+}
+
+export interface MrSessionEngineProgress {
+  engineId: string;
+  engineName: string;
+  model?: string;
+  status: "pending" | "running" | "done" | "error";
+  findingsCount: number;
+  currentPath?: string;
+  doneFiles?: number;
+  totalFiles?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface MrReviewSessionState {
+  scope: "mr" | "file";
+  running: boolean;
+  paused: boolean;
+  engines: Record<string, MrSessionEngineProgress>;
+  synthesizing: { engineId: string; engineName: string; currentPath?: string } | null;
+  synthesisError: string | null;
+  summary?: string;
+  reviewedFiles: number;
+  totalFiles: number;
+  streamError: string | null;
+}
+
+export interface MrLoadProgressState {
+  stage: MrLoadStage;
+  message: string;
+  loadedCount?: number;
+  totalCount?: number;
+}
+
+export interface MrResolvedL1Diagnostics {
+  status: MrFunnelL1Status | "idle";
+  providerName: string;
+  model: string;
+  inputCount?: number;
+  cachedCount?: number;
+  analyzedCount?: number;
+  reason: string;
+}
