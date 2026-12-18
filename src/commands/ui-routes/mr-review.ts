@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { Hono } from "hono";
 import { CONFIG_SCHEMA_VERSION, type Config } from "../../lib/config.js";
 import { MrAuthRequiredError } from "../../lib/mr/auth.js";
@@ -34,13 +35,17 @@ import {
   type UiHonoEnv,
 } from "./shared.js";
 
-/** Registers `/api/mr/review` and `/api/mr/comments*` routes. */
+/** Registers `/api/mr/review`, `/api/mr/review/cancel`, and `/api/mr/comments*` routes. */
 export function registerMrReviewRoutes(
   app: Hono<UiHonoEnv>,
   options: CreateMrRouteHandlerOptions,
 ): void {
   const { cwd, env, activeAbortControllers, isClosing } = options;
   let roundRobinCounter = 0;
+  const activeReviewControllers = new Map<
+    string,
+    { controller: AbortController; mrKey?: string }
+  >();
 
   app.post("/api/mr/comments", async (c) => {
     const body = await readOptionalJsonBodyFromContext(c);
@@ -216,6 +221,20 @@ export function registerMrReviewRoutes(
     if (body.skipTrivialMoves !== undefined && typeof body.skipTrivialMoves !== "boolean") {
       throw new HttpError(400, "skipTrivialMoves must be a boolean");
     }
+    if (body.resume !== undefined && typeof body.resume !== "boolean") {
+      throw new HttpError(400, "resume must be a boolean");
+    }
+    if (
+      body.reviewId !== undefined &&
+      body.reviewId !== null &&
+      (typeof body.reviewId !== "string" || !body.reviewId.trim())
+    ) {
+      throw new HttpError(400, "reviewId must be a non-empty string");
+    }
+    const reviewId =
+      typeof body.reviewId === "string" && body.reviewId.trim()
+        ? body.reviewId.trim()
+        : crypto.randomUUID();
 
     const rawEngineIds = body.engineIds ?? body.engines;
     let engineIds: string[] | undefined;
@@ -436,88 +455,175 @@ export function registerMrReviewRoutes(
     const roundRobinOffset = roundRobinCounter;
     roundRobinCounter = (roundRobinCounter + 1) % Number.MAX_SAFE_INTEGER;
     const pingIntervalMs = options.reviewPingIntervalMs ?? 15_000;
+    const reviewController = new AbortController();
+    activeReviewControllers.set(reviewId, {
+      controller: reviewController,
+      mrKey: parsed.canonicalUrl,
+    });
 
     return createNdjsonStreamResponse(c, {
       activeAbortControllers,
       pingIntervalMs,
-      run: async ({ write, signal }) => {
-        const fetchRemoteBlob = async (sha: string, sidePath: string) =>
-          await fetchFileBlob(snapshotMeta, sha, sidePath, {
-            repoDir,
-            auth: cached?.auth,
-            env,
-            fetchImpl: options.fetchImpl,
-          });
-
-        if (scope === "mr") {
-          await reviewMr({
-            canonicalUrl: parsed.canonicalUrl,
-            baseSha,
-            headSha,
-            title: mrTitle,
-            files: mrFiles,
-            targetPaths,
-            priorityPath,
-            skipTrivialMoves: body.skipTrivialMoves !== false,
-            config: effectiveConfig,
-            secrets: { env },
-            store,
-            repoDir: repoDir ?? undefined,
-            auth: cached?.auth,
-            sourceBranch: cached?.snapshot.head.ref,
-            targetBranch: cached?.snapshot.base.ref,
-            fetchRemoteBlob,
-            engineIds,
-            forceRefresh: body.force === true,
-            forceSynthesis: body.forceSynthesis === true,
-            roundRobinOffset,
-            signal,
-            cliRunnerOverride: options.cliRunnerOverride,
-            fetchOverride: options.reviewFetchOverride,
-            env,
-            onEvent: (event) => {
-              write(event);
-            },
-          });
+      run: async ({ write, signal: streamSignal }) => {
+        const onStreamAbort = () => {
+          if (!reviewController.signal.aborted) {
+            reviewController.abort(streamSignal.reason);
+          }
+        };
+        if (streamSignal.aborted) {
+          onStreamAbort();
         } else {
-          const fileForReview = targetFile!;
-          const effectiveIsLfs = Boolean(
-            fileForReview.isLfsPointer || fileForReview.lfs === "expanded" || body.isLfs === true,
-          );
-          const fingerprint = effectiveIsLfs
-            ? pointerFingerprint
-            : computeFileFingerprint(parsed.canonicalUrl, fileForReview);
-          await reviewMrFile({
-            canonicalUrl: parsed.canonicalUrl,
-            baseSha,
-            headSha,
-            file: fileForReview,
-            fingerprint,
-            config: effectiveConfig,
-            secrets: { env },
-            store,
-            repoDir: repoDir ?? undefined,
-            auth: cached?.auth,
-            sourceBranch: cached?.snapshot.head.ref,
-            targetBranch: cached?.snapshot.base.ref,
-            fetchRemoteBlob,
-            engineIds,
-            forceRefresh: body.force === true,
-            roundRobinOffset,
-            signal,
-            cliRunnerOverride: options.cliRunnerOverride,
-            fetchOverride: options.reviewFetchOverride,
-            env,
-            onEvent: (event) => {
-              write(event);
-            },
-          });
+          streamSignal.addEventListener("abort", onStreamAbort, { once: true });
+        }
+        try {
+          const fetchRemoteBlob = async (sha: string, sidePath: string) =>
+            await fetchFileBlob(snapshotMeta, sha, sidePath, {
+              repoDir,
+              auth: cached?.auth,
+              env,
+              fetchImpl: options.fetchImpl,
+            });
+
+          if (scope === "mr") {
+            await reviewMr({
+              canonicalUrl: parsed.canonicalUrl,
+              baseSha,
+              headSha,
+              title: mrTitle,
+              files: mrFiles,
+              targetPaths,
+              priorityPath,
+              skipTrivialMoves: body.skipTrivialMoves !== false,
+              resume: body.resume === true,
+              config: effectiveConfig,
+              secrets: { env },
+              store,
+              repoDir: repoDir ?? undefined,
+              auth: cached?.auth,
+              sourceBranch: cached?.snapshot.head.ref,
+              targetBranch: cached?.snapshot.base.ref,
+              fetchRemoteBlob,
+              engineIds,
+              forceRefresh: body.force === true,
+              forceSynthesis: body.forceSynthesis === true,
+              roundRobinOffset,
+              signal: reviewController.signal,
+              cliRunnerOverride: options.cliRunnerOverride,
+              fetchOverride: options.reviewFetchOverride,
+              env,
+              onEvent: (event) => {
+                write(event);
+              },
+            });
+          } else {
+            const fileForReview = targetFile!;
+            const effectiveIsLfs = Boolean(
+              fileForReview.isLfsPointer || fileForReview.lfs === "expanded" || body.isLfs === true,
+            );
+            const fingerprint = effectiveIsLfs
+              ? pointerFingerprint
+              : computeFileFingerprint(parsed.canonicalUrl, fileForReview);
+            try {
+              await reviewMrFile({
+                canonicalUrl: parsed.canonicalUrl,
+                baseSha,
+                headSha,
+                file: fileForReview,
+                fingerprint,
+                config: effectiveConfig,
+                secrets: { env },
+                store,
+                repoDir: repoDir ?? undefined,
+                auth: cached?.auth,
+                sourceBranch: cached?.snapshot.head.ref,
+                targetBranch: cached?.snapshot.base.ref,
+                fetchRemoteBlob,
+                engineIds,
+                forceRefresh: body.force === true,
+                roundRobinOffset,
+                signal: reviewController.signal,
+                cliRunnerOverride: options.cliRunnerOverride,
+                fetchOverride: options.reviewFetchOverride,
+                env,
+                onEvent: (event) => {
+                  write(event);
+                },
+              });
+            } catch (error) {
+              if (
+                error instanceof Error &&
+                error.name === "AbortError" &&
+                reviewController.signal.aborted &&
+                !streamSignal.aborted
+              ) {
+                write({
+                  type: "cancelled",
+                  reviewedCount: 0,
+                  totalFiles: 1,
+                  remainingCount: 1,
+                  progress: null,
+                });
+              }
+              throw error;
+            }
+          }
+        } finally {
+          streamSignal.removeEventListener("abort", onStreamAbort);
         }
       },
       onFinally: () => {
+        activeReviewControllers.delete(reviewId);
         store.close();
       },
     });
   });
   disallowOtherMethods(app, "/api/mr/review");
+
+  app.post("/api/mr/review/cancel", async (c) => {
+    const body = await readOptionalJsonBodyFromContext(c);
+    if (body?.reviewId !== undefined && body.reviewId !== null && typeof body.reviewId !== "string") {
+      throw new HttpError(400, "reviewId must be a string");
+    }
+    if (body?.url !== undefined && body.url !== null && typeof body.url !== "string") {
+      throw new HttpError(400, "url must be a string");
+    }
+    if (
+      body?.canonicalUrl !== undefined &&
+      body.canonicalUrl !== null &&
+      typeof body.canonicalUrl !== "string"
+    ) {
+      throw new HttpError(400, "canonicalUrl must be a string");
+    }
+    const reviewId =
+      typeof body?.reviewId === "string" && body.reviewId.trim() ? body.reviewId.trim() : undefined;
+    const rawUrl =
+      typeof body?.url === "string" && body.url.trim()
+        ? body.url.trim()
+        : typeof body?.canonicalUrl === "string" && body.canonicalUrl.trim()
+          ? body.canonicalUrl.trim()
+          : undefined;
+    const targetMrKey = rawUrl ? safeParseMrUrl(rawUrl).canonicalUrl : undefined;
+
+    let cancelled = false;
+    if (reviewId) {
+      const entry = activeReviewControllers.get(reviewId);
+      if (entry && (!targetMrKey || entry.mrKey === targetMrKey)) {
+        if (!entry.controller.signal.aborted) {
+          entry.controller.abort(new Error("Review cancelled by user"));
+        }
+        cancelled = true;
+      }
+    } else if (targetMrKey) {
+      for (const entry of activeReviewControllers.values()) {
+        if (entry.mrKey === targetMrKey) {
+          if (!entry.controller.signal.aborted) {
+            entry.controller.abort(new Error("Review cancelled by user"));
+          }
+          cancelled = true;
+        }
+      }
+    }
+    return jsonResponse(c, 200, { ok: true, cancelled });
+  });
+  disallowOtherMethods(app, "/api/mr/review/cancel");
 }

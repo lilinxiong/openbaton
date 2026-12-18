@@ -1058,6 +1058,15 @@ export interface MrStateSnapshot {
   fileTriages?: FileTriageEntry[];
 }
 
+export interface MrReviewProgress {
+  status: "in_progress" | "cancelled" | "error" | "completed";
+  headSha: string;
+  totalFiles: number;
+  reviewedPaths: string[];
+  remainingCount: number;
+  updatedAt: string;
+}
+
 export interface MrLoadResponse {
   snapshot: MrSnapshot;
   fingerprints: Record<string, string>;
@@ -1065,6 +1074,7 @@ export interface MrLoadResponse {
   state: MrStateSnapshot;
   refreshSummary: MrRefreshStats | null;
   repoFound: boolean;
+  reviewProgress?: MrReviewProgress | null;
 }
 
 export type MrLoadStreamEvent =
@@ -1279,6 +1289,7 @@ export type ReviewStreamEvent =
       summary?: string;
       reviewedFiles?: number;
       totalFiles?: number;
+      progress?: MrReviewProgress | null;
       byPath?: Record<
         string,
         {
@@ -1286,6 +1297,13 @@ export type ReviewStreamEvent =
           synthesis?: SynthesizedReviewResult | null;
         }
       >;
+    }
+  | {
+      type: "cancelled";
+      reviewedCount: number;
+      totalFiles: number;
+      remainingCount: number;
+      progress?: MrReviewProgress | null;
     }
   | { type: "error"; error: string };
 

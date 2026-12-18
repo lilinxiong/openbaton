@@ -93,6 +93,17 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
+function throwIfFunnelAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const reason = signal.reason;
+  throw reason instanceof Error && reason.name === "AbortError"
+    ? reason
+    : Object.assign(
+        new Error(reason instanceof Error ? reason.message : String(reason ?? "Aborted")),
+        { name: "AbortError" },
+      );
+}
+
 function buildL1TriageSchema(): Record<string, unknown> {
   return {
     type: "object",
@@ -444,6 +455,7 @@ function formatDeduplicatedBatchErrors(errors: readonly string[]): string {
 export async function runFunnelL1Triage(
   options: RunFunnelL1TriageOptions,
 ): Promise<RunFunnelL1TriageResult> {
+  throwIfFunnelAborted(options.signal);
   if (options.items.length === 0) {
     return { triages: [] };
   }
@@ -534,15 +546,7 @@ export async function runFunnelL1Triage(
   let analyzedCount = 0;
 
   for (let batchIdx = 0; batchIdx < batches.length; batchIdx += 1) {
-    if (options.signal?.aborted) {
-      const reason = options.signal.reason;
-      throw reason instanceof Error && reason.name === "AbortError"
-        ? reason
-        : Object.assign(
-            new Error(reason instanceof Error ? reason.message : String(reason ?? "Aborted")),
-            { name: "AbortError" },
-          );
-    }
+    throwIfFunnelAborted(options.signal);
 
     const batch = batches[batchIdx];
     const promptPayload = {
@@ -574,6 +578,7 @@ export async function runFunnelL1Triage(
         cliRunnerOverride: options.cliRunnerOverride,
         fetchOverride: options.fetchOverride,
       });
+      throwIfFunnelAborted(options.signal);
 
       if (response.model) {
         effectiveModel = response.model;

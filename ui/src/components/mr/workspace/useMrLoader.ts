@@ -27,7 +27,7 @@ export function useMrLoader(params: {
   t: TranslateFn;
   refreshConfig: () => Promise<MrConfigResponse | null>;
   stopActiveReviewStream: () => void;
-  startHolisticMrReview: (opts?: { force?: boolean; priorityPath?: string }) => void;
+  startHolisticMrReview: (opts?: { force?: boolean; resume?: boolean; priorityPath?: string }) => void;
   hasUncachedReviewableFiles: (
     snap: MrSnapshot,
     hydrated: Record<string, FileReviewRuntimeState>,
@@ -134,6 +134,7 @@ export function useMrLoader(params: {
           store.fingerprints.value = {};
           store.repoFound.value = false;
           store.refreshSummary.value = null;
+          store.reviewProgress.value = null;
           store.readPaths.value = new Set();
           store.pointerFilesByPath.value = {};
           store.lfsStates.value = {};
@@ -309,6 +310,7 @@ export function useMrLoader(params: {
             store.localSyncError.value = null;
           }
           store.refreshSummary.value = refresh ? res.refreshSummary : null;
+          store.reviewProgress.value = res.reviewProgress ?? null;
           store.pointerFilesByPath.value = {};
           store.lfsStates.value = {};
           store.readPaths.value = nextRead;
@@ -321,10 +323,19 @@ export function useMrLoader(params: {
         if (
           latestConfig?.config.enabled &&
           latestConfig.config.auto_review &&
+          res.reviewProgress?.status !== "cancelled" &&
           hasUncachedReviewableFiles(res.snapshot, hydrated, latestConfig, nextTriages)
         ) {
+          const canResume = Boolean(
+            res.reviewProgress &&
+              res.reviewProgress.headSha === res.snapshot.head.sha &&
+              res.reviewProgress.status !== "completed" &&
+              res.reviewProgress.reviewedPaths.length > 0 &&
+              res.reviewProgress.remainingCount > 0,
+          );
           startHolisticMrReview({
             force: false,
+            ...(canResume ? { resume: true } : {}),
             priorityPath: nextSelected ?? undefined,
           });
         }
@@ -372,17 +383,20 @@ export function useMrLoader(params: {
   );
 
   useEffect(() => {
-    let active = true;
+    if (store.refs.hasInitializedMount) return;
+    store.refs.hasInitializedMount = true;
     void refreshConfig().then(() => {
-      if (!active) return;
-      if (initialMrUrl?.trim() && !store.refs.hasAutoLoadedInitialUrl) {
+      if (
+        initialMrUrl?.trim() &&
+        !store.refs.hasAutoLoadedInitialUrl &&
+        !store.snapshot.peek() &&
+        !store.loadingMr.peek() &&
+        !store.mrReviewSession.peek()?.running
+      ) {
         store.refs.hasAutoLoadedInitialUrl = true;
         void executeLoadMr(initialMrUrl.trim(), false);
       }
     });
-    return () => {
-      active = false;
-    };
   }, [store, refreshConfig, initialMrUrl, executeLoadMr]);
 
   const lfsAndSync = useMrLfsAndSync({

@@ -78,6 +78,7 @@ export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
         forceKillTimer = setTimeout(() => {
           if (!child.killed) child.kill("SIGKILL");
         }, 1_000);
+        forceKillTimer.unref?.();
       }
     };
 
@@ -138,6 +139,10 @@ export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
       if (settled) return;
       settled = true;
       cleanup();
+      if (aborted) {
+        reject(makeAbortError(req.signal?.reason));
+        return;
+      }
       reject(
         new Error(
           `${req.cli} process error: ${redactProxyCredentials(error.message)}`,

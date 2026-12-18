@@ -787,6 +787,28 @@ export interface StreamMrReviewRequest {
   forceSynthesis?: boolean;
   engineIds?: string[];
   file?: MrFileDiff;
+  reviewId?: string;
+  resume?: boolean;
+}
+
+export interface CancelMrReviewRequest {
+  reviewId?: string;
+  url?: string;
+}
+
+export interface CancelMrReviewResponse {
+  ok: boolean;
+  cancelled: boolean;
+}
+
+export function cancelMrReview(
+  token: string,
+  body: CancelMrReviewRequest,
+): Promise<CancelMrReviewResponse> {
+  return apiFetch<CancelMrReviewResponse>(token, "/api/mr/review/cancel", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 export async function streamMrReview(
@@ -800,24 +822,31 @@ export async function streamMrReview(
   const headers = new Headers({ "Content-Type": "application/json" });
   if (token) headers.set("X-Baton-Token", token);
 
-  const response = await fetch("/api/mr/review", {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: handlers.signal,
-  });
+  try {
+    const response = await fetch("/api/mr/review", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: handlers.signal,
+    });
 
-  if (!response.ok) {
-    throw await readHttpErrorResponse(response, "Review request failed");
+    if (!response.ok) {
+      throw await readHttpErrorResponse(response, "Review request failed");
+    }
+
+    if (!response.body) {
+      return;
+    }
+
+    await readNdjsonStream<ReviewStreamEvent>(response.body, (parsed) => {
+      handlers.onEvent(parsed);
+    });
+  } catch (err) {
+    if (handlers.signal?.aborted && err instanceof Error && err.name === "AbortError") {
+      return;
+    }
+    throw err;
   }
-
-  if (!response.body) {
-    return;
-  }
-
-  await readNdjsonStream<ReviewStreamEvent>(response.body, (parsed) => {
-    handlers.onEvent(parsed);
-  });
 }
 
 export function isNativeAuthBridgeAvailable(): boolean {

@@ -11,6 +11,7 @@ export interface MrWorkspaceProps {
   token: string;
   initialMrUrl?: string;
   mainSidebarCollapsed: boolean;
+  isTabActive?: boolean;
   t: TranslateFn;
   onToggleMainSidebar: () => void;
   onHydrateMainSidebarCollapsed?: (collapsed: boolean) => void;
@@ -57,9 +58,12 @@ export interface MrSessionEngineProgress {
 }
 
 export interface MrReviewSessionState {
+  reviewId?: string;
   scope: "mr" | "file";
+  currentFilePath?: string;
   running: boolean;
   paused: boolean;
+  cancelled?: boolean;
   engines: Record<string, MrSessionEngineProgress>;
   synthesizing: { engineId: string; engineName: string; currentPath?: string } | null;
   synthesisError: string | null;

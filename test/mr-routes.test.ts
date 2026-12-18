@@ -2216,4 +2216,343 @@ process.exit(res.status ?? 1);
     assert.equal(fs.existsSync(path.join(localRepo, gitDir, "rebase-merge")), false);
     assert.equal(fs.existsSync(path.join(localRepo, gitDir, "rebase-apply")), false);
   });
+
+  it("cancels in-flight MR review via POST /api/mr/review/cancel, persists checkpoint, returns reviewProgress on /api/mr/load, and resumes remaining files", async () => {
+    const { cwd, env } = isolatedEnv();
+    const baseSha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const headSha1 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const headSha2 = "cccccccccccccccccccccccccccccccccccccccc";
+    let activeHeadSha = headSha1;
+    const mrUrl = "https://github.com/octocat/hello/pull/101";
+
+    const fakeGitHubFetch: typeof fetch = async (input) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/repos/octocat/hello/pulls/101")) {
+        return new Response(
+          JSON.stringify({
+            number: 101,
+            title: "feat: cancel and resume",
+            html_url: mrUrl,
+            base: { sha: baseSha, ref: "main" },
+            head: { sha: activeHeadSha, ref: "feat/cancel" },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/repos/octocat/hello/pulls/101/files")) {
+        return new Response(
+          JSON.stringify([
+            {
+              filename: "src/a.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              patch: "@@ -1,1 +1,2 @@\n export const a = 1;\n+export const a2 = 2;",
+            },
+            {
+              filename: "src/b.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              patch: "@@ -1,1 +1,2 @@\n export const b = 1;\n+export const b2 = 2;",
+            },
+            {
+              filename: "src/c.ts",
+              status: "modified",
+              additions: 1,
+              deletions: 0,
+              patch: "@@ -1,1 +1,2 @@\n export const c = 1;\n+export const c2 = 2;",
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    let mode: "partial_hang" | "complete" = "partial_hang";
+    const reviewedPromptPaths: string[][] = [];
+    const fakeReviewFetch = async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        messages?: Array<{ content?: string }>;
+      };
+      const promptObj = JSON.parse(body.messages?.[1]?.content ?? "{}") as {
+        files: Array<{ path: string }>;
+      };
+      reviewedPromptPaths.push(promptObj.files.map((f) => f.path));
+
+      if (mode === "partial_hang") {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const enc = new TextEncoder();
+            const lines =
+              [
+                JSON.stringify({
+                  type: "finding",
+                  path: "src/a.ts",
+                  hunk: 1,
+                  risk: "medium",
+                  reason: "src/a.ts existing finding",
+                  suggestion: "keep me on resume",
+                }),
+                JSON.stringify({
+                  type: "file_reviewed",
+                  path: "src/a.ts",
+                  risk: "medium",
+                  summary: "a done",
+                }),
+              ].join("\n") + "\n";
+            controller.enqueue(
+              enc.encode(
+                `data: ${JSON.stringify({ choices: [{ delta: { content: lines } }] })}\n\n`,
+              ),
+            );
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                controller.error(Object.assign(new Error("aborted"), { name: "AbortError" }));
+              },
+              { once: true },
+            );
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+
+      const ndjson =
+        promptObj.files
+          .map((f) =>
+            JSON.stringify({
+              type: "file_reviewed",
+              path: f.path,
+              risk: "low",
+              summary: `${f.path} ok`,
+            }),
+          )
+          .join("\n") + "\n";
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+      mrFetchImpl: fakeGitHubFetch,
+      mrReviewFetchOverride: fakeReviewFetch,
+    });
+    openServers.push(ui);
+
+    await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: false,
+          funnel: {
+            l0_enabled: false,
+            l1_enabled: false,
+            filter_categories: [],
+          },
+          engines: [
+            {
+              id: "ds",
+              name: "DeepSeek",
+              kind: "api-key",
+              preset: "deepseek",
+              model: "deepseek-chat",
+              enabled: true,
+            },
+          ],
+        },
+        engineApiKeys: { ds: "sk-test-1234567890" },
+      }),
+    });
+
+    // Load MR initially (no progress yet)
+    const loadInitial = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(loadInitial.status, 200);
+    const loadInitialJson = (await loadInitial.json()) as { reviewProgress?: unknown };
+    assert.equal(loadInitialJson.reviewProgress ?? null, null);
+
+    // (a) Start whole-MR review and cancel once src/a.ts finishes
+    const reviewRes = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        url: mrUrl,
+        scope: "mr",
+        reviewId: "rev-route-1",
+      }),
+    });
+    assert.equal(reviewRes.status, 200);
+    const reader = reviewRes.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const firstRunEvents: Array<Record<string, unknown>> = [];
+    let cancelSent = false;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const ev = JSON.parse(trimmed) as Record<string, unknown>;
+        firstRunEvents.push(ev);
+        if (ev.type === "engine_file_done" && ev.path === "src/a.ts" && !cancelSent) {
+          cancelSent = true;
+          const cancelRes = await fetch(`${ui.origin}/api/mr/review/cancel`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+            body: JSON.stringify({ reviewId: "rev-route-1" }),
+          });
+          assert.equal(cancelRes.status, 200);
+          assert.deepEqual(await cancelRes.json(), { ok: true, cancelled: true });
+        }
+      }
+    }
+    if (buffer.trim()) {
+      firstRunEvents.push(JSON.parse(buffer.trim()) as Record<string, unknown>);
+    }
+
+    assert.equal(cancelSent, true);
+    const cancelledEvent = firstRunEvents.find((e) => e.type === "cancelled") as
+      | {
+          type: string;
+          reviewedCount: number;
+          totalFiles: number;
+          remainingCount: number;
+          progress?: { status: string; reviewedPaths: string[]; remainingCount: number };
+        }
+      | undefined;
+    assert.ok(cancelledEvent, "expected cancelled NDJSON event before stream close");
+    assert.equal(cancelledEvent.reviewedCount, 1);
+    assert.equal(cancelledEvent.totalFiles, 3);
+    assert.equal(cancelledEvent.remainingCount, 2);
+    assert.equal(cancelledEvent.progress?.status, "cancelled");
+    assert.deepEqual(cancelledEvent.progress?.reviewedPaths, ["src/a.ts"]);
+    assert.equal(
+      firstRunEvents.some((e) => e.type === "error"),
+      false,
+      "cancelled review must not emit error event",
+    );
+
+    // Cancelling non-existent review returns { ok: true, cancelled: false }
+    const noopCancelRes = await fetch(`${ui.origin}/api/mr/review/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ reviewId: "rev-route-1" }),
+    });
+    assert.equal(noopCancelRes.status, 200);
+    assert.deepEqual(await noopCancelRes.json(), { ok: true, cancelled: false });
+
+    // (c) /api/mr/load (both JSON and NDJSON) returns reviewProgress for same headSha
+    const loadCheckpointRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(loadCheckpointRes.status, 200);
+    const loadCheckpoint = (await loadCheckpointRes.json()) as {
+      reviewProgress?: {
+        status: string;
+        headSha: string;
+        totalFiles: number;
+        reviewedPaths: string[];
+        remainingCount: number;
+      } | null;
+    };
+    assert.equal(loadCheckpoint.reviewProgress?.status, "cancelled");
+    assert.equal(loadCheckpoint.reviewProgress?.headSha, headSha1);
+    assert.equal(loadCheckpoint.reviewProgress?.totalFiles, 3);
+    assert.deepEqual(loadCheckpoint.reviewProgress?.reviewedPaths, ["src/a.ts"]);
+    assert.equal(loadCheckpoint.reviewProgress?.remainingCount, 2);
+
+    const loadNdjsonRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson",
+        "X-Baton-Token": ui.token,
+      },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    assert.equal(loadNdjsonRes.status, 200);
+    const loadNdjsonEvents = parseNdjson(await loadNdjsonRes.text());
+    const loadDoneEv = loadNdjsonEvents.find((e) => e.type === "done") as
+      | { data?: { reviewProgress?: { status: string; remainingCount: number } } }
+      | undefined;
+    assert.equal(loadDoneEv?.data?.reviewProgress?.status, "cancelled");
+    assert.equal(loadDoneEv?.data?.reviewProgress?.remainingCount, 2);
+
+    // (b) Resume review with resume: true skips src/a.ts and preserves earlier findings
+    mode = "complete";
+    const resumeRes = await fetch(`${ui.origin}/api/mr/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        url: mrUrl,
+        scope: "mr",
+        resume: true,
+        reviewId: "rev-route-2",
+      }),
+    });
+    assert.equal(resumeRes.status, 200);
+    const resumeEvents = parseNdjson(await resumeRes.text());
+    assert.ok(resumeEvents.some((e) => e.type === "done"));
+    assert.deepEqual([...reviewedPromptPaths[1]].sort(), ["src/b.ts", "src/c.ts"]);
+
+    // Preserved src/a.ts finding + completed progress on /api/mr/load
+    const loadAfterResumeRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl }),
+    });
+    const loadAfterResume = (await loadAfterResumeRes.json()) as {
+      state: {
+        engineReviews: Array<{ path: string; result: { items: Array<{ reason: string }> } }>;
+      };
+      reviewProgress?: { status: string; remainingCount: number; reviewedPaths: string[] } | null;
+    };
+    assert.equal(loadAfterResume.reviewProgress?.status, "completed");
+    assert.equal(loadAfterResume.reviewProgress?.remainingCount, 0);
+    assert.deepEqual([...(loadAfterResume.reviewProgress?.reviewedPaths ?? [])].sort(), [
+      "src/a.ts",
+      "src/b.ts",
+      "src/c.ts",
+    ]);
+    const aReview = loadAfterResume.state.engineReviews.find((r) => r.path === "src/a.ts");
+    assert.equal(aReview?.result.items[0]?.reason, "src/a.ts existing finding");
+
+    // (c) When headSha changes on refresh, /api/mr/load returns reviewProgress: null
+    activeHeadSha = headSha2;
+    const loadNewShaRes = await fetch(`${ui.origin}/api/mr/load`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ url: mrUrl, refresh: true }),
+    });
+    assert.equal(loadNewShaRes.status, 200);
+    const loadNewSha = (await loadNewShaRes.json()) as { reviewProgress?: unknown };
+    assert.equal(loadNewSha.reviewProgress ?? null, null);
+  });
 });

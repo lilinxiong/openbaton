@@ -184,7 +184,14 @@ export function registerMrLoadRoutes(
           cliRunnerOverride: options.cliRunnerOverride,
           reviewFetchOverride: options.reviewFetchOverride,
         });
-        return jsonResponse(c, 200, buildMrLoadResponsePayload(result, store, env));
+        const payload = {
+          ...buildMrLoadResponsePayload(result, store, env),
+          reviewProgress: store.getMrReviewProgress(
+            result.snapshot.canonicalUrl,
+            result.snapshot.head.sha,
+          ),
+        };
+        return jsonResponse(c, 200, payload);
       } catch (error) {
         if (error instanceof MrAuthRequiredError) {
           return authRequiredResponse(c, error, parsed.canonicalUrl);
@@ -254,7 +261,13 @@ export function registerMrLoadRoutes(
         });
         write({
           type: "done",
-          data: buildMrLoadResponsePayload(result, store, env),
+          data: {
+            ...buildMrLoadResponsePayload(result, store, env),
+            reviewProgress: store.getMrReviewProgress(
+              result.snapshot.canonicalUrl,
+              result.snapshot.head.sha,
+            ),
+          },
         });
       },
       onError: (error, write) => {

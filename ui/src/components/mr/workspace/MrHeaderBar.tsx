@@ -3,7 +3,7 @@ import { batch } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import type { TranslateFn } from "../../../types";
 import type { MrViewPrefsLocal } from "../viewPrefs";
-import { isSameMrUrl } from "./helpers";
+import { basenameOfPath, isSameMrUrl } from "./helpers";
 import { MrFunnelPopover } from "./MrFunnelPopover";
 import { MrReviewDocDrawer } from "./MrReviewDocDrawer";
 import { MrSwitcherPopover } from "./MrSwitcherPopover";
@@ -17,7 +17,12 @@ export interface MrHeaderBarProps {
   onLocalPullRebase: () => Promise<void>;
   onUpdateViewPref: (patch: Partial<MrViewPrefsLocal>) => void;
   onTogglePause: () => void;
-  onStartHolisticReview: (opts: { force?: boolean; priorityPath?: string }) => void;
+  onCancelReview: () => void;
+  onStartHolisticReview: (opts: {
+    force?: boolean;
+    resume?: boolean;
+    priorityPath?: string;
+  }) => void;
   onNextRiskJump: () => void;
   onCopyMarkdownPath: () => void;
   onCopyAgentPrompt: () => void;
@@ -31,6 +36,7 @@ export function MrHeaderBar({
   onLocalPullRebase,
   onUpdateViewPref,
   onTogglePause,
+  onCancelReview,
   onStartHolisticReview,
   onNextRiskJump,
   onCopyMarkdownPath,
@@ -47,6 +53,8 @@ export function MrHeaderBar({
   const refreshingMr = store.refreshingMr.value;
   const activePopover = store.activePopover.value;
   const mrReviewSession = store.mrReviewSession.value;
+  const reviewProgress = store.reviewProgress.value;
+  const canResumeReview = store.canResumeReview.value;
   const funnelProgress = store.funnelProgress.value;
   const funnelStats = store.funnelStats.value;
   const reviewedCount = store.reviewedCount.value;
@@ -78,6 +86,10 @@ export function MrHeaderBar({
 
   const reviewableCount = funnelStats.deepCrFiles;
   const activeMrSession = mrReviewSession?.scope === "mr" ? mrReviewSession : null;
+  const isAnyReviewRunning = Boolean(mrReviewSession?.running);
+  const isSingleFileRunning = Boolean(
+    mrReviewSession?.running && mrReviewSession.scope === "file",
+  );
   const isFunnelL1Running =
     Boolean(activeMrSession?.running) &&
     (!funnelProgress ||
@@ -86,42 +98,50 @@ export function MrHeaderBar({
       funnelProgress.stage === "l1_progress");
 
   const statusPillVariant =
-    isFunnelL1Running || activeMrSession?.synthesizing || activeMrSession?.running
+    isFunnelL1Running || isAnyReviewRunning || activeMrSession?.synthesizing
       ? "is-running"
       : activeMrSession?.streamError
         ? "is-error"
-        : activeMrSession?.paused
-          ? "is-warn"
-          : configData?.config.enabled && (reviewedCount > 0 || activeMrSession)
-            ? "is-done"
-            : "";
+        : activeMrSession?.cancelled
+          ? "is-cancelled"
+          : activeMrSession?.paused
+            ? "is-warn"
+            : configData?.config.enabled && (reviewedCount > 0 || activeMrSession)
+              ? "is-done"
+              : "";
 
   const statusPillLabel = isFunnelL1Running
     ? t("mrTopbarStatusFunnelL1")
-    : activeMrSession?.synthesizing
-      ? t("mrTopbarStatusSynth")
-      : activeMrSession?.running
-        ? t("mrTopbarStatusDeepCr", {
-            done: reviewedCount,
-            total: reviewableCount,
-            findings: sessionFindingsCount,
-          })
-        : activeMrSession?.paused
-          ? `⏸ ${t("mrTopbarStatusPaused", { findings: sessionFindingsCount })}`
-          : activeMrSession?.streamError
-            ? `⚠ ${t("mrTopbarStatusError")}`
-            : !configData?.config.enabled
-              ? t("mrTopbarStatusDisabled")
-              : (activeMrSession && !activeMrSession.running) || reviewedCount > 0
-                ? `✓ ${t("mrTopbarStatusDone", {
-                    done: reviewedCount,
-                    total: snapshot?.files.length ?? reviewableCount,
-                    findings: totalFindingsCount,
-                  })}`
-                : t("mrTopbarStatusIdle", {
-                    done: reviewableCount,
-                    total: snapshot?.files.length ?? reviewableCount,
-                  });
+    : isSingleFileRunning
+      ? t("mrTopbarStatusFileReview", {
+          file: basenameOfPath(mrReviewSession?.currentFilePath || ""),
+        })
+      : activeMrSession?.synthesizing
+        ? t("mrTopbarStatusSynth")
+        : activeMrSession?.running
+          ? t("mrTopbarStatusDeepCr", {
+              done: reviewedCount,
+              total: reviewableCount,
+              findings: sessionFindingsCount,
+            })
+          : activeMrSession?.cancelled
+            ? t("mrTopbarStatusCancelled", { findings: sessionFindingsCount })
+            : activeMrSession?.paused
+              ? `⏸ ${t("mrTopbarStatusPaused", { findings: sessionFindingsCount })}`
+              : activeMrSession?.streamError
+                ? `⚠ ${t("mrTopbarStatusError")}`
+                : !configData?.config.enabled
+                  ? t("mrTopbarStatusDisabled")
+                  : (activeMrSession && !activeMrSession.running) || reviewedCount > 0
+                    ? `✓ ${t("mrTopbarStatusDone", {
+                        done: reviewedCount,
+                        total: snapshot?.files.length ?? reviewableCount,
+                        findings: totalFindingsCount,
+                      })}`
+                    : t("mrTopbarStatusIdle", {
+                        done: reviewableCount,
+                        total: snapshot?.files.length ?? reviewableCount,
+                      });
 
   return (
     <header
@@ -257,7 +277,7 @@ export function MrHeaderBar({
               >
                 {(isFunnelL1Running ||
                   activeMrSession?.synthesizing ||
-                  activeMrSession?.running) && (
+                  isAnyReviewRunning) && (
                   <span class="mr-mini-spinner" aria-hidden="true" />
                 )}
                 <span>{statusPillLabel}</span>
@@ -271,11 +291,58 @@ export function MrHeaderBar({
                   isFunnelL1Running={isFunnelL1Running}
                   onUpdateViewPref={onUpdateViewPref}
                   onTogglePause={onTogglePause}
+                  onCancelReview={onCancelReview}
                   onStartHolisticReview={onStartHolisticReview}
                   onNextRiskJump={onNextRiskJump}
                 />
               )}
             </div>
+
+            {isAnyReviewRunning && (
+              <button
+                type="button"
+                id="btn-mr-cancel-review"
+                class="btn btn-sm mr-cancel-review-btn"
+                onClick={onCancelReview}
+              >
+                {t("mrCancelReviewBtn")}
+              </button>
+            )}
+
+            {!isAnyReviewRunning && canResumeReview && reviewProgress && (
+              <>
+                <button
+                  type="button"
+                  id="btn-mr-resume-review"
+                  class="btn btn-sm btn-primary mr-resume-review-btn"
+                  onClick={() => {
+                    store.activePopover.value = null;
+                    onStartHolisticReview({
+                      force: false,
+                      resume: true,
+                      priorityPath: store.selectedPath.peek() ?? undefined,
+                    });
+                  }}
+                >
+                  {t("mrResumeReviewBtn", { remaining: reviewProgress.remainingCount })}
+                </button>
+                <button
+                  type="button"
+                  id="btn-mr-full-rereview"
+                  class="btn btn-sm mr-full-rereview-btn"
+                  onClick={() => {
+                    store.activePopover.value = null;
+                    onStartHolisticReview({
+                      force: true,
+                      resume: false,
+                      priorityPath: store.selectedPath.peek() ?? undefined,
+                    });
+                  }}
+                >
+                  {t("mrFullRereviewBtn")}
+                </button>
+              </>
+            )}
 
             {markdownPath && (
               <div class="mr-popover-anchor">

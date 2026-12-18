@@ -10,6 +10,7 @@ import {
   applyFinalEngineResultForPath,
   applyFunnelStageEvent,
   defaultFileRuntimeState,
+  markPathReviewedInProgress,
   mergeEngineItemsForPath,
   type ReviewStreamReducerContext,
 } from "./reviewStreamMerge";
@@ -277,16 +278,19 @@ export function applyMrReviewStreamEvent(
       const synResult: SynthesizedReviewResult = ev.result;
       const prev = store.reviewsByPath.peek();
       const curr = prev[targetPath] ?? defaultFileRuntimeState(false);
-      store.reviewsByPath.value = {
-        ...prev,
-        [targetPath]: {
-          ...curr,
-          reviewing: false,
-          synthesis: synResult,
-          synthesizing: null,
-          synthesisError: null,
-        },
-      };
+      batch(() => {
+        store.reviewsByPath.value = {
+          ...prev,
+          [targetPath]: {
+            ...curr,
+            reviewing: false,
+            synthesis: synResult,
+            synthesizing: null,
+            synthesisError: null,
+          },
+        };
+        markPathReviewedInProgress(store, targetPath);
+      });
       return;
     }
 
@@ -317,6 +321,7 @@ export function applyMrReviewStreamEvent(
               },
             };
           }
+          markPathReviewedInProgress(store, targetPath);
         }
       });
       return;
@@ -355,6 +360,64 @@ export function applyMrReviewStreamEvent(
       applyDoneEvent(store, ctx, ev);
       return;
 
+    case "cancelled": {
+      batch(() => {
+        const snap = store.snapshot.peek();
+        const sess = store.mrReviewSession.peek();
+        if (sess) {
+          const engines: typeof sess.engines = {};
+          for (const [id, eng] of Object.entries(sess.engines)) {
+            engines[id] =
+              eng.status === "running" ? { ...eng, status: "pending" } : eng;
+          }
+          store.mrReviewSession.value = {
+            ...sess,
+            running: false,
+            paused: false,
+            cancelled: true,
+            synthesizing: null,
+            streamError: null,
+            engines,
+            reviewedFiles: ev.reviewedCount ?? sess.reviewedFiles,
+            totalFiles: ev.totalFiles ?? sess.totalFiles,
+          };
+        }
+        const prev = store.reviewsByPath.peek();
+        let changed = false;
+        const next = { ...prev };
+        for (const p of ctx.targetSet) {
+          const curr = next[p];
+          if (curr && (curr.reviewing || curr.synthesizing)) {
+            changed = true;
+            next[p] = { ...curr, reviewing: false, synthesizing: null };
+          }
+        }
+        if (changed) store.reviewsByPath.value = next;
+
+        if (sess?.scope === "mr" && snap) {
+          if (ev.progress) {
+            store.reviewProgress.value = ev.progress;
+          } else {
+            const prevProg = store.reviewProgress.peek();
+            const reviewedPaths =
+              prevProg && prevProg.headSha === snap.head.sha ? prevProg.reviewedPaths : [];
+            const totalFiles =
+              ev.totalFiles ?? prevProg?.totalFiles ?? sess.totalFiles;
+            store.reviewProgress.value = {
+              status: "cancelled",
+              headSha: snap.head.sha,
+              totalFiles,
+              reviewedPaths,
+              remainingCount:
+                ev.remainingCount ?? Math.max(0, totalFiles - reviewedPaths.length),
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        }
+      });
+      return;
+    }
+
     case "error": {
       batch(() => {
         const sess = store.mrReviewSession.peek();
@@ -364,6 +427,15 @@ export function applyMrReviewStreamEvent(
             running: false,
             synthesizing: null,
             streamError: ev.error,
+          };
+        }
+        const snap = store.snapshot.peek();
+        const prevProg = store.reviewProgress.peek();
+        if (sess?.scope === "mr" && snap && prevProg && prevProg.headSha === snap.head.sha) {
+          store.reviewProgress.value = {
+            ...prevProg,
+            status: "error",
+            updatedAt: new Date().toISOString(),
           };
         }
         const prev = store.reviewsByPath.peek();

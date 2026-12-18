@@ -9,6 +9,8 @@ import type {
   MrFileDiff,
   MrPlatform,
   MrReviewComment,
+  MrReviewProgress,
+  MrReviewProgressStatus,
   MrTriageCategory,
   MrTriageLayer,
   MrTriagePriority,
@@ -336,7 +338,47 @@ CREATE TABLE IF NOT EXISTS mr_file_triage (
 
 CREATE INDEX IF NOT EXISTS idx_mr_file_triage_url
   ON mr_file_triage (canonical_url);
+
+CREATE TABLE IF NOT EXISTS mr_review_progress (
+  mr_key TEXT PRIMARY KEY,
+  head_sha TEXT NOT NULL,
+  status TEXT NOT NULL,
+  total_files INTEGER NOT NULL,
+  reviewed_paths_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
+
+function mapReviewProgressRow(row: Record<string, unknown>): MrReviewProgress {
+  const rawStatus = String(row.status);
+  const status: MrReviewProgressStatus =
+    rawStatus === "in_progress" ||
+    rawStatus === "cancelled" ||
+    rawStatus === "error" ||
+    rawStatus === "completed"
+      ? rawStatus
+      : "error";
+  let reviewedPaths: string[] = [];
+  try {
+    const parsed = JSON.parse(String(row.reviewed_paths_json ?? "[]")) as unknown;
+    if (Array.isArray(parsed)) {
+      reviewedPaths = [...new Set(parsed.filter((p): p is string => typeof p === "string"))];
+    }
+  } catch {
+    reviewedPaths = [];
+  }
+  const totalFiles = Math.max(0, Number(row.total_files) || 0);
+  const remainingCount =
+    status === "completed" ? 0 : Math.max(0, totalFiles - reviewedPaths.length);
+  return {
+    status,
+    headSha: String(row.head_sha),
+    totalFiles,
+    reviewedPaths,
+    remainingCount,
+    updatedAt: String(row.updated_at),
+  };
+}
 
 function mapFileTriageRow(row: Record<string, unknown>): FileTriageEntry {
   const layer: MrTriageLayer = row.layer === "l0" ? "l0" : "l1";
@@ -1254,6 +1296,51 @@ export class MrStore {
     return deleted;
   }
 
+  getMrReviewProgress(mrKey: string, headSha?: string): MrReviewProgress | null {
+    const row = this.db
+      .prepare(
+        `SELECT mr_key, head_sha, status, total_files, reviewed_paths_json, updated_at
+         FROM mr_review_progress
+         WHERE mr_key = ?`,
+      )
+      .get(mrKey) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    const progress = mapReviewProgressRow(row);
+    if (headSha !== undefined && headSha !== "" && progress.headSha !== headSha) {
+      return null;
+    }
+    return progress;
+  }
+
+  upsertMrReviewProgress(mrKey: string, progress: MrReviewProgress): void {
+    const updatedAt = progress.updatedAt || new Date().toISOString();
+    const uniquePaths = [...new Set(progress.reviewedPaths)];
+    this.db
+      .prepare(
+        `INSERT INTO mr_review_progress (
+           mr_key, head_sha, status, total_files, reviewed_paths_json, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(mr_key) DO UPDATE SET
+           head_sha = excluded.head_sha,
+           status = excluded.status,
+           total_files = excluded.total_files,
+           reviewed_paths_json = excluded.reviewed_paths_json,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        mrKey,
+        progress.headSha,
+        progress.status,
+        progress.totalFiles,
+        JSON.stringify(uniquePaths),
+        updatedAt,
+      );
+  }
+
+  clearMrReviewProgress(mrKey: string): void {
+    this.db.prepare("DELETE FROM mr_review_progress WHERE mr_key = ?").run(mrKey);
+  }
+
   getMrStateSnapshot(canonicalUrl: string): MrStateSnapshot {
     return {
       history: this.getHistory(canonicalUrl),
@@ -1276,12 +1363,33 @@ export class MrStore {
       this.db.prepare("DELETE FROM mr_syntheses WHERE canonical_url = ?").run(canonicalUrl);
       this.db.prepare("DELETE FROM mr_comments WHERE canonical_url = ?").run(canonicalUrl);
       this.db.prepare("DELETE FROM mr_file_triage WHERE canonical_url = ?").run(canonicalUrl);
+      this.db.prepare("DELETE FROM mr_review_progress WHERE mr_key = ?").run(canonicalUrl);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
   }
+}
+
+export function getMrReviewProgress(
+  store: MrStore,
+  mrKey: string,
+  headSha?: string,
+): MrReviewProgress | null {
+  return store.getMrReviewProgress(mrKey, headSha);
+}
+
+export function upsertMrReviewProgress(
+  store: MrStore,
+  mrKey: string,
+  progress: MrReviewProgress,
+): void {
+  store.upsertMrReviewProgress(mrKey, progress);
+}
+
+export function clearMrReviewProgress(store: MrStore, mrKey: string): void {
+  store.clearMrReviewProgress(mrKey);
 }
 
 export async function openMrStore(target?: MrStoreTarget): Promise<MrStore> {

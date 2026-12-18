@@ -3727,6 +3727,28 @@
       background: var(--danger-bg);
       color: var(--danger);
     }
+    .mr-pill-status.is-cancelled {
+      border-color: var(--border-strong);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+    }
+    .mr-cancel-review-btn,
+    .mr-resume-review-btn,
+    .mr-full-rereview-btn {
+      height: 28px;
+      padding: 0 10px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .mr-cancel-review-btn {
+      border-color: var(--border-strong);
+      color: var(--text-secondary);
+    }
+    .mr-cancel-review-btn:hover {
+      border-color: var(--danger);
+      color: var(--danger);
+      background: var(--danger-bg);
+    }
     .mr-settings-toggle-btn {
       height: 28px;
       padding: 0 10px;

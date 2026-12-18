@@ -899,4 +899,11 @@ export const zhCN: Record<string, string> = {
   mrLocalStatusBehind: "本地分支未对齐",
   mrLocalStatusOtherBranch: "本地位于 {branch}（隔离审阅中）",
   mrLocalStatusNotFound: "未匹配本地目录",
+  mrCancelReviewBtn: "取消审阅",
+  mrTopbarStatusCancelled: "已取消 · 发现 {findings}",
+  mrTopbarStatusFileReview: "审阅中: {file}",
+  mrReviewCancelledNotice: "已取消审阅，已保留当前已完成的结果。",
+  mrResumeReviewBtn: "继续审阅 (剩 {remaining} 个)",
+  mrFullRereviewBtn: "重新全量审阅",
+  mrResumeCheckpointHint: "上次审阅已保存断点（已完成 {done}/{total} 个文件，剩余 {remaining} 个）。",
 };

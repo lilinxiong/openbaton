@@ -6,7 +6,7 @@ import {
   type ResolvedReviewEngine,
 } from "./engines.js";
 import { runMrFunnelStage } from "./reviewer/funnel-stage.js";
-import { throwIfAborted } from "./reviewer/helpers.js";
+import { isAbortError, throwIfAborted } from "./reviewer/helpers.js";
 import { stageHolisticReviewDir } from "./reviewer/holistic.js";
 import { runHolisticSynthesisStage } from "./reviewer/holistic-synthesis.js";
 import {
@@ -14,11 +14,17 @@ import {
   runMrLoadBalanceStage,
 } from "./reviewer/multi-engine.js";
 import type {
+  ReviewableMrFile,
   ReviewMrOptions,
   ReviewMrOutput,
   ReviewStreamEvent,
 } from "./reviewer/types.js";
-import type { EngineReviewResult, SynthesizedReviewResult } from "./types.js";
+import type {
+  EngineReviewResult,
+  MrReviewProgress,
+  MrReviewProgressStatus,
+  SynthesizedReviewResult,
+} from "./types.js";
 
 export {
   CONTEXT_CHARS,
@@ -63,8 +69,6 @@ export { reviewMrFile, streamReviewMrFile } from "./reviewer/single-file.js";
 export async function* streamReviewMr(
   options: ReviewMrOptions,
 ): AsyncGenerator<ReviewStreamEvent, ReviewMrOutput, void> {
-  throwIfAborted(options.signal);
-
   const mrConfig = options.config.mr ?? defaultMrConfig();
   const timeoutMs = mrConfig.timeout_sec * 1000 || DEFAULT_ENGINE_TIMEOUT_MS;
   const idleTimeoutMs =
@@ -78,93 +82,225 @@ export async function* streamReviewMr(
     }
   };
 
-  const { reviewables, skippedFiles } = yield* runMrFunnelStage({
-    options,
-    funnelConfig: mrConfig.funnel ?? defaultMrFunnelConfig(),
-    timeoutMs,
-    emitEvent,
-  });
+  const mrKey = options.canonicalUrl;
+  const headSha = options.headSha;
+  const isResume = options.resume === true;
+  const targetPathSet =
+    options.targetPaths && options.targetPaths.length > 0
+      ? new Set(options.targetPaths)
+      : null;
+  const candidateFiles = targetPathSet
+    ? options.files.filter((file) => targetPathSet.has(file.path))
+    : [...options.files];
 
-  const allResolved = resolveAvailableEngines(options.config, options.secrets);
-  const byId = new Map(allResolved.map((e) => [e.id, e]));
-  let targetEngines: ResolvedReviewEngine[];
-  if (options.engineIds && options.engineIds.length > 0) {
-    targetEngines = [];
-    for (const id of options.engineIds) {
-      const found = byId.get(id);
-      if (found) targetEngines.push(found);
+  let totalL2Files = candidateFiles.length;
+  let priorReviewedPaths: string[] = [];
+  if (options.store) {
+    if (isResume) {
+      priorReviewedPaths =
+        options.store.getMrReviewProgress(mrKey, headSha)?.reviewedPaths ?? [];
+    } else {
+      options.store.clearMrReviewProgress(mrKey);
     }
-  } else {
-    targetEngines = allResolved.filter((e) => e.enabled);
   }
-
-  if (reviewables.length === 0 || targetEngines.length === 0) {
-    const doneEv: ReviewStreamEvent = {
-      type: "done",
-      scope: "mr",
-      engines: [],
-      synthesis: null,
-      syntheses: [],
-      skippedFiles,
-    };
-    await emitEvent(doneEv);
-    yield doneEv;
-    return { engines: {}, syntheses: [], skippedFiles };
-  }
-
+  let reviewedPathSet = new Set(priorReviewedPaths);
+  let l2Started = false;
+  let syncCompletedPaths: (() => void) | null = null;
   let stageDir: string | null = null;
-  const ensureStageDir = (): string => {
-    if (!stageDir) {
-      stageDir = stageHolisticReviewDir(
-        {
-          canonicalUrl: options.canonicalUrl,
-          title: options.title,
-          baseSha: options.baseSha,
-          headSha: options.headSha,
-          files: options.files,
-        },
-        reviewables,
-      );
-    }
-    return stageDir;
+
+  const buildProgress = (status: MrReviewProgressStatus): MrReviewProgress => {
+    const reviewedPaths = [...reviewedPathSet];
+    const remainingCount =
+      status === "completed" ? 0 : Math.max(0, totalL2Files - reviewedPaths.length);
+    return {
+      status,
+      headSha,
+      totalFiles: totalL2Files,
+      reviewedPaths,
+      remainingCount,
+      updatedAt: new Date().toISOString(),
+    };
   };
 
-  const resultsByPath = new Map<string, Map<string, EngineReviewResult>>();
-  for (const item of reviewables) {
-    resultsByPath.set(item.file.path, new Map());
-  }
-  const resultsByEngineId = new Map<string, EngineReviewResult[]>();
+  const persistProgress = (status: MrReviewProgressStatus): MrReviewProgress => {
+    const progress = buildProgress(status);
+    if (options.store && headSha) {
+      options.store.upsertMrReviewProgress(mrKey, progress);
+    }
+    return progress;
+  };
 
   try {
-    if (mrConfig.mode === "load_balance") {
-      yield* runMrLoadBalanceStage({
-        options,
-        targetEngines,
-        reviewables,
-        skippedFiles,
-        ensureStageDir,
-        timeoutMs,
-        idleTimeoutMs,
-        totalTimeoutMs,
-        resultsByPath,
-        resultsByEngineId,
-        emitEvent,
-      });
+    throwIfAborted(options.signal);
+
+    const { reviewables, skippedFiles } = yield* runMrFunnelStage({
+      options,
+      funnelConfig: mrConfig.funnel ?? defaultMrFunnelConfig(),
+      timeoutMs,
+      emitEvent,
+    });
+
+    const allReviewablePathSet = new Set(reviewables.map((r) => r.file.path));
+    totalL2Files = reviewables.length;
+    reviewedPathSet = new Set(
+      priorReviewedPaths.filter((p) => allReviewablePathSet.has(p)),
+    );
+
+    const allResolved = resolveAvailableEngines(options.config, options.secrets);
+    const byId = new Map(allResolved.map((e) => [e.id, e]));
+    let targetEngines: ResolvedReviewEngine[];
+    if (options.engineIds && options.engineIds.length > 0) {
+      targetEngines = [];
+      for (const id of options.engineIds) {
+        const found = byId.get(id);
+        if (found) targetEngines.push(found);
+      }
     } else {
-      yield* runMrCrossReviewStage({
-        options,
-        targetEngines,
-        reviewables,
+      targetEngines = allResolved.filter((e) => e.enabled);
+    }
+
+    if (reviewables.length === 0 || targetEngines.length === 0) {
+      if (reviewables.length === 0) {
+        persistProgress("completed");
+      }
+      const doneEv: ReviewStreamEvent = {
+        type: "done",
+        scope: "mr",
+        engines: [],
+        synthesis: null,
+        syntheses: [],
         skippedFiles,
-        maxConcurrencySetting: mrConfig.max_concurrency,
-        ensureStageDir,
-        timeoutMs,
-        idleTimeoutMs,
-        totalTimeoutMs,
-        resultsByPath,
-        resultsByEngineId,
-        emitEvent,
+      };
+      await emitEvent(doneEv);
+      yield doneEv;
+      return { engines: {}, syntheses: [], skippedFiles };
+    }
+
+    const l2Reviewables: ReviewableMrFile[] = isResume
+      ? reviewables.filter((item) => !reviewedPathSet.has(item.file.path))
+      : reviewables;
+
+    const ensureStageDir = (): string => {
+      if (!stageDir) {
+        stageDir = stageHolisticReviewDir(
+          {
+            canonicalUrl: options.canonicalUrl,
+            title: options.title,
+            baseSha: options.baseSha,
+            headSha: options.headSha,
+            files: options.files,
+          },
+          l2Reviewables.length > 0 ? l2Reviewables : reviewables,
+        );
+      }
+      return stageDir;
+    };
+
+    const resultsByPath = new Map<string, Map<string, EngineReviewResult>>();
+    for (const item of reviewables) {
+      resultsByPath.set(item.file.path, new Map());
+    }
+    const resultsByEngineId = new Map<string, EngineReviewResult[]>();
+
+    if (isResume && options.store && reviewedPathSet.size > 0) {
+      for (const item of reviewables) {
+        if (!reviewedPathSet.has(item.file.path)) continue;
+        for (const engine of targetEngines) {
+          const cached = options.store.getEngineReview({
+            canonicalUrl: mrKey,
+            path: item.file.path,
+            fingerprint: item.fingerprint,
+            isLfs: item.isLfs,
+            engineId: engine.id,
+          });
+          if (cached && !cached.error) {
+            resultsByPath.get(item.file.path)!.set(engine.id, cached);
+            const list = resultsByEngineId.get(engine.id) ?? [];
+            list.push(cached);
+            resultsByEngineId.set(engine.id, list);
+          }
+        }
+      }
+    }
+
+    const usableEngines = targetEngines.filter((e) => e.available);
+    const erroredEngineIds = new Set<string>();
+    const isFileComplete = (filePath: string): boolean => {
+      const perEngine = resultsByPath.get(filePath);
+      if (!perEngine || perEngine.size === 0) return false;
+      if (mrConfig.mode === "load_balance") {
+        for (const res of perEngine.values()) {
+          if (!res.error) return true;
+        }
+        return false;
+      }
+      const activeRequired = usableEngines.filter((e) => !erroredEngineIds.has(e.id));
+      if (activeRequired.length === 0) return false;
+      return activeRequired.every((e) => {
+        const res = perEngine.get(e.id);
+        return Boolean(res && !res.error);
       });
+    };
+
+    syncCompletedPaths = () => {
+      for (const item of l2Reviewables) {
+        const p = item.file.path;
+        if (!reviewedPathSet.has(p) && isFileComplete(p)) {
+          reviewedPathSet.add(p);
+        }
+      }
+    };
+
+    const trackAndEmitEvent = async (event: ReviewStreamEvent) => {
+      if (event.type === "engine_error") {
+        erroredEngineIds.add(event.engineId);
+      } else if (
+        (event.type === "engine_file_done" || event.type === "engine_cached") &&
+        event.path &&
+        !event.result.error
+      ) {
+        resultsByPath.get(event.path)?.set(event.engineId, event.result);
+        if (!reviewedPathSet.has(event.path) && isFileComplete(event.path)) {
+          reviewedPathSet.add(event.path);
+          persistProgress("in_progress");
+        }
+      }
+      await emitEvent(event);
+    };
+
+    if (l2Reviewables.length > 0) {
+      l2Started = true;
+      persistProgress("in_progress");
+      if (mrConfig.mode === "load_balance") {
+        yield* runMrLoadBalanceStage({
+          options,
+          targetEngines,
+          reviewables: l2Reviewables,
+          skippedFiles,
+          ensureStageDir,
+          timeoutMs,
+          idleTimeoutMs,
+          totalTimeoutMs,
+          resultsByPath,
+          resultsByEngineId,
+          emitEvent: trackAndEmitEvent,
+        });
+      } else {
+        yield* runMrCrossReviewStage({
+          options,
+          targetEngines,
+          reviewables: l2Reviewables,
+          skippedFiles,
+          maxConcurrencySetting: mrConfig.max_concurrency,
+          ensureStageDir,
+          timeoutMs,
+          idleTimeoutMs,
+          totalTimeoutMs,
+          resultsByPath,
+          resultsByEngineId,
+          emitEvent: trackAndEmitEvent,
+        });
+      }
     }
 
     throwIfAborted(options.signal);
@@ -184,6 +320,13 @@ export async function* streamReviewMr(
         emitEvent,
       });
     }
+
+    syncCompletedPaths();
+    const hasUnfinishedEngineError =
+      l2Reviewables.length > 0 &&
+      erroredEngineIds.size > 0 &&
+      reviewedPathSet.size < totalL2Files;
+    persistProgress(hasUnfinishedEngineError ? "error" : "completed");
 
     const enginesObj: Record<string, EngineReviewResult[]> = {};
     const flatEngines: EngineReviewResult[] = [];
@@ -208,6 +351,25 @@ export async function* streamReviewMr(
       syntheses,
       skippedFiles,
     };
+  } catch (error) {
+    syncCompletedPaths?.();
+    if (isAbortError(error)) {
+      const progress = persistProgress("cancelled");
+      const cancelEvent: ReviewStreamEvent = {
+        type: "cancelled",
+        reviewedCount: progress.reviewedPaths.length,
+        totalFiles: progress.totalFiles,
+        remainingCount: progress.remainingCount,
+        progress,
+      };
+      await emitEvent(cancelEvent);
+      yield cancelEvent;
+      throw error;
+    }
+    if (reviewedPathSet.size > 0 || (l2Started && options.store && headSha)) {
+      persistProgress("error");
+    }
+    throw error;
   } finally {
     if (stageDir) {
       try {

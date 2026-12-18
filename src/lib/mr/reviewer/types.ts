@@ -11,6 +11,7 @@ import type {
   MrCommentSide,
   MrFileDiff,
   MrFunnelL1Status,
+  MrReviewProgress,
   ReviewHunkItem,
   ReviewRisk,
   SynthesizedReviewResult,
@@ -140,6 +141,13 @@ export type ReviewStreamEvent =
       model?: string;
     }
   | {
+      type: "cancelled";
+      reviewedCount: number;
+      totalFiles: number;
+      remainingCount: number;
+      progress: MrReviewProgress | null;
+    }
+  | {
       type: "done";
       scope?: "file" | "mr";
       engines: EngineReviewResult[];
@@ -198,6 +206,7 @@ export interface ReviewMrOptions {
   engineIds?: string[];
   forceRefresh?: boolean;
   forceSynthesis?: boolean;
+  resume?: boolean;
   roundRobinOffset?: number;
   signal?: AbortSignal;
   onEvent?: (event: ReviewStreamEvent) => void | Promise<void>;

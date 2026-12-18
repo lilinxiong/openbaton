@@ -200,6 +200,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<string>(() =>
     initialStoredTab === "__global_proxy__" ? "__settings__" : initialStoredTab,
   );
+  const [hasOpenedMrTab, setHasOpenedMrTab] = useState<boolean>(() => activeTab === "__mr__");
+  useEffect(() => {
+    if (activeTab === "__mr__") {
+      setHasOpenedMrTab(true);
+    }
+  }, [activeTab]);
   const [mrSidebarCollapsed, setMrSidebarCollapsed] = useState<boolean>(
     () => readMrViewPrefs().mainSidebarCollapsed,
   );
@@ -1083,6 +1089,41 @@ export default function App() {
             </div>
           )}
 
+          {hasOpenedMrTab && (
+            <div
+              class="mr-keepalive-host"
+              style={{ display: activeTab === "__mr__" ? "contents" : "none" }}
+              aria-hidden={activeTab !== "__mr__" ? "true" : undefined}
+            >
+              <MrWorkspace
+                token={token}
+                initialMrUrl={bootstrap.initialMrUrl}
+                mainSidebarCollapsed={mrSidebarCollapsed}
+                isTabActive={activeTab === "__mr__"}
+                t={t}
+                onToggleMainSidebar={() =>
+                  setMrSidebarCollapsed((prev) => {
+                    const next = !prev;
+                    writeMrViewPrefs({ mainSidebarCollapsed: next });
+                    return next;
+                  })
+                }
+                onHydrateMainSidebarCollapsed={(collapsed) => {
+                  setMrSidebarCollapsed(collapsed);
+                  writeMrViewPrefs({ mainSidebarCollapsed: collapsed });
+                }}
+                onConfigInitialized={() => {
+                  if (!initialized) {
+                    void fetchState(token).then(applyServerState).catch(() => {});
+                  }
+                }}
+                onOpenPlugins={() => handleSelectTab("__plugins__")}
+                onOpenProviders={() => handleSelectTab("__providers__")}
+                openSettingsSignal={mrSettingsOpenSeq}
+              />
+            </div>
+          )}
+
           {activeTab === "__insights__" ? (
             <InsightsView
               lang={lang}
@@ -1105,32 +1146,6 @@ export default function App() {
                 if (match) handleSelectTab(match.id);
               }}
               onBanner={showBanner}
-            />
-          ) : activeTab === "__mr__" ? (
-            <MrWorkspace
-              token={token}
-              initialMrUrl={bootstrap.initialMrUrl}
-              mainSidebarCollapsed={mrSidebarCollapsed}
-              t={t}
-              onToggleMainSidebar={() =>
-                setMrSidebarCollapsed((prev) => {
-                  const next = !prev;
-                  writeMrViewPrefs({ mainSidebarCollapsed: next });
-                  return next;
-                })
-              }
-              onHydrateMainSidebarCollapsed={(collapsed) => {
-                setMrSidebarCollapsed(collapsed);
-                writeMrViewPrefs({ mainSidebarCollapsed: collapsed });
-              }}
-              onConfigInitialized={() => {
-                if (!initialized) {
-                  void fetchState(token).then(applyServerState).catch(() => {});
-                }
-              }}
-              onOpenPlugins={() => handleSelectTab("__plugins__")}
-              onOpenProviders={() => handleSelectTab("__providers__")}
-              openSettingsSignal={mrSettingsOpenSeq}
             />
           ) : activeTab === "__providers__" ? (
             <ProvidersView
@@ -1169,7 +1184,7 @@ export default function App() {
               onApplyUpdate={handleApplyUpdate}
               onRestartToApply={handleRestartToApply}
             />
-          ) : savedConfig && draftConfig ? (
+          ) : activeTab !== "__mr__" && savedConfig && draftConfig ? (
             <WorkspaceView
               token={token}
               lang={lang}

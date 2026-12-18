@@ -1,6 +1,6 @@
 import { batch } from "@preact/signals";
-import { useCallback } from "preact/hooks";
-import { streamMrReview } from "../../../api";
+import { useCallback, useMemo } from "preact/hooks";
+import { cancelMrReview, streamMrReview } from "../../../api";
 import type {
   FileTriageEntry,
   MrConfigResponse,
@@ -18,9 +18,17 @@ import {
 } from "./reviewStreamReducer";
 import type { MrSessionEngineProgress } from "./types";
 
+function createReviewId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `mr-rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   const stopActiveReviewStream = useCallback(() => {
     store.refs.activeReviewSeq += 1;
+    store.refs.activeReviewId = null;
     if (store.refs.activeReviewAbort) {
       store.refs.activeReviewAbort.abort();
       store.refs.activeReviewAbort = null;
@@ -49,6 +57,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       priorityPath?: string;
       force?: boolean;
       forceSynthesis?: boolean;
+      resume?: boolean;
     }) => {
       const snap = store.snapshot.peek();
       const cfg = store.configData.peek();
@@ -58,8 +67,10 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
 
       stopActiveReviewStream();
       const seq = ++store.refs.activeReviewSeq;
+      const reviewId = createReviewId();
       const controller = new AbortController();
       store.refs.activeReviewAbort = controller;
+      store.refs.activeReviewId = reviewId;
 
       const fallbackPath = opts.scope === "file" ? opts.singleFile?.path : undefined;
       const initialEngineMap: Record<string, MrSessionEngineProgress> = {};
@@ -90,21 +101,61 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         }
       }
 
+      const prevProgress = store.reviewProgress.peek();
+      const hasMatchingProgress = Boolean(
+        opts.scope === "mr" &&
+          opts.resume &&
+          prevProgress &&
+          prevProgress.headSha === snap.head.sha,
+      );
+      const resumedPathSet = new Set<string>(
+        hasMatchingProgress && prevProgress ? prevProgress.reviewedPaths : [],
+      );
+      const initialTotalFiles =
+        opts.scope === "mr"
+          ? Math.max(
+              hasMatchingProgress && prevProgress ? prevProgress.totalFiles : 0,
+              opts.targetPaths.filter((p) => !skippedByTriage.has(p)).length,
+            )
+          : opts.targetPaths.length;
+
       batch(() => {
         store.summaryDismissed.value = false;
+        store.infoNotice.value = null;
         if (opts.scope === "mr") {
           store.funnelProgress.value = null;
+          if (hasMatchingProgress && prevProgress) {
+            store.reviewProgress.value = {
+              ...prevProgress,
+              status: "in_progress",
+              totalFiles: initialTotalFiles,
+              remainingCount: Math.max(0, initialTotalFiles - prevProgress.reviewedPaths.length),
+              updatedAt: new Date().toISOString(),
+            };
+          } else {
+            store.reviewProgress.value = {
+              status: "in_progress",
+              headSha: snap.head.sha,
+              totalFiles: initialTotalFiles,
+              reviewedPaths: [],
+              remainingCount: initialTotalFiles,
+              updatedAt: new Date().toISOString(),
+            };
+          }
         }
         store.mrReviewSession.value = {
+          reviewId,
           scope: opts.scope,
+          currentFilePath: opts.singleFile?.path,
           running: true,
           paused: false,
+          cancelled: false,
           engines: initialEngineMap,
           synthesizing: null,
           synthesisError: null,
           summary: undefined,
-          reviewedFiles: 0,
-          totalFiles: opts.targetPaths.length,
+          reviewedFiles: resumedPathSet.size,
+          totalFiles: initialTotalFiles,
           streamError: null,
         };
 
@@ -112,6 +163,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         const next = { ...prev };
         for (const p of targetSet) {
           if (skippedByTriage.has(p)) continue;
+          if (opts.resume && resumedPathSet.has(p)) continue;
           const existing = prev[p];
           const covered =
             !opts.force &&
@@ -179,6 +231,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
               force: opts.force,
               forceSynthesis: opts.forceSynthesis,
               file: opts.singleFile,
+              reviewId,
             }
           : {
               url: snap.canonicalUrl,
@@ -189,6 +242,8 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
               priorityPath: opts.priorityPath ?? store.selectedPath.peek() ?? undefined,
               skipTrivialMoves: true,
               force: opts.force,
+              reviewId,
+              ...(opts.resume !== undefined ? { resume: opts.resume } : {}),
               ...(opts.targetPaths.length > 0 ? { paths: opts.targetPaths } : {}),
             };
 
@@ -197,7 +252,13 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         onEvent: (ev) => applyMrReviewStreamEvent(store, ctx, ev),
       })
         .catch((err) => {
-          if (controller.signal.aborted || store.refs.activeReviewSeq !== seq) return;
+          if (
+            controller.signal.aborted ||
+            store.refs.activeReviewSeq !== seq ||
+            (err instanceof Error && err.name === "AbortError")
+          ) {
+            return;
+          }
           const msg = err instanceof Error ? err.message : String(err);
           batch(() => {
             const sess = store.mrReviewSession.peek();
@@ -207,6 +268,14 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
                 running: false,
                 synthesizing: null,
                 streamError: msg,
+              };
+            }
+            const currProg = store.reviewProgress.peek();
+            if (sess?.scope === "mr" && currProg && currProg.headSha === snap.head.sha) {
+              store.reviewProgress.value = {
+                ...currProg,
+                status: "error",
+                updatedAt: new Date().toISOString(),
               };
             }
             if (fallbackPath) {
@@ -229,6 +298,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         .finally(() => {
           if (store.refs.activeReviewAbort === controller) {
             store.refs.activeReviewAbort = null;
+            store.refs.activeReviewId = null;
           }
           if (store.refs.activeReviewSeq !== seq) return;
           batch(() => {
@@ -254,7 +324,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   );
 
   const startHolisticMrReview = useCallback(
-    (opts: { force?: boolean; priorityPath?: string } = {}) => {
+    (opts: { force?: boolean; resume?: boolean; priorityPath?: string } = {}) => {
       const snap = store.snapshot.peek();
       const cfg = store.configData.peek();
       if (!snap || !cfg) return;
@@ -269,9 +339,93 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         targetPaths: reviewablePaths,
         priorityPath: opts.priorityPath ?? store.selectedPath.peek() ?? undefined,
         force: opts.force,
+        resume: opts.resume,
       });
     },
     [store, runReviewStream],
+  );
+
+  const cancelActiveReview = useCallback(
+    (noticeText?: string) => {
+      const sess = store.mrReviewSession.peek();
+      const snap = store.snapshot.peek();
+      const reviewId = store.refs.activeReviewId ?? sess?.reviewId;
+      const hasActive = Boolean(sess?.running || store.refs.activeReviewAbort);
+      if (!hasActive) return;
+
+      if (reviewId || snap?.canonicalUrl) {
+        void cancelMrReview(token, {
+          ...(reviewId ? { reviewId } : {}),
+          ...(snap?.canonicalUrl ? { url: snap.canonicalUrl } : {}),
+        }).catch(() => {});
+      }
+
+      stopActiveReviewStream();
+
+      batch(() => {
+        if (sess) {
+          const engines: Record<string, MrSessionEngineProgress> = {};
+          for (const [id, eng] of Object.entries(sess.engines)) {
+            engines[id] =
+              eng.status === "running" ? { ...eng, status: "pending" } : eng;
+          }
+          let nextReviewedFiles = sess.reviewedFiles;
+
+          if (sess.scope === "mr" && snap) {
+            const prevProg = store.reviewProgress.peek();
+            const mergedSet = new Set<string>(
+              prevProg && prevProg.headSha === snap.head.sha ? prevProg.reviewedPaths : [],
+            );
+            const reviews = store.reviewsByPath.peek();
+            const triages = store.triageByPath.peek();
+            for (const f of snap.files) {
+              if (
+                isTrivialMoveFile(f) ||
+                parseUnifiedDiffHunks(f.patch).length === 0 ||
+                triages.get(f.path)?.skipDeepCr
+              ) {
+                continue;
+              }
+              const st = reviews[f.path];
+              if (st && st.engineStates.some((e) => e.result && !e.result.error)) {
+                mergedSet.add(f.path);
+              }
+            }
+            const reviewedPaths = Array.from(mergedSet);
+            const totalFiles = Math.max(
+              prevProg && prevProg.headSha === snap.head.sha ? prevProg.totalFiles : 0,
+              store.funnelStats.peek().deepCrFiles || sess.totalFiles,
+              reviewedPaths.length,
+            );
+            nextReviewedFiles = reviewedPaths.length;
+            store.reviewProgress.value = {
+              status: "cancelled",
+              headSha: snap.head.sha,
+              totalFiles,
+              reviewedPaths,
+              remainingCount: Math.max(0, totalFiles - reviewedPaths.length),
+              updatedAt: new Date().toISOString(),
+            };
+          }
+
+          store.mrReviewSession.value = {
+            ...sess,
+            running: false,
+            paused: false,
+            cancelled: true,
+            synthesizing: null,
+            streamError: null,
+            engines,
+            reviewedFiles: nextReviewedFiles,
+          };
+        }
+
+        if (noticeText) {
+          store.infoNotice.value = noticeText;
+        }
+      });
+    },
+    [store, token, stopActiveReviewStream],
   );
 
   const hasUncachedReviewableFiles = useCallback(
@@ -336,12 +490,24 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
     }
   }, [store, stopActiveReviewStream, startHolisticMrReview]);
 
-  return {
-    stopActiveReviewStream,
-    runReviewStream,
-    startHolisticMrReview,
-    hasUncachedReviewableFiles,
-    handleReviewFile,
-    handleTogglePause,
-  };
+  return useMemo(
+    () => ({
+      stopActiveReviewStream,
+      cancelActiveReview,
+      runReviewStream,
+      startHolisticMrReview,
+      hasUncachedReviewableFiles,
+      handleReviewFile,
+      handleTogglePause,
+    }),
+    [
+      stopActiveReviewStream,
+      cancelActiveReview,
+      runReviewStream,
+      startHolisticMrReview,
+      hasUncachedReviewableFiles,
+      handleReviewFile,
+      handleTogglePause,
+    ],
+  );
 }

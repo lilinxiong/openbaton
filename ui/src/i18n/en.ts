@@ -907,4 +907,11 @@ export const en: Record<string, string> = {
   mrLocalStatusBehind: "Local branch behind/diverged",
   mrLocalStatusOtherBranch: "Local on {branch} (isolated review)",
   mrLocalStatusNotFound: "No local repo matched",
+  mrCancelReviewBtn: "Cancel",
+  mrTopbarStatusCancelled: "Cancelled · {findings} findings",
+  mrTopbarStatusFileReview: "Reviewing: {file}",
+  mrReviewCancelledNotice: "Review cancelled; completed findings have been preserved.",
+  mrResumeReviewBtn: "Resume Review ({remaining} left)",
+  mrFullRereviewBtn: "Full Re-review",
+  mrResumeCheckpointHint: "Saved checkpoint found ({done}/{total} reviewed, {remaining} remaining).",
 };

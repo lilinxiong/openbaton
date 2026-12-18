@@ -263,3 +263,34 @@ export interface HostAuthSessionSummary {
   updatedAt?: number;
   source?: "browser" | "token" | "cli";
 }
+
+export type MrReviewProgressStatus =
+  | "in_progress"
+  | "cancelled"
+  | "error"
+  | "completed";
+
+export interface MrReviewProgress {
+  status: MrReviewProgressStatus;
+  headSha: string;
+  totalFiles: number;
+  reviewedPaths: string[];
+  remainingCount: number;
+  updatedAt: string;
+}
+
+export interface MrLoadResponse {
+  snapshot: MrSnapshot;
+  fingerprints: Record<string, string>;
+  markdownPath?: string;
+  state: {
+    readFiles: unknown[];
+    engineReviews: unknown[];
+    syntheses: unknown[];
+    comments: MrReviewComment[];
+    fileTriages: FileTriageEntry[];
+  };
+  refreshSummary: unknown;
+  repoFound: boolean;
+  reviewProgress?: MrReviewProgress | null;
+}

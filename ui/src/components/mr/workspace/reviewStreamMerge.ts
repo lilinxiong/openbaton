@@ -24,6 +24,29 @@ export interface ReviewStreamReducerContext {
   seenFindingKeysByEngine: Map<string, Set<string>>;
 }
 
+export function markPathReviewedInProgress(store: MrWorkspaceStore, filePath: string) {
+  const sess = store.mrReviewSession.peek();
+  const snap = store.snapshot.peek();
+  if (!sess || sess.scope !== "mr" || !snap) return;
+
+  const prev = store.reviewProgress.peek();
+  const basePaths = prev && prev.headSha === snap.head.sha ? prev.reviewedPaths : [];
+  if (basePaths.includes(filePath)) return;
+
+  const reviewedPaths = [...basePaths, filePath];
+  const fallbackTotal = store.funnelStats.peek().deepCrFiles || sess.totalFiles;
+  const baseTotal = prev && prev.headSha === snap.head.sha ? prev.totalFiles : fallbackTotal;
+  const totalFiles = Math.max(baseTotal, reviewedPaths.length);
+  store.reviewProgress.value = {
+    status: "in_progress",
+    headSha: snap.head.sha,
+    totalFiles,
+    reviewedPaths,
+    remainingCount: Math.max(0, totalFiles - reviewedPaths.length),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function defaultFileRuntimeState(reviewing = false): FileReviewRuntimeState {
   return {
     reviewing,
@@ -178,6 +201,10 @@ export function applyFinalEngineResultForPath(
       },
     };
 
+    if (!keepReviewing && !result.error) {
+      markPathReviewedInProgress(store, filePath);
+    }
+
     if (addedNonNone > 0) {
       const sess = store.mrReviewSession.peek();
       const prevEng = sess?.engines[engineId];
@@ -263,6 +290,21 @@ export function applyFunnelStageEvent(
       const sess = store.mrReviewSession.peek();
       if (sess) {
         store.mrReviewSession.value = { ...sess, totalFiles: ev.deepCrFiles };
+      }
+      const snap = store.snapshot.peek();
+      if (sess?.scope === "mr" && snap) {
+        const prevProg = store.reviewProgress.peek();
+        const reviewedPaths =
+          prevProg && prevProg.headSha === snap.head.sha ? prevProg.reviewedPaths : [];
+        const totalFiles = Math.max(ev.deepCrFiles, reviewedPaths.length);
+        store.reviewProgress.value = {
+          status: "in_progress",
+          headSha: snap.head.sha,
+          totalFiles,
+          reviewedPaths,
+          remainingCount: Math.max(0, totalFiles - reviewedPaths.length),
+          updatedAt: new Date().toISOString(),
+        };
       }
     }
   });
@@ -368,12 +410,38 @@ export function applyDoneEvent(
       store.mrReviewSession.value = {
         ...sess,
         running: false,
+        paused: false,
+        cancelled: false,
         synthesizing: null,
         engines,
         summary: ev.summary ?? sess.summary,
         reviewedFiles: ev.reviewedFiles ?? sess.totalFiles,
         totalFiles: ev.totalFiles ?? sess.totalFiles,
       };
+      const snap = store.snapshot.peek();
+      if (sess.scope === "mr" && snap) {
+        if (ev.progress) {
+          store.reviewProgress.value = ev.progress;
+        } else {
+          const prevProg = store.reviewProgress.peek();
+          const mergedSet = new Set<string>(
+            prevProg && prevProg.headSha === snap.head.sha ? prevProg.reviewedPaths : [],
+          );
+          for (const p of Object.keys(ev.byPath ?? {})) {
+            mergedSet.add(p);
+          }
+          const reviewedPaths = Array.from(mergedSet);
+          const totalFiles = ev.totalFiles ?? Math.max(sess.totalFiles, reviewedPaths.length);
+          store.reviewProgress.value = {
+            status: "completed",
+            headSha: snap.head.sha,
+            totalFiles,
+            reviewedPaths,
+            remainingCount: 0,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      }
     }
   });
 }

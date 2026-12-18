@@ -9,6 +9,7 @@ import type {
   MrLoadResponse,
   MrRefreshStats,
   MrReviewComment,
+  MrReviewProgress,
   MrShortcutsConfig,
   MrSnapshot,
   ResolvedEngineSummary,
@@ -45,6 +46,7 @@ export interface MrWorkspaceRuntimeRefs {
   activeLoadTargetUrl: string | null;
   lastLoadedState: MrLoadResponse["state"] | null;
   activeReviewAbort: AbortController | null;
+  activeReviewId: string | null;
   activeReviewSeq: number;
   viewPrefs: MrViewPrefsLocal;
   dirtyViewPrefs: Set<keyof MrViewPrefsLocal>;
@@ -53,6 +55,7 @@ export interface MrWorkspaceRuntimeRefs {
   viewPrefsSaveSeq: number;
   copyFeedbackTimer: number | null;
   hasAutoLoadedInitialUrl: boolean;
+  hasInitializedMount: boolean;
 }
 
 export interface MrWorkspaceStore {
@@ -103,6 +106,7 @@ export interface MrWorkspaceStore {
   dismissedSyncKey: Signal<string | null>;
 
   mrReviewSession: Signal<MrReviewSessionState | null>;
+  reviewProgress: Signal<MrReviewProgress | null>;
   summaryDismissed: Signal<boolean>;
 
   authDialog: Signal<PendingAuthRetry | null>;
@@ -133,6 +137,7 @@ export interface MrWorkspaceStore {
   sessionFindingsCount: ReadonlySignal<number>;
   activeFocusFile: ReadonlySignal<string>;
   engineEntries: ReadonlySignal<MrSessionEngineProgress[]>;
+  canResumeReview: ReadonlySignal<boolean>;
 
   refs: MrWorkspaceRuntimeRefs;
 }
@@ -189,6 +194,7 @@ export function createMrWorkspaceStore(
   const dismissedSyncKey = signal<string | null>(null);
 
   const mrReviewSession = signal<MrReviewSessionState | null>(null);
+  const reviewProgress = signal<MrReviewProgress | null>(null);
   const summaryDismissed = signal<boolean>(false);
 
   const authDialog = signal<PendingAuthRetry | null>(null);
@@ -410,12 +416,28 @@ export function createMrWorkspaceStore(
     }));
   });
 
+  const canResumeReview = computed(() => {
+    const snap = snapshot.value;
+    const cfg = configData.value;
+    const sess = mrReviewSession.value;
+    const prog = reviewProgress.value;
+    const aiReady = Boolean(cfg?.config.enabled && enabledEngines.value.length > 0);
+    if (!snap || !aiReady || sess?.running || !prog) return false;
+    return (
+      prog.headSha === snap.head.sha &&
+      prog.status !== "completed" &&
+      prog.reviewedPaths.length > 0 &&
+      prog.remainingCount > 0
+    );
+  });
+
   const refs: MrWorkspaceRuntimeRefs = {
     loadAbort: null,
     loadRequestSeq: 0,
     activeLoadTargetUrl: null,
     lastLoadedState: null,
     activeReviewAbort: null,
+    activeReviewId: null,
     activeReviewSeq: 0,
     viewPrefs: { ...initialViewPrefs, mainSidebarCollapsed },
     dirtyViewPrefs: new Set(),
@@ -424,6 +446,7 @@ export function createMrWorkspaceStore(
     viewPrefsSaveSeq: 0,
     copyFeedbackTimer: null,
     hasAutoLoadedInitialUrl: false,
+    hasInitializedMount: false,
   };
 
   return {
@@ -469,6 +492,7 @@ export function createMrWorkspaceStore(
     localSyncError,
     dismissedSyncKey,
     mrReviewSession,
+    reviewProgress,
     summaryDismissed,
     authDialog,
     patInput,
@@ -492,6 +516,7 @@ export function createMrWorkspaceStore(
     sessionFindingsCount,
     activeFocusFile,
     engineEntries,
+    canResumeReview,
     refs,
   };
 }

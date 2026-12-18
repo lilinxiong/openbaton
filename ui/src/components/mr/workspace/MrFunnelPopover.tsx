@@ -13,7 +13,12 @@ export interface MrFunnelPopoverProps {
   isFunnelL1Running: boolean;
   onUpdateViewPref: (patch: Partial<MrViewPrefsLocal>) => void;
   onTogglePause: () => void;
-  onStartHolisticReview: (opts: { force?: boolean; priorityPath?: string }) => void;
+  onCancelReview: () => void;
+  onStartHolisticReview: (opts: {
+    force?: boolean;
+    resume?: boolean;
+    priorityPath?: string;
+  }) => void;
   onNextRiskJump: () => void;
 }
 
@@ -22,7 +27,8 @@ export function MrFunnelPopover({
   snapshot,
   isFunnelL1Running,
   onUpdateViewPref,
-  onTogglePause,
+  onTogglePause: _onTogglePause,
+  onCancelReview,
   onStartHolisticReview,
   onNextRiskJump,
 }: MrFunnelPopoverProps) {
@@ -34,6 +40,8 @@ export function MrFunnelPopover({
   const funnelProgress = store.funnelProgress.value;
   const triageByPath = store.triageByPath.value;
   const mrReviewSession = store.mrReviewSession.value;
+  const reviewProgress = store.reviewProgress.value;
+  const canResumeReview = store.canResumeReview.value;
   const reviewedCount = store.reviewedCount.value;
   const enabledEngines = store.enabledEngines.value;
   const activeFocusFile = store.activeFocusFile.value;
@@ -427,32 +435,80 @@ export function MrFunnelPopover({
           {mrReviewSession.synthesisError || mrReviewSession.streamError}
         </div>
       )}
+      {!mrReviewSession?.running && canResumeReview && reviewProgress && (
+        <div
+          class="notice info"
+          style={{ marginTop: "6px", padding: "6px 8px" }}
+        >
+          {t("mrResumeCheckpointHint", {
+            done: reviewProgress.reviewedPaths.length,
+            total: reviewProgress.totalFiles,
+            remaining: reviewProgress.remainingCount,
+          })}
+        </div>
+      )}
 
       <div class="mr-popover-actions">
         {configData?.config.enabled && enabledEngines.length > 0 && (
           <>
-            {(mrReviewSession?.running || mrReviewSession?.paused) && (
-              <button type="button" class="btn btn-sm" onClick={onTogglePause}>
-                {mrReviewSession.paused ? t("mrResumeBtn") : t("mrPauseBtn")}
-              </button>
-            )}
-            {snapshot.files.length > 0 && (
+            {mrReviewSession?.running ? (
               <button
                 type="button"
-                class="btn btn-sm btn-primary"
-                disabled={Boolean(mrReviewSession?.running)}
-                onClick={() => {
-                  store.activePopover.value = null;
-                  onStartHolisticReview({
-                    force: reviewableCount > 0 && reviewedCount >= reviewableCount,
-                    priorityPath: store.selectedPath.peek() ?? undefined,
-                  });
-                }}
+                class="btn btn-sm mr-cancel-review-btn"
+                onClick={onCancelReview}
               >
-                {reviewableCount > 0 && reviewedCount >= reviewableCount
-                  ? t("mrRereviewAllBtn")
-                  : t("mrReviewAllBtn")}
+                {t("mrCancelReviewBtn")}
               </button>
+            ) : canResumeReview && reviewProgress ? (
+              <>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary mr-resume-review-btn"
+                  onClick={() => {
+                    store.activePopover.value = null;
+                    onStartHolisticReview({
+                      force: false,
+                      resume: true,
+                      priorityPath: store.selectedPath.peek() ?? undefined,
+                    });
+                  }}
+                >
+                  {t("mrResumeReviewBtn", { remaining: reviewProgress.remainingCount })}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm mr-full-rereview-btn"
+                  onClick={() => {
+                    store.activePopover.value = null;
+                    onStartHolisticReview({
+                      force: true,
+                      resume: false,
+                      priorityPath: store.selectedPath.peek() ?? undefined,
+                    });
+                  }}
+                >
+                  {t("mrFullRereviewBtn")}
+                </button>
+              </>
+            ) : (
+              snapshot.files.length > 0 && (
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  onClick={() => {
+                    store.activePopover.value = null;
+                    onStartHolisticReview({
+                      force: reviewableCount > 0 && reviewedCount >= reviewableCount,
+                      resume: false,
+                      priorityPath: store.selectedPath.peek() ?? undefined,
+                    });
+                  }}
+                >
+                  {reviewableCount > 0 && reviewedCount >= reviewableCount
+                    ? t("mrRereviewAllBtn")
+                    : t("mrReviewAllBtn")}
+                </button>
+              )
             )}
           </>
         )}

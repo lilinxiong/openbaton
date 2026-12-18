@@ -1,6 +1,6 @@
 /** @jsxImportSource preact */
 import { batch } from "@preact/signals";
-import { useCallback, useEffect, useMemo, useRef } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "preact/hooks";
 import { DiffViewer } from "./DiffViewer";
 import { RISK_WEIGHT } from "./diffUtils";
 import { MrSettingsPanel } from "./MrSettingsPanel";
@@ -34,6 +34,7 @@ export function MrWorkspace({
   token,
   initialMrUrl,
   mainSidebarCollapsed,
+  isTabActive = true,
   t,
   onToggleMainSidebar,
   onHydrateMainSidebarCollapsed,
@@ -50,6 +51,11 @@ export function MrWorkspace({
     [],
   );
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const workspaceElRef = useRef<HTMLDivElement>(null);
+  const isTabActiveRef = useRef(isTabActive);
+  isTabActiveRef.current = isTabActive;
+  const prevTabActiveRef = useRef(isTabActive);
+  const scrollSnapshotRef = useRef({ diffTop: 0, diffLeft: 0, treeTop: 0 });
 
   const persistence = useMrPersistence({
     store,
@@ -89,8 +95,9 @@ export function MrWorkspace({
     }
   }, [openSettingsSignal, store]);
 
+  const { stopActiveReviewStream } = reviewStream;
+
   useEffect(() => {
-    const { stopActiveReviewStream } = reviewStream;
     return () => {
       if (store.refs.loadAbort) {
         store.refs.loadAbort.abort();
@@ -104,7 +111,59 @@ export function MrWorkspace({
         window.clearTimeout(store.refs.copyFeedbackTimer);
       }
     };
-  }, [store, reviewStream]);
+  }, [store, stopActiveReviewStream]);
+
+  useEffect(() => {
+    const root = workspaceElRef.current;
+    if (!root) return;
+    const onScrollCapture = (e: Event) => {
+      if (!isTabActiveRef.current) return;
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (target.classList.contains("mr-diff-body")) {
+        scrollSnapshotRef.current.diffTop = target.scrollTop;
+        scrollSnapshotRef.current.diffLeft = target.scrollLeft;
+      } else if (target.classList.contains("mr-file-tree")) {
+        scrollSnapshotRef.current.treeTop = target.scrollTop;
+      }
+    };
+    root.addEventListener("scroll", onScrollCapture, true);
+    return () => {
+      root.removeEventListener("scroll", onScrollCapture, true);
+    };
+  }, []);
+
+  const selectedPathValue = store.selectedPath.value;
+  useEffect(() => {
+    scrollSnapshotRef.current.diffTop = 0;
+    scrollSnapshotRef.current.diffLeft = 0;
+  }, [selectedPathValue]);
+
+  useLayoutEffect(() => {
+    const wasActive = prevTabActiveRef.current;
+    prevTabActiveRef.current = isTabActive;
+    if (wasActive || !isTabActive) return;
+    const root = workspaceElRef.current;
+    if (!root) return;
+    const restore = () => {
+      const diffBody = root.querySelector<HTMLElement>(".mr-diff-body");
+      if (diffBody) {
+        if (scrollSnapshotRef.current.diffTop > 0) {
+          diffBody.scrollTop = scrollSnapshotRef.current.diffTop;
+        }
+        if (scrollSnapshotRef.current.diffLeft > 0) {
+          diffBody.scrollLeft = scrollSnapshotRef.current.diffLeft;
+        }
+      }
+      const fileTree = root.querySelector<HTMLElement>(".mr-file-tree");
+      if (fileTree && scrollSnapshotRef.current.treeTop > 0) {
+        fileTree.scrollTop = scrollSnapshotRef.current.treeTop;
+      }
+    };
+    restore();
+    const raf = window.requestAnimationFrame(restore);
+    return () => window.cancelAnimationFrame(raf);
+  }, [isTabActive]);
 
   const handleNextRiskJump = useCallback(() => {
     const orderedPaths = store.orderedPaths.peek();
@@ -143,7 +202,7 @@ export function MrWorkspace({
 
   return (
     <MrWorkspaceStoreContext.Provider value={store}>
-      <div class="mr-workspace">
+      <div class="mr-workspace" ref={workspaceElRef}>
         <MrHeaderBar
           t={t}
           mainSidebarCollapsed={mainSidebarCollapsed}
@@ -152,6 +211,7 @@ export function MrWorkspace({
           onLocalPullRebase={loader.handleLocalPullRebase}
           onUpdateViewPref={persistence.updateViewPref}
           onTogglePause={reviewStream.handleTogglePause}
+          onCancelReview={() => reviewStream.cancelActiveReview(t("mrReviewCancelledNotice"))}
           onStartHolisticReview={reviewStream.startHolisticMrReview}
           onNextRiskJump={handleNextRiskJump}
           onCopyMarkdownPath={persistence.handleCopyMarkdownPath}

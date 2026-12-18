@@ -77,6 +77,7 @@ export function defaultPluginSubprocessRunner(
         forceKillTimer = setTimeout(() => {
           if (!child.killed) child.kill("SIGKILL");
         }, 1_000);
+        forceKillTimer.unref?.();
       }
     };
 
@@ -129,6 +130,10 @@ export function defaultPluginSubprocessRunner(
       if (settled) return;
       settled = true;
       cleanup();
+      if (aborted) {
+        reject(makeAbortError(req.signal?.reason));
+        return;
+      }
       reject(
         new Error(
           `${req.command} process error: ${redactProxyCredentials(error.message)}`,
