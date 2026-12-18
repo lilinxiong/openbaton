@@ -216,6 +216,18 @@ function quotaSeverityClass(usedPercent: number): string {
   return "is-ok";
 }
 
+function formatQuotaWindowShortLabel(name: string): string {
+  const s = name.trim().toLowerCase();
+  const hourMatch = s.match(/^(\d+)\s*h(?:our|r)?s?$/);
+  if (hourMatch) return `${hourMatch[1]}h`;
+  const dayMatch = s.match(/^(\d+)\s*d(?:ay)?s?$/);
+  if (dayMatch) return `${dayMatch[1]}d`;
+  const minMatch = s.match(/^(\d+)\s*m(?:in(?:ute)?)?s?$/);
+  if (minMatch) return `${minMatch[1]}m`;
+  if (s === "month") return "1M";
+  return name.trim();
+}
+
 interface ProviderDraft {
   isNew: boolean;
   id: string;
@@ -880,7 +892,10 @@ export function ProvidersView({
                   const active = !draft?.isNew && selectedId === p.id;
                   const bal = balanceByProviderId[p.id];
                   const primaryBal = bal?.ok && bal.supported ? bal.balances?.[0] : undefined;
-                  const primaryQuota = bal?.ok && bal.supported ? bal.quotas?.[0] : undefined;
+                  const cardQuotas =
+                    bal?.ok && bal.supported && bal.quotas && bal.quotas.length > 0
+                      ? bal.quotas.slice(0, 2)
+                      : [];
                   return (
                     <button
                       key={p.id}
@@ -891,14 +906,25 @@ export function ProvidersView({
                     >
                       <div class="provider-list-item-top">
                         <strong class="provider-list-name">{p.name}</strong>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                          {primaryQuota ? (
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                          {cardQuotas.length > 1 ? (
+                            cardQuotas.map((q) => (
+                              <span
+                                key={q.name}
+                                class={`provider-balance-pill ${quotaSeverityClass(q.usedPercent)}`}
+                                title={`${q.name}: ${t("providerQuotaUsedPct", { pct: q.usedPercent })}`}
+                              >
+                                {`${formatQuotaWindowShortLabel(q.name)} ${q.usedPercent}%`}
+                              </span>
+                            ))
+                          ) : cardQuotas.length === 1 ? (
                             <span
-                              class={`provider-balance-pill ${quotaSeverityClass(primaryQuota.usedPercent)}`}
+                              class={`provider-balance-pill ${quotaSeverityClass(cardQuotas[0].usedPercent)}`}
+                              title={`${cardQuotas[0].name}: ${t("providerQuotaUsedPct", { pct: cardQuotas[0].usedPercent })}`}
                             >
                               {bal?.planCode
-                                ? `${bal.planCode.toLowerCase()} · ${primaryQuota.usedPercent}%`
-                                : t("providerQuotaUsedShort", { pct: primaryQuota.usedPercent })}
+                                ? `${bal.planCode.toLowerCase()} · ${cardQuotas[0].usedPercent}%`
+                                : t("providerQuotaUsedShort", { pct: cardQuotas[0].usedPercent })}
                             </span>
                           ) : primaryBal ? (
                             <span

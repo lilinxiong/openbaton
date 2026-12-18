@@ -412,7 +412,11 @@ export function DiffViewer({
                   : t("mrTriageBannerTitleL0")}
               </span>
               {fileTriage.category && fileTriage.category !== "real_code" && (
-                <span class="badge">{t(`mrFunnelCat_${fileTriage.category}`)}</span>
+                <span
+                  class={`badge${fileTriage.category === "custom_exclusion" ? " custom" : ""}`}
+                >
+                  {t(`mrFunnelCat_${fileTriage.category}`)}
+                </span>
               )}
               {fileTriage.model && <span class="badge mono">{fileTriage.model}</span>}
             </div>

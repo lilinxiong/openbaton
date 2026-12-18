@@ -815,11 +815,15 @@ export interface MrViewPrefs {
   show_none_findings?: boolean;
 }
 
-export type MrTriageCategory =
-  | "real_code"
+export type MrFunnelFilterCategory =
   | "doc_only"
   | "rename_or_move"
   | "generated_or_noise";
+
+export type MrTriageCategory =
+  | "real_code"
+  | MrFunnelFilterCategory
+  | "custom_exclusion";
 
 export interface MrFunnelConfig {
   l0_enabled: boolean;

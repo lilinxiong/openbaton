@@ -790,14 +790,21 @@ export async function fetchProviderBalance(
 
     if (kind === "kimi-coding") {
       const quotas: ProviderQuotaWindow[] = [];
+      const seenNames = new Set<string>();
+      const pushQuota = (q: ProviderQuotaWindow) => {
+        const key = q.name.trim().toLowerCase();
+        if (seenNames.has(key)) return;
+        seenNames.add(key);
+        quotas.push(q);
+      };
       if (isRecord(parsed.usage)) {
-        quotas.push(buildKimiQuotaFromDetail("7 days", parsed.usage));
+        pushQuota(buildKimiQuotaFromDetail("7 days", parsed.usage));
       }
       if (Array.isArray(parsed.limits)) {
         for (const item of parsed.limits) {
           if (!isRecord(item) || !isRecord(item.detail)) continue;
           const label = formatKimiWindowName(item.window);
-          quotas.push(buildKimiQuotaFromDetail(label, item.detail));
+          pushQuota(buildKimiQuotaFromDetail(label, item.detail));
         }
       }
       if (isRecord(parsed.usages)) {
@@ -817,7 +824,7 @@ export async function fetchProviderBalance(
               ? Math.min(100, Math.round(rawRatio * 1000) / 10)
               : Math.min(100, Math.round(rawRatio * 10) / 10);
           const resetsAt = normalizeUtcTimestamp(entry.reset_time ?? entry.resetTime ?? entry.resetAt);
-          quotas.push({
+          pushQuota({
             name: label,
             usedPercent: Math.max(0, pct),
             ...(resetsAt ? { resetsAt } : {}),

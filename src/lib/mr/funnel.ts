@@ -57,7 +57,7 @@ export function resolveL1PromptVersion(customPrompt?: string): string {
     return L1_TRIAGE_PROMPT_VERSION;
   }
   const hash = crypto.createHash("sha256").update(trimmed, "utf8").digest("hex").slice(0, 12);
-  return `${L1_TRIAGE_PROMPT_VERSION}:${hash}`;
+  return `l1-v2-cp-${hash}`;
 }
 
 /**
@@ -69,24 +69,14 @@ export function buildL1TriageSystemPrompt(funnelConfig: MrFunnelConfig): string 
   if (!customPrompt) {
     return L1_TRIAGE_SYSTEM_PROMPT;
   }
-  const activeCategories = funnelConfig.filter_categories.filter(
-    (cat) => cat === "doc_only" || cat === "rename_or_move" || cat === "generated_or_noise",
-  );
-  const preferredDefaults = (["generated_or_noise", "doc_only"] as const).filter((cat) =>
-    activeCategories.includes(cat),
-  );
-  const categoryGuidance =
-    activeCategories.length > 0
-      ? `请使用当前已启用的过滤分类之一（${activeCategories.join(" / ")}${preferredDefaults.length > 0 ? `，优先使用 ${preferredDefaults.join(" 或 ")}` : ""}），并将 priority 设为 "skip"（对应 skip_deep_cr: true），确保该文件不会被分类过滤回退放行。`
-      : `请将其归类为最匹配的跳过分类（如 generated_or_noise 或 doc_only）并将 priority 设为 "skip"（对应 skip_deep_cr: true）。`;
 
   return [
     L1_TRIAGE_SYSTEM_PROMPT,
     "",
     "## User Custom Exclusion Rules",
     "用户配置了额外的 L1 自定义排除规则。凡匹配以下任意目录、文件模式或规则的文件，均应分流过滤（skip_deep_cr: true）：",
-    categoryGuidance,
-    "在 reason 字段中明确引用命中的用户排除规则；未命中以下规则的文件仍严格遵循上述 Fail-Open 保守原则。",
+    '凡因命中以下用户自定义规则而排除的文件，必须将 category 设为 "custom_exclusion"，并将 priority 设为 "skip"（对应 skip_deep_cr: true）。',
+    "在 reason 字段中明确引用命中的用户排除规则；未命中以下规则的文件仍严格遵循上述标准分类与 Fail-Open 保守原则。",
     "用户规则如下：",
     customPrompt,
   ].join("\n");
@@ -154,7 +144,10 @@ function throwIfFunnelAborted(signal?: AbortSignal): void {
       );
 }
 
-function buildL1TriageSchema(): Record<string, unknown> {
+export function buildL1TriageSchema(hasCustomPrompt = false): Record<string, unknown> {
+  const categories = hasCustomPrompt
+    ? ["real_code", "doc_only", "rename_or_move", "generated_or_noise", "custom_exclusion"]
+    : ["real_code", "doc_only", "rename_or_move", "generated_or_noise"];
   return {
     type: "object",
     properties: {
@@ -166,7 +159,7 @@ function buildL1TriageSchema(): Record<string, unknown> {
             path: { type: "string" },
             category: {
               type: "string",
-              enum: ["real_code", "doc_only", "rename_or_move", "generated_or_noise"],
+              enum: categories,
             },
             priority: {
               type: "string",
@@ -195,11 +188,22 @@ function normalizeTriageCategory(value: unknown): MrTriageCategory {
   if (
     value === "doc_only" ||
     value === "rename_or_move" ||
-    value === "generated_or_noise"
+    value === "generated_or_noise" ||
+    value === "custom_exclusion"
   ) {
     return value;
   }
   return "real_code";
+}
+
+function shouldSkipL1Category(
+  category: MrTriageCategory,
+  filterSet: ReadonlySet<string>,
+  hasCustomPrompt: boolean,
+): boolean {
+  if (category === "real_code") return false;
+  if (category === "custom_exclusion") return hasCustomPrompt;
+  return filterSet.has(category);
 }
 
 function normalizeTriagePriority(
@@ -512,8 +516,9 @@ export async function runFunnelL1Triage(
 
   const filterSet = new Set(options.funnelConfig.filter_categories);
   const customPromptTrimmed = options.funnelConfig.custom_prompt?.trim() ?? "";
+  const hasCustomPrompt = customPromptTrimmed.length > 0;
   const effectivePromptVersion = resolveL1PromptVersion(customPromptTrimmed);
-  const matchLegacyUnversioned = customPromptTrimmed.length === 0;
+  const matchLegacyUnversioned = !hasCustomPrompt;
   const systemPrompt = buildL1TriageSystemPrompt(options.funnelConfig);
   const resultsByPath = new Map<string, FileTriageEntry>();
   const cachedTriages: FileTriageEntry[] = [];
@@ -530,7 +535,7 @@ export async function runFunnelL1Triage(
         { matchUnversioned: matchLegacyUnversioned },
       );
       if (cached && cached.layer === "l1") {
-        const skipDeepCr = cached.category !== "real_code" && filterSet.has(cached.category);
+        const skipDeepCr = shouldSkipL1Category(cached.category, filterSet, hasCustomPrompt);
         const priority = normalizeTriagePriority(cached.priority, cached.category, skipDeepCr);
         const entry: FileTriageEntry = {
           ...cached,
@@ -649,7 +654,7 @@ export async function runFunnelL1Triage(
         secrets: options.secrets,
         systemPrompt,
         userPrompt: JSON.stringify(promptPayload),
-        jsonSchema: buildL1TriageSchema(),
+        jsonSchema: buildL1TriageSchema(hasCustomPrompt),
         timeoutMs,
         canonicalUrl: options.canonicalUrl,
         repoDir: options.repoDir,
@@ -702,7 +707,7 @@ export async function runFunnelL1Triage(
           continue;
         }
         const category = normalizeTriageCategory(rawEntry.category);
-        const skipDeepCr = category !== "real_code" && filterSet.has(category);
+        const skipDeepCr = shouldSkipL1Category(category, filterSet, hasCustomPrompt);
         const priority = normalizeTriagePriority(rawEntry.priority, category, skipDeepCr);
         const reason =
           typeof rawEntry.reason === "string" && rawEntry.reason.trim()

@@ -31,6 +31,185 @@ function createReviewId(): string {
   return `mr-rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export interface StartReviewStreamOptions {
+  scope: "mr" | "file";
+  targetPaths: string[];
+  singleFile?: MrFileDiff;
+  priorityPath?: string;
+  force?: boolean;
+  forceSynthesis?: boolean;
+  resume?: boolean;
+}
+
+/** Resets or initializes MR workspace signals before starting a review stream. */
+export function prepareMrReviewStreamStart(
+  store: MrWorkspaceStore,
+  snap: MrSnapshot,
+  cfg: MrConfigResponse,
+  opts: StartReviewStreamOptions,
+  reviewId: string,
+): {
+  isLoadBalance: boolean;
+  targetSet: Set<string>;
+  seenFindingKeysByEngine: Map<string, Map<string, ReviewRisk>>;
+} {
+  const enabledEngines = cfg.engines.filter((e) => e.enabled);
+  const isFullForceReset =
+    opts.scope === "mr" && Boolean(opts.force) && !opts.resume;
+  const isLoadBalance = cfg.config.mode === "load_balance";
+  const targetSet = new Set(opts.targetPaths);
+  const skippedByTriage = new Set<string>();
+  const triages = isFullForceReset
+    ? new Map<string, FileTriageEntry>()
+    : store.triageByPath.peek();
+  if (opts.scope === "mr") {
+    for (const f of snap.files) {
+      if (
+        isTrivialMoveFile(f) ||
+        parseUnifiedDiffHunks(f.patch).length === 0 ||
+        triages.get(f.path)?.skipDeepCr
+      ) {
+        skippedByTriage.add(f.path);
+      }
+    }
+  }
+
+  const prevProgress = store.reviewProgress.peek();
+  const hasMatchingProgress = Boolean(
+    opts.scope === "mr" &&
+      opts.resume &&
+      prevProgress &&
+      prevProgress.headSha === snap.head.sha,
+  );
+  const resumedPathSet = new Set<string>(
+    hasMatchingProgress && prevProgress ? prevProgress.reviewedPaths : [],
+  );
+
+  const seenFindingKeysByEngine = new Map<string, Map<string, ReviewRisk>>();
+  if (opts.scope === "mr" && opts.resume && hasMatchingProgress) {
+    const currentReviews = store.reviewsByPath.peek();
+    for (const p of resumedPathSet) {
+      const st = currentReviews[p];
+      if (!st) continue;
+      for (const es of st.engineStates) {
+        if (!es.result || es.result.error) continue;
+        syncEngineItemsIntoRiskMap(seenFindingKeysByEngine, es.engineId, p, es.result.items, true);
+      }
+    }
+  }
+
+  const initialEngineMap: Record<string, MrSessionEngineProgress> = {};
+  for (const eng of enabledEngines) {
+    const summary = summarizeEngineRiskMap(seenFindingKeysByEngine.get(eng.id));
+    initialEngineMap[eng.id] = {
+      engineId: eng.id,
+      engineName: eng.name,
+      model: eng.model,
+      status: "pending",
+      findingsCount: summary.findingsCount,
+      riskCounts: summary.riskCounts,
+      totalFiles: opts.targetPaths.length,
+    };
+  }
+  const initialTotalFiles =
+    opts.scope === "mr"
+      ? Math.max(
+          hasMatchingProgress && prevProgress ? prevProgress.totalFiles : 0,
+          opts.targetPaths.filter((p) => !skippedByTriage.has(p)).length,
+        )
+      : opts.targetPaths.length;
+
+  batch(() => {
+    store.summaryDismissed.value = false;
+    store.infoNotice.value = null;
+    if (opts.scope === "mr") {
+      store.funnelProgress.value = null;
+      if (isFullForceReset) {
+        store.triageByPath.value = new Map();
+        store.reviewProgress.value = null;
+      } else if (hasMatchingProgress && prevProgress) {
+        store.reviewProgress.value = {
+          ...prevProgress,
+          status: "in_progress",
+          totalFiles: initialTotalFiles,
+          remainingCount: Math.max(0, initialTotalFiles - prevProgress.reviewedPaths.length),
+          updatedAt: new Date().toISOString(),
+        };
+      } else {
+        store.reviewProgress.value = {
+          status: "in_progress",
+          headSha: snap.head.sha,
+          totalFiles: initialTotalFiles,
+          reviewedPaths: [],
+          remainingCount: initialTotalFiles,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
+    store.mrReviewSession.value = {
+      reviewId,
+      scope: opts.scope,
+      currentFilePath: opts.singleFile?.path,
+      running: true,
+      paused: false,
+      cancelled: false,
+      engines: initialEngineMap,
+      synthesizing: null,
+      synthesisError: null,
+      summary: undefined,
+      reviewedFiles: resumedPathSet.size,
+      totalFiles: initialTotalFiles,
+      streamError: null,
+    };
+
+    const prev = store.reviewsByPath.peek();
+    const next: Record<string, FileReviewRuntimeState> = isFullForceReset ? {} : { ...prev };
+    for (const p of targetSet) {
+      if (skippedByTriage.has(p)) continue;
+      if (opts.resume && resumedPathSet.has(p)) continue;
+      const existing = isFullForceReset ? undefined : prev[p];
+      const covered =
+        !opts.force &&
+        !opts.forceSynthesis &&
+        isFileReviewCovered(
+          existing,
+          enabledEngines.map((e) => e.id),
+          isLoadBalance,
+          cfg.config.synthesizer_enabled,
+        );
+      if (covered && existing) continue;
+      const engineStates = enabledEngines.map((eng) => {
+        const prevEng = existing?.engineStates.find((e) => e.engineId === eng.id);
+        if (!opts.force && opts.forceSynthesis && prevEng?.result && !prevEng.result.error) {
+          return prevEng;
+        }
+        if (!opts.force && prevEng?.result && !prevEng.result.error) {
+          return prevEng;
+        }
+        return {
+          engineId: eng.id,
+          engineName: eng.name,
+          model: eng.model,
+          status: "pending" as const,
+          result: undefined,
+        };
+      });
+      next[p] = {
+        reviewing: true,
+        engineStates,
+        synthesis:
+          opts.force || opts.forceSynthesis ? null : (existing?.synthesis ?? null),
+        synthesizing: null,
+        synthesisError: null,
+        streamError: null,
+      };
+    }
+    store.reviewsByPath.value = next;
+  });
+
+  return { isLoadBalance, targetSet, seenFindingKeysByEngine };
+}
+
 export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   const stopActiveReviewStream = useCallback(() => {
     store.refs.activeReviewSeq += 1;
@@ -56,15 +235,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   }, [store]);
 
   const runReviewStream = useCallback(
-    (opts: {
-      scope: "mr" | "file";
-      targetPaths: string[];
-      singleFile?: MrFileDiff;
-      priorityPath?: string;
-      force?: boolean;
-      forceSynthesis?: boolean;
-      resume?: boolean;
-    }) => {
+    (opts: StartReviewStreamOptions) => {
       const snap = store.snapshot.peek();
       const cfg = store.configData.peek();
       if (!snap || !cfg) return;
@@ -79,151 +250,8 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       store.refs.activeReviewId = reviewId;
 
       const fallbackPath = opts.scope === "file" ? opts.singleFile?.path : undefined;
-      const isLoadBalance = cfg.config.mode === "load_balance";
-      const targetSet = new Set(opts.targetPaths);
-      const skippedByTriage = new Set<string>();
-      const triages = store.triageByPath.peek();
-      if (opts.scope === "mr") {
-        for (const f of snap.files) {
-          if (
-            isTrivialMoveFile(f) ||
-            parseUnifiedDiffHunks(f.patch).length === 0 ||
-            triages.get(f.path)?.skipDeepCr
-          ) {
-            skippedByTriage.add(f.path);
-          }
-        }
-      }
-
-      const prevProgress = store.reviewProgress.peek();
-      const hasMatchingProgress = Boolean(
-        opts.scope === "mr" &&
-          opts.resume &&
-          prevProgress &&
-          prevProgress.headSha === snap.head.sha,
-      );
-      const resumedPathSet = new Set<string>(
-        hasMatchingProgress && prevProgress ? prevProgress.reviewedPaths : [],
-      );
-
-      const seenFindingKeysByEngine = new Map<string, Map<string, ReviewRisk>>();
-      if (opts.scope === "mr" && opts.resume && hasMatchingProgress) {
-        const currentReviews = store.reviewsByPath.peek();
-        for (const p of resumedPathSet) {
-          const st = currentReviews[p];
-          if (!st) continue;
-          for (const es of st.engineStates) {
-            if (!es.result || es.result.error) continue;
-            syncEngineItemsIntoRiskMap(seenFindingKeysByEngine, es.engineId, p, es.result.items, true);
-          }
-        }
-      }
-
-      const initialEngineMap: Record<string, MrSessionEngineProgress> = {};
-      for (const eng of enabledEngines) {
-        const summary = summarizeEngineRiskMap(seenFindingKeysByEngine.get(eng.id));
-        initialEngineMap[eng.id] = {
-          engineId: eng.id,
-          engineName: eng.name,
-          model: eng.model,
-          status: "pending",
-          findingsCount: summary.findingsCount,
-          riskCounts: summary.riskCounts,
-          totalFiles: opts.targetPaths.length,
-        };
-      }
-      const initialTotalFiles =
-        opts.scope === "mr"
-          ? Math.max(
-              hasMatchingProgress && prevProgress ? prevProgress.totalFiles : 0,
-              opts.targetPaths.filter((p) => !skippedByTriage.has(p)).length,
-            )
-          : opts.targetPaths.length;
-
-      batch(() => {
-        store.summaryDismissed.value = false;
-        store.infoNotice.value = null;
-        if (opts.scope === "mr") {
-          store.funnelProgress.value = null;
-          if (hasMatchingProgress && prevProgress) {
-            store.reviewProgress.value = {
-              ...prevProgress,
-              status: "in_progress",
-              totalFiles: initialTotalFiles,
-              remainingCount: Math.max(0, initialTotalFiles - prevProgress.reviewedPaths.length),
-              updatedAt: new Date().toISOString(),
-            };
-          } else {
-            store.reviewProgress.value = {
-              status: "in_progress",
-              headSha: snap.head.sha,
-              totalFiles: initialTotalFiles,
-              reviewedPaths: [],
-              remainingCount: initialTotalFiles,
-              updatedAt: new Date().toISOString(),
-            };
-          }
-        }
-        store.mrReviewSession.value = {
-          reviewId,
-          scope: opts.scope,
-          currentFilePath: opts.singleFile?.path,
-          running: true,
-          paused: false,
-          cancelled: false,
-          engines: initialEngineMap,
-          synthesizing: null,
-          synthesisError: null,
-          summary: undefined,
-          reviewedFiles: resumedPathSet.size,
-          totalFiles: initialTotalFiles,
-          streamError: null,
-        };
-
-        const prev = store.reviewsByPath.peek();
-        const next = { ...prev };
-        for (const p of targetSet) {
-          if (skippedByTriage.has(p)) continue;
-          if (opts.resume && resumedPathSet.has(p)) continue;
-          const existing = prev[p];
-          const covered =
-            !opts.force &&
-            !opts.forceSynthesis &&
-            isFileReviewCovered(
-              existing,
-              enabledEngines.map((e) => e.id),
-              isLoadBalance,
-              cfg.config.synthesizer_enabled,
-            );
-          if (covered && existing) continue;
-          const engineStates = enabledEngines.map((eng) => {
-            const prevEng = existing?.engineStates.find((e) => e.engineId === eng.id);
-            if (opts.forceSynthesis && prevEng?.result && !prevEng.result.error) {
-              return prevEng;
-            }
-            if (!opts.force && prevEng?.result && !prevEng.result.error) {
-              return prevEng;
-            }
-            return {
-              engineId: eng.id,
-              engineName: eng.name,
-              model: eng.model,
-              status: "pending" as const,
-              result: opts.force ? undefined : prevEng?.result,
-            };
-          });
-          next[p] = {
-            reviewing: true,
-            engineStates,
-            synthesis:
-              opts.force || opts.forceSynthesis ? null : (existing?.synthesis ?? null),
-            synthesizing: null,
-            synthesisError: null,
-            streamError: null,
-          };
-        }
-        store.reviewsByPath.value = next;
-      });
+      const { isLoadBalance, targetSet, seenFindingKeysByEngine } =
+        prepareMrReviewStreamStart(store, snap, cfg, opts, reviewId);
 
       const ctx: ReviewStreamReducerContext = {
         seq,

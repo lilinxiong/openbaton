@@ -625,7 +625,13 @@ export function MrFunnelPopover({
                         >
                           {item.source === "ai" ? t("mrFunnelSourceAi") : t("mrFunnelSourceRule")}
                         </span>
-                        {item.categoryLabel && <span class="badge">{item.categoryLabel}</span>}
+                        {item.categoryLabel && (
+                          <span
+                            class={`badge${item.category === "custom_exclusion" ? " custom" : ""}`}
+                          >
+                            {item.categoryLabel}
+                          </span>
+                        )}
                       </span>
                     </div>
                     {item.reason && <span class="mr-funnel-file-reason">{item.reason}</span>}

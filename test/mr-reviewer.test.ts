@@ -49,6 +49,10 @@ import {
   upsertMrReviewProgress,
 } from "../src/lib/mr/store.js";
 import type { EngineReviewResult, FileTriageEntry, MrFileDiff } from "../src/lib/mr/types.js";
+import { DEFAULT_MR_VIEW_PREFS } from "../ui/src/components/mr/viewPrefs.js";
+import { createMrWorkspaceStore } from "../ui/src/components/mr/workspace/mrSignals.js";
+import { prepareMrReviewStreamStart } from "../ui/src/components/mr/workspace/useMrReviewStream.js";
+import type { MrConfigResponse, MrSnapshot } from "../ui/src/types.js";
 
 const tempDirs: string[] = [];
 
@@ -2636,5 +2640,470 @@ describe("MR custom review prompt resolution and injection", () => {
     assert.equal(disabled.synthPrompts.length, 1);
     assert.equal(disabled.reviewPrompts[0].includes("## Additional User Review Guidelines"), false);
     assert.equal(disabled.synthPrompts[0].includes("## Additional User Review Guidelines"), false);
+  });
+
+  it("clears persisted engine reviews, syntheses, triages, and progress on forceRefresh non-resume while preserving resume and comments", async () => {
+    const home = makeTempDir("baton-mr-force-reset-home-");
+    const store = await openMrStore(home);
+    const mrUrl = "https://github.com/octocat/hello/pull/404";
+    const files: MrFileDiff[] = [
+      {
+        path: "src/a.ts",
+        oldPath: "src/a.ts",
+        status: "M",
+        plus: 1,
+        minus: 1,
+        patch: "@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;",
+      },
+      {
+        path: "src/b.ts",
+        oldPath: "src/b.ts",
+        status: "M",
+        plus: 1,
+        minus: 1,
+        patch: "@@ -1,1 +1,1 @@\n-const b = 1;\n+const b = 2;",
+      },
+    ];
+    const fpA = computeFileFingerprint(mrUrl, files[0]);
+    const fpB = computeFileFingerprint(mrUrl, files[1]);
+    const config: Config = normalizeConfig({
+      mr: {
+        enabled: true,
+        mode: "cross_review",
+        synthesizer_enabled: true,
+        synthesizer_engine_id: "ds",
+        funnel: {
+          l0_enabled: false,
+          l1_enabled: false,
+        },
+        engines: [
+          {
+            id: "ds",
+            name: "DeepSeek",
+            kind: "api-key",
+            preset: "deepseek",
+            model: "deepseek-chat",
+            enabled: true,
+          },
+        ],
+      },
+    });
+    const secrets: MrSecretsData = {
+      engineApiKeys: { ds: "sk-test-force-reset" },
+      hostCookies: {},
+      hostTokens: {},
+    };
+
+    try {
+      // Seed stale persisted artifacts from a previous review run + a user comment
+      const staleEngineRes: EngineReviewResult = {
+        engineId: "ds",
+        engineName: "DeepSeek",
+        engineKind: "api-key",
+        model: "deepseek-chat",
+        items: [
+          {
+            hunk: 1,
+            risk: "high",
+            reason: "stale finding",
+            suggestion: "stale fix",
+          },
+        ],
+        summary: "stale summary",
+        updatedAt: Date.now(),
+      };
+      store.saveEngineReview({
+        canonicalUrl: mrUrl,
+        path: "src/a.ts",
+        fingerprint: fpA,
+        isLfs: false,
+        result: staleEngineRes,
+      });
+      store.saveSynthesis({
+        canonicalUrl: mrUrl,
+        path: "src/a.ts",
+        fingerprint: fpA,
+        isLfs: false,
+        result: {
+          synthesizerEngineId: "ds",
+          synthesizerName: "DeepSeek",
+          model: "deepseek-chat",
+          items: [
+            {
+              hunk: 1,
+              risk: "high",
+              reason: "stale synthesis",
+              suggestion: "stale synth fix",
+              sources: [{ engineId: "ds", engineName: "DeepSeek", risk: "high" }],
+            },
+          ],
+          inputsHash: computeSynthesisInputsHash("ds", [staleEngineRes]),
+          updatedAt: Date.now(),
+        },
+      });
+      store.saveFileTriages(mrUrl, [
+        {
+          path: "src/a.ts",
+          fingerprint: fpA,
+          layer: "l1",
+          category: "noise",
+          priority: "low",
+          skipDeepCr: true,
+          reason: "stale exclusion",
+        },
+        {
+          path: "src/b.ts",
+          fingerprint: fpB,
+          layer: "l1",
+          category: "real_code",
+          priority: "high",
+          skipDeepCr: false,
+          reason: "stale triage",
+        },
+      ]);
+      store.upsertMrReviewProgress(mrUrl, {
+        status: "cancelled",
+        headSha: "head-sha-404",
+        totalFiles: 2,
+        reviewedPaths: ["src/a.ts"],
+        remainingCount: 1,
+        updatedAt: new Date().toISOString(),
+      });
+      store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/a.ts",
+        hunkIndex: 1,
+        body: "Keep this user comment",
+      });
+
+      // 1) Resume mode must preserve already-persisted state and skip src/a.ts
+      const resumedPromptPaths: string[] = [];
+      await reviewMr({
+        canonicalUrl: mrUrl,
+        baseSha: "base-sha-404",
+        headSha: "head-sha-404",
+        files,
+        resume: true,
+        config,
+        secrets,
+        store,
+        fetchOverride: async (_url, init) => {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            messages?: Array<{ content?: string }>;
+          };
+          const content = body.messages?.[1]?.content ?? "{}";
+          if (content.includes("engineFindings")) {
+            return new Response(
+              JSON.stringify({ choices: [{ message: { content: "" } }] }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          }
+          const parsedPrompt = JSON.parse(content) as {
+            files?: Array<{ path: string }>;
+          };
+          for (const f of parsedPrompt.files ?? []) {
+            resumedPromptPaths.push(f.path);
+          }
+          const lines = (parsedPrompt.files ?? [])
+            .map((f) =>
+              JSON.stringify({
+                type: "file_reviewed",
+                path: f.path,
+                risk: "none",
+                summary: "resumed ok",
+              }),
+            )
+            .join("\n") + "\n";
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: lines } }] }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        },
+      });
+
+      assert.deepEqual(resumedPromptPaths, ["src/b.ts"]);
+      assert.equal(store.listFileTriages(mrUrl).length, 2);
+      assert.ok(
+        store.getEngineReview({
+          canonicalUrl: mrUrl,
+          path: "src/a.ts",
+          fingerprint: fpA,
+          engineId: "ds",
+        }),
+      );
+      assert.ok(
+        store.getSynthesis({
+          canonicalUrl: mrUrl,
+          path: "src/a.ts",
+          fingerprint: fpA,
+        }),
+      );
+
+      // 2) Full forceRefresh (!resume) must immediately clear persisted engine reviews,
+      // syntheses, triages, and progress before streaming starts so aborting mid-review
+      // never resurrects stale state on reload, while preserving user comments.
+      const abortCtrl = new AbortController();
+      await assert.rejects(
+        async () => {
+          for await (const _ev of streamReviewMr({
+            canonicalUrl: mrUrl,
+            baseSha: "base-sha-404",
+            headSha: "head-sha-404",
+            files,
+            forceRefresh: true,
+            resume: false,
+            config,
+            secrets,
+            store,
+            signal: abortCtrl.signal,
+            fetchOverride: async () => {
+              abortCtrl.abort(new Error("User cancelled mid-review"));
+              throw Object.assign(new Error("aborted"), { name: "AbortError" });
+            },
+          })) {
+            // drain
+          }
+        },
+        (err: unknown) => err instanceof Error && err.name === "AbortError",
+      );
+
+      assert.deepEqual(store.listEngineReviews({ canonicalUrl: mrUrl }), []);
+      assert.deepEqual(store.listSyntheses({ canonicalUrl: mrUrl }), []);
+      assert.deepEqual(store.listFileTriages(mrUrl), []);
+      const progAfterAbort = store.getMrReviewProgress(mrUrl, "head-sha-404");
+      assert.ok(progAfterAbort);
+      assert.equal(progAfterAbort.status, "cancelled");
+      assert.deepEqual(progAfterAbort.reviewedPaths, []);
+      assert.equal(progAfterAbort.remainingCount, 2);
+      assert.equal(store.listMrComments(mrUrl).length, 1);
+      assert.equal(store.listMrComments(mrUrl)[0].body, "Keep this user comment");
+    } finally {
+      store.close();
+    }
+  });
+
+  it("resets UI reviewsByPath, triageByPath, funnelProgress, and reviewProgress on full force re-review while preserving resume and single-file reset", () => {
+    const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
+    const snap: MrSnapshot = {
+      url: "https://github.com/octocat/hello/pull/505",
+      canonicalUrl: "https://github.com/octocat/hello/pull/505",
+      platform: "github",
+      host: "github.com",
+      projectPath: "octocat/hello",
+      iid: 505,
+      title: "Test PR",
+      webUrl: "https://github.com/octocat/hello/pull/505",
+      base: { ref: "main", sha: "base-505" },
+      head: { ref: "feat", sha: "head-505" },
+      files: [
+        {
+          path: "src/a.ts",
+          oldPath: "src/a.ts",
+          status: "M",
+          plus: 1,
+          minus: 1,
+          patch: "@@ -1,1 +1,1 @@\n-a\n+b",
+        },
+        {
+          path: "src/b.ts",
+          oldPath: "src/b.ts",
+          status: "M",
+          plus: 1,
+          minus: 1,
+          patch: "@@ -1,1 +1,1 @@\n-c\n+d",
+        },
+      ],
+      fetchedAt: Date.now(),
+      source: "remote",
+    };
+    const cfg: MrConfigResponse = {
+      config: {
+        enabled: true,
+        auto_review: false,
+        mode: "cross_review",
+        synthesizer_enabled: true,
+        synthesizer_engine_id: "ds",
+        timeout_sec: 120,
+        max_concurrency: 2,
+        workspace_dirs: [],
+        engines: [
+          {
+            id: "ds",
+            name: "DeepSeek",
+            kind: "api-key",
+            preset: "deepseek",
+            model: "deepseek-chat",
+            enabled: true,
+          },
+        ],
+      },
+      engines: [
+        {
+          id: "ds",
+          name: "DeepSeek",
+          kind: "api-key",
+          model: "deepseek-chat",
+          enabled: true,
+          available: true,
+        },
+      ],
+      history: [],
+    };
+    const staleResult: EngineReviewResult = {
+      engineId: "ds",
+      engineName: "DeepSeek",
+      engineKind: "api-key",
+      model: "deepseek-chat",
+      items: [{ hunk: 1, risk: "high", reason: "old finding", suggestion: "old fix" }],
+      summary: "old",
+      updatedAt: Date.now(),
+    };
+    const staleSynth = {
+      synthesizerEngineId: "ds",
+      synthesizerName: "DeepSeek",
+      model: "deepseek-chat",
+      items: [
+        {
+          hunk: 1,
+          risk: "high" as const,
+          reason: "old synth",
+          suggestion: "old synth fix",
+          sources: [{ engineId: "ds", engineName: "DeepSeek", risk: "high" as const }],
+        },
+      ],
+      inputsHash: "h1",
+      updatedAt: Date.now(),
+    };
+
+    const seedState = () => {
+      store.snapshot.value = snap;
+      store.configData.value = cfg;
+      store.reviewsByPath.value = {
+        "src/a.ts": {
+          reviewing: false,
+          engineStates: [
+            {
+              engineId: "ds",
+              engineName: "DeepSeek",
+              model: "deepseek-chat",
+              status: "done",
+              result: staleResult,
+            },
+          ],
+          synthesis: staleSynth,
+          synthesizing: null,
+          synthesisError: "old synth err",
+          streamError: "old stream err",
+        },
+        "src/b.ts": {
+          reviewing: false,
+          engineStates: [
+            {
+              engineId: "ds",
+              engineName: "DeepSeek",
+              model: "deepseek-chat",
+              status: "done",
+              result: staleResult,
+            },
+          ],
+          synthesis: staleSynth,
+          synthesizing: null,
+          synthesisError: null,
+          streamError: null,
+        },
+      };
+      store.triageByPath.value = new Map([
+        [
+          "src/a.ts",
+          {
+            path: "src/a.ts",
+            fingerprint: "fp-a",
+            layer: "l1",
+            category: "noise",
+            priority: "low",
+            skipDeepCr: true,
+            reason: "previously excluded",
+          },
+        ],
+      ]);
+      store.funnelProgress.value = {
+        stage: "l2_start",
+        totalFiles: 2,
+        l0Filtered: 0,
+        l1Filtered: 1,
+        deepCrFiles: 1,
+      };
+      store.reviewProgress.value = {
+        status: "cancelled",
+        headSha: "head-505",
+        totalFiles: 2,
+        reviewedPaths: ["src/a.ts"],
+        remainingCount: 1,
+        updatedAt: new Date().toISOString(),
+      };
+    };
+
+    // 1) Resume mode must preserve reviewed files, triages, and progress
+    seedState();
+    prepareMrReviewStreamStart(
+      store,
+      snap,
+      cfg,
+      { scope: "mr", targetPaths: ["src/a.ts", "src/b.ts"], force: false, resume: true },
+      "rev-resume",
+    );
+    assert.equal(store.reviewsByPath.value["src/a.ts"].engineStates[0].result?.items[0].reason, "old finding");
+    assert.equal(store.triageByPath.value.size, 1);
+    assert.deepEqual(store.reviewProgress.value?.reviewedPaths, ["src/a.ts"]);
+
+    // 2) Full force re-review (!resume) must immediately wipe all findings, syntheses,
+    // errors, triage tags, funnelProgress, and reviewProgress
+    seedState();
+    prepareMrReviewStreamStart(
+      store,
+      snap,
+      cfg,
+      { scope: "mr", targetPaths: ["src/a.ts", "src/b.ts"], force: true, resume: false },
+      "rev-force",
+    );
+    assert.equal(store.triageByPath.value.size, 0);
+    assert.equal(store.funnelProgress.value, null);
+    assert.equal(store.reviewProgress.value, null);
+    assert.equal(store.riskByPath.value.size, 0);
+    assert.equal(store.totalFindingsCount.value, 0);
+    for (const p of ["src/a.ts", "src/b.ts"]) {
+      const st = store.reviewsByPath.value[p];
+      assert.ok(st);
+      assert.equal(st.reviewing, true);
+      assert.equal(st.synthesis, null);
+      assert.equal(st.synthesisError, null);
+      assert.equal(st.streamError, null);
+      assert.equal(st.engineStates[0].status, "pending");
+      assert.equal(st.engineStates[0].result, undefined);
+    }
+
+    // 3) Single-file force re-review clears only that file's prior results/synthesis/errors
+    seedState();
+    prepareMrReviewStreamStart(
+      store,
+      snap,
+      cfg,
+      {
+        scope: "file",
+        targetPaths: ["src/a.ts"],
+        singleFile: snap.files[0],
+        force: true,
+      },
+      "rev-file-force",
+    );
+    const fileA = store.reviewsByPath.value["src/a.ts"];
+    assert.equal(fileA.reviewing, true);
+    assert.equal(fileA.synthesis, null);
+    assert.equal(fileA.synthesisError, null);
+    assert.equal(fileA.streamError, null);
+    assert.equal(fileA.engineStates[0].status, "pending");
+    assert.equal(fileA.engineStates[0].result, undefined);
+    // Other file remains intact
+    assert.equal(store.reviewsByPath.value["src/b.ts"].engineStates[0].result?.items[0].reason, "old finding");
   });
 });

@@ -442,7 +442,20 @@ export function registerMrReviewRoutes(
         ? pointerFingerprint
         : computeFileFingerprint(parsed.canonicalUrl, targetFile);
 
-      if (body.forceSynthesis === true && body.force !== true) {
+      if (body.force === true) {
+        store.deleteEngineReviews({
+          canonicalUrl: parsed.canonicalUrl,
+          path: targetFile.path,
+          fingerprint,
+          isLfs: effectiveIsLfs,
+        });
+        store.deleteSyntheses({
+          canonicalUrl: parsed.canonicalUrl,
+          path: targetFile.path,
+          fingerprint,
+          isLfs: effectiveIsLfs,
+        });
+      } else if (body.forceSynthesis === true) {
         store.deleteSyntheses({
           canonicalUrl: parsed.canonicalUrl,
           path: targetFile.path,
@@ -450,6 +463,11 @@ export function registerMrReviewRoutes(
           isLfs: effectiveIsLfs,
         });
       }
+    } else if (scope === "mr" && body.force === true && body.resume !== true) {
+      store.clearMrReviewProgress(parsed.canonicalUrl);
+      store.deleteEngineReviews({ canonicalUrl: parsed.canonicalUrl });
+      store.deleteSyntheses({ canonicalUrl: parsed.canonicalUrl });
+      store.retainTriagesByFingerprint(parsed.canonicalUrl, []);
     }
 
     const roundRobinOffset = roundRobinCounter;

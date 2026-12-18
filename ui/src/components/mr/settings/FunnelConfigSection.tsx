@@ -155,7 +155,7 @@ export function FunnelConfigSection({
               )}
 
               <div class="pref-row mr-funnel-custom-prompt-row">
-                <div style={{ minWidth: 0 }}>
+                <div class="mr-funnel-custom-prompt-header">
                   <label class="pref-row-label" htmlFor="textarea-funnel-l1-custom-prompt">
                     {t("mrFunnelL1CustomPromptLabel")}
                   </label>

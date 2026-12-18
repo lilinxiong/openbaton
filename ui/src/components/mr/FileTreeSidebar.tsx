@@ -469,10 +469,12 @@ export function FileTreeSidebar({
         ? t("mrBadgeTriageDoc")
         : triage?.category === "rename_or_move"
           ? t("mrBadgeTriageMove")
-          : t("mrBadgeTriageNoise");
+          : triage?.category === "custom_exclusion"
+            ? t("mrBadgeTriageCustom")
+            : t("mrBadgeTriageNoise");
     const triageBadgeLabel = isL1Triage ? `AI·${baseTriageLabel}` : baseTriageLabel;
     const triageBadgeClass =
-      triage?.category === "doc_only"
+      triage?.category === "doc_only" || triage?.category === "custom_exclusion"
         ? "triage-doc"
         : triage?.category === "rename_or_move"
           ? "move-mech"

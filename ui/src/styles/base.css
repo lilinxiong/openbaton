@@ -3005,20 +3005,41 @@
       gap: 10px;
       flex-wrap: wrap;
     }
-    .mr-settings-dirty-badge {
+    .mr-autosave-pill {
       display: inline-flex;
       align-items: center;
       gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
       font-size: 12px;
-      font-weight: 600;
-      color: var(--warning);
+      font-weight: 500;
+      color: var(--text-secondary);
+      white-space: nowrap;
     }
-    .mr-settings-bottom-save {
-      display: flex;
-      align-items: center;
-      justify-content: flex-end;
-      gap: 10px;
-      flex-wrap: wrap;
+    .mr-autosave-pill.is-pending {
+      color: var(--warning);
+      border-color: rgba(180, 105, 14, 0.28);
+      background: var(--warning-bg);
+    }
+    .mr-autosave-pill.is-saving {
+      color: var(--text-primary);
+    }
+    .mr-autosave-pill.is-saved {
+      color: var(--success);
+      border-color: rgba(22, 121, 76, 0.25);
+      background: var(--success-bg);
+    }
+    .mr-autosave-pill.is-error {
+      color: var(--danger);
+      border-color: rgba(198, 40, 40, 0.3);
+      background: var(--danger-bg);
+    }
+    .mr-autosave-retry-btn {
+      padding: 2px 8px;
+      font-size: 11px;
+      line-height: 1.4;
     }
 
     /* Keyboard Shortcuts Settings */
@@ -3772,10 +3793,15 @@
     .mr-funnel-l1-subsettings .pref-row:first-child {
       padding-top: 4px;
     }
-    .mr-funnel-custom-prompt-row {
+    .pref-row.mr-funnel-custom-prompt-row {
       flex-direction: column;
       align-items: stretch;
       gap: 8px;
+    }
+    .mr-funnel-custom-prompt-header {
+      width: 100%;
+      min-width: 0;
+      text-align: left;
     }
     .mr-funnel-custom-prompt-textarea {
       width: 100%;

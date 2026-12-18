@@ -15,6 +15,8 @@ import type {
 } from "../../../types";
 import { resolveShortcuts } from "../shortcuts";
 
+export type MrAutoSaveStatus = "idle" | "pending" | "saving" | "saved" | "error";
+
 export interface DraftEngineRow {
   id: string;
   name: string;
@@ -245,6 +247,28 @@ function serializeComparableEngines(
     );
 }
 
+export function isMrSettingsValid(params: {
+  diffFontSize: number;
+  engines: DraftEngineRow[];
+}): boolean {
+  if (
+    typeof params.diffFontSize !== "number" ||
+    !Number.isFinite(params.diffFontSize) ||
+    params.diffFontSize < MIN_DIFF_FONT_SIZE ||
+    params.diffFontSize > MAX_DIFF_FONT_SIZE
+  ) {
+    return false;
+  }
+  for (const engine of params.engines) {
+    if (engine.kind === "local-cli") {
+      if (!engine.id.trim() || !(engine.command ?? "").trim()) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export function isMrSettingsDirty(params: {
   enabled: boolean;
   autoReview: boolean;
@@ -265,15 +289,17 @@ export function isMrSettingsDirty(params: {
   customPrompt: string;
   customPromptDraft: string;
   customPromptEditing: boolean;
+  includeCustomPromptDraft?: boolean;
   configData: MrConfigResponse | null;
 }): boolean {
   if (!params.configData) return false;
   const cfg = params.configData.config;
   const funnel = cfg.funnel;
-  const savedCategories =
-    funnel?.filter_categories && funnel.filter_categories.length > 0
-      ? funnel.filter_categories
-      : DEFAULT_FUNNEL_CATEGORIES;
+  const savedCategories = Array.isArray(funnel?.filter_categories)
+    ? funnel.filter_categories
+    : DEFAULT_FUNNEL_CATEGORIES;
+  const savedCustomPrompt =
+    cfg.custom_prompt === undefined ? DEFAULT_MR_CUSTOM_PROMPT : cfg.custom_prompt;
 
   if (params.enabled !== cfg.enabled) return true;
   if (params.autoReview !== cfg.auto_review) return true;
@@ -296,7 +322,14 @@ export function isMrSettingsDirty(params: {
   if (params.funnelL1Model.trim() !== (funnel?.l1_model ?? "").trim()) return true;
   if (params.funnelCustomPrompt.trim() !== (funnel?.custom_prompt ?? "").trim()) return true;
   if (JSON.stringify(params.funnelCategories) !== JSON.stringify(savedCategories)) return true;
-  if (params.customPromptEditing && params.customPromptDraft !== params.customPrompt) return true;
+  if (params.customPrompt !== savedCustomPrompt) return true;
+  if (
+    params.includeCustomPromptDraft &&
+    params.customPromptEditing &&
+    params.customPromptDraft !== params.customPrompt
+  ) {
+    return true;
+  }
 
   if (
     JSON.stringify(serializeComparableEngines(params.engines, params.providers)) !==

@@ -271,15 +271,24 @@ export function computeFunnelInspection(
     key,
     count,
   }));
-  const l1Breakdown = Array.from(l1CategoryCounts.entries()).map(([key, count]) => ({
-    key,
-    count,
-  }));
+  const L1_CATEGORY_ORDER: Record<string, number> = {
+    rename_or_move: 0,
+    generated_or_noise: 1,
+    doc_only: 2,
+    custom_exclusion: 3,
+  };
+  const l1Breakdown = Array.from(l1CategoryCounts.entries())
+    .sort(([a], [b]) => (L1_CATEGORY_ORDER[a] ?? 99) - (L1_CATEGORY_ORDER[b] ?? 99))
+    .map(([key, count]) => ({
+      key,
+      count,
+    }));
 
   const l1PreviewItems = l1Files.map((item) => ({
     file: item.file,
     layer: "l1" as const,
     source: "ai" as const,
+    category: item.triage?.category,
     categoryLabel: item.triage?.category
       ? t(`mrFunnelCat_${item.triage.category}`)
       : undefined,
@@ -290,6 +299,7 @@ export function computeFunnelInspection(
     file: item.file,
     layer: "l0" as const,
     source: "rule" as const,
+    category: item.triage?.category,
     categoryLabel: t(`mrFunnelL0Bucket_${item.bucket}`),
     reason: item.reason,
   }));

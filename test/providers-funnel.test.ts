@@ -25,6 +25,7 @@ import { computeFileFingerprint } from "../src/lib/mr/fingerprint.js";
 import {
   L1_TRIAGE_PROMPT_VERSION,
   L1_TRIAGE_SYSTEM_PROMPT,
+  buildL1TriageSchema,
   buildL1TriageSystemPrompt,
   resolveL1PromptVersion,
   resolveL1TriageEngine,
@@ -3162,7 +3163,7 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
       };
       const targetFp = computeFileFingerprint(url, targetFile);
 
-      // Baseline prompt version & system prompt remain unchanged when custom_prompt is unset/empty
+      // Baseline prompt version, schema & system prompt remain unchanged when custom_prompt is unset/empty
       assert.equal(resolveL1PromptVersion(undefined), L1_TRIAGE_PROMPT_VERSION);
       assert.equal(resolveL1PromptVersion("   \n "), L1_TRIAGE_PROMPT_VERSION);
       assert.equal(
@@ -3173,6 +3174,18 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
         }),
         L1_TRIAGE_SYSTEM_PROMPT,
       );
+      const baseSchemaEnum = (
+        buildL1TriageSchema(false) as {
+          properties: { files: { items: { properties: { category: { enum: string[] } } } } };
+        }
+      ).properties.files.items.properties.category.enum;
+      assert.equal(baseSchemaEnum.includes("custom_exclusion"), false);
+      const customSchemaEnum = (
+        buildL1TriageSchema(true) as {
+          properties: { files: { items: { properties: { category: { enum: string[] } } } } };
+        }
+      ).properties.files.items.properties.category.enum;
+      assert.equal(customSchemaEnum.includes("custom_exclusion"), true);
 
       // Legacy unversioned cache entry (prompt_version = NULL) stays warm when custom_prompt is unset
       store.saveFileTriages(url, [
@@ -3193,7 +3206,14 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
 
       const capturedSystemPrompts: string[] = [];
       let fetchCalls = 0;
-      const runWithPrompt = async (customPrompt?: string, filterCategories: Array<"doc_only" | "rename_or_move" | "generated_or_noise"> = ["doc_only", "generated_or_noise"]) =>
+      const runWithPrompt = async (
+        customPrompt?: string,
+        filterCategories: Array<"doc_only" | "rename_or_move" | "generated_or_noise"> = [
+          "doc_only",
+          "generated_or_noise",
+        ],
+        options?: { forceCustomExclusionWithoutPrompt?: boolean },
+      ) =>
         runFunnelL1Triage({
           canonicalUrl: url,
           items: [{ file: targetFile, fingerprint: targetFp }],
@@ -3225,18 +3245,23 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
                           activePrompt
                             ? {
                                 path: targetFile.path,
-                                category: filterCategories.includes("generated_or_noise")
-                                  ? "generated_or_noise"
-                                  : "doc_only",
+                                category: "custom_exclusion",
                                 priority: "skip",
                                 reason: `Matched custom exclusion rule: ${activePrompt}`,
                               }
-                            : {
-                                path: targetFile.path,
-                                category: "real_code",
-                                priority: "medium",
-                                reason: "Standard real_code without custom rule",
-                              },
+                            : options?.forceCustomExclusionWithoutPrompt
+                              ? {
+                                  path: targetFile.path,
+                                  category: "custom_exclusion",
+                                  priority: "skip",
+                                  reason: "Unexpected custom_exclusion without active prompt",
+                                }
+                              : {
+                                  path: targetFile.path,
+                                  category: "real_code",
+                                  priority: "medium",
+                                  reason: "Standard real_code without custom rule",
+                                },
                         ],
                       }),
                     },
@@ -3254,9 +3279,10 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
       assert.equal(warmRes.cachedCount, 1);
       assert.equal(warmRes.triages[0].skipDeepCr, false);
 
-      // 2) Setting custom_prompt Rule A misses legacy cache, injects section, and isolates cache by hash
+      // 2) Setting custom_prompt Rule A misses legacy cache, injects section, uses l1-v2-cp-* & custom_exclusion
       const ruleA = "Exclude anything under src/testdata/**";
       const hashA = resolveL1PromptVersion(ruleA);
+      assert.ok(hashA.startsWith("l1-v2-cp-"));
       assert.notEqual(hashA, L1_TRIAGE_PROMPT_VERSION);
       assert.equal(resolveL1PromptVersion(`  ${ruleA}  `), hashA);
 
@@ -3264,11 +3290,13 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
       assert.equal(fetchCalls, 1);
       assert.equal(resA1.analyzedCount, 1);
       assert.equal(resA1.triages[0].skipDeepCr, true);
-      assert.equal(resA1.triages[0].category, "generated_or_noise");
+      assert.equal(resA1.triages[0].category, "custom_exclusion");
+      assert.equal(resA1.triages[0].priority, "skip");
       assert.equal(resA1.triages[0].promptVersion, hashA);
       assert.equal(resA1.triages[0].fingerprint, targetFp);
       assert.ok(capturedSystemPrompts[0].includes("## User Custom Exclusion Rules"));
       assert.ok(capturedSystemPrompts[0].includes(ruleA));
+      assert.ok(capturedSystemPrompts[0].includes("custom_exclusion"));
       assert.ok(capturedSystemPrompts[0].includes("skip_deep_cr: true"));
 
       // Entry retains pure file fingerprint so retainTriagesByFingerprint does not drop it
@@ -3277,32 +3305,35 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
         1,
       );
 
-      // 3) Re-running with equivalent trimmed Rule A hits cache (0 new LLM calls)
+      // 3) Re-running with equivalent trimmed Rule A hits SQLite cache & preserves custom_exclusion + skipDeepCr
       const resA2 = await runWithPrompt(`  ${ruleA}\n`);
       assert.equal(fetchCalls, 1);
       assert.equal(resA2.cachedCount, 1);
+      assert.equal(resA2.triages[0].category, "custom_exclusion");
       assert.equal(resA2.triages[0].skipDeepCr, true);
 
-      // 4) Changing custom_prompt to Rule B invalidates Rule A cache & injects Rule B
-      const ruleB = "Exclude fixture helpers when doc_only is enabled";
+      // 4) Changing custom_prompt to Rule B with empty filter_categories still skips custom_exclusion matches
+      const ruleB = "Exclude fixture helpers regardless of standard filter checkboxes";
       const hashB = resolveL1PromptVersion(ruleB);
       assert.notEqual(hashB, hashA);
+      assert.ok(hashB.startsWith("l1-v2-cp-"));
 
-      const resB = await runWithPrompt(ruleB, ["doc_only"]);
+      const resB = await runWithPrompt(ruleB, []);
       assert.equal(fetchCalls, 2);
       assert.equal(resB.analyzedCount, 1);
-      assert.equal(resB.triages[0].category, "doc_only");
+      assert.equal(resB.triages[0].category, "custom_exclusion");
       assert.equal(resB.triages[0].skipDeepCr, true);
       assert.equal(resB.triages[0].promptVersion, hashB);
       assert.ok(capturedSystemPrompts[1].includes("## User Custom Exclusion Rules"));
       assert.ok(capturedSystemPrompts[1].includes(ruleB));
-      assert.ok(capturedSystemPrompts[1].includes("doc_only"));
+      assert.ok(capturedSystemPrompts[1].includes("custom_exclusion"));
 
-      // 5) Clearing custom_prompt back to empty invalidates Rule B cache & restores baseline prompt
-      const resCleared = await runWithPrompt("");
+      // 5) Clearing custom_prompt back to empty invalidates Rule B cache, restores baseline prompt, and fails open if custom_exclusion is emitted without a prompt
+      const resCleared = await runWithPrompt("", ["doc_only", "generated_or_noise"], {
+        forceCustomExclusionWithoutPrompt: true,
+      });
       assert.equal(fetchCalls, 3);
       assert.equal(resCleared.analyzedCount, 1);
-      assert.equal(resCleared.triages[0].category, "real_code");
       assert.equal(resCleared.triages[0].skipDeepCr, false);
       assert.equal(resCleared.triages[0].promptVersion, L1_TRIAGE_PROMPT_VERSION);
       assert.equal(capturedSystemPrompts[2], L1_TRIAGE_SYSTEM_PROMPT);

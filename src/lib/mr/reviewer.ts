@@ -102,8 +102,13 @@ export async function* streamReviewMr(
     if (isResume) {
       priorReviewedPaths =
         options.store.getMrReviewProgress(mrKey, headSha)?.reviewedPaths ?? [];
-    } else {
+    } else if (!options.signal?.aborted) {
       options.store.clearMrReviewProgress(mrKey);
+      if (options.forceRefresh) {
+        options.store.deleteEngineReviews({ canonicalUrl: mrKey });
+        options.store.deleteSyntheses({ canonicalUrl: mrKey });
+        options.store.retainTriagesByFingerprint(mrKey, []);
+      }
     }
   }
   let reviewedPathSet = new Set(priorReviewedPaths);

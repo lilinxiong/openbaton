@@ -45,27 +45,43 @@ export function MrSettingsPanel({
               <div class="card-subtitle">{t("mrSettingsSubtitle")}</div>
             </div>
             <div class="mr-settings-save-group">
-              {s.isDirty && (
-                <span class="mr-settings-dirty-badge">
-                  <span class="dot warn" />
-                  <span>{t("dirtyWarning")}</span>
+              {s.autoSaveStatus === "saving" ? (
+                <span class="mr-autosave-pill is-saving" role="status" aria-live="polite">
+                  <span class="mr-mini-spinner" aria-hidden="true" />
+                  <span>{t("mrAutoSaveSaving")}</span>
                 </span>
-              )}
-              <button
-                type="button"
-                class="btn btn-primary"
-                disabled={s.saving || !configData}
-                onClick={() => void s.handleSaveSettings()}
-              >
-                {s.saving ? t("mrSavingSettingsBtn") : t("mrSaveSettingsBtn")}
-              </button>
+              ) : s.autoSaveStatus === "error" ? (
+                <div class="mr-autosave-pill is-error" role="status" aria-live="polite">
+                  <span class="dot err" />
+                  <span>{t("mrAutoSaveFailed")}</span>
+                  <button
+                    type="button"
+                    id="btn-mr-autosave-retry"
+                    class="btn btn-sm mr-autosave-retry-btn"
+                    disabled={!configData}
+                    onClick={s.handleRetrySave}
+                  >
+                    {t("mrAutoSaveRetryBtn")}
+                  </button>
+                </div>
+              ) : s.isDirty ? (
+                <span class="mr-autosave-pill is-pending" role="status" aria-live="polite">
+                  <span class="dot warn" />
+                  <span>{t("mrAutoSavePending")}</span>
+                </span>
+              ) : s.autoSaveStatus === "saved" ? (
+                <span class="mr-autosave-pill is-saved" role="status" aria-live="polite">
+                  <span class="dot on" />
+                  <span>{t("mrAutoSaveSaved")}</span>
+                </span>
+              ) : null}
             </div>
           </div>
 
-          {s.saveNotice && (
-            <div class={`notice ${s.saveNotice.type}`} style={{ marginBottom: "14px" }}>
-              <span>{s.saveNotice.text}</span>
-              <button type="button" class="btn btn-sm" onClick={() => s.setSaveNotice(null)}>
+          {s.saveError && (
+            <div class="notice error" style={{ marginBottom: "14px" }}>
+              <span>{t("mrSettingsSaveFailed", { err: s.saveError })}</span>
+              <button type="button" class="btn btn-sm" onClick={() => s.setSaveError(null)}>
                 {t("dismiss")}
               </button>
             </div>
@@ -111,7 +127,7 @@ export function MrSettingsPanel({
           prompt={s.customPrompt}
           draft={s.customPromptDraft}
           editing={s.customPromptEditing}
-          saving={s.customPromptSaving || s.saving}
+          saving={s.customPromptSaving}
           disabled={!configData}
           notice={s.customPromptNotice}
           onStartEdit={s.handleStartEditCustomPrompt}
@@ -249,23 +265,6 @@ export function MrSettingsPanel({
             if (s.recordingAction === action) s.setRecordingAction(null);
           }}
         />
-
-        <div class="mr-settings-bottom-save">
-          {s.isDirty && (
-            <span class="mr-settings-dirty-badge">
-              <span class="dot warn" />
-              <span>{t("dirtyWarning")}</span>
-            </span>
-          )}
-          <button
-            type="button"
-            class="btn btn-primary"
-            disabled={s.saving || !configData}
-            onClick={() => void s.handleSaveSettings()}
-          >
-            {s.saving ? t("mrSavingSettingsBtn") : t("mrSaveSettingsBtn")}
-          </button>
-        </div>
       </div>
     </div>
   );

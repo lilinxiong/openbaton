@@ -387,7 +387,8 @@ function mapFileTriageRow(row: Record<string, unknown>): FileTriageEntry {
   const category: MrTriageCategory =
     rawCategory === "doc_only" ||
     rawCategory === "rename_or_move" ||
-    rawCategory === "generated_or_noise"
+    rawCategory === "generated_or_noise" ||
+    rawCategory === "custom_exclusion"
       ? rawCategory
       : "real_code";
   const rawPriority = String(row.priority);

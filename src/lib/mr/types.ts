@@ -88,11 +88,15 @@ export type MrApiEnginePreset =
   | "anthropic"
   | "custom";
 
-export type MrTriageCategory =
-  | "real_code"
+export type MrFunnelFilterCategory =
   | "doc_only"
   | "rename_or_move"
   | "generated_or_noise";
+
+export type MrTriageCategory =
+  | "real_code"
+  | MrFunnelFilterCategory
+  | "custom_exclusion";
 
 export type MrTriageLayer = "l0" | "l1";
 
