@@ -722,20 +722,6 @@ export function PluginsView({
             </>
           )}
         </div>
-
-        {/* Link to MR Settings for Enable + Whitelist */}
-        {goToMrSettings && (
-          <div class="plugin-mr-link-footer">
-            <button
-              type="button"
-              class="btn btn-sm"
-              id="btn-coderabbit-goto-mr-settings"
-              onClick={goToMrSettings}
-            >
-              {t("pluginsGoToMrSettingsBtn")}
-            </button>
-          </div>
-        )}
       </div>
     </div>
   );
