@@ -1,273 +1,53 @@
 /** @jsxImportSource preact */
 import { useRef, useState } from "preact/hooks";
 import { cancelSubagentProbe, startSubagentProbe } from "../api";
-import { formatFetchedAt } from "../i18n";
+import {
+  ALL_MODEL_POOLS,
+  DEFAULT_WATCHDOG_INTERVAL_SEC,
+  FALLBACK_POOL,
+  isDraftDirty,
+  normalizeCliProfile,
+  normalizeConfigForUi,
+  normalizeWatchdogIntervalSec,
+  prepareCliProxyRequest,
+  serializeCliProfileDraft,
+  serializeConfigForSave,
+  validateDraftConfig,
+  WATCHDOG_INTERVAL_OPTIONS,
+  WATCHDOG_OPTION_I18N_KEY,
+  WORK_MODE_POOLS,
+} from "../lib/cliProfileDraft";
 import type {
-  BatonConfig,
   CliModel,
-  CliProfileSettings,
-  CliProxyMode,
-  CliProxySettings,
-  DiscoverModelsRequest,
-  GlobalProxySettings,
   ModelCatalogState,
   ModelPoolKey,
-  ProxyFields,
   SubagentProbeState,
   TranslateFn,
   UiAdapterSummary,
   UiCliProfile,
-  UiCliProxy,
   UiDraftConfig,
-  UiGlobalProxy,
   UiLang,
   UiTheme,
-  WatchdogIntervalSec,
-  WorkModePoolKey,
 } from "../types";
 import { ModelPoolBox, type PoolDragSource } from "./ModelPoolBox";
-import { hasGlobalProxyUrl, ProxyFieldsForm, trimStr, validateProxyUrl } from "./ProxyFieldsForm";
+import { trimStr } from "./ProxyFieldsForm";
 import { SettingsView } from "./SettingsView";
+import { CliCapacityCard } from "./workspace/CliCapacityCard";
+import { CliHeaderCard } from "./workspace/CliHeaderCard";
+import { CliProxyCard } from "./workspace/CliProxyCard";
 
-export const WATCHDOG_INTERVAL_OPTIONS = [0, 60, 90, 120, 180, 300] as const;
-export const DEFAULT_WATCHDOG_INTERVAL_SEC = 90 as const;
-
-const WORK_MODE_POOLS: ReadonlyArray<{
-  key: WorkModePoolKey;
-  title: string;
-  descKey: string;
-  shortKey: string;
-}> = [
-  { key: "execution_models", title: "execution", descKey: "poolExecDesc", shortKey: "poolExecShort" },
-  { key: "implementation_models", title: "implementation", descKey: "poolImplDesc", shortKey: "poolImplShort" },
-  { key: "investigation_models", title: "investigation", descKey: "poolInvDesc", shortKey: "poolInvShort" },
-  { key: "review_models", title: "review", descKey: "poolReviewDesc", shortKey: "poolReviewShort" },
-];
-
-export const FALLBACK_POOL: {
-  key: ModelPoolKey;
-  title: string;
-  descKey: string;
-  shortKey: string;
-} = {
-  key: "fallback_models",
-  title: "fallback_models",
-  descKey: "poolFallbackDesc",
-  shortKey: "poolFallbackShort",
+export {
+  DEFAULT_WATCHDOG_INTERVAL_SEC,
+  FALLBACK_POOL,
+  isDraftDirty,
+  normalizeCliProfile,
+  normalizeConfigForUi,
+  prepareCliProxyRequest,
+  serializeCliProfileDraft,
+  serializeConfigForSave,
+  validateDraftConfig,
+  WATCHDOG_INTERVAL_OPTIONS,
 };
-
-const ALL_MODEL_POOLS: ReadonlyArray<{
-  key: ModelPoolKey;
-  title: string;
-  descKey: string;
-  shortKey: string;
-}> = [...WORK_MODE_POOLS, FALLBACK_POOL];
-
-const WATCHDOG_OPTION_I18N_KEY: Record<WatchdogIntervalSec, string> = {
-  0: "watchdogOption0",
-  60: "watchdogOption60",
-  90: "watchdogOption90",
-  120: "watchdogOption120",
-  180: "watchdogOption180",
-  300: "watchdogOption300",
-};
-
-const PROXY_URL_FIELDS = [
-  ["http_proxy", "HTTP Proxy"],
-  ["https_proxy", "HTTPS Proxy"],
-  ["all_proxy", "ALL Proxy"],
-] as const;
-
-function uniqueStrings(arr: unknown): string[] {
-  return Array.isArray(arr) ? Array.from(new Set(arr.map((v) => trimStr(v)).filter(Boolean))) : [];
-}
-
-function readProxyFields(src: Record<string, unknown>) {
-  return {
-    http_proxy: trimStr(src.http_proxy),
-    https_proxy: trimStr(src.https_proxy),
-    all_proxy: trimStr(src.all_proxy),
-    no_proxy: trimStr(src.no_proxy),
-  };
-}
-
-function pickNonEmptyProxyFields(src: Required<ProxyFields>): ProxyFields {
-  const out: ProxyFields = {};
-  for (const key of ["http_proxy", "https_proxy", "all_proxy", "no_proxy"] as const) {
-    const v = trimStr(src[key]);
-    if (v) out[key] = v;
-  }
-  return out;
-}
-
-function normalizeCliProxy(raw: unknown): UiCliProxy {
-  const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const mode: CliProxyMode = src.mode === "custom" || src.mode === "direct" ? src.mode : "inherit";
-  return { mode, ...readProxyFields(src) };
-}
-
-function normalizeWatchdogIntervalSec(value: unknown): WatchdogIntervalSec {
-  return typeof value === "number" && (WATCHDOG_INTERVAL_OPTIONS as readonly number[]).includes(value)
-    ? (value as WatchdogIntervalSec)
-    : DEFAULT_WATCHDOG_INTERVAL_SEC;
-}
-
-export function normalizeCliProfile(raw: unknown): UiCliProfile {
-  const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const rawMax = src.max_concurrent_subagents;
-  const maxSubagents =
-    typeof rawMax === "number" && Number.isInteger(rawMax) && rawMax >= 1 && rawMax <= 20
-      ? rawMax
-      : "";
-  return {
-    enabled: src.enabled === true,
-    auto_trigger: src.auto_trigger === true,
-    max_concurrent_subagents: maxSubagents,
-    execution_models: uniqueStrings(src.execution_models),
-    implementation_models: uniqueStrings(src.implementation_models),
-    investigation_models: uniqueStrings(src.investigation_models),
-    review_models: uniqueStrings(src.review_models),
-    fallback_models: uniqueStrings(src.fallback_models),
-    fallback_to_root: src.fallback_to_root === true,
-    watchdog_interval_sec: normalizeWatchdogIntervalSec(src.watchdog_interval_sec),
-    proxy: normalizeCliProxy(src.proxy),
-  };
-}
-
-export function normalizeConfigForUi(
-  raw: BatonConfig | null | undefined,
-  adapters: UiAdapterSummary[],
-): UiDraftConfig {
-  const src = (raw && typeof raw === "object" ? raw : {}) as Partial<BatonConfig>;
-  const rawProxy = (src.proxy && typeof src.proxy === "object" ? src.proxy : {}) as Record<string, unknown>;
-  const cli: Record<string, UiCliProfile> = {};
-  const rawCli = (src.cli && typeof src.cli === "object" ? src.cli : {}) as Record<string, unknown>;
-  for (const key of Object.keys(rawCli)) cli[key] = normalizeCliProfile(rawCli[key]);
-  for (const adapter of adapters) {
-    if (!cli[adapter.id]) cli[adapter.id] = normalizeCliProfile({});
-  }
-  return {
-    schema_version: typeof src.schema_version === "number" ? src.schema_version : 4,
-    proxy: { enabled: rawProxy.enabled === true, ...readProxyFields(rawProxy) },
-    cli,
-  };
-}
-
-function serializeProxyDraft(proxy: UiGlobalProxy): GlobalProxySettings {
-  return { enabled: proxy.enabled === true, ...pickNonEmptyProxyFields(proxy) };
-}
-
-function serializeCliProxyDraft(cliProxy: UiCliProxy): CliProxySettings {
-  const mode = cliProxy.mode || "inherit";
-  return mode === "custom" ? { mode: "custom", ...pickNonEmptyProxyFields(cliProxy) } : { mode };
-}
-
-export function serializeCliProfileDraft(profile: UiCliProfile): CliProfileSettings {
-  const entry: CliProfileSettings = { enabled: profile.enabled === true };
-  if (profile.auto_trigger === true) entry.auto_trigger = true;
-  const maxVal = Number(profile.max_concurrent_subagents);
-  if (profile.max_concurrent_subagents !== "" && Number.isInteger(maxVal)) {
-    entry.max_concurrent_subagents = maxVal;
-  }
-  for (const pool of ALL_MODEL_POOLS) {
-    if (profile[pool.key].length) entry[pool.key] = [...profile[pool.key]];
-  }
-  if (profile.fallback_to_root === true) entry.fallback_to_root = true;
-  const watchdog = normalizeWatchdogIntervalSec(profile.watchdog_interval_sec);
-  if (watchdog !== DEFAULT_WATCHDOG_INTERVAL_SEC) entry.watchdog_interval_sec = watchdog;
-  const cp = serializeCliProxyDraft(profile.proxy);
-  if (cp.mode !== "inherit") entry.proxy = cp;
-  return entry;
-}
-
-export function serializeConfigForSave(uiConfig: UiDraftConfig): BatonConfig {
-  const out: BatonConfig = { schema_version: uiConfig.schema_version || 4, cli: {} };
-  const gp = serializeProxyDraft(uiConfig.proxy);
-  if (gp.enabled || gp.http_proxy || gp.https_proxy || gp.all_proxy || gp.no_proxy) out.proxy = gp;
-
-  for (const [id, profile] of Object.entries(uiConfig.cli)) {
-    const entry = serializeCliProfileDraft(profile);
-    if (
-      entry.enabled ||
-      entry.auto_trigger === true ||
-      entry.max_concurrent_subagents !== undefined ||
-      entry.execution_models ||
-      entry.implementation_models ||
-      entry.investigation_models ||
-      entry.review_models ||
-      entry.fallback_models ||
-      entry.fallback_to_root === true ||
-      entry.watchdog_interval_sec !== undefined ||
-      entry.proxy
-    ) {
-      out.cli[id] = entry;
-    }
-  }
-  return out;
-}
-
-export function isDraftDirty(saved: UiDraftConfig | null, draft: UiDraftConfig | null): boolean {
-  if (!saved || !draft) return false;
-  if (JSON.stringify(serializeConfigForSave(draft)) !== JSON.stringify(serializeConfigForSave(saved))) {
-    return true;
-  }
-  for (const cliId of new Set([...Object.keys(draft.cli), ...Object.keys(saved.cli)])) {
-    if (String(draft.cli[cliId]?.max_concurrent_subagents ?? "") !== String(saved.cli[cliId]?.max_concurrent_subagents ?? "")) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isMaxSubagentsInvalid(maxVal: number | ""): boolean {
-  return maxVal !== "" && (!Number.isInteger(Number(maxVal)) || Number(maxVal) < 1 || Number(maxVal) > 20);
-}
-
-export function validateDraftConfig(cfg: UiDraftConfig | null, t: TranslateFn): string[] {
-  if (!cfg) return [];
-  const errors: string[] = [];
-  if (cfg.proxy.enabled && !hasGlobalProxyUrl(cfg.proxy)) errors.push(t("globalProxyRequiredError"));
-  for (const [key, field] of PROXY_URL_FIELDS) {
-    const err = validateProxyUrl(cfg.proxy[key], t("globalProxyLabel", { field }), t);
-    if (err) errors.push(err);
-  }
-  for (const [cliId, profile] of Object.entries(cfg.cli)) {
-    if (isMaxSubagentsInvalid(profile.max_concurrent_subagents)) errors.push(t("cliMaxSubagentsError", { cli: cliId }));
-    if (profile.proxy.mode === "custom") {
-      for (const [key, field] of PROXY_URL_FIELDS) {
-        const err = validateProxyUrl(profile.proxy[key], `${cliId} ${field}`, t);
-        if (err) errors.push(err);
-      }
-    }
-  }
-  return errors;
-}
-
-export function prepareCliProxyRequest(
-  cliId: string,
-  profile: UiCliProfile,
-  draftConfig: UiDraftConfig,
-  savedConfig: UiDraftConfig | null,
-  t: TranslateFn,
-): { error: string | null; body: DiscoverModelsRequest | null } {
-  const mode = profile.proxy.mode || "inherit";
-  const globalEnabled = draftConfig.proxy.enabled;
-  if (mode === "inherit" && globalEnabled) {
-    for (const [key, field] of PROXY_URL_FIELDS) {
-      const err = validateProxyUrl(draftConfig.proxy[key], t("globalProxyLabel", { field }), t);
-      if (err) return { error: err, body: null };
-    }
-  } else if (mode === "custom") {
-    for (const [key, field] of PROXY_URL_FIELDS) {
-      const err = validateProxyUrl(profile.proxy[key], `${cliId} ${field}`, t);
-      if (err) return { error: err, body: null };
-    }
-  }
-  const body: DiscoverModelsRequest = { cliProxy: serializeCliProxyDraft(profile.proxy) };
-  if (mode === "inherit" && globalEnabled) body.proxy = serializeProxyDraft(draftConfig.proxy);
-  else if (mode === "inherit" && savedConfig?.proxy.enabled) body.proxy = { enabled: false };
-  return { error: null, body };
-}
 
 interface WorkspaceViewProps {
   token: string;
@@ -407,17 +187,6 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
     setDraggingKey(null);
   };
 
-  const renderGlobalProxySummary = (): string => {
-    const gp = draftConfig.proxy;
-    if (!gp.enabled) return t("globalProxyDisabledSummary");
-    const parts: string[] = [];
-    if (gp.http_proxy) parts.push(`HTTP=${gp.http_proxy}`);
-    if (gp.https_proxy) parts.push(`HTTPS=${gp.https_proxy}`);
-    if (gp.all_proxy) parts.push(`ALL=${gp.all_proxy}`);
-    if (gp.no_proxy) parts.push(`NO_PROXY=${gp.no_proxy}`);
-    return parts.length ? t("globalProxyInheritSummary", { parts: parts.join(" · ") }) : t("globalProxyEmptySummary");
-  };
-
   const renderCliView = (adapter: UiAdapterSummary) => {
     const cliId = adapter.id;
     const profile = draftConfig.cli[cliId] || normalizeCliProfile({});
@@ -438,12 +207,9 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
       : visibleModels;
 
     const probe = probeByCli[cliId] || { status: "idle" };
-    const maxInvalid = isMaxSubagentsInvalid(profile.max_concurrent_subagents);
-    const cliProxy = profile.proxy;
     const hasConfiguredWorkMode = WORK_MODE_POOLS.some((pool) => profile[pool.key].length > 0);
-    const probeNoticeClass =
-      probe.status === "completed" ? "success" : probe.status === "failed" ? "error" : probe.status === "cancelled" ? "warning" : "info";
     const catalogLoaded = Boolean(modelState.fetchedAt);
+    const onUpdateProfile = (updater: (prev: UiCliProfile) => UiCliProfile) => updateCliProfile(cliId, updater);
 
     const renderPoolBox = (pool: { key: ModelPoolKey; title: string; descKey: string; shortKey: string }) => {
       const isFallbackPool = pool.key === "fallback_models";
@@ -474,139 +240,27 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
 
     return (
       <div class="content-container">
-        <div class="card">
-          <div class="card-header" style={{ marginBottom: 0 }}>
-            <div>
-              <h2 class="card-title">
-                <span>{adapter.display_name || cliId}</span>
-                <span class="version-pill mono">{cliId}</span>
-                {modelState.version && <span class="version-pill mono">CLI {modelState.version}</span>}
-              </h2>
-              <div class="card-subtitle">
-                {modelState.fetchedAt
-                  ? t("cliLoadedModels", { count: visibleModels.length, time: formatFetchedAt(modelState.fetchedAt, lang) })
-                  : t("cliClickRefresh")}
-              </div>
-            </div>
-            <div class="header-actions">
-              <button type="button" class="btn" id="btn-refresh-models" disabled={modelState.loading} onClick={() => onRefreshModels(cliId)}>
-                {modelState.loading ? t("refreshingModels") : t("refreshModels")}
-              </button>
-              <label class="toggle">
-                <input
-                  type="checkbox"
-                  id="cli-enabled"
-                  checked={profile.enabled}
-                  onChange={(e) =>
-                    updateCliProfile(cliId, (prev) => ({
-                      ...prev,
-                      enabled: (e.currentTarget as HTMLInputElement).checked,
-                    }))
-                  }
-                />
-                <span class="toggle-track"><span class="toggle-thumb" /></span>
-                <span>{profile.enabled ? t("enabled") : t("disabled")}</span>
-              </label>
-            </div>
-          </div>
-          <div
-            style={{
-              borderTop: "1px solid var(--border)",
-              marginTop: "12px",
-              paddingTop: "12px",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "12px",
-              flexWrap: "wrap",
-            }}
-          >
-            <div style={{ minWidth: 0, flex: "1 1 260px" }}>
-              <div class="card-title" style={{ fontSize: "13.5px" }}>
-                <span>{t("autoTriggerTitle")}</span>
-                <span class="badge mono">auto_trigger</span>
-              </div>
-              <div class="card-subtitle">{t("autoTriggerDesc")}</div>
-              {!profile.enabled ? (
-                <div class="field-hint" id="cli-auto-trigger-hint" style={{ marginTop: "4px" }}>
-                  {t("autoTriggerRequiresEnabledHint")}
-                </div>
-              ) : !hasConfiguredWorkMode ? (
-                <div class="field-hint" id="cli-auto-trigger-hint" style={{ marginTop: "4px" }}>
-                  {t("autoTriggerRequiresPoolHint")}
-                </div>
-              ) : null}
-            </div>
-            <label
-              class="toggle"
-              style={!profile.enabled ? { opacity: 0.52, cursor: "not-allowed" } : undefined}
-            >
-              <input
-                type="checkbox"
-                id="cli-auto-trigger"
-                aria-label={t("autoTriggerTitle")}
-                checked={profile.auto_trigger}
-                disabled={!profile.enabled}
-                onChange={(e) =>
-                  updateCliProfile(cliId, (prev) => ({
-                    ...prev,
-                    auto_trigger: (e.currentTarget as HTMLInputElement).checked,
-                  }))
-                }
-              />
-              <span class="toggle-track"><span class="toggle-thumb" /></span>
-              <span>{profile.auto_trigger ? t("autoTriggerEnabled") : t("autoTriggerDisabled")}</span>
-            </label>
-          </div>
-          {modelState.error && (
-            <div class="notice error" style={{ marginTop: "12px" }}>{t("modelDiscoverFailed", { err: modelState.error })}</div>
-          )}
-        </div>
+        <CliHeaderCard
+          adapter={adapter}
+          profile={profile}
+          modelState={modelState}
+          visibleModelCount={visibleModels.length}
+          hasConfiguredWorkMode={hasConfiguredWorkMode}
+          lang={lang}
+          t={t}
+          onRefreshModels={onRefreshModels}
+          onUpdateProfile={onUpdateProfile}
+        />
 
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">
-                <span>{t("capacityTitle")}</span>
-                <span class="badge mono">max_concurrent_subagents</span>
-              </h3>
-              <div class="card-subtitle">{t("capacitySubtitle")}</div>
-            </div>
-          </div>
-          <div class="capacity-row">
-            <input
-              id="cli-max-subagents"
-              type="number" min={1} max={20} step={1} placeholder="3"
-              class={`input capacity-input mono ${maxInvalid ? "invalid" : ""}`}
-              value={profile.max_concurrent_subagents === "" ? "" : String(profile.max_concurrent_subagents)}
-              onInput={(e) => {
-                const val = trimStr((e.currentTarget as HTMLInputElement).value);
-                const parsed = Number(val);
-                updateCliProfile(cliId, (prev) => ({
-                  ...prev,
-                  max_concurrent_subagents: val === "" ? "" : Number.isFinite(parsed) ? parsed : (val as unknown as number),
-                }));
-              }}
-            />
-            {adapter.supports_subagent_test ? (
-              probe.status === "running" ? (
-                <button type="button" id="btn-cancel-probe" class="btn btn-danger" onClick={() => void handleCancelProbe(cliId)}>
-                  {t("cancelProbe")}
-                </button>
-              ) : (
-                <button type="button" id="btn-start-probe" class="btn" onClick={() => void handleStartProbe(cliId)}>
-                  {t("startProbe")}
-                </button>
-              )
-            ) : (
-              <span class="field-hint">{t("probeUnsupported")}</span>
-            )}
-          </div>
-          {maxInvalid && <div id="cli-max-subagents-error" class="field-error" style={{ marginTop: "6px" }}>{t("maxSubagentsError")}</div>}
-          {probe.status !== "idle" && probe.message && (
-            <div class={`notice ${probeNoticeClass}`} style={{ marginTop: "10px" }}>{probe.message}</div>
-          )}
-        </div>
+        <CliCapacityCard
+          adapter={adapter}
+          profile={profile}
+          probe={probe}
+          t={t}
+          onUpdateProfile={onUpdateProfile}
+          onStartProbe={() => void handleStartProbe(cliId)}
+          onCancelProbe={() => void handleCancelProbe(cliId)}
+        />
 
         <div class="card">
           <div class="card-header">
@@ -809,45 +463,15 @@ export default function WorkspaceView(props: WorkspaceViewProps) {
           </div>
         </div>
 
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">{t("cliProxyTitle")}</h3>
-              <div class="card-subtitle">{t("cliProxySubtitle")}</div>
-            </div>
-            <button type="button" id="btn-test-proxy-refresh" class="btn btn-sm" disabled={modelState.loading} onClick={() => onRefreshModels(cliId)}>
-              {modelState.loading ? t("testProxyRefreshing") : t("testProxyRefresh")}
-            </button>
-          </div>
-          <div style={{ marginBottom: "12px" }}>
-            <div class="segmented" role="radiogroup" aria-label={t("cliProxyTitle")}>
-              {([["inherit", "proxyModeInherit"], ["custom", "proxyModeCustom"], ["direct", "proxyModeDirect"]] as const).map(([mode, labelKey]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  class={cliProxy.mode === mode ? "active" : ""}
-                  onClick={() => updateCliProfile(cliId, (prev) => ({ ...prev, proxy: { ...prev.proxy, mode } }))}
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-          {cliProxy.mode === "inherit" ? (
-            <div class="notice">{renderGlobalProxySummary()}</div>
-          ) : cliProxy.mode === "direct" ? (
-            <div class="notice warning">{t("proxyDirectNotice")}</div>
-          ) : (
-            <ProxyFieldsForm
-              idPrefix="cp"
-              values={cliProxy}
-              t={t}
-              onChange={(key, value) =>
-                updateCliProfile(cliId, (prev) => ({ ...prev, proxy: { ...prev.proxy, [key]: value } }))
-              }
-            />
-          )}
-        </div>
+        <CliProxyCard
+          cliId={cliId}
+          profile={profile}
+          globalProxy={draftConfig.proxy}
+          modelState={modelState}
+          t={t}
+          onRefreshModels={onRefreshModels}
+          onUpdateProfile={onUpdateProfile}
+        />
       </div>
     );
   };

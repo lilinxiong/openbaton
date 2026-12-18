@@ -1,0 +1,135 @@
+    :root {
+      color-scheme: light dark;
+      --bg-app: #f3f5f8;
+      --bg-sidebar: #eaedf2;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f7f8fa;
+      --bg-hover: rgba(15, 23, 42, 0.05);
+      --bg-active: rgba(11, 99, 206, 0.11);
+      --bg-input: #ffffff;
+      --border: #dcdfe6;
+      --border-strong: #c4cad4;
+      --text-primary: #141821;
+      --text-secondary: #535c6e;
+      --text-muted: #7a8396;
+      --accent: #0b63ce;
+      --accent-hover: #0952ab;
+      --accent-text: #ffffff;
+      --success: #16794c;
+      --success-bg: rgba(22, 121, 76, 0.12);
+      --warning: #a15c00;
+      --warning-bg: rgba(180, 105, 14, 0.13);
+      --danger: #c62828;
+      --danger-bg: rgba(198, 40, 40, 0.11);
+      --info-bg: rgba(11, 99, 206, 0.08);
+      --info-border: rgba(11, 99, 206, 0.25);
+      --chart-purple: #6e56cf;
+      --diff-add-bg: rgba(22, 121, 76, 0.10);
+      --diff-add-hl: rgba(22, 121, 76, 0.28);
+      --diff-del-bg: rgba(198, 40, 40, 0.10);
+      --diff-del-hl: rgba(198, 40, 40, 0.26);
+      --diff-hunk-bg: #eef2f8;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg-app: #121418;
+        --bg-sidebar: #171a20;
+        --bg-surface: #1d2129;
+        --bg-subtle: #232832;
+        --bg-hover: rgba(255, 255, 255, 0.06);
+        --bg-active: rgba(76, 154, 255, 0.16);
+        --bg-input: #15181e;
+        --border: #2c323d;
+        --border-strong: #3c4452;
+        --text-primary: #edf1f7;
+        --text-secondary: #a8b1c2;
+        --text-muted: #7c8699;
+        --accent: #4c9aff;
+        --accent-hover: #6aadff;
+        --accent-text: #0b1220;
+        --success: #3fb97a;
+        --success-bg: rgba(63, 185, 122, 0.16);
+        --warning: #f0a838;
+        --warning-bg: rgba(240, 168, 56, 0.16);
+        --danger: #f46a6a;
+        --danger-bg: rgba(244, 106, 106, 0.16);
+        --info-bg: rgba(76, 154, 255, 0.12);
+        --info-border: rgba(76, 154, 255, 0.3);
+        --chart-purple: #8b74ff;
+        --diff-add-bg: rgba(63, 185, 122, 0.13);
+        --diff-add-hl: rgba(63, 185, 122, 0.34);
+        --diff-del-bg: rgba(244, 106, 106, 0.14);
+        --diff-del-hl: rgba(244, 106, 106, 0.34);
+        --diff-hunk-bg: #1e2430;
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+        --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
+      }
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg-app: #121418;
+      --bg-sidebar: #171a20;
+      --bg-surface: #1d2129;
+      --bg-subtle: #232832;
+      --bg-hover: rgba(255, 255, 255, 0.06);
+      --bg-active: rgba(76, 154, 255, 0.16);
+      --bg-input: #15181e;
+      --border: #2c323d;
+      --border-strong: #3c4452;
+      --text-primary: #edf1f7;
+      --text-secondary: #a8b1c2;
+      --text-muted: #7c8699;
+      --accent: #4c9aff;
+      --accent-hover: #6aadff;
+      --accent-text: #0b1220;
+      --success: #3fb97a;
+      --success-bg: rgba(63, 185, 122, 0.16);
+      --warning: #f0a838;
+      --warning-bg: rgba(240, 168, 56, 0.16);
+      --danger: #f46a6a;
+      --danger-bg: rgba(244, 106, 106, 0.16);
+      --info-bg: rgba(76, 154, 255, 0.12);
+      --info-border: rgba(76, 154, 255, 0.3);
+      --chart-purple: #8b74ff;
+      --diff-add-bg: rgba(63, 185, 122, 0.13);
+      --diff-add-hl: rgba(63, 185, 122, 0.34);
+      --diff-del-bg: rgba(244, 106, 106, 0.14);
+      --diff-del-hl: rgba(244, 106, 106, 0.34);
+      --diff-hunk-bg: #1e2430;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+      --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg-app);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select {
+      font: inherit;
+      color: inherit;
+    }
+
+    .mono { font-family: var(--font-mono); }

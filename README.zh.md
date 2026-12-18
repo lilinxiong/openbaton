@@ -14,7 +14,8 @@ Baton 帮助你的编程 agent 选择模型、准备聚焦的任务，并通过�
 - **批量准备**：多个独立任务共享一次模型目录查询，同时保留各自的模型选择和约束。
 - **增量接续**：同一任务的后续反馈复用已有原生 worker，只发送变化内容。
 - **执行期早停与越界守卫**：在任务说明中可选配置 `guardrails`（写前确认 `checkpoint: "before-write"`、重试/文件数/diff 行数上限、自定义熔断条件），让跑偏或卡住的 worker 提前暂停交棒；并通过 `baton guard --brief FILE --json` 进行零 token 的本地 git 越界校验。
-- **本地面板与用量可见**：运行 `baton ui` 打开本地配置与效能洞察面板（模型池拖拽编排、代理配置、并发能力探测、每日趋势图、系统设置与「关于」环境信息页）；通过 `observe` 汇总宿主报告的观察记录。实际节省取决于任务、所选模型和宿主提供的上下文。
+- **本地面板与用量可见**：运行 `baton ui` 打开本地配置与效能洞察面板（模型池拖拽编排、代理配置、并发能力探测、每日趋势图、**模型供应商**与**插件管理**标签页、系统设置与「关于」环境信息页）；通过 `observe` 汇总宿主报告的观察记录。实际节省取决于任务、所选模型和宿主提供的上下文。
+- **内置 MR/PR 代码审查**：运行 `baton mr [url]` 打开本地代码审阅工作台，支持 GitLab MR 与 GitHub PR、4 阶段多引擎 CR 漏斗、本地 git 精确 diff 与 Markdown 审阅文档导出。
 
 ## 安装
 
@@ -118,15 +119,36 @@ baton guard --brief brief.json --cwd . --base HEAD --json
 运行以下命令打开本地配置中心与效能洞察面板：
 
 ```bash
-baton ui
+baton ui [--tab mr|providers|plugins|insights|settings|about] [--mr <url>]
 # 或
 baton config --ui
 ```
 
 - **效率概览（Insights）**：展示卸载调度次数、主上下文隔离度、Worker 实际用量与缓存命中率、等效旗舰节省估算、每日趋势交互图表（基于 `uPlot`）、模型用量排行，以及可展开的 Root → Worker 调度记录树。
 - **Agent 工作台**：支持 **Antigravity**、**Codex** 等已接入宿主的模型目录搜索与刷新、4 类工作模式池（`execution` / `implementation` / `investigation` / `review`）拖拽与快捷编排、最大并发数配置与实时并发探测，以及按宿主自定义或继承代理。
+- **模型供应商（`--tab providers`）**：集中管理第三方 API 供应商（内置 **DeepSeek**、**Kimi (Moonshot)**、**Xiaomi MiMo**、**OpenAI**、**Anthropic**、**Gemini** 与**自定义**预设），API Key 以 `0o600` 权限本地保存于 `~/.baton/mr-secrets.json`，支持连通性测试、拉取模型池、5 类工作模式（`execution` / `implementation` / `investigation` / `review` / `triage`）按优先级分配、全局启停开关，以及余额/额度实时查询（支持 DeepSeek、Kimi、Xiaomi MiMo）。
+- **插件管理（`--tab plugins`）**：管理外部 AI 代码审阅插件（当前内置 **CodeRabbit Review**，`coderabbit --agent`），支持 CLI 安装、更新、健康检查、卸载、OAuth / API Key 登录与切换账号、免责声明确认，以及默认拒绝的双重确认 Git 域名白名单。
 - **系统设置与关于页**：支持外观（跟随系统 / 浅色 / 深色）、语言（`简体中文` / `English`）与全局代理配置；**「关于」**页展示版本与协议、本机配置与日志目录（一键复制与在 Finder 中打开）、`baton` CLI `PATH` 检测、运行时环境、已接入宿主适配器以及更新/卸载命令。
 - **原生独立窗口**：在 macOS 上自动编译原生 WKWebView 窗口壳，支持与深浅主题一致的透明标题栏及整条标题栏双击缩放/全屏；其他平台以独立浏览器 `--app` 窗口打开。
+
+### MR/PR 代码审查（`baton mr`）
+
+直接打开内置代码审阅工作台：
+
+```bash
+baton mr [url] [--browser PATH] [--port PORT] [--foreground] [--server-only] [--auto-shutdown]
+# 或
+baton ui --tab mr --mr <url>
+```
+
+- **GitLab 与 GitHub 工作台**：兼容 GitLab MR（`gitlab.com` 与自建实例）及 GitHub PR（`github.com` 与 GitHub Enterprise），支持渐进式 NDJSON 加载、可选本地 git 仓库匹配（精确 diff、按需 LFS 展开与 `git pull --rebase` 分支对齐）、树形/平铺文件列表、Split/Unified 双视图与行内高亮、Diff 字号调节（`11–22px`）、10 项自定义快捷键，以及持久化到 `~/.baton/mr-review.sqlite` 的 SHA-256 增量刷新与断点缓存。
+- **风险筛选、评论与断点续审**：提供 `P0`/`P1`/`P2` 风险角标与筛选（`全部` / `有风险` / `无风险`）、**下一风险**跳转、行级/Hunk/文件评论与一键采纳 AI 发现（自动同步至本地 `.md` 审阅文档并支持复制 **Agent 修复 Prompt**），支持真实取消审阅、断点继续审阅以及配置漂移检测后的**更新审阅**（增量复用已有结果并自动清理已修复问题）。
+- **鉴权方式**：`OpenBaton.app` 提供内置浏览器登录窗口（`WKWebView` + `WKHTTPCookieStore`），按域名捕获 SSO/会话 Cookie 并以 `0o600` 权限保存在 `~/.baton/mr-secrets.json`（绝不写入 `config.toml`），同时支持回退到 `gh`、`glab` 或环境变量 token。
+- **4 阶段多引擎 CR 漏斗**：
+  1. **总计（Total）**：展示完整变更文件范围，并提供可点击的 4 阶段漏斗与引擎实时状态面板。
+  2. **预筛过滤（`L0` + `L1`）**：**L0** 以零 token 成本确定性筛除纯移动、路径/import 迁移、纯文档/注释、lockfile/生成物/二进制及 0-hunk 改动；**L1** 可选在 L0 剩余文件上增量运行轻量 `triage` 模型（支持自定义剔除指令），并严格 fail-open 确保不漏掉真实代码（关闭全部 L2 引擎时也支持仅运行预筛漏斗）。
+  3. **L2 深度 CR**：在真实代码文件上按**交叉审查**（并行）或**负载均衡 / 故障转移**模式运行已启用引擎，支持统一追加**全局审阅 Prompt**，可同时组合内置 **Antigravity** 与 **Codex**（复用 `review_models`）、**全局模型供应商**、**CodeRabbit Review** 插件及按需添加的**本地 CLI / Skill** 引擎（含一键 **Gemini API CLI** 预设或自定义命令并自动继承代理）。所有第三方云端引擎（CodeRabbit、L1 分诊与 L2 API 供应商）共用**默认拒绝的 Git 域名白名单**与免责声明防护。
+  4. **最终汇总裁决（Final Synthesis）**：可选在深度 CR 检出风险的文件上运行可配置综合引擎（默认 **Codex**，也可切换为任意已启用引擎/供应商），结合 diff 上下文交叉核验各引擎发现、过滤误报并裁决最终 `P0`/`P1`/`P2` 风险等级。
 
 ## 文档
 

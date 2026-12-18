@@ -66,6 +66,8 @@ It is **not** a distributed user-facing runtime skill:
 6. **Bilingual docs parity**: Keep `README.md` and `README.zh.md` (and corresponding `docs/` pages) in sync when changing user-facing behavior or CLI flags.
 7. **Efficiency report sanitization**: Outputs from `bun run measure:efficiency` (`scripts/measure_efficiency.mjs`) must be sanitized before sharing or committing—specifically strip `sources.*.path` and `original_command` (per `docs/efficiency-measurement.md`).
 8. **Git & publishing discipline**: Never push directly to `main` and never run local `npm publish`. Use PRs and CI trusted publishing (see `.agents/skills/openbaton-pr` and `.agents/skills/openbaton-release`).
+9. **Code file size limit**: Any single code file (e.g., `.ts`, `.tsx`, `.js`, `.mjs`, `.css`) must not exceed 800 lines; split into cohesive, single-responsibility modules before exceeding the limit.
+10. **Prefer mature community packages**: When a mature, well-maintained community package exists for a capability, reuse it directly instead of building a custom implementation from scratch unless project invariants or constraints explicitly require otherwise.
 
 ---
 

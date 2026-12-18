@@ -117,13 +117,16 @@ export function sendError(res: ServerResponse, status: number, error: unknown): 
   sendJson(res, status, { error: redactProxyCredentials(rawMessage) });
 }
 
-export async function readOptionalJsonBody(req: IncomingMessage): Promise<UnknownRecord | undefined> {
+export async function readOptionalJsonBody(
+  req: IncomingMessage,
+  maxBytes: number = MAX_JSON_BODY_BYTES,
+): Promise<UnknownRecord | undefined> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.length;
-    if (totalBytes > MAX_JSON_BODY_BYTES) {
+    if (totalBytes > maxBytes) {
       throw new HttpError(413, "Request body too large");
     }
     chunks.push(buf);

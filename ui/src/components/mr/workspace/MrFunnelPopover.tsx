@@ -1,0 +1,537 @@
+/** @jsxImportSource preact */
+import { batch } from "@preact/signals";
+import type { MrSnapshot, TranslateFn } from "../../../types";
+import type { MrViewPrefsLocal } from "../viewPrefs";
+import { FunnelDeepReviewTab } from "./FunnelDeepReviewTab";
+import { FunnelPrefilterTab } from "./FunnelPrefilterTab";
+import { FunnelSynthesisTab } from "./FunnelSynthesisTab";
+import { basenameOfPath } from "./helpers";
+import { canRunWholeMrReview, useMrStore } from "./mrSignals";
+import { formatEngineStatusLabel, useFunnelPopoverStats } from "./useFunnelPopoverStats";
+
+export interface MrFunnelPopoverProps {
+  t: TranslateFn;
+  snapshot: MrSnapshot;
+  isFunnelL1Running: boolean;
+  onUpdateViewPref: (patch: Partial<MrViewPrefsLocal>) => void;
+  onTogglePause: () => void;
+  onCancelReview: () => void;
+  onStartHolisticReview: (opts: {
+    force?: boolean;
+    resume?: boolean;
+    incremental?: boolean;
+    priorityPath?: string;
+  }) => void;
+  onNextRiskJump: () => void;
+}
+
+export function MrFunnelPopover({
+  t,
+  snapshot,
+  isFunnelL1Running,
+  onUpdateViewPref,
+  onTogglePause: _onTogglePause,
+  onCancelReview,
+  onStartHolisticReview,
+  onNextRiskJump,
+}: MrFunnelPopoverProps) {
+  const store = useMrStore();
+  const {
+    configData,
+    readPaths,
+    activeFunnelStageTab,
+    funnelStats,
+    funnelProgress,
+    mrReviewSession,
+    reviewProgress,
+    canResumeReview,
+    reviewedCount,
+    enabledEngines,
+    activeFocusFile,
+    engineEntries,
+    synthStats,
+    showSynthesisStage,
+    synthEngineName,
+    synthModel,
+    synthStatus,
+    synthesisPillLabel,
+    synthRunningTotal,
+    synthRunningDone,
+    synthPct,
+    fileRiskCounts,
+    funnelInspection,
+    scopedReadCount,
+    prefilterSubtab,
+    selectPrefilterSubtab,
+    resolvedL1Diagnostics,
+    applySidebarStageFilter,
+    reviewableCount,
+    displayedPrefilterFiles,
+    showCancelledResume,
+    hasReviewedFiles,
+    resumeRemaining,
+    showUpdateReview,
+    driftSummaryText,
+  } = useFunnelPopoverStats({ store, snapshot, t, onUpdateViewPref });
+
+  return (
+    <div
+      class="mr-popover mr-popover-status mr-popover-right"
+      role="dialog"
+      aria-label={t("mrPopoverFunnelTitle")}
+    >
+      <div class="mr-popover-header">
+        <span class="mr-popover-title">{t("mrPopoverFunnelTitle")}</span>
+        <div class="mr-popover-header-meta">
+          <span
+            class="badge"
+            title={t("mrReadProgressAllHint", {
+              read: readPaths.size,
+              total: snapshot.files.length,
+            })}
+          >
+            {t("mrReadProgressScoped", {
+              read: scopedReadCount,
+              total: reviewableCount,
+            })}
+          </span>
+          {reviewableCount !== snapshot.files.length && (
+            <span class="field-hint mono mr-read-all-hint">
+              {t("mrReadProgressAllHint", {
+                read: readPaths.size,
+                total: snapshot.files.length,
+              })}
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div class="mr-popover-body">
+        <div class="mr-funnel-breakdown" role="tablist" aria-label={t("mrPopoverFunnelTitle")}>
+          <button
+            type="button"
+            id="btn-funnel-stage-all"
+            role="tab"
+            aria-selected={activeFunnelStageTab === "all"}
+            class={`mr-funnel-stage-pill ${activeFunnelStageTab === "all" ? "active" : ""}`}
+            onClick={() => {
+              store.activeFunnelStageTab.value = activeFunnelStageTab === "all" ? null : "all";
+            }}
+          >
+            <span class="mono">{t("mrFunnelStatTotal", { count: funnelStats.total })}</span>
+          </button>
+          <span class="mr-funnel-arrow">→</span>
+          <button
+            type="button"
+            id="btn-funnel-stage-prefilter"
+            role="tab"
+            aria-selected={activeFunnelStageTab === "prefilter"}
+            class={`mr-funnel-stage-pill ${
+              activeFunnelStageTab === "prefilter" ? "active" : ""
+            } ${
+              resolvedL1Diagnostics.status === "error"
+                ? "is-error"
+                : resolvedL1Diagnostics.status === "skipped"
+                  ? "is-warn"
+                  : ""
+            }`}
+            onClick={() => {
+              store.activeFunnelStageTab.value =
+                activeFunnelStageTab === "prefilter" ? null : "prefilter";
+            }}
+          >
+            {isFunnelL1Running ? (
+              <span class="mr-mini-spinner" aria-hidden="true" />
+            ) : (resolvedL1Diagnostics.status === "error" ||
+                resolvedL1Diagnostics.status === "skipped") ? (
+              <span
+                class={`mr-funnel-status-dot ${
+                  resolvedL1Diagnostics.status === "error" ? "is-error" : "is-warn"
+                }`}
+                aria-hidden="true"
+              />
+            ) : null}
+            <span class="mono">
+              {t("mrFunnelStatPrefilter", {
+                count: funnelStats.l0Filtered + funnelStats.l1Filtered,
+              })}
+            </span>
+          </button>
+          <span class="mr-funnel-arrow">→</span>
+          <button
+            type="button"
+            id="btn-funnel-stage-deep"
+            role="tab"
+            aria-selected={activeFunnelStageTab === "deep"}
+            class={`mr-funnel-stage-pill is-l2 ${activeFunnelStageTab === "deep" ? "active" : ""}`}
+            onClick={() => {
+              store.activeFunnelStageTab.value = activeFunnelStageTab === "deep" ? null : "deep";
+            }}
+          >
+            <span class="mono">
+              {t("mrFunnelStatDeep", {
+                done: reviewedCount,
+                total: funnelStats.deepCrFiles,
+              })}
+            </span>
+          </button>
+          {showSynthesisStage && (
+            <>
+              <span class="mr-funnel-arrow">→</span>
+              <button
+                type="button"
+                id="btn-funnel-stage-synthesis"
+                role="tab"
+                aria-selected={activeFunnelStageTab === "synthesis"}
+                class={`mr-funnel-stage-pill is-synthesis ${
+                  activeFunnelStageTab === "synthesis" ? "active" : ""
+                } ${synthStatus === "error" ? "is-error" : ""}`}
+                onClick={() => {
+                  store.activeFunnelStageTab.value =
+                    activeFunnelStageTab === "synthesis" ? null : "synthesis";
+                }}
+              >
+                {synthStatus === "running" ? (
+                  <span class="mr-mini-spinner" aria-hidden="true" />
+                ) : synthStatus === "error" ? (
+                  <span class="mr-funnel-status-dot is-error" aria-hidden="true" />
+                ) : null}
+                <span class="mono">{synthesisPillLabel}</span>
+              </button>
+            </>
+          )}
+        </div>
+
+        {activeFunnelStageTab === "all" && (
+          <div class="mr-funnel-inspector" id="mr-funnel-inspector-all">
+            <div class="mr-funnel-inspector-desc">
+              {t("mrFunnelAllInspectorDesc", { total: funnelStats.total })}
+            </div>
+            <div class="mr-funnel-inspector-chips">
+              <span class="badge mono">
+                {t("mrFunnelStatPrefilter", {
+                  count: funnelStats.l0Filtered + funnelStats.l1Filtered,
+                })}
+              </span>
+              <span class="badge custom mono">
+                {t("mrFunnelStatDeep", {
+                  done: reviewedCount,
+                  total: funnelStats.deepCrFiles,
+                })}
+              </span>
+              {showSynthesisStage && <span class="badge mono">{synthesisPillLabel}</span>}
+            </div>
+            <div class="mr-funnel-inspector-footer">
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => applySidebarStageFilter("all")}
+              >
+                {t("mrFunnelFilterSidebarAll")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeFunnelStageTab === "prefilter" && (
+          <FunnelPrefilterTab
+            t={t}
+            l0Filtered={funnelStats.l0Filtered}
+            l1Filtered={funnelStats.l1Filtered}
+            funnelInspection={funnelInspection}
+            resolvedL1Diagnostics={resolvedL1Diagnostics}
+            prefilterSubtab={prefilterSubtab}
+            displayedPrefilterFiles={displayedPrefilterFiles}
+            onSelectSubtab={selectPrefilterSubtab}
+            onGoToSettings={() => {
+              batch(() => {
+                store.activePopover.value = null;
+                store.subView.value = "settings";
+              });
+            }}
+            onSelectFile={(filePath) => {
+              batch(() => {
+                store.selectedPath.value = filePath;
+                store.focusedCommentId.value = null;
+                store.activePopover.value = null;
+                store.subView.value = "review";
+              });
+            }}
+            onApplySidebarStageFilter={applySidebarStageFilter}
+          />
+        )}
+
+        {activeFunnelStageTab === "deep" && (
+          <FunnelDeepReviewTab
+            t={t}
+            reviewedCount={reviewedCount}
+            deepCrFiles={funnelStats.deepCrFiles}
+            enabledEngines={enabledEngines}
+            fileRiskCounts={fileRiskCounts}
+            onApplySidebarStageFilter={applySidebarStageFilter}
+          />
+        )}
+
+        {showSynthesisStage && activeFunnelStageTab === "synthesis" && (
+          <FunnelSynthesisTab
+            t={t}
+            synthStatus={synthStatus}
+            synthEngineName={synthEngineName}
+            synthModel={synthModel}
+            synthStats={synthStats}
+            synthRunningTotal={synthRunningTotal}
+            synthRunningDone={synthRunningDone}
+            synthPct={synthPct}
+            mrReviewSession={mrReviewSession}
+          />
+        )}
+
+        {funnelProgress?.message && isFunnelL1Running && (
+          <div class="field-hint">
+            {funnelProgress.message}
+            {activeFocusFile ? ` (${activeFocusFile})` : ""}
+          </div>
+        )}
+
+        <div class="mr-popover-section-label">{t("mrPopoverEnginesTitle")}</div>
+        {engineEntries.length === 0 ? (
+          <div class="field-hint">{t("mrPopoverNoActiveEngines")}</div>
+        ) : (
+          <div class="mr-popover-engine-list">
+            {engineEntries.map((eng) => {
+              const hasProgress =
+                Boolean(eng.totalFiles && eng.totalFiles > 0) &&
+                (eng.status === "running" || eng.status === "done" || (eng.doneFiles ?? 0) > 0);
+              const pct =
+                eng.status === "done"
+                  ? 100
+                  : eng.totalFiles && eng.totalFiles > 0
+                    ? Math.min(100, Math.round(((eng.doneFiles ?? 0) / eng.totalFiles) * 100))
+                    : 0;
+              return (
+                <div key={eng.engineId} class="mr-popover-engine-row">
+                  <div class="mr-popover-engine-top">
+                    <div class="mr-popover-engine-main">
+                      <strong>{eng.engineName}</strong>
+                      {eng.model && <span class="badge mono">{eng.model}</span>}
+                      <span
+                        class={`badge ${
+                          eng.status === "running"
+                            ? "custom"
+                            : eng.status === "done"
+                              ? "enabled"
+                              : eng.status === "error"
+                                ? "danger"
+                                : ""
+                        }`}
+                      >
+                        {eng.status === "running" && (
+                          <span class="mr-mini-spinner" aria-hidden="true" />
+                        )}{" "}
+                        {formatEngineStatusLabel(eng, t)}
+                      </span>
+                    </div>
+                    <div class="mr-popover-engine-meta">
+                      {eng.findingsCount > 0 && <span class="badge custom">{eng.findingsCount}</span>}
+                      {eng.riskCounts &&
+                        (eng.riskCounts.high > 0 ||
+                          eng.riskCounts.medium > 0 ||
+                          eng.riskCounts.low > 0) && (
+                          <span class="mr-engine-risk-counts">
+                            {eng.riskCounts.high > 0 && (
+                              <span
+                                class="mr-risk-pill mr-risk-pill-p0 mono"
+                                title={t("mrRiskTitleP0")}
+                              >
+                                {t("mrRiskBadgeP0")} {eng.riskCounts.high}
+                              </span>
+                            )}
+                            {eng.riskCounts.medium > 0 && (
+                              <span
+                                class="mr-risk-pill mr-risk-pill-p1 mono"
+                                title={t("mrRiskTitleP1")}
+                              >
+                                {t("mrRiskBadgeP1")} {eng.riskCounts.medium}
+                              </span>
+                            )}
+                            {eng.riskCounts.low > 0 && (
+                              <span
+                                class="mr-risk-pill mr-risk-pill-p2 mono"
+                                title={t("mrRiskTitleP2")}
+                              >
+                                {t("mrRiskBadgeP2")} {eng.riskCounts.low}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      {hasProgress && eng.totalFiles !== undefined && (
+                        <span class="field-hint mono">
+                          {eng.doneFiles ?? 0}/{eng.totalFiles}
+                        </span>
+                      )}
+                      {eng.status === "running" &&
+                        eng.clusterIndex !== undefined &&
+                        eng.totalClusters !== undefined &&
+                        eng.totalClusters > 0 && (
+                          <span class="field-hint mono">
+                            {t("mrEngineBatchProgress", {
+                              index: eng.clusterIndex,
+                              total: eng.totalClusters,
+                            })}
+                          </span>
+                        )}
+                      {eng.currentPath && eng.status === "running" && (
+                        <span class="field-hint mono" title={eng.currentPath}>
+                          {basenameOfPath(eng.currentPath)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {hasProgress && (eng.status === "running" || eng.status === "done") && (
+                    <div class="mr-progress-track">
+                      <div
+                        class={`mr-progress-fill ${eng.status === "done" ? "is-done" : ""}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  )}
+                  {eng.error && (
+                    <span class="field-error mr-engine-error-msg" title={eng.error}>
+                      {eng.error}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {(mrReviewSession?.synthesisError || mrReviewSession?.streamError) && (
+          <div class="notice error mr-engine-error-msg">
+            {mrReviewSession.synthesisError || mrReviewSession.streamError}
+          </div>
+        )}
+        {!mrReviewSession?.running && canResumeReview && reviewProgress && (
+          <div class="notice info mr-checkpoint-notice">
+            {t("mrResumeCheckpointHint", {
+              done: reviewProgress.reviewedPaths.length,
+              total: reviewProgress.totalFiles,
+              remaining: reviewProgress.remainingCount,
+            })}
+          </div>
+        )}
+        {showUpdateReview && (
+          <div class="notice info mr-drift-notice" role="status">
+            {driftSummaryText}
+          </div>
+        )}
+      </div>
+
+      <div class="mr-popover-actions">
+        {canRunWholeMrReview(configData) && (
+          <>
+            {showUpdateReview && (
+              <button
+                type="button"
+                id="btn-mr-popover-update-review"
+                class="btn btn-sm btn-primary mr-update-review-btn"
+                title={driftSummaryText}
+                onClick={() => {
+                  store.activePopover.value = null;
+                  onStartHolisticReview({
+                    force: false,
+                    resume: false,
+                    incremental: true,
+                    priorityPath: store.selectedPath.peek() ?? undefined,
+                  });
+                }}
+              >
+                {t("mrUpdateReviewBtn")}
+              </button>
+            )}
+            {mrReviewSession?.running ? (
+              <button
+                type="button"
+                class="btn btn-sm mr-cancel-review-btn"
+                onClick={onCancelReview}
+              >
+                {t("mrCancelReviewBtn")}
+              </button>
+            ) : showCancelledResume ? (
+              <>
+                <button
+                  type="button"
+                  class={`btn btn-sm ${showUpdateReview ? "" : "btn-primary "}mr-resume-review-btn`}
+                  onClick={() => {
+                    store.activePopover.value = null;
+                    onStartHolisticReview({
+                      force: false,
+                      resume: hasReviewedFiles,
+                      priorityPath: store.selectedPath.peek() ?? undefined,
+                    });
+                  }}
+                >
+                  {t("mrResumeReviewBtn", { remaining: resumeRemaining })}
+                </button>
+                {hasReviewedFiles && (
+                  <button
+                    type="button"
+                    class="btn btn-sm mr-full-rereview-btn"
+                    onClick={() => {
+                      store.activePopover.value = null;
+                      onStartHolisticReview({
+                        force: true,
+                        resume: false,
+                        priorityPath: store.selectedPath.peek() ?? undefined,
+                      });
+                    }}
+                  >
+                    {t("mrFullRereviewBtn")}
+                  </button>
+                )}
+              </>
+            ) : (
+              snapshot.files.length > 0 && (
+                <button
+                  type="button"
+                  id="btn-mr-review"
+                  class={`btn btn-sm ${showUpdateReview ? "mr-full-rereview-btn" : "btn-primary"}`}
+                  onClick={() => {
+                    const shouldForceFull =
+                      showUpdateReview ||
+                      (enabledEngines.length > 0 &&
+                        reviewableCount > 0 &&
+                        reviewedCount >= reviewableCount);
+                    store.activePopover.value = null;
+                    onStartHolisticReview({
+                      force: shouldForceFull,
+                      resume: false,
+                      priorityPath: store.selectedPath.peek() ?? undefined,
+                    });
+                  }}
+                >
+                  {showUpdateReview ||
+                  (enabledEngines.length > 0 &&
+                    reviewableCount > 0 &&
+                    reviewedCount >= reviewableCount)
+                    ? t("mrRereviewAllBtn")
+                    : t("mrReviewAllBtn")}
+                </button>
+              )
+            )}
+          </>
+        )}
+        <button
+          type="button"
+          class="btn btn-sm"
+          onClick={() => {
+            store.activePopover.value = null;
+            onNextRiskJump();
+          }}
+        >
+          {t("mrNextRiskBtn")}
+        </button>
+      </div>
+    </div>
+  );
+}

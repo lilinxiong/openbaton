@@ -9,7 +9,14 @@ import {
   readInstallManifest,
   type InstallManifest,
 } from "./install-manifest.js";
-import { batonHomeDir, configPath, displayHomePath, hostHome } from "./paths.js";
+import {
+  batonHomeDir,
+  configPath,
+  displayHomePath,
+  hostHome,
+  mrDbPath,
+  mrSecretsPath,
+} from "./paths.js";
 import { stripManagedBlockFromFile, type HostId } from "./hosts.js";
 
 export type UninstallAction = "remove" | "already-absent" | "conflict";
@@ -110,11 +117,24 @@ export function buildUninstallPlan(
   );
   if (options.clean) {
     const home = batonHomeDir(env);
+    const mrDb = mrDbPath({ env });
     targets.push(
       batonFile(configPath(options.cwd, { env }), "Baton config", env),
     );
     targets.push(
       batonFile(path.join(home, "results.jsonl"), "Baton results", env),
+    );
+    targets.push(
+      batonFile(mrSecretsPath({ env }), "Baton MR secrets", env),
+    );
+    targets.push(
+      batonFile(mrDb, "Baton MR review database", env),
+    );
+    targets.push(
+      batonFile(`${mrDb}-wal`, "Baton MR review database WAL", env),
+    );
+    targets.push(
+      batonFile(`${mrDb}-shm`, "Baton MR review database SHM", env),
     );
     if (!targets.some((target) => target.action === "conflict")) {
       targets.push(

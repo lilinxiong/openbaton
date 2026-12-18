@@ -1,0 +1,421 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Config } from "../../config.js";
+import { snapFindingToDiff } from "../context.js";
+import {
+  invokeReviewEngine,
+  NdjsonFindingStreamParser,
+  type CliRunnerOverride,
+  type ParsedNdjsonFindingEvent,
+  type ResolvedReviewEngine,
+  type ReviewFetchLike,
+} from "../engines.js";
+import { isTrivialMoveFile } from "../move.js";
+import type { MrSecretsData, MrSecretsTarget } from "../secrets.js";
+import type { MrStore } from "../store.js";
+import type {
+  EngineReviewResult,
+  MrFileDiff,
+  ReviewHunkItem,
+  ReviewRisk,
+} from "../types.js";
+import {
+  computeMrCustomPromptHash,
+  dirOfPath,
+  normalizePosixPath,
+  throwIfAborted,
+} from "./helpers.js";
+import {
+  HOLISTIC_REVIEW_SYSTEM_PROMPT,
+  appendCustomReviewPrompt,
+} from "./prompts.js";
+import {
+  HOLISTIC_CLUSTER_DIFF_BUDGET,
+  type HolisticCluster,
+  type ReviewableMrFile,
+  type ReviewMrOptions,
+  type ReviewStreamEvent,
+} from "./types.js";
+
+export function buildHolisticClusters(
+  files: readonly ReviewableMrFile[],
+  priorityPath?: string,
+  budgetBytes = HOLISTIC_CLUSTER_DIFF_BUDGET,
+): HolisticCluster[] {
+  if (files.length === 0) return [];
+
+  const byDir = new Map<string, ReviewableMrFile[]>();
+  for (const item of files) {
+    const dir = dirOfPath(item.file.path);
+    const list = byDir.get(dir);
+    if (list) list.push(item);
+    else byDir.set(dir, [item]);
+  }
+
+  const priorityDir = priorityPath ? dirOfPath(priorityPath) : null;
+  const dirs = Array.from(byDir.keys()).sort((a, b) => {
+    if (priorityDir) {
+      if (a === priorityDir && b !== priorityDir) return -1;
+      if (b === priorityDir && a !== priorityDir) return 1;
+    }
+    return a.localeCompare(b);
+  });
+
+  const ordered: ReviewableMrFile[] = [];
+  for (const dir of dirs) {
+    const group = byDir.get(dir)!;
+    if (priorityPath && dir === priorityDir) {
+      group.sort((a, b) => {
+        if (a.file.path === priorityPath && b.file.path !== priorityPath) return -1;
+        if (b.file.path === priorityPath && a.file.path !== priorityPath) return 1;
+        return a.file.path.localeCompare(b.file.path);
+      });
+    }
+    ordered.push(...group);
+  }
+
+  const clusters: HolisticCluster[] = [];
+  let current: ReviewableMrFile[] = [];
+  let currentBytes = 0;
+
+  for (const item of ordered) {
+    if (current.length > 0 && currentBytes + item.patchBytes > budgetBytes) {
+      clusters.push({ files: current, totalBytes: currentBytes });
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(item);
+    currentBytes += item.patchBytes;
+  }
+  if (current.length > 0) {
+    clusters.push({ files: current, totalBytes: currentBytes });
+  }
+  return clusters;
+}
+
+export function matchClusterFile(
+  rawPath: string | undefined,
+  clusterFiles: readonly ReviewableMrFile[],
+): ReviewableMrFile | null {
+  if (!rawPath) {
+    return clusterFiles.length === 1 ? clusterFiles[0] : null;
+  }
+  const clean = normalizePosixPath(rawPath.trim()).replace(/^\.\//, "");
+  const exact = clusterFiles.find(
+    (f) => normalizePosixPath(f.file.path) === clean || normalizePosixPath(f.file.oldPath) === clean,
+  );
+  if (exact) return exact;
+
+  const suffixMatches = clusterFiles.filter((f) => {
+    const norm = normalizePosixPath(f.file.path);
+    return norm.endsWith(`/${clean}`) || clean.endsWith(`/${norm}`);
+  });
+  if (suffixMatches.length === 1) return suffixMatches[0];
+  return clusterFiles.length === 1 ? clusterFiles[0] : null;
+}
+
+export function stageHolisticReviewDir(
+  options: Pick<ReviewMrOptions, "canonicalUrl" | "title" | "baseSha" | "headSha" | "files">,
+  reviewables: readonly ReviewableMrFile[],
+): string {
+  const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-review-"));
+  if (process.platform !== "win32") {
+    fs.chmodSync(stageDir, 0o700);
+  }
+  const patchesDir = path.join(stageDir, "patches");
+  fs.mkdirSync(patchesDir, { recursive: true, mode: 0o700 });
+
+  const manifest = {
+    canonicalUrl: options.canonicalUrl,
+    title: options.title ?? "",
+    baseSha: options.baseSha,
+    headSha: options.headSha,
+    totalFiles: options.files.length,
+    files: options.files.map((f) => ({
+      path: f.path,
+      oldPath: f.oldPath,
+      status: f.status,
+      plus: f.plus,
+      minus: f.minus,
+      trivialMove: isTrivialMoveFile(f),
+    })),
+  };
+  fs.writeFileSync(
+    path.join(stageDir, "mr-manifest.json"),
+    JSON.stringify(manifest, null, 2),
+    { encoding: "utf8", mode: 0o600 },
+  );
+
+  reviewables.forEach((item, index) => {
+    const safeName = item.file.path.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 120);
+    const patchFile = path.join(patchesDir, `${String(index + 1).padStart(3, "0")}-${safeName}.patch`);
+    fs.writeFileSync(patchFile, item.annotatedPatch, { encoding: "utf8", mode: 0o600 });
+  });
+
+  return stageDir;
+}
+
+export function normalizeSnappedFinding(
+  item: ReviewableMrFile,
+  ev: ParsedNdjsonFindingEvent,
+): ReviewHunkItem {
+  const reason = ev.reason?.trim() || ev.title?.trim() || "潜在代码问题";
+  const suggestion = ev.suggestion?.trim() || "请核对相关逻辑并补充防护";
+  const snapped = snapFindingToDiff(item.file, {
+    id: crypto.randomUUID(),
+    path: item.file.path,
+    hunk: ev.hunk ?? 0,
+    side: ev.side,
+    oldLine: ev.oldLine,
+    newLine: ev.newLine,
+    endOldLine: ev.endOldLine,
+    endNewLine: ev.endNewLine,
+    codeSnippet: ev.codeSnippet,
+    title: ev.title,
+    risk: ev.risk,
+    reason,
+    suggestion,
+  });
+  return {
+    ...snapped,
+    id: snapped.id ?? crypto.randomUUID(),
+    path: item.file.path,
+  };
+}
+
+export function buildFinalFileItems(
+  findings: readonly ReviewHunkItem[],
+  summary?: string,
+  riskHint?: string,
+): ReviewHunkItem[] {
+  if (findings.length > 0) {
+    return [...findings];
+  }
+  const normalizedRisk: ReviewRisk =
+    riskHint === "high" ||
+    riskHint === "medium" ||
+    riskHint === "low" ||
+    riskHint === "unknown" ||
+    riskHint === "none"
+      ? riskHint
+      : "none";
+  if (summary && summary.trim()) {
+    return [
+      {
+        id: crypto.randomUUID(),
+        hunk: 0,
+        side: "file",
+        risk: normalizedRisk,
+        reason: summary.trim(),
+        suggestion: normalizedRisk === "none" ? "无需修改" : "请核对当前文件变更",
+      },
+    ];
+  }
+  return [];
+}
+
+function buildHolisticClusterPrompt(
+  mrMeta: { canonicalUrl: string; title?: string; baseSha: string; headSha: string; files: readonly MrFileDiff[] },
+  cluster: HolisticCluster,
+): string {
+  const manifestSummary = mrMeta.files.map((f) => ({
+    path: f.path,
+    ...(f.oldPath !== f.path ? { oldPath: f.oldPath } : {}),
+    status: f.status,
+    plus: f.plus,
+    minus: f.minus,
+  }));
+
+  return JSON.stringify({
+    canonicalUrl: mrMeta.canonicalUrl,
+    title: mrMeta.title ?? "",
+    baseSha: mrMeta.baseSha,
+    headSha: mrMeta.headSha,
+    mrManifest: manifestSummary,
+    files: cluster.files.map((item) => ({
+      path: item.file.path,
+      oldPath: item.file.oldPath,
+      status: item.file.status,
+      plus: item.file.plus,
+      minus: item.file.minus,
+      annotatedDiff: item.annotatedPatch,
+    })),
+  });
+}
+
+export async function runHolisticEngineClusters(options: {
+  engine: ResolvedReviewEngine;
+  mrMeta: { canonicalUrl: string; title?: string; baseSha: string; headSha: string; files: readonly MrFileDiff[] };
+  dirtyFiles: readonly ReviewableMrFile[];
+  priorityPath?: string;
+  stageDir: string;
+  repoDir?: string;
+  config: Config;
+  secrets?: MrSecretsData | MrSecretsTarget;
+  store?: MrStore;
+  timeoutMs: number;
+  idleTimeoutMs: number;
+  totalTimeoutMs: number;
+  signal?: AbortSignal;
+  cliRunnerOverride?: CliRunnerOverride;
+  fetchOverride?: ReviewFetchLike;
+  env?: NodeJS.ProcessEnv;
+  emit: (event: ReviewStreamEvent) => void;
+}): Promise<EngineReviewResult[]> {
+  const {
+    engine,
+    mrMeta,
+    dirtyFiles,
+    priorityPath,
+    stageDir,
+    repoDir,
+    config,
+    secrets,
+    store,
+    timeoutMs,
+    idleTimeoutMs,
+    totalTimeoutMs,
+    signal,
+    cliRunnerOverride,
+    fetchOverride,
+    env,
+    emit,
+  } = options;
+
+  const clusters = buildHolisticClusters(dirtyFiles, priorityPath);
+  const startedModel = engine.candidateModels[0] ?? engine.model ?? "";
+  const promptHash = computeMrCustomPromptHash(config.mr?.custom_prompt);
+  emit({
+    type: "engine_start",
+    engineId: engine.id,
+    engineName: engine.name,
+    model: startedModel,
+    totalFiles: dirtyFiles.length,
+  });
+
+  const fileResults: EngineReviewResult[] = [];
+
+  for (let cIdx = 0; cIdx < clusters.length; cIdx += 1) {
+    throwIfAborted(signal);
+    const cluster = clusters[cIdx];
+    const clusterPaths = cluster.files.map((f) => f.file.path);
+
+    emit({
+      type: "engine_progress",
+      engineId: engine.id,
+      engineName: engine.name,
+      clusterIndex: cIdx + 1,
+      totalClusters: clusters.length,
+      totalFiles: dirtyFiles.length,
+      paths: clusterPaths,
+      message: `Reviewing cluster ${cIdx + 1}/${clusters.length} (${clusterPaths.length} files)`,
+    });
+
+    const clusterStart = Date.now();
+    const parser = new NdjsonFindingStreamParser();
+    const findingsByPath = new Map<string, ReviewHunkItem[]>();
+    const finalizedPaths = new Set<string>();
+    let currentModel = startedModel;
+
+    const finalizeFile = (
+      item: ReviewableMrFile,
+      summary?: string,
+      riskHint?: string,
+    ) => {
+      if (finalizedPaths.has(item.file.path)) return;
+      finalizedPaths.add(item.file.path);
+      const findings = findingsByPath.get(item.file.path) ?? [];
+      const result: EngineReviewResult = {
+        engineId: engine.id,
+        engineName: engine.name,
+        engineKind: engine.kind,
+        model: currentModel,
+        items: buildFinalFileItems(findings, summary, riskHint),
+        context: { mode: "holistic-mr", complete: true },
+        durationMs: Date.now() - clusterStart,
+        updatedAt: Date.now(),
+      };
+      store?.saveEngineReview({
+        canonicalUrl: mrMeta.canonicalUrl,
+        path: item.file.path,
+        fingerprint: item.fingerprint,
+        isLfs: item.isLfs,
+        promptHash,
+        result,
+      });
+      fileResults.push(result);
+      emit({
+        type: "engine_file_done",
+        engineId: engine.id,
+        engineName: engine.name,
+        path: item.file.path,
+        result,
+      });
+    };
+
+    const handleParsedEvents = (events: ReturnType<NdjsonFindingStreamParser["push"]>) => {
+      for (const ev of events) {
+        if (ev.type === "finding") {
+          const matched = matchClusterFile(ev.path, cluster.files);
+          if (!matched) continue;
+          const snapped = normalizeSnappedFinding(matched, ev);
+          const list = findingsByPath.get(matched.file.path) ?? [];
+          list.push(snapped);
+          findingsByPath.set(matched.file.path, list);
+          emit({
+            type: "engine_finding",
+            engineId: engine.id,
+            engineName: engine.name,
+            model: currentModel,
+            path: matched.file.path,
+            finding: snapped,
+          });
+        } else if (ev.type === "file_reviewed") {
+          const matched = matchClusterFile(ev.path, cluster.files);
+          if (!matched) continue;
+          finalizeFile(matched, ev.summary, ev.risk);
+        }
+      }
+    };
+
+    const userPrompt = buildHolisticClusterPrompt(mrMeta, cluster);
+    const response = await invokeReviewEngine({
+      engine,
+      config,
+      secrets,
+      systemPrompt: appendCustomReviewPrompt(
+        HOLISTIC_REVIEW_SYSTEM_PROMPT,
+        config.mr?.custom_prompt,
+      ),
+      userPrompt,
+      jsonSchema: { type: "object" },
+      timeoutMs,
+      idleTimeoutMs,
+      totalTimeoutMs,
+      cwd: stageDir,
+      repoDir,
+      canonicalUrl: mrMeta.canonicalUrl,
+      outputMode: "ndjson",
+      onTextChunk: (chunk) => {
+        handleParsedEvents(parser.push(chunk));
+      },
+      signal,
+      env,
+      cliRunnerOverride,
+      fetchOverride,
+    });
+    currentModel = response.model;
+    for (const res of fileResults) {
+      if (!res.model) res.model = currentModel;
+    }
+
+    handleParsedEvents(parser.flush());
+    for (const item of cluster.files) {
+      finalizeFile(item);
+    }
+  }
+
+  return fileResults;
+}

@@ -1,0 +1,65 @@
+/** @jsxImportSource preact */
+import { batch } from "@preact/signals";
+import type { MrSnapshot, TranslateFn } from "../../../types";
+import { FileTreeSidebar } from "../FileTreeSidebar";
+import type { MrViewPrefsLocal } from "../viewPrefs";
+import { useMrStore } from "./mrSignals";
+
+export interface MrFileSidebarProps {
+  snapshot: MrSnapshot;
+  searchInputRef: { current: HTMLInputElement | null };
+  t: TranslateFn;
+  onToggleRead: (filePath: string) => void;
+  onUpdateViewPref: (patch: Partial<MrViewPrefsLocal>) => void;
+}
+
+export function MrFileSidebar({
+  snapshot,
+  searchInputRef,
+  t,
+  onToggleRead,
+  onUpdateViewPref,
+}: MrFileSidebarProps) {
+  const store = useMrStore();
+
+  return (
+    <FileTreeSidebar
+      files={snapshot.files}
+      selectedPath={store.selectedPath.value}
+      readPaths={store.readPaths.value}
+      riskByPath={store.riskByPath.value}
+      triageByPath={store.triageByPath.value}
+      commentCountsByPath={store.commentCountsByPath.value}
+      reviewingPaths={store.reviewingPaths.value}
+      searchQuery={store.searchQuery.value}
+      unreadOnly={store.unreadOnly.value}
+      hidePureMove={store.hidePureMove.value}
+      hideFunnelFiltered={store.hideFunnelFiltered.value}
+      funnelStageFilter={store.funnelStageFilter.value}
+      sortByChurn={store.sortByChurn.value}
+      viewMode={store.viewMode.value}
+      sidebarWidth={store.sidebarWidth.value}
+      searchInputRef={searchInputRef}
+      t={t}
+      onSelectFile={(p) => {
+        batch(() => {
+          store.selectedPath.value = p;
+          store.focusedCommentId.value = null;
+        });
+      }}
+      onToggleRead={onToggleRead}
+      onSearchChange={(val) => {
+        store.searchQuery.value = val;
+      }}
+      onUnreadOnlyChange={(val) => onUpdateViewPref({ unreadOnly: val })}
+      onHidePureMoveChange={(val) => onUpdateViewPref({ hidePureMove: val })}
+      onHideFunnelFilteredChange={(val) => onUpdateViewPref({ hideFunnelFiltered: val })}
+      onFunnelStageFilterChange={(stage) => {
+        store.funnelStageFilter.value = stage;
+      }}
+      onSortByChurnChange={(val) => onUpdateViewPref({ sortByChurn: val })}
+      onViewModeChange={(mode) => onUpdateViewPref({ viewMode: mode })}
+      onSidebarWidthChange={(width) => onUpdateViewPref({ sidebarWidth: width })}
+    />
+  );
+}

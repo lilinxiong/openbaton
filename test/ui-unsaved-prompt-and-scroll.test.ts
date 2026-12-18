@@ -70,15 +70,17 @@ describe("UI unsaved changes prompt and catalog scroll chaining", () => {
     assert.equal(/overscroll-behavior\s*:\s*contain/i.test(catalogBlock), false);
   });
 
-  it("defines modal backdrop z-index >= 1000 and dialog styles in base.css", () => {
+  it("defines modal backdrop z-index >= 1000 and dialog styles in base.css (via shell.css)", () => {
     const baseCss = fs.readFileSync(path.join(UI_ROOT, "styles/base.css"), "utf8");
-    const backdropMatch = baseCss.match(/\.modal-backdrop\s*\{([^}]*)\}/);
-    assert.ok(backdropMatch, ".modal-backdrop rule must exist in base.css");
+    assert.ok(baseCss.includes("./shell.css"), "base.css must import shell.css");
+    const shellCss = fs.readFileSync(path.join(UI_ROOT, "styles/shell.css"), "utf8");
+    const backdropMatch = shellCss.match(/\.modal-backdrop\s*\{([^}]*)\}/);
+    assert.ok(backdropMatch, ".modal-backdrop rule must exist in shell.css");
     const zIndexMatch = backdropMatch[1].match(/z-index\s*:\s*(\d+)/);
     assert.ok(zIndexMatch, ".modal-backdrop must declare numeric z-index");
     assert.ok(Number(zIndexMatch[1]) >= 1000, `expected z-index >= 1000, got ${zIndexMatch[1]}`);
-    assert.ok(baseCss.includes(".modal-dialog"));
-    assert.ok(baseCss.includes(".modal-actions"));
+    assert.ok(shellCss.includes(".modal-dialog"));
+    assert.ok(shellCss.includes(".modal-actions"));
   });
 
   it("wires UnsavedChangesModal with 3 actions, Escape/backdrop cancel, and validation error guard", () => {
