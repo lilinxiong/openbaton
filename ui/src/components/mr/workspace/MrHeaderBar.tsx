@@ -7,7 +7,7 @@ import { basenameOfPath, isSameMrUrl } from "./helpers";
 import { MrFunnelPopover } from "./MrFunnelPopover";
 import { MrReviewDocDrawer } from "./MrReviewDocDrawer";
 import { MrSwitcherPopover } from "./MrSwitcherPopover";
-import { useMrStore } from "./mrSignals";
+import { canRunWholeMrReview, useMrStore } from "./mrSignals";
 
 export interface MrHeaderBarProps {
   t: TranslateFn;
@@ -168,9 +168,7 @@ export function MrHeaderBar({
   const showCancelledResume = Boolean(
     !isAnyReviewRunning &&
       ((canResumeReview && reviewProgress) ||
-        (activeMrSession?.cancelled &&
-          configData?.config.enabled &&
-          store.enabledEngines.value.length > 0)),
+        (activeMrSession?.cancelled && canRunWholeMrReview(configData))),
   );
   const hasReviewedFiles = (reviewProgress?.reviewedPaths.length ?? 0) > 0;
   const resumeRemaining =

@@ -1,10 +1,11 @@
 import fs from "node:fs";
-import { defaultMrConfig, defaultMrFunnelConfig } from "../config.js";
+import { defaultMrConfig, defaultMrFunnelConfig, type Config } from "../config.js";
 import {
   DEFAULT_ENGINE_TIMEOUT_MS,
   resolveAvailableEngines,
   type ResolvedReviewEngine,
 } from "./engines.js";
+import type { MrSecretsData, MrSecretsTarget } from "./secrets.js";
 import { runMrFunnelStage } from "./reviewer/funnel-stage.js";
 import {
   isAbortError,
@@ -25,6 +26,7 @@ import type {
 } from "./reviewer/types.js";
 import type {
   EngineReviewResult,
+  MrFunnelConfig,
   MrReviewProgress,
   MrReviewProgressStatus,
   SynthesizedReviewResult,
@@ -67,6 +69,38 @@ export {
 } from "./reviewer/merge.js";
 
 export { reviewMrFile, streamReviewMrFile } from "./reviewer/single-file.js";
+
+/** Returns true when either L0 rule pre-filter or L1 AI triage is enabled. */
+export function isFunnelEnabled(funnel: MrFunnelConfig | undefined): boolean {
+  const resolved = funnel ?? defaultMrFunnelConfig();
+  return Boolean(resolved.l0_enabled || resolved.l1_enabled);
+}
+
+/** Resolves enabled/requested L2 review engines while respecting global provider disablement. */
+export function resolveTargetReviewEngines(
+  config: Config,
+  secrets?: MrSecretsData | MrSecretsTarget,
+  engineIds?: readonly string[],
+): {
+  byId: Map<string, ResolvedReviewEngine>;
+  targetEngines: ResolvedReviewEngine[];
+} {
+  const allResolved = resolveAvailableEngines(config, secrets);
+  const byId = new Map(allResolved.map((e) => [e.id, e]));
+  let targetEngines: ResolvedReviewEngine[];
+  if (engineIds && engineIds.length > 0) {
+    targetEngines = [];
+    for (const id of engineIds) {
+      const found = byId.get(id);
+      if (found && !(found.providerId && !found.enabled)) {
+        targetEngines.push(found);
+      }
+    }
+  } else {
+    targetEngines = allResolved.filter((e) => e.enabled);
+  }
+  return { byId, targetEngines };
+}
 
 /**
  * Holistic whole-MR streaming code review with full manifest staging, trivial-move filtering,
@@ -142,12 +176,22 @@ export async function* streamReviewMr(
     return progress;
   };
 
+  const funnelConfig = mrConfig.funnel ?? defaultMrFunnelConfig();
+  const { byId, targetEngines } = resolveTargetReviewEngines(
+    options.config,
+    options.secrets,
+    options.engineIds,
+  );
+  if (targetEngines.length === 0 && !isFunnelEnabled(funnelConfig)) {
+    throw new Error("No review engines enabled");
+  }
+
   try {
     throwIfAborted(options.signal);
 
     const { reviewables, skippedFiles } = yield* runMrFunnelStage({
       options,
-      funnelConfig: mrConfig.funnel ?? defaultMrFunnelConfig(),
+      funnelConfig,
       timeoutMs,
       emitEvent,
     });
@@ -157,21 +201,6 @@ export async function* streamReviewMr(
     reviewedPathSet = new Set(
       priorReviewedPaths.filter((p) => allReviewablePathSet.has(p)),
     );
-
-    const allResolved = resolveAvailableEngines(options.config, options.secrets);
-    const byId = new Map(allResolved.map((e) => [e.id, e]));
-    let targetEngines: ResolvedReviewEngine[];
-    if (options.engineIds && options.engineIds.length > 0) {
-      targetEngines = [];
-      for (const id of options.engineIds) {
-        const found = byId.get(id);
-        if (found && !(found.providerId && !found.enabled)) {
-          targetEngines.push(found);
-        }
-      }
-    } else {
-      targetEngines = allResolved.filter((e) => e.enabled);
-    }
 
     if (reviewables.length === 0 || targetEngines.length === 0) {
       if (reviewables.length === 0) {

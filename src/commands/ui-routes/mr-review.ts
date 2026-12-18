@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { Hono } from "hono";
-import { CONFIG_SCHEMA_VERSION, type Config } from "../../lib/config.js";
+import { CONFIG_SCHEMA_VERSION, defaultMrConfig, type Config } from "../../lib/config.js";
 import { MrAuthRequiredError } from "../../lib/mr/auth.js";
 import {
   expandMrLfs,
@@ -10,7 +10,12 @@ import {
 import { computeFileFingerprint } from "../../lib/mr/fingerprint.js";
 import { findLocalRepo } from "../../lib/mr/git-diff.js";
 import { syncMrReviewMarkdown } from "../../lib/mr/markdown.js";
-import { reviewMr, reviewMrFile } from "../../lib/mr/reviewer.js";
+import {
+  isFunnelEnabled,
+  resolveTargetReviewEngines,
+  reviewMr,
+  reviewMrFile,
+} from "../../lib/mr/reviewer.js";
 import { openMrStore, type MrStore } from "../../lib/mr/store.js";
 import type { MrFileDiff } from "../../lib/mr/types.js";
 import { redactProxyCredentials } from "../../lib/proxy.js";
@@ -339,6 +344,15 @@ export function registerMrReviewRoutes(
         }
         if (!baseSha) baseSha = cached?.snapshot.base.sha ?? "";
         if (!headSha) headSha = cached?.snapshot.head.sha ?? "";
+        const mrConfig = effectiveConfig.mr ?? defaultMrConfig();
+        const { targetEngines } = resolveTargetReviewEngines(
+          effectiveConfig,
+          { env },
+          engineIds,
+        );
+        if (targetEngines.length === 0 && !isFunnelEnabled(mrConfig.funnel)) {
+          throw new HttpError(400, "No review engines enabled");
+        }
       } else {
         const filePath = requireNonEmptyString(body.path, "path");
         if (!baseSha) baseSha = requireNonEmptyString(body.baseSha, "baseSha");

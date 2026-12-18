@@ -125,6 +125,7 @@ export interface MrWorkspaceStore {
   enginePresetsById: ReadonlySignal<Map<string, string>>;
   activeShortcuts: ReadonlySignal<MrShortcutsConfig>;
   enabledEngines: ReadonlySignal<ResolvedEngineSummary[]>;
+  canRunPreFilterOnly: ReadonlySignal<boolean>;
   funnelStats: ReadonlySignal<{
     total: number;
     l0Filtered: number;
@@ -141,6 +142,16 @@ export interface MrWorkspaceStore {
   canResumeReview: ReadonlySignal<boolean>;
 
   refs: MrWorkspaceRuntimeRefs;
+}
+
+export function isMrFunnelEnabled(cfg: MrConfigResponse | null | undefined): boolean {
+  const funnel = cfg?.config.funnel;
+  return Boolean(funnel?.l0_enabled !== false || funnel?.l1_enabled === true);
+}
+
+export function canRunWholeMrReview(cfg: MrConfigResponse | null | undefined): boolean {
+  if (!cfg?.config.enabled) return false;
+  return cfg.engines.some((e) => e.enabled) || isMrFunnelEnabled(cfg);
 }
 
 export function createMrWorkspaceStore(
@@ -291,6 +302,13 @@ export function createMrWorkspaceStore(
     () => configData.value?.engines.filter((e) => e.enabled) ?? [],
   );
 
+  const canRunPreFilterOnly = computed(() => {
+    const cfg = configData.value;
+    return Boolean(
+      cfg?.config.enabled && enabledEngines.value.length === 0 && isMrFunnelEnabled(cfg),
+    );
+  });
+
   const funnelStats = computed(() => {
     const snap = snapshot.value;
     const triages = triageByPath.value;
@@ -434,7 +452,7 @@ export function createMrWorkspaceStore(
     const cfg = configData.value;
     const sess = mrReviewSession.value;
     const prog = reviewProgress.value;
-    const aiReady = Boolean(cfg?.config.enabled && enabledEngines.value.length > 0);
+    const aiReady = canRunWholeMrReview(cfg);
     if (!snap || !aiReady || sess?.running || !prog) return false;
     return (
       prog.headSha === snap.head.sha &&
@@ -521,6 +539,7 @@ export function createMrWorkspaceStore(
     enginePresetsById,
     activeShortcuts,
     enabledEngines,
+    canRunPreFilterOnly,
     funnelStats,
     localSyncKey,
     showLocalSyncBar,

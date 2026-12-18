@@ -50,7 +50,10 @@ import {
 } from "../src/lib/mr/store.js";
 import type { EngineReviewResult, FileTriageEntry, MrFileDiff } from "../src/lib/mr/types.js";
 import { DEFAULT_MR_VIEW_PREFS } from "../ui/src/components/mr/viewPrefs.js";
-import { createMrWorkspaceStore } from "../ui/src/components/mr/workspace/mrSignals.js";
+import {
+  canRunWholeMrReview,
+  createMrWorkspaceStore,
+} from "../ui/src/components/mr/workspace/mrSignals.js";
 import { prepareMrReviewStreamStart } from "../ui/src/components/mr/workspace/useMrReviewStream.js";
 import type { MrConfigResponse, MrSnapshot } from "../ui/src/types.js";
 
@@ -3105,5 +3108,302 @@ describe("MR custom review prompt resolution and injection", () => {
     assert.equal(fileA.engineStates[0].result, undefined);
     // Other file remains intact
     assert.equal(store.reviewsByPath.value["src/b.ts"].engineStates[0].result?.items[0].reason, "old finding");
+  });
+
+  it("runs L0 + L1 pre-filter funnel and emits done cleanly when 0 L2 engines are enabled, and rejects when both L2 engines and funnel are disabled", async () => {
+    const dir = makeTempDir("baton-prefilter-only-");
+    const dbPath = path.join(dir, "mr.sqlite");
+    const store = await openMrStore({ dbPath });
+    const mrUrl = "https://github.com/octocat/hello/pull/606";
+    const files: MrFileDiff[] = [
+      {
+        path: "README.md",
+        oldPath: "README.md",
+        status: "M",
+        plus: 1,
+        minus: 0,
+        patch: "@@ -1,1 +1,2 @@\n # Title\n+Docs line",
+      },
+      {
+        path: "src/noise.ts",
+        oldPath: "src/noise.ts",
+        status: "M",
+        plus: 1,
+        minus: 1,
+        patch: "@@ -1,1 +1,1 @@\n-// old\n+// new",
+      },
+      {
+        path: "src/real.ts",
+        oldPath: "src/real.ts",
+        status: "M",
+        plus: 1,
+        minus: 1,
+        patch: "@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;",
+      },
+    ];
+
+    const prefilterOnlyCfg: Config = normalizeConfig({
+      providers: {
+        ds: {
+          id: "ds",
+          name: "DeepSeek",
+          protocol: "openai-compatible",
+          preset: "deepseek",
+          base_url: "https://api.deepseek.com/v1",
+          enabled: true,
+          mr_enabled: true,
+          models: ["deepseek-chat"],
+          triage_models: ["deepseek-chat"],
+          review_models: ["deepseek-chat"],
+          disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
+          allowed_hosts: ["github.com"],
+        },
+      },
+      mr: {
+        enabled: true,
+        mode: "cross_review",
+        synthesizer_enabled: true,
+        synthesizer_engine_id: "provider:ds",
+        funnel: {
+          l0_enabled: true,
+          l1_enabled: true,
+          l1_provider_id: "ds",
+          filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+        },
+        engines: [
+          { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: false },
+        ],
+      },
+    });
+    const secrets: MrSecretsData = {
+      engineApiKeys: { "provider:ds": "sk-test-prefilter-only" },
+      hostCookies: {},
+      hostTokens: {},
+    };
+
+    try {
+      // Case A: L0 + L1 funnel enabled with 0 target L2 engines (via disabled engineId / no L2 engines)
+      const fetchCalls: string[] = [];
+      const events: ReviewStreamEvent[] = [];
+      const iter = streamReviewMr({
+        canonicalUrl: mrUrl,
+        baseSha: "base-606",
+        headSha: "head-606",
+        files,
+        config: prefilterOnlyCfg,
+        secrets,
+        store,
+        engineIds: ["codex"],
+        fetchOverride: async (_url, init) => {
+          const bodyStr = String(init?.body ?? "");
+          fetchCalls.push(bodyStr);
+          if (!bodyStr.includes("Fast Diff Triage Classifier")) {
+            throw new Error("L2 deep CR or synthesis must not be invoked when 0 L2 engines are enabled");
+          }
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      files: [
+                        {
+                          path: "src/noise.ts",
+                          category: "generated_or_noise",
+                          priority: "skip",
+                          skipDeepCr: true,
+                          reason: "Comment-only change",
+                          summary: "Comment-only change",
+                        },
+                        {
+                          path: "src/real.ts",
+                          category: "real_code",
+                          priority: "high",
+                          skipDeepCr: false,
+                          reason: "Logic change",
+                          summary: "Logic change",
+                        },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        },
+      });
+
+      let next = await iter.next();
+      while (!next.done) {
+        events.push(next.value);
+        next = await iter.next();
+      }
+      const output = next.value;
+
+      assert.equal(fetchCalls.length, 1);
+      assert.deepEqual(output.engines, {});
+      assert.deepEqual(output.syntheses, []);
+      assert.deepEqual(output.skippedFiles, ["README.md", "src/noise.ts"]);
+
+      const funnelStages = events
+        .filter((e): e is Extract<ReviewStreamEvent, { type: "funnel_stage" }> => e.type === "funnel_stage")
+        .map((e) => e.stage);
+      assert.ok(funnelStages.includes("l0"));
+      assert.ok(funnelStages.includes("l1_start"));
+      assert.ok(funnelStages.includes("l1_progress"));
+      assert.ok(funnelStages.includes("l1_done"));
+
+      const doneEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "done" }> => e.type === "done",
+      );
+      assert.ok(doneEv);
+      assert.equal(doneEv.scope, "mr");
+      assert.deepEqual(doneEv.engines, []);
+      assert.equal(doneEv.synthesis, null);
+      assert.deepEqual(doneEv.syntheses, []);
+      assert.deepEqual(doneEv.skippedFiles, ["README.md", "src/noise.ts"]);
+      assert.equal(events.some((e) => e.type === "error"), false);
+
+      const savedTriages = store.listFileTriages(mrUrl);
+      assert.equal(savedTriages.length, 3);
+      assert.equal(savedTriages.find((t) => t.path === "README.md")?.layer, "l0");
+      assert.equal(savedTriages.find((t) => t.path === "src/noise.ts")?.skipDeepCr, true);
+      assert.equal(savedTriages.find((t) => t.path === "src/real.ts")?.skipDeepCr, false);
+
+      // Case B: 0 enabled L2 engines in config (all engines disabled) + L0 enabled -> runs L0 and emits done
+      const l0OnlyCfg: Config = normalizeConfig({
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: false,
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: false,
+            filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+          },
+          engines: [
+            { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: false },
+          ],
+        },
+      });
+      const l0Events: ReviewStreamEvent[] = [];
+      for await (const ev of streamReviewMr({
+        canonicalUrl: `${mrUrl}-l0`,
+        baseSha: "base-606",
+        headSha: "head-606",
+        files,
+        config: l0OnlyCfg,
+        secrets,
+        store,
+      })) {
+        l0Events.push(ev);
+      }
+      const l0Done = l0Events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "done" }> => e.type === "done",
+      );
+      assert.ok(l0Done);
+      assert.equal(l0Done.scope, "mr");
+      assert.deepEqual(l0Done.engines, []);
+      assert.deepEqual(l0Done.skippedFiles, ["README.md"]);
+
+      // Case C: When BOTH L2 engines are empty AND L0 + L1 funnel are disabled, backend must fail
+      const allOffCfg: Config = normalizeConfig({
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: false,
+          funnel: {
+            l0_enabled: false,
+            l1_enabled: false,
+            filter_categories: [],
+          },
+          engines: [],
+        },
+      });
+      await assert.rejects(
+        () =>
+          reviewMr({
+            canonicalUrl: mrUrl,
+            baseSha: "base-606",
+            headSha: "head-606",
+            files,
+            config: allOffCfg,
+            secrets,
+            store,
+          }),
+        /No review engines enabled/,
+      );
+
+      // UI signal helpers allow pre-filter-only when funnel is enabled, and block when both are off
+      const uiStore = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
+      const snap: MrSnapshot = {
+        url: mrUrl,
+        canonicalUrl: mrUrl,
+        platform: "github",
+        host: "github.com",
+        projectPath: "octocat/hello",
+        iid: 606,
+        title: "Prefilter Only PR",
+        webUrl: mrUrl,
+        base: { ref: "main", sha: "base-606" },
+        head: { ref: "feat", sha: "head-606" },
+        files,
+        fetchedAt: Date.now(),
+        source: "remote",
+      };
+      const baseUiCfg: MrConfigResponse = {
+        config: {
+          enabled: true,
+          auto_review: false,
+          mode: "cross_review",
+          synthesizer_enabled: false,
+          synthesizer_engine_id: "ds",
+          timeout_sec: 120,
+          max_concurrency: 2,
+          workspace_dirs: [],
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+          },
+          engines: [],
+        },
+        engines: [],
+        history: [],
+      };
+      uiStore.snapshot.value = snap;
+      uiStore.configData.value = baseUiCfg;
+      assert.equal(canRunWholeMrReview(baseUiCfg), true);
+      assert.equal(uiStore.canRunPreFilterOnly.value, true);
+
+      prepareMrReviewStreamStart(
+        uiStore,
+        snap,
+        baseUiCfg,
+        { scope: "mr", targetPaths: files.map((f) => f.path), force: false },
+        "rev-prefilter-only",
+      );
+      assert.equal(uiStore.mrReviewSession.value?.running, true);
+      assert.deepEqual(uiStore.mrReviewSession.value?.engines, {});
+      assert.deepEqual(uiStore.reviewsByPath.value, {});
+
+      const disabledFunnelUiCfg: MrConfigResponse = {
+        ...baseUiCfg,
+        config: {
+          ...baseUiCfg.config,
+          funnel: {
+            l0_enabled: false,
+            l1_enabled: false,
+            filter_categories: [],
+          },
+        },
+      };
+      uiStore.configData.value = disabledFunnelUiCfg;
+      assert.equal(canRunWholeMrReview(disabledFunnelUiCfg), false);
+      assert.equal(uiStore.canRunPreFilterOnly.value, false);
+    } finally {
+      store.close();
+    }
   });
 });

@@ -6,7 +6,7 @@ import { getFileSummaryRisk } from "../diffUtils";
 import type { FunnelStageFilter } from "../FileTreeSidebar";
 import type { MrViewPrefsLocal } from "../viewPrefs";
 import { basenameOfPath, computeFunnelInspection, resolveL1Diagnostics } from "./helpers";
-import { useMrStore } from "./mrSignals";
+import { canRunWholeMrReview, useMrStore } from "./mrSignals";
 
 export interface MrFunnelPopoverProps {
   t: TranslateFn;
@@ -231,8 +231,7 @@ export function MrFunnelPopover({
       ((canResumeReview && reviewProgress) ||
         (mrReviewSession?.scope === "mr" &&
           mrReviewSession?.cancelled &&
-          configData?.config.enabled &&
-          enabledEngines.length > 0)),
+          canRunWholeMrReview(configData))),
   );
   const hasReviewedFiles = (reviewProgress?.reviewedPaths.length ?? 0) > 0;
   const resumeRemaining =
@@ -960,7 +959,7 @@ export function MrFunnelPopover({
       </div>
 
       <div class="mr-popover-actions">
-        {configData?.config.enabled && enabledEngines.length > 0 && (
+        {canRunWholeMrReview(configData) && (
           <>
             {mrReviewSession?.running ? (
               <button
@@ -1007,17 +1006,23 @@ export function MrFunnelPopover({
               snapshot.files.length > 0 && (
                 <button
                   type="button"
+                  id="btn-mr-review"
                   class="btn btn-sm btn-primary"
                   onClick={() => {
                     store.activePopover.value = null;
                     onStartHolisticReview({
-                      force: reviewableCount > 0 && reviewedCount >= reviewableCount,
+                      force:
+                        enabledEngines.length > 0 &&
+                        reviewableCount > 0 &&
+                        reviewedCount >= reviewableCount,
                       resume: false,
                       priorityPath: store.selectedPath.peek() ?? undefined,
                     });
                   }}
                 >
-                  {reviewableCount > 0 && reviewedCount >= reviewableCount
+                  {enabledEngines.length > 0 &&
+                  reviewableCount > 0 &&
+                  reviewedCount >= reviewableCount
                     ? t("mrRereviewAllBtn")
                     : t("mrReviewAllBtn")}
                 </button>

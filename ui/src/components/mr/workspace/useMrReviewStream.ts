@@ -12,7 +12,7 @@ import type {
 import type { FileReviewRuntimeState } from "../DiffViewer";
 import { isTrivialMoveFile, parseUnifiedDiffHunks } from "../diffUtils";
 import { isFileReviewCovered } from "./helpers";
-import type { MrWorkspaceStore } from "./mrSignals";
+import { isMrFunnelEnabled, type MrWorkspaceStore } from "./mrSignals";
 import {
   summarizeEngineRiskMap,
   syncEngineItemsIntoRiskMap,
@@ -163,48 +163,54 @@ export function prepareMrReviewStreamStart(
     };
 
     const prev = store.reviewsByPath.peek();
-    const next: Record<string, FileReviewRuntimeState> = isFullForceReset ? {} : { ...prev };
-    for (const p of targetSet) {
-      if (skippedByTriage.has(p)) continue;
-      if (opts.resume && resumedPathSet.has(p)) continue;
-      const existing = isFullForceReset ? undefined : prev[p];
-      const covered =
-        !opts.force &&
-        !opts.forceSynthesis &&
-        isFileReviewCovered(
-          existing,
-          enabledEngines.map((e) => e.id),
-          isLoadBalance,
-          cfg.config.synthesizer_enabled,
-        );
-      if (covered && existing) continue;
-      const engineStates = enabledEngines.map((eng) => {
-        const prevEng = existing?.engineStates.find((e) => e.engineId === eng.id);
-        if (!opts.force && opts.forceSynthesis && prevEng?.result && !prevEng.result.error) {
-          return prevEng;
-        }
-        if (!opts.force && prevEng?.result && !prevEng.result.error) {
-          return prevEng;
-        }
-        return {
-          engineId: eng.id,
-          engineName: eng.name,
-          model: eng.model,
-          status: "pending" as const,
-          result: undefined,
+    if (enabledEngines.length === 0) {
+      if (isFullForceReset) {
+        store.reviewsByPath.value = {};
+      }
+    } else {
+      const next: Record<string, FileReviewRuntimeState> = isFullForceReset ? {} : { ...prev };
+      for (const p of targetSet) {
+        if (skippedByTriage.has(p)) continue;
+        if (opts.resume && resumedPathSet.has(p)) continue;
+        const existing = isFullForceReset ? undefined : prev[p];
+        const covered =
+          !opts.force &&
+          !opts.forceSynthesis &&
+          isFileReviewCovered(
+            existing,
+            enabledEngines.map((e) => e.id),
+            isLoadBalance,
+            cfg.config.synthesizer_enabled,
+          );
+        if (covered && existing) continue;
+        const engineStates = enabledEngines.map((eng) => {
+          const prevEng = existing?.engineStates.find((e) => e.engineId === eng.id);
+          if (!opts.force && opts.forceSynthesis && prevEng?.result && !prevEng.result.error) {
+            return prevEng;
+          }
+          if (!opts.force && prevEng?.result && !prevEng.result.error) {
+            return prevEng;
+          }
+          return {
+            engineId: eng.id,
+            engineName: eng.name,
+            model: eng.model,
+            status: "pending" as const,
+            result: undefined,
+          };
+        });
+        next[p] = {
+          reviewing: true,
+          engineStates,
+          synthesis:
+            opts.force || opts.forceSynthesis ? null : (existing?.synthesis ?? null),
+          synthesizing: null,
+          synthesisError: null,
+          streamError: null,
         };
-      });
-      next[p] = {
-        reviewing: true,
-        engineStates,
-        synthesis:
-          opts.force || opts.forceSynthesis ? null : (existing?.synthesis ?? null),
-        synthesizing: null,
-        synthesisError: null,
-        streamError: null,
-      };
+      }
+      store.reviewsByPath.value = next;
     }
-    store.reviewsByPath.value = next;
   });
 
   return { isLoadBalance, targetSet, seenFindingKeysByEngine };
@@ -240,7 +246,8 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       const cfg = store.configData.peek();
       if (!snap || !cfg) return;
       const enabledEngines = cfg.engines.filter((e) => e.enabled);
-      if (enabledEngines.length === 0) return;
+      const allowPreFilterOnly = opts.scope === "mr" && isMrFunnelEnabled(cfg);
+      if (enabledEngines.length === 0 && !allowPreFilterOnly) return;
 
       stopActiveReviewStream();
       const seq = ++store.refs.activeReviewSeq;
@@ -388,7 +395,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       const cfg = store.configData.peek();
       if (!snap || !cfg) return;
       const enabledIds = cfg.engines.filter((e) => e.enabled).map((e) => e.id);
-      if (enabledIds.length === 0) return;
+      if (enabledIds.length === 0 && !isMrFunnelEnabled(cfg)) return;
 
       const reviewablePaths = snap.files.map((f) => f.path);
       if (reviewablePaths.length === 0) return;
