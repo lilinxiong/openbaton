@@ -673,7 +673,7 @@ export async function* streamReviewMr(
         reviewables.length > 0 &&
         targetEngines.length > 0 &&
         l2Reviewables.length > 0 &&
-        erroredEngineIds.size > 0 &&
+        (erroredEngineIds.size > 0 || skippedEngineIds.size > 0) &&
         reviewedPathSet.size < totalL2Files;
       if (reviewables.length === 0 || targetEngines.length > 0) {
         persistProgress(hasUnfinishedEngineError ? "error" : "completed");
@@ -757,7 +757,10 @@ export async function* streamReviewMr(
   } catch (error) {
     syncCompletedPaths?.();
     if (isAbortError(error)) {
-      const progress = persistProgress("cancelled");
+      const progress = isSynthesisOnly
+        ? (options.store?.getMrReviewProgress(mrKey, headSha) ??
+          buildProgress("cancelled"))
+        : persistProgress("cancelled");
       const cancelEvent: ReviewStreamEvent = {
         type: "cancelled",
         reviewedCount: progress.reviewedPaths.length,

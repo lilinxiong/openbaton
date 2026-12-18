@@ -577,10 +577,7 @@ export function loadPersistedReviewablesForSynthesis(params: {
   resultsByPath: Map<string, Map<string, EngineReviewResult>>;
   resultsByEngineId: Map<string, EngineReviewResult[]>;
 } {
-  const { options, candidateFiles, byId, targetEngines } = params;
-  const persistedReviews = options.store
-    ? options.store.listEngineReviews({ canonicalUrl: options.canonicalUrl })
-    : [];
+  const { options, candidateFiles, targetEngines } = params;
   const persistedTriages = options.store
     ? options.store.listFileTriages(options.canonicalUrl)
     : [];
@@ -588,22 +585,11 @@ export function loadPersistedReviewablesForSynthesis(params: {
   for (const entry of persistedTriages) {
     triageByKey.set(`${entry.path}\0${entry.fingerprint}`, entry);
   }
-  const explicitEngineSet =
-    options.engineIds && options.engineIds.length > 0
-      ? new Set(targetEngines.map((e) => e.id))
-      : null;
-
-  const reviewsByFileKey = new Map<string, EngineReviewResult[]>();
-  for (const row of persistedReviews) {
-    if (row.result.error) continue;
-    if (explicitEngineSet && !explicitEngineSet.has(row.engineId)) continue;
-    const resolved = byId.get(row.engineId);
-    if (resolved?.providerId && !resolved.enabled) continue;
-    const key = `${row.path}\0${row.fingerprint}\0${row.isLfs ? 1 : 0}`;
-    const list = reviewsByFileKey.get(key) ?? [];
-    list.push(row.result);
-    reviewsByFileKey.set(key, list);
-  }
+  const promptHash = computeMrCustomPromptHash(options.config.mr?.custom_prompt);
+  const allowUnsetPromptHash = options.incremental !== true;
+  const eligibleEngines = targetEngines.filter(
+    (engine) => !engine.providerId || engine.enabled,
+  );
 
   const reviewables: ReviewableMrFile[] = [];
   const skippedFiles: string[] = [];
@@ -620,8 +606,26 @@ export function loadPersistedReviewablesForSynthesis(params: {
     }
     const fingerprint = computeFileFingerprint(options.canonicalUrl, file);
     const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
-    const matchingReviews =
-      reviewsByFileKey.get(`${file.path}\0${fingerprint}\0${isLfs ? 1 : 0}`) ?? [];
+    const matchingReviews: EngineReviewResult[] = [];
+    if (options.store) {
+      for (const engine of eligibleEngines) {
+        const expectedModel = (engine.candidateModels[0] ?? engine.model ?? "").trim();
+        const cached = options.store.getEngineReview({
+          canonicalUrl: options.canonicalUrl,
+          path: file.path,
+          fingerprint,
+          isLfs,
+          engineId: engine.id,
+          ...(expectedModel ? { expectedModel } : {}),
+          ...(!isCodeRabbitPluginEngine(engine)
+            ? { promptHash, allowUnsetPromptHash }
+            : {}),
+        });
+        if (cached && !cached.error) {
+          matchingReviews.push(cached);
+        }
+      }
+    }
     const triage = triageByKey.get(`${file.path}\0${fingerprint}`);
     if (matchingReviews.length === 0 && triage?.skipDeepCr) {
       skippedFiles.push(file.path);
