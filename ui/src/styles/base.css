@@ -3603,6 +3603,19 @@
     }
 
     /* MR Settings Funnel & Cloud Cards */
+    .mr-funnel-l1-subsettings {
+      margin: 0 0 10px 14px;
+      padding-left: 14px;
+      border-left: 2px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+    }
+    .mr-funnel-l1-subsettings .pref-row {
+      padding: 8px 0;
+    }
+    .mr-funnel-l1-subsettings .pref-row:first-child {
+      padding-top: 4px;
+    }
     .mr-funnel-category-chips {
       display: flex;
       flex-wrap: wrap;

@@ -1131,7 +1131,7 @@ export function MrSettingsPanel({
             </div>
 
             {funnelL1Enabled && (
-              <>
+              <div class="mr-funnel-l1-subsettings">
                 <div class="pref-row">
                   <div style={{ flex: "1 1 260px", minWidth: 0 }}>
                     <label class="pref-row-label" htmlFor="select-funnel-l1-provider">
@@ -1200,7 +1200,7 @@ export function MrSettingsPanel({
                     )}
                   </div>
                 )}
-              </>
+              </div>
             )}
 
             <div class="pref-row">
