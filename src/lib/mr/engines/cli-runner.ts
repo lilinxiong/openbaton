@@ -2,14 +2,13 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isRecord } from "../../../types.js";
 import { redactProxyCredentials } from "../../proxy.js";
 import {
   makeAbortError,
   resolveEffectiveIdleTimeoutMs,
   resolveEffectiveTotalTimeoutMs,
 } from "./env-proxy.js";
-import { unwrapStreamingEventText } from "./extractors.js";
+import { createStreamingTextAccumulator } from "./extractors.js";
 import { createLineBuffer } from "./parser.js";
 import type { CliRunRequest, CliRunResult } from "./types.js";
 
@@ -219,45 +218,13 @@ export function createCliJsonStreamCollector(onTextChunk?: (chunk: string) => vo
   flush: () => void;
   getStreamedText: () => string;
 } {
-  let streamedText = "";
-  let lastFullText = "";
-  const emitDelta = (chunk: string) => {
-    if (!chunk) return;
-    streamedText += chunk;
-    onTextChunk?.(chunk);
-  };
+  const acc = createStreamingTextAccumulator(onTextChunk);
   const lineBuf = createLineBuffer((rawLine) => {
-    const trimmed = rawLine.replace(/\r$/, "").trim();
-    if (!trimmed) return;
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (!isRecord(parsed)) return;
-      const info = unwrapStreamingEventText(parsed);
-      if (info.directLine) {
-        emitDelta(`${trimmed}\n`);
-      } else if (info.delta) {
-        emitDelta(info.delta);
-      } else if (info.full) {
-        if (streamedText && info.full.trim() === streamedText.trim()) {
-          lastFullText = info.full;
-        } else if (info.full.startsWith(lastFullText)) {
-          const suffix = info.full.slice(lastFullText.length);
-          lastFullText = info.full;
-          if (suffix && !streamedText.endsWith(suffix)) {
-            emitDelta(suffix);
-          }
-        } else if (!streamedText) {
-          lastFullText = info.full;
-          emitDelta(info.full);
-        }
-      }
-    } catch {
-      // ignore non-JSON stdout lines during live streaming
-    }
+    acc.pushLine(rawLine);
   });
   return {
     push: lineBuf.push,
     flush: lineBuf.flush,
-    getStreamedText: () => streamedText,
+    getStreamedText: acc.getText,
   };
 }

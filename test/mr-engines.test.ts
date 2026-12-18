@@ -8,7 +8,9 @@ import {
 } from "../src/lib/mr/engines/api-sdk.js";
 import {
   extractApiResponseText,
+  extractGeminiApiCliOutput,
   stripLeadingSseComments,
+  unwrapStreamingEventText,
 } from "../src/lib/mr/engines/extractors.js";
 import { httpJsonRequest } from "../src/lib/mr/engines/http.js";
 import type { MrReviewEngineConfig } from "../src/lib/mr/types.js";
@@ -277,5 +279,105 @@ describe("MR engine SSE keep-alive comment handling and transient retries", () =
     );
 
     assert.equal(calls, 1);
+  });
+
+  it("unwrapStreamingEventText and extractGeminiApiCliOutput unwrap data envelopes and ignore thought deltas", () => {
+    assert.deepEqual(
+      unwrapStreamingEventText({
+        data: { type: "step.delta", delta: { type: "text", text: "hello " } },
+      }),
+      { delta: "hello " },
+    );
+    assert.deepEqual(
+      unwrapStreamingEventText({
+        data: { type: "step.delta", delta: { type: "thought", thought: "secret reasoning" } },
+      }),
+      {},
+    );
+    assert.deepEqual(
+      unwrapStreamingEventText({
+        data: { type: "step.delta", delta: { type: "thought", text: "should ignore" } },
+      }),
+      {},
+    );
+    assert.deepEqual(
+      unwrapStreamingEventText({
+        data: { type: "content.delta", delta: { type: "text", text: "world" } },
+      }),
+      { delta: "world" },
+    );
+    assert.deepEqual(
+      unwrapStreamingEventText({
+        data: { type: "content.delta", text: "!" },
+      }),
+      { delta: "!" },
+    );
+    assert.deepEqual(
+      unwrapStreamingEventText({
+        data: {
+          type: "interaction.complete",
+          interaction: {
+            id: "v1_1",
+            status: "completed",
+            outputs: [{ type: "text", text: "final output" }],
+          },
+        },
+      }),
+      { full: "final output" },
+    );
+    // Direct unwrapped shapes preserved
+    assert.deepEqual(
+      unwrapStreamingEventText({ type: "content_block_delta", delta: { text: "anth" } }),
+      { delta: "anth" },
+    );
+    assert.deepEqual(
+      unwrapStreamingEventText({ type: "finding", path: "a.ts" }),
+      { directLine: true },
+    );
+
+    const ndjson = [
+      JSON.stringify({ data: { type: "interaction.start", interaction: { id: "v1_1", status: "in_progress" } } }),
+      JSON.stringify({ data: { type: "step.delta", delta: { type: "thought", thought: "thinking" } } }),
+      JSON.stringify({ data: { type: "step.delta", delta: { type: "text", text: '{"items":[' } } }),
+      JSON.stringify({ data: { type: "content.delta", delta: { type: "text", text: '{"hunk":1}' } } }),
+      JSON.stringify({ data: { type: "step.delta", delta: { type: "text", text: "]}" } } }),
+      JSON.stringify({
+        data: {
+          type: "interaction.complete",
+          interaction: {
+            id: "v1_1",
+            status: "completed",
+            steps: [{ type: "model_output", content: [{ type: "text", text: '{"items":[{"hunk":1}]}' }] }],
+          },
+        },
+      }),
+    ].join("\n");
+    assert.equal(extractGeminiApiCliOutput(ndjson), '{"items":[{"hunk":1}]}');
+
+    const completedOnlyNdjson = [
+      JSON.stringify({ data: { type: "interaction.start", interaction: { id: "v1_2", status: "in_progress" } } }),
+      JSON.stringify({
+        data: {
+          type: "interaction.complete",
+          interaction: {
+            id: "v1_2",
+            status: "completed",
+            outputs: [{ type: "text", text: '{"items":[]}' }],
+          },
+        },
+      }),
+    ].join("\n");
+    assert.equal(extractGeminiApiCliOutput(completedOnlyNdjson), '{"items":[]}');
+
+    const failedNdjson = [
+      JSON.stringify({ data: { type: "step.delta", delta: { type: "text", text: "partial" } } }),
+      JSON.stringify({
+        data: {
+          type: "interaction.complete",
+          interaction: { id: "v1_3", status: "failed", error: { message: "quota exceeded" } },
+        },
+      }),
+    ].join("\n");
+    assert.throws(() => extractGeminiApiCliOutput(failedNdjson), /failed: quota exceeded/);
   });
 });
