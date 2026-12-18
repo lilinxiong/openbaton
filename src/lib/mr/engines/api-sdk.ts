@@ -194,6 +194,9 @@ export async function invokeApiKeyEngine(
     if (!provider) {
       throw new Error(`Global provider "${providerId}" was not found in config`);
     }
+    if (provider.enabled === false) {
+      throw new Error(`Global provider "${providerId}" is disabled`);
+    }
     if (!options.canonicalUrl) {
       throw new Error(
         `Missing MR canonicalUrl for global provider "${providerId}" host whitelist check`,

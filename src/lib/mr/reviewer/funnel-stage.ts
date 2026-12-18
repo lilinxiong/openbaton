@@ -121,7 +121,7 @@ export async function* runMrFunnelStage(params: {
       if (preResolvedL1.engine) {
         l1Status = "running";
         shouldRunL1 = true;
-      } else if (!rawL1ProviderId) {
+      } else if (!rawL1ProviderId || preResolvedL1.disabled) {
         l1Status = "skipped";
         l1Reason =
           preResolvedL1.error ??

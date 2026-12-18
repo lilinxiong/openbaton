@@ -204,6 +204,9 @@ export function createProvidersRouteHandler(
         if (!body) {
           throw new HttpError(400, "Invalid request body: expected JSON object");
         }
+        if (body.enabled !== undefined && typeof body.enabled !== "boolean") {
+          throw new HttpError(400, "enabled must be a boolean");
+        }
         if (body.acceptDisclaimer !== undefined && typeof body.acceptDisclaimer !== "boolean") {
           throw new HttpError(400, "acceptDisclaimer must be a boolean");
         }
@@ -237,6 +240,7 @@ export function createProvidersRouteHandler(
         const rawProvider = {
           ...(current ?? {}),
           id,
+          ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
           ...(body.name !== undefined ? { name: body.name } : {}),
           ...(body.preset !== undefined ? { preset: body.preset } : {}),
           ...(body.protocol !== undefined ? { protocol: body.protocol } : {}),

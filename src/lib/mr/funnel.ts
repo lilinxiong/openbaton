@@ -126,6 +126,8 @@ export interface RunFunnelL1TriageResult {
   inputCount?: number;
   cachedCount?: number;
   analyzedCount?: number;
+  disabled?: boolean;
+  skippedReason?: string;
   error?: string;
 }
 
@@ -270,6 +272,7 @@ export interface ResolveL1TriageEngineResult {
   providerId?: string;
   providerName?: string;
   model?: string;
+  disabled?: boolean;
   error?: string;
 }
 
@@ -333,7 +336,7 @@ export function resolveL1TriageEngine(
 
     // (i) First configured global provider with a triage model, base_url, API key, and allowed host
     for (const provider of Object.values(options.config.providers ?? {})) {
-      if (!provider) continue;
+      if (!provider || provider.enabled === false) continue;
       const triageModel = resolveProviderModelForMode(provider, "triage");
       if (!triageModel) continue;
       if (!provider.base_url?.trim()) continue;
@@ -382,6 +385,16 @@ export function resolveL1TriageEngine(
   const globalProvider = options.config.providers?.[normalizedProviderId];
 
   if (globalProvider) {
+    if (globalProvider.enabled === false) {
+      return {
+        engine: null,
+        providerId: globalProvider.id,
+        providerName: globalProvider.name,
+        disabled: true,
+        error: `Provider "${globalProvider.id}" is disabled; skipping L1 semantic triage and failing open to Deep CR`,
+      };
+    }
+
     // Hard-gate MUST throw before any network request or diff transmission
     assertProviderHostAllowed({
       provider: globalProvider,
@@ -597,7 +610,9 @@ export async function runFunnelL1Triage(
       inputCount,
       cachedCount,
       analyzedCount: 0,
-      error: errMsg,
+      ...(resolved.disabled
+        ? { disabled: true, skippedReason: errMsg }
+        : { error: errMsg }),
     };
   }
 

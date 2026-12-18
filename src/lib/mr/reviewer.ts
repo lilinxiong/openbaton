@@ -6,7 +6,11 @@ import {
   type ResolvedReviewEngine,
 } from "./engines.js";
 import { runMrFunnelStage } from "./reviewer/funnel-stage.js";
-import { isAbortError, throwIfAborted } from "./reviewer/helpers.js";
+import {
+  isAbortError,
+  isSynthesizerProviderDisabled,
+  throwIfAborted,
+} from "./reviewer/helpers.js";
 import { stageHolisticReviewDir } from "./reviewer/holistic.js";
 import { runHolisticSynthesisStage } from "./reviewer/holistic-synthesis.js";
 import {
@@ -161,7 +165,9 @@ export async function* streamReviewMr(
       targetEngines = [];
       for (const id of options.engineIds) {
         const found = byId.get(id);
-        if (found) targetEngines.push(found);
+        if (found && !(found.providerId && !found.enabled)) {
+          targetEngines.push(found);
+        }
       }
     } else {
       targetEngines = allResolved.filter((e) => e.enabled);
@@ -314,7 +320,11 @@ export async function* streamReviewMr(
     throwIfAborted(options.signal);
 
     let syntheses: SynthesizedReviewResult[] = [];
-    if (mrConfig.mode === "cross_review" && mrConfig.synthesizer_enabled) {
+    if (
+      mrConfig.mode === "cross_review" &&
+      mrConfig.synthesizer_enabled &&
+      !isSynthesizerProviderDisabled(options.config, mrConfig.synthesizer_engine_id, byId)
+    ) {
       syntheses = yield* runHolisticSynthesisStage({
         options,
         synthesizerEngineId: mrConfig.synthesizer_engine_id,

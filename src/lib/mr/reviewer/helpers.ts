@@ -1,4 +1,5 @@
 import { isRecord } from "../../../types.js";
+import type { Config } from "../../config.js";
 import { snapFindingToDiff, type ExtractedHunkContexts } from "../context.js";
 import type { ResolvedReviewEngine } from "../engines.js";
 import type {
@@ -249,6 +250,9 @@ export function isEngineUsableForSynthesis(engine: ResolvedReviewEngine): boolea
   if (engine.kind === "plugin") {
     return false;
   }
+  if (engine.providerId && !engine.enabled) {
+    return false;
+  }
   if (engine.kind === "builtin-cli") {
     return engine.candidateModels.length > 0;
   }
@@ -256,6 +260,25 @@ export function isEngineUsableForSynthesis(engine: ResolvedReviewEngine): boolea
     return engine.cliPreset === "gemini-api" || Boolean(engine.command?.trim());
   }
   return Boolean(engine.hasApiKey && engine.baseUrl && engine.model);
+}
+
+/** Return true when `synthesizerEngineId` resolves to a global provider with `enabled === false`. */
+export function isSynthesizerProviderDisabled(
+  config: Config,
+  synthesizerEngineId: string,
+  byId?: ReadonlyMap<string, ResolvedReviewEngine>,
+): boolean {
+  const trimmed = synthesizerEngineId.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("provider:")) {
+    const providerId = trimmed.slice("provider:".length).trim();
+    return config.providers?.[providerId]?.enabled === false;
+  }
+  const resolved = byId?.get(trimmed);
+  if (resolved) {
+    return Boolean(resolved.providerId && !resolved.enabled);
+  }
+  return config.providers?.[trimmed]?.enabled === false;
 }
 
 export function isCodeRabbitPluginEngine(engine: ResolvedReviewEngine): boolean {

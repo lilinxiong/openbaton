@@ -246,6 +246,7 @@ interface ProviderDraft {
   hasApiKey: boolean;
   apiKeyHint: string;
   disclaimer_accepted_at?: string;
+  enabled: boolean;
   mr_enabled?: boolean;
   allowed_hosts: string[];
 }
@@ -312,6 +313,7 @@ function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
     hasApiKey: Boolean(provider.hasApiKey),
     apiKeyHint: provider.apiKeyHint || provider.maskedApiKey || "",
     disclaimer_accepted_at: provider.disclaimer_accepted_at,
+    enabled: provider.enabled !== false,
     mr_enabled: provider.mr_enabled,
     allowed_hosts: [...(provider.allowed_hosts ?? [])],
   };
@@ -356,6 +358,7 @@ function draftFromPreset(
     hasApiKey: false,
     apiKeyHint: "",
     disclaimer_accepted_at: undefined,
+    enabled: true,
     mr_enabled: false,
     allowed_hosts: [],
   };
@@ -384,6 +387,8 @@ export function ProvidersView({
   const [fetchingModels, setFetchingModels] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const [togglingIds, setTogglingIds] = useState<Record<string, boolean>>({});
+  const [toggleError, setToggleError] = useState<string | null>(null);
   const [globalDisclaimerAcceptedAt, setGlobalDisclaimerAcceptedAt] = useState<string>("");
   const [disclaimerChecked, setDisclaimerChecked] = useState<boolean>(false);
   const [disclaimerExpanded, setDisclaimerExpanded] = useState<boolean>(false);
@@ -495,11 +500,66 @@ export function ProvidersView({
       investigation_models: current.investigation_models,
       review_models: current.review_models,
       triage_models: current.triage_models,
+      enabled: current.enabled,
       ...(current.apiKeyInput.trim() ? { apiKey: current.apiKeyInput.trim() } : {}),
       ...(current.clearApiKey ? { clearApiKey: true } : {}),
       ...extra,
     };
     return payload;
+  };
+
+  const handleToggleProviderEnabled = async (
+    provider: ApiProviderStatus,
+    nextEnabled: boolean,
+  ) => {
+    if (togglingIds[provider.id]) return;
+    const prevEnabled = provider.enabled !== false;
+    setTogglingIds((prev) => ({ ...prev, [provider.id]: true }));
+    setToggleError(null);
+    setProviders((prev) => {
+      const next = prev.map((p) => (p.id === provider.id ? { ...p, enabled: nextEnabled } : p));
+      onProvidersChanged?.(next);
+      return next;
+    });
+    setDraft((prev) =>
+      prev && !prev.isNew && prev.id === provider.id ? { ...prev, enabled: nextEnabled } : prev,
+    );
+    try {
+      const res = await saveProvider(token, provider.id, { enabled: nextEnabled });
+      const saved = res.provider;
+      setProviders((prev) => {
+        const next = prev.map((p) => (p.id === saved.id ? saved : p));
+        onProvidersChanged?.(next);
+        return next;
+      });
+      setDraft((prev) =>
+        prev && !prev.isNew && prev.id === saved.id
+          ? { ...prev, enabled: saved.enabled !== false }
+          : prev,
+      );
+    } catch (err) {
+      const errText = t("providerToggleFailedMsg", {
+        err: err instanceof Error ? err.message : String(err),
+      });
+      setProviders((prev) => {
+        const reverted = prev.map((p) =>
+          p.id === provider.id ? { ...p, enabled: prevEnabled } : p,
+        );
+        onProvidersChanged?.(reverted);
+        return reverted;
+      });
+      setDraft((prev) =>
+        prev && !prev.isNew && prev.id === provider.id ? { ...prev, enabled: prevEnabled } : prev,
+      );
+      setToggleError(errText);
+      onBanner?.("error", errText);
+    } finally {
+      setTogglingIds((prev) => {
+        const next = { ...prev };
+        delete next[provider.id];
+        return next;
+      });
+    }
   };
 
   const persistDraft = async (
@@ -882,6 +942,14 @@ export function ProvidersView({
             <div class="field-label" style={{ marginBottom: "8px" }}>
               {t("providersListTitle")}
             </div>
+            {toggleError && (
+              <div class="notice error provider-toggle-error" role="alert">
+                <span>{toggleError}</span>
+                <button type="button" class="btn btn-sm" onClick={() => setToggleError(null)}>
+                  {t("dismiss")}
+                </button>
+              </div>
+            )}
             {loading && providers.length === 0 ? (
               <div class="field-hint">{t("loadingState")}</div>
             ) : providers.length === 0 && !draft?.isNew ? (
@@ -890,6 +958,8 @@ export function ProvidersView({
               <div class="providers-list">
                 {providers.map((p) => {
                   const active = !draft?.isNew && selectedId === p.id;
+                  const isEnabled = p.enabled !== false;
+                  const isToggling = Boolean(togglingIds[p.id]);
                   const bal = balanceByProviderId[p.id];
                   const primaryBal = bal?.ok && bal.supported ? bal.balances?.[0] : undefined;
                   const cardQuotas =
@@ -897,16 +967,23 @@ export function ProvidersView({
                       ? bal.quotas.slice(0, 2)
                       : [];
                   return (
-                    <button
+                    <div
                       key={p.id}
-                      type="button"
-                      class={`provider-list-item ${active ? "active" : ""}`}
+                      role="button"
+                      tabIndex={0}
+                      class={`provider-list-item ${active ? "active" : ""} ${!isEnabled ? "is-disabled" : ""}`}
                       data-provider-id={p.id}
                       onClick={() => selectExistingProvider(p)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          selectExistingProvider(p);
+                        }
+                      }}
                     >
                       <div class="provider-list-item-top">
                         <strong class="provider-list-name">{p.name}</strong>
-                        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                        <span class="provider-list-item-controls">
                           {cardQuotas.length > 1 ? (
                             cardQuotas.map((q) => (
                               <span
@@ -941,16 +1018,44 @@ export function ProvidersView({
                                 : t("providerApiKeyNotSet")
                             }
                           />
+                          <label
+                            class={`toggle provider-card-toggle ${isToggling ? "is-busy" : ""}`}
+                            title={t("providerToggleTitle")}
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              id={`toggle-provider-card-${p.id}`}
+                              type="checkbox"
+                              aria-label={p.name}
+                              checked={isEnabled}
+                              disabled={isToggling}
+                              onChange={(e) => {
+                                e.stopPropagation();
+                                void handleToggleProviderEnabled(
+                                  p,
+                                  (e.currentTarget as HTMLInputElement).checked,
+                                );
+                              }}
+                            />
+                            <span class="toggle-track"><span class="toggle-thumb" /></span>
+                          </label>
                         </span>
                       </div>
                       <div class="provider-list-item-meta">
                         <span class="badge mono">{p.id}</span>
                         <span class="badge">{p.protocol}</span>
-                        {p.mr_enabled && (
-                          <span class="badge enabled">{t("providerMrActiveBadge")}</span>
+                        {!isEnabled ? (
+                          <span class="badge provider-disabled-badge">
+                            {t("providerDisabledBadge")}
+                          </span>
+                        ) : (
+                          p.mr_enabled && (
+                            <span class="badge enabled">{t("providerMrActiveBadge")}</span>
+                          )
                         )}
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
                 {draft?.isNew && (
@@ -1010,9 +1115,40 @@ export function ProvidersView({
                             })
                           : t("providerApiKeyNotSet")}
                       </span>
+                      {!draft.enabled && (
+                        <span class="badge provider-disabled-badge">
+                          {t("providerDisabledBadge")}
+                        </span>
+                      )}
                     </h3>
                   </div>
                   <div class="header-actions">
+                    <label
+                      class={`toggle provider-detail-toggle ${!draft.isNew && togglingIds[draft.id] ? "is-busy" : ""}`}
+                      title={t("providerToggleTitle")}
+                    >
+                      <input
+                        id="toggle-provider-detail-enabled"
+                        type="checkbox"
+                        checked={draft.enabled}
+                        disabled={!draft.isNew && Boolean(togglingIds[draft.id])}
+                        onChange={(e) => {
+                          const nextEnabled = (e.currentTarget as HTMLInputElement).checked;
+                          if (draft.isNew) {
+                            setDraft((prev) => (prev ? { ...prev, enabled: nextEnabled } : prev));
+                            return;
+                          }
+                          const targetProvider = providers.find((p) => p.id === draft.id);
+                          if (targetProvider) {
+                            void handleToggleProviderEnabled(targetProvider, nextEnabled);
+                          }
+                        }}
+                      />
+                      <span class="toggle-track"><span class="toggle-thumb" /></span>
+                      <span>
+                        {draft.enabled ? t("enabled") : t("providerDisabledBadge")}
+                      </span>
+                    </label>
                     {!draft.isNew && (
                       <button
                         type="button"

@@ -12,6 +12,7 @@ import {
   AsyncEventQueue,
   isAbortError,
   isEngineUsableForSynthesis,
+  isSynthesizerProviderDisabled,
   throwIfAborted,
 } from "./helpers.js";
 import {
@@ -57,6 +58,9 @@ export async function* runHolisticSynthesisStage(params: {
   } = params;
 
   const syntheses: SynthesizedReviewResult[] = [];
+  if (isSynthesizerProviderDisabled(options.config, synthesizerEngineId, byId)) {
+    return syntheses;
+  }
   const synthesizer = byId.get(synthesizerEngineId);
   if (!synthesizer) {
     const ev: ReviewStreamEvent = {

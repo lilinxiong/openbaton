@@ -281,6 +281,7 @@ export function resolveAvailableEngines(
   for (const provider of Object.values(config.providers ?? {})) {
     if (!provider || provider.mr_enabled !== true) continue;
     const engineId = `provider:${provider.id}`;
+    const providerEnabled = provider.enabled !== false;
     const hasApiKey = Boolean(
       secretsData
         ? secretsData.engineApiKeys[engineId]?.trim()
@@ -293,6 +294,9 @@ export function resolveAvailableEngines(
     const candidateModels = [...provider.review_models];
     const model = candidateModels[0] ?? "";
     const missingParts: string[] = [];
+    if (!providerEnabled) {
+      missingParts.push("Provider is disabled");
+    }
     if (!effectiveDisclaimer) {
       missingParts.push("Provider disclaimer has not been accepted");
     }
@@ -308,7 +312,7 @@ export function resolveAvailableEngines(
       providerId: provider.id,
       name: provider.name,
       kind: "api-key",
-      enabled: true,
+      enabled: providerEnabled,
       protocol: provider.protocol,
       preset: provider.preset as MrApiEnginePreset,
       baseUrl: provider.base_url,
@@ -316,6 +320,7 @@ export function resolveAvailableEngines(
       candidateModels,
       hasApiKey,
       available:
+        providerEnabled &&
         effectiveDisclaimer &&
         hasAllowedHosts &&
         hasApiKey &&

@@ -3341,4 +3341,390 @@ describe("MR Funnel custom_prompt config, prompt injection, and cache invalidati
       store.close();
     }
   });
+
+  it("supports ProviderConfig.enabled toggle in TOML, /api/providers, and skips disabled providers across L1/L2/synthesis", async () => {
+    const { home, cwd, env } = isolatedEnv();
+
+    // 1. TOML round-trip: omit enabled when true/undefined, emit enabled = false when disabled
+    const baseCfg: Config = {
+      schema_version: CONFIG_SCHEMA_VERSION,
+      cli: { alpha: { enabled: true } },
+      providers: {
+        kimi: {
+          id: "kimi",
+          name: "Kimi",
+          preset: "kimi",
+          protocol: "openai-compatible",
+          base_url: "https://api.moonshot.cn/v1",
+          models: ["kimi-k2"],
+          execution_models: [],
+          implementation_models: [],
+          investigation_models: [],
+          review_models: ["kimi-k2"],
+          triage_models: ["kimi-k2"],
+          disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
+          mr_enabled: true,
+          allowed_hosts: ["github.com"],
+        },
+        deepseek: {
+          id: "deepseek",
+          name: "DeepSeek",
+          preset: "deepseek",
+          protocol: "openai-compatible",
+          base_url: "https://api.deepseek.com/v1",
+          enabled: true,
+          models: ["deepseek-chat"],
+          execution_models: [],
+          implementation_models: [],
+          investigation_models: [],
+          review_models: ["deepseek-chat"],
+          triage_models: ["deepseek-chat"],
+          disclaimer_accepted_at: "2026-01-01T00:00:00.000Z",
+          mr_enabled: true,
+          allowed_hosts: ["github.com"],
+        },
+      },
+    };
+    saveConfig(cwd, baseCfg, { env });
+    const rawEnabledToml = fs.readFileSync(configPath(cwd, { env }), "utf8");
+    assert.equal(rawEnabledToml.includes("enabled = false"), false);
+    assert.equal(rawEnabledToml.includes("[providers.kimi]\nid = \"kimi\"\nname = \"Kimi\"\npreset = \"kimi\"\nprotocol = \"openai-compatible\"\nbase_url = \"https://api.moonshot.cn/v1\"\nmodels"), true);
+
+    const disabledCfg: Config = {
+      ...baseCfg,
+      providers: {
+        ...baseCfg.providers!,
+        kimi: {
+          ...baseCfg.providers!.kimi,
+          enabled: false,
+        },
+      },
+    };
+    saveConfig(cwd, disabledCfg, { env });
+    const rawDisabledToml = fs.readFileSync(configPath(cwd, { env }), "utf8");
+    assert.ok(rawDisabledToml.includes("enabled = false"));
+    const reloaded = loadConfig(cwd, { env });
+    assert.equal(reloaded.providers?.kimi.enabled, false);
+    assert.equal(reloaded.providers?.deepseek.enabled, undefined);
+
+    // 2. /api/providers GET summary & PUT toggle without re-sending API key
+    setProviderApiKey("kimi", "sk-kimi-secret-1234", { env });
+    setProviderApiKey("deepseek", "sk-ds-secret-5678", { env });
+
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0, autoShutdown: false });
+    openServers.push(ui);
+
+    const getRes = await fetch(`${ui.origin}/api/providers`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(getRes.status, 200);
+    const getJson = (await getRes.json()) as {
+      ok: boolean;
+      providers: Array<{ id: string; enabled: boolean; hasApiKey: boolean }>;
+    };
+    const kimiSummary0 = getJson.providers.find((p) => p.id === "kimi");
+    const dsSummary0 = getJson.providers.find((p) => p.id === "deepseek");
+    assert.equal(kimiSummary0?.enabled, false);
+    assert.equal(kimiSummary0?.hasApiKey, true);
+    assert.equal(dsSummary0?.enabled, true);
+    assert.equal(dsSummary0?.hasApiKey, true);
+
+    // Invalid enabled type returns 400
+    const badToggleRes = await fetch(`${ui.origin}/api/providers/kimi`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ enabled: "no" }),
+    });
+    assert.equal(badToggleRes.status, 400);
+
+    // Quick toggle enabled=true without apiKey preserves secret and omits enabled from TOML
+    const enableRes = await fetch(`${ui.origin}/api/providers/kimi`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(enableRes.status, 200);
+    const enableJson = (await enableRes.json()) as {
+      ok: boolean;
+      provider: { id: string; enabled: boolean; hasApiKey: boolean; apiKeyHint: string };
+    };
+    assert.equal(enableJson.provider.enabled, true);
+    assert.equal(enableJson.provider.hasApiKey, true);
+    assert.equal(getProviderApiKey("kimi", { env }), "sk-kimi-secret-1234");
+    assert.equal(fs.readFileSync(configPath(cwd, { env }), "utf8").includes("enabled = false"), false);
+
+    // Quick toggle enabled=false without apiKey persists enabled=false and preserves secret
+    const disableRes = await fetch(`${ui.origin}/api/providers/kimi`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(disableRes.status, 200);
+    const disableJson = (await disableRes.json()) as {
+      ok: boolean;
+      provider: { id: string; enabled: boolean; hasApiKey: boolean };
+    };
+    assert.equal(disableJson.provider.enabled, false);
+    assert.equal(disableJson.provider.hasApiKey, true);
+    assert.equal(getProviderApiKey("kimi", { env }), "sk-kimi-secret-1234");
+
+    // 3. Deep CR engine discovery marks disabled provider as disabled & unavailable
+    const resolvedEngines = resolveAvailableEngines(disabledCfg, { env });
+    const kimiEngine = resolvedEngines.find((e) => e.id === "provider:kimi");
+    const dsEngine = resolvedEngines.find((e) => e.id === "provider:deepseek");
+    assert.equal(kimiEngine?.enabled, false);
+    assert.equal(kimiEngine?.available, false);
+    assert.match(kimiEngine?.unavailableReason ?? "", /disabled/i);
+    assert.equal(dsEngine?.enabled, true);
+    assert.equal(dsEngine?.available, true);
+
+    // Direct invokeReviewEngine fails closed for disabled global provider
+    await assert.rejects(
+      () =>
+        invokeReviewEngine({
+          engine: kimiEngine!,
+          config: disabledCfg,
+          secrets: { env },
+          systemPrompt: "sys",
+          userPrompt: "usr",
+          jsonSchema: { type: "object" },
+          canonicalUrl: "https://github.com/org/repo/pull/901",
+        }),
+      /disabled/i,
+    );
+
+    // 4. L1 triage: auto-select skips disabled kimi and selects deepseek; explicit l1_provider_id='kimi' skips cleanly
+    const autoL1 = resolveL1TriageEngine({
+      canonicalUrl: "https://github.com/org/repo/pull/901",
+      funnelConfig: {
+        l0_enabled: true,
+        l1_enabled: true,
+        filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+      },
+      config: disabledCfg,
+      secrets: { env },
+    });
+    assert.ok(autoL1.engine);
+    assert.equal(autoL1.providerId, "deepseek");
+
+    const explicitDisabledL1 = resolveL1TriageEngine({
+      canonicalUrl: "https://github.com/org/repo/pull/901",
+      funnelConfig: {
+        l0_enabled: true,
+        l1_enabled: true,
+        l1_provider_id: "kimi",
+        filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+      },
+      config: disabledCfg,
+      secrets: { env },
+    });
+    assert.equal(explicitDisabledL1.engine, null);
+    assert.equal(explicitDisabledL1.disabled, true);
+    assert.match(explicitDisabledL1.error ?? "", /disabled/i);
+
+    const sampleFile: MrFileDiff = {
+      path: "src/app.ts",
+      oldPath: "src/app.ts",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch: "@@ -1,1 +1,1 @@\n-const a = 1;\n+const a = 2;",
+    };
+    const l1RunRes = await runFunnelL1Triage({
+      canonicalUrl: "https://github.com/org/repo/pull/901",
+      items: [{ file: sampleFile, fingerprint: "fp-disabled-l1" }],
+      funnelConfig: {
+        l0_enabled: true,
+        l1_enabled: true,
+        l1_provider_id: "kimi",
+        filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+      },
+      config: disabledCfg,
+      secrets: { env },
+    });
+    assert.equal(l1RunRes.disabled, true);
+    assert.equal(l1RunRes.error, undefined);
+    assert.equal(l1RunRes.analyzedCount, 0);
+    assert.equal(l1RunRes.triages.length, 1);
+    assert.equal(l1RunRes.triages[0].skipDeepCr, false);
+
+    // 5. End-to-end streamReviewMr skips disabled kimi in L1, L2 (cross_review & load_balance), and synthesis
+    const requestedUrls: string[] = [];
+    const mrFetchOverride: ReviewFetchLike = async (url, init) => {
+      requestedUrls.push(url);
+      if (url.startsWith("https://api.moonshot.cn/")) {
+        throw new Error(`Disabled provider kimi should never be called (${url})`);
+      }
+      const bodyStr = String(init?.body ?? "");
+      const parsedBody = JSON.parse(bodyStr || "{}") as { stream?: boolean };
+      if (parsedBody.stream) {
+        const sse = [
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: `${JSON.stringify({
+                    type: "finding",
+                    path: "src/app.ts",
+                    hunk: 1,
+                    side: "new",
+                    newLine: 1,
+                    risk: "low",
+                    reason: "DeepSeek checked change",
+                    suggestion: "Looks fine",
+                  })}\n`,
+                },
+              },
+            ],
+          })}`,
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: `${JSON.stringify({
+                    type: "file_reviewed",
+                    path: "src/app.ts",
+                    risk: "low",
+                    summary: "Checked by DeepSeek",
+                  })}\n`,
+                },
+              },
+            ],
+          })}`,
+          "data: [DONE]\n",
+        ].join("\n\n");
+        return new Response(sse, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: [{ hunk: 1, risk: "low", reason: "DeepSeek file ok", suggestion: "None" }],
+                }),
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const crossCfg: Config = {
+      ...disabledCfg,
+      mr: {
+        ...normalizeMrConfig({
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: true,
+          synthesizer_engine_id: "provider:kimi",
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            l1_provider_id: "kimi",
+            filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+          },
+        }),
+      },
+    };
+    const crossEvents: ReviewStreamEvent[] = [];
+    const crossIter = streamReviewMr({
+      canonicalUrl: "https://github.com/org/repo/pull/902",
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      files: [sampleFile],
+      config: crossCfg,
+      secrets: { env },
+      engineIds: ["provider:kimi", "provider:deepseek"],
+      fetchOverride: mrFetchOverride,
+      onEvent: (ev) => {
+        crossEvents.push(ev);
+      },
+    });
+    let crossNext = await crossIter.next();
+    while (!crossNext.done) {
+      crossNext = await crossIter.next();
+    }
+    const crossOut = crossNext.value;
+
+    assert.equal(requestedUrls.some((u) => u.includes("moonshot.cn")), false);
+    assert.equal(requestedUrls.some((u) => u.includes("deepseek.com")), true);
+    assert.ok(crossOut.engines["provider:deepseek"]?.length === 1);
+    assert.equal(crossOut.engines["provider:kimi"], undefined);
+    assert.deepEqual(crossOut.syntheses, []);
+    assert.equal(crossEvents.some((e) => e.type === "engine_error"), false);
+    assert.equal(crossEvents.some((e) => e.type === "synthesis_error"), false);
+    const l2StartEv = crossEvents.find(
+      (e): e is Extract<ReviewStreamEvent, { type: "funnel_stage" }> =>
+        e.type === "funnel_stage" && e.stage === "l2_start",
+    );
+    assert.equal(l2StartEv?.l1Status, "skipped");
+    assert.match(l2StartEv?.l1Reason ?? "", /disabled/i);
+
+    // Load-balance mode also skips disabled kimi and uses deepseek without erroring
+    requestedUrls.length = 0;
+    const lbCfg: Config = {
+      ...crossCfg,
+      mr: {
+        ...crossCfg.mr!,
+        mode: "load_balance",
+      },
+    };
+    const lbEvents: ReviewStreamEvent[] = [];
+    const lbIter = streamReviewMr({
+      canonicalUrl: "https://github.com/org/repo/pull/903",
+      baseSha: "c".repeat(40),
+      headSha: "d".repeat(40),
+      files: [sampleFile],
+      config: lbCfg,
+      secrets: { env },
+      roundRobinOffset: 0,
+      fetchOverride: mrFetchOverride,
+      onEvent: (ev) => {
+        lbEvents.push(ev);
+      },
+    });
+    let lbNext = await lbIter.next();
+    while (!lbNext.done) {
+      lbNext = await lbIter.next();
+    }
+    const lbOut = lbNext.value;
+    assert.equal(requestedUrls.some((u) => u.includes("moonshot.cn")), false);
+    assert.ok(lbOut.engines["provider:deepseek"]?.length === 1);
+    assert.equal(lbEvents.some((e) => e.type === "engine_error"), false);
+
+    // Single-file review also skips disabled kimi engine & disabled kimi synthesizer cleanly
+    requestedUrls.length = 0;
+    const sfEvents: ReviewStreamEvent[] = [];
+    const sfIter = streamReviewMrFile({
+      canonicalUrl: "https://github.com/org/repo/pull/904",
+      baseSha: "e".repeat(40),
+      headSha: "f".repeat(40),
+      file: sampleFile,
+      fingerprint: "fp-sf-disabled",
+      config: crossCfg,
+      secrets: { env },
+      engineIds: ["provider:kimi", "provider:deepseek"],
+      fetchOverride: mrFetchOverride,
+      onEvent: (ev) => {
+        sfEvents.push(ev);
+      },
+    });
+    let sfNext = await sfIter.next();
+    while (!sfNext.done) {
+      sfNext = await sfIter.next();
+    }
+    const sfOut = sfNext.value;
+    assert.equal(requestedUrls.some((u) => u.includes("moonshot.cn")), false);
+    assert.equal(sfOut.engines.length, 1);
+    assert.equal(sfOut.engines[0].engineId, "provider:deepseek");
+    assert.equal(sfOut.synthesis, null);
+    assert.equal(sfEvents.some((e) => e.type === "engine_error"), false);
+    assert.equal(sfEvents.some((e) => e.type === "synthesis_error"), false);
+    assert.ok(home);
+  });
 });

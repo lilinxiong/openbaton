@@ -211,6 +211,19 @@ export function useMrSettingsState({
     setHydrated(true);
   }, [configData, hydrateCloudAndSessionsFromConfig]);
 
+  const enabledProviders = useMemo(
+    () => providers.filter((p) => p.enabled !== false),
+    [providers],
+  );
+  const disabledProviders = useMemo(
+    () => providers.filter((p) => p.enabled === false),
+    [providers],
+  );
+  const disabledProviderIds = useMemo(
+    () => new Set(disabledProviders.map((p) => p.id)),
+    [disabledProviders],
+  );
+
   const builtinEngines = useMemo(
     () => engines.filter((e) => e.kind === "builtin-cli"),
     [engines],
@@ -219,21 +232,72 @@ export function useMrSettingsState({
     () => engines.filter((e) => e.kind === "local-cli"),
     [engines],
   );
-  const synthesizableEngines = useMemo(
-    () => engines.filter((e) => e.kind !== "plugin"),
-    [engines],
-  );
+  const synthesizableEngines = useMemo(() => {
+    const providerById = new Map(providers.map((p) => [p.id, p]));
+    const result: DraftEngineRow[] = [];
+    const seenIds = new Set<string>();
+
+    for (const e of engines) {
+      if (e.kind === "plugin") continue;
+      const providerId = e.id.startsWith("provider:") ? e.id.slice("provider:".length) : e.id;
+      const isProviderEngine =
+        e.kind === "api-key" && (e.id.startsWith("provider:") || providerById.has(providerId));
+      if (isProviderEngine && disabledProviderIds.has(providerId)) {
+        if (e.id !== synthesizerEngineId) continue;
+        result.push({
+          ...e,
+          name: `${e.name} · ${t("providerDisabledBadge")}`,
+        });
+        seenIds.add(e.id);
+        continue;
+      }
+      result.push(e);
+      seenIds.add(e.id);
+    }
+
+    for (const p of providers) {
+      const engineId = `provider:${p.id}`;
+      if (seenIds.has(engineId) || seenIds.has(p.id)) continue;
+      const isDisabled = p.enabled === false;
+      if (isDisabled && synthesizerEngineId !== engineId) continue;
+      const model = p.review_models?.[0] || p.models?.[0] || "";
+      result.push({
+        id: engineId,
+        name: isDisabled ? `${p.name} · ${t("providerDisabledBadge")}` : p.name,
+        kind: "api-key",
+        enabled: !isDisabled,
+        ...(model ? { model } : {}),
+        useProxy: false,
+        hasApiKey: p.hasApiKey,
+        maskedApiKey: p.maskedApiKey || p.apiKeyHint || "",
+        batonReviewModels: [...(p.review_models ?? [])],
+        fallbackModels: [...(p.models ?? [])],
+        cliAvailable: true,
+        available: !isDisabled && p.hasApiKey && Boolean(p.base_url) && Boolean(model),
+      });
+      seenIds.add(engineId);
+    }
+
+    return result;
+  }, [engines, providers, disabledProviderIds, synthesizerEngineId, t]);
 
   const l1TriageOptions = useMemo<L1TriageOption[]>(() => {
     const opts: L1TriageOption[] = [];
     for (const p of providers) {
+      const isDisabled = p.enabled === false;
+      const isSelectedLegacy = p.id === funnelL1ProviderId;
+      if (isDisabled && !isSelectedLegacy) {
+        continue;
+      }
       const hasTriageModel = (p.triage_models?.length ?? 0) > 0;
-      if (!hasTriageModel && p.id !== funnelL1ProviderId) {
+      if (!hasTriageModel && !isSelectedLegacy) {
         continue;
       }
       opts.push({
         id: p.id,
-        label: `${p.name} (${p.protocol})`,
+        label: isDisabled
+          ? `${p.name} (${p.protocol}) · ${t("providerDisabledBadge")}`
+          : `${p.name} (${p.protocol})`,
         resolvedModel: p.triage_models?.[0] || "",
         isProvider: true,
       });
@@ -255,7 +319,15 @@ export function useMrSettingsState({
       });
     }
     return opts;
-  }, [providers, funnelL1ProviderId, builtinEngines, localCliEngines]);
+  }, [providers, funnelL1ProviderId, builtinEngines, localCliEngines, t]);
+
+  const selectedDisabledL1Provider = useMemo(
+    () =>
+      funnelL1Enabled && funnelL1ProviderId
+        ? disabledProviders.find((p) => p.id === funnelL1ProviderId) ?? null
+        : null,
+    [funnelL1Enabled, funnelL1ProviderId, disabledProviders],
+  );
 
   const selectedL1Option = useMemo(
     () => l1TriageOptions.find((o) => o.id === funnelL1ProviderId) ?? null,
@@ -1100,6 +1172,9 @@ export function useMrSettingsState({
 
   return {
     ...cloudAndAuth,
+    enabledProviders,
+    disabledProviders,
+    selectedDisabledL1Provider,
     isDirty,
     enabled,
     setEnabled,

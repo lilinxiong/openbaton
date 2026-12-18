@@ -157,6 +157,36 @@ export function MrSettingsPanel({
           onOpenProviders={onOpenProviders}
         />
 
+        {s.selectedDisabledL1Provider && (
+          <div class="notice warning mr-disabled-providers-notice" role="status">
+            <span>
+              {t("mrFunnelL1ProviderDisabledNotice", {
+                name: s.selectedDisabledL1Provider.name,
+              })}
+            </span>
+            {onOpenProviders && (
+              <button type="button" class="btn btn-sm" onClick={onOpenProviders}>
+                {t("mrGlobalProvidersManageBtn")}
+              </button>
+            )}
+          </div>
+        )}
+
+        {s.disabledProviders.length > 0 && (
+          <div class="notice mr-disabled-providers-notice" id="mr-disabled-providers-notice">
+            <span>
+              {t("mrDisabledProvidersNotice", {
+                names: s.disabledProviders.map((p) => p.name).join(", "),
+              })}
+            </span>
+            {onOpenProviders && (
+              <button type="button" class="btn btn-sm" onClick={onOpenProviders}>
+                {t("mrGlobalProvidersManageBtn")}
+              </button>
+            )}
+          </div>
+        )}
+
         <EnginesAndCloudSection
           t={t}
           mode={s.mode}
@@ -171,7 +201,7 @@ export function MrSettingsPanel({
           codeRabbitInstalled={s.codeRabbitInstalled}
           canToggleCodeRabbit={s.canToggleCodeRabbit}
           crBusy={s.crBusy}
-          providers={s.providers}
+          providers={s.enabledProviders}
           providerBusyIds={s.providerBusyIds}
           builtinEngines={s.builtinEngines}
           localCliEngines={s.localCliEngines}

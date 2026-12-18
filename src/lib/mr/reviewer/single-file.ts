@@ -14,6 +14,7 @@ import {
   AsyncEventQueue,
   isAbortError,
   isEngineUsableForSynthesis,
+  isSynthesizerProviderDisabled,
   makeAbortError,
   throwIfAborted,
   toContextMeta,
@@ -62,7 +63,7 @@ export async function* streamReviewMrFile(
     targetEngines = [];
     for (const id of options.engineIds) {
       const found = byId.get(id);
-      if (found) {
+      if (found && !(found.providerId && !found.enabled)) {
         targetEngines.push(found);
       }
     }
@@ -345,7 +346,11 @@ export async function* streamReviewMrFile(
   const succeededResults = orderedResults.filter((r) => !r.error);
 
   let synthesis: SynthesizedReviewResult | null = null;
-  if (mrConfig.synthesizer_enabled && succeededResults.length >= 1) {
+  if (
+    mrConfig.synthesizer_enabled &&
+    succeededResults.length >= 1 &&
+    !isSynthesizerProviderDisabled(options.config, mrConfig.synthesizer_engine_id, byId)
+  ) {
     const synthesizer = byId.get(mrConfig.synthesizer_engine_id);
     if (!synthesizer) {
       const ev: ReviewStreamEvent = {

@@ -105,6 +105,7 @@ export const API_PROVIDER_PRESETS: Record<ApiProviderPresetId, ApiProviderPreset
 };
 
 export interface ProviderSummary extends ApiProviderConfig {
+  enabled: boolean;
   hasApiKey: boolean;
   apiKeyHint: string;
   supportsBalance?: boolean;
@@ -236,6 +237,13 @@ function extractModelsFromPayload(
   return out;
 }
 
+/** Return whether a global API provider is enabled (defaults to true when unset). */
+export function isProviderEnabled(
+  provider?: Pick<ApiProviderConfig, "enabled"> | null,
+): boolean {
+  return Boolean(provider && provider.enabled !== false);
+}
+
 export function summarizeProvider(
   provider: ApiProviderConfig,
   apiKey?: string | null,
@@ -245,6 +253,7 @@ export function summarizeProvider(
   const consoleUrl = resolveProviderConsoleUrl(provider);
   return {
     ...provider,
+    enabled: isProviderEnabled(provider),
     models: [...provider.models],
     execution_models: [...provider.execution_models],
     implementation_models: [...provider.implementation_models],

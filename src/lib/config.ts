@@ -114,6 +114,7 @@ export interface ApiProviderConfig {
   preset: ApiProviderPresetId;
   protocol: ApiProviderProtocol;
   base_url: string;
+  enabled?: boolean;
   models: string[];
   execution_models: string[];
   implementation_models: string[];
@@ -680,6 +681,9 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
     const trimmed = raw.disclaimer_accepted_at.trim();
     if (trimmed) disclaimer_accepted_at = trimmed;
   }
+  if (raw.enabled !== undefined && raw.enabled !== null && typeof raw.enabled !== "boolean") {
+    throw new Error(`providers.${id}.enabled must be a boolean`);
+  }
   if (raw.mr_enabled !== undefined && typeof raw.mr_enabled !== "boolean") {
     throw new Error(`providers.${id}.mr_enabled must be a boolean`);
   }
@@ -706,6 +710,7 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
     preset,
     protocol,
     base_url,
+    ...(raw.enabled === false ? { enabled: false } : {}),
     models: validateProviderModelList(raw.models, `providers.${id}.models`),
     execution_models: validateProviderModelList(raw.execution_models, `providers.${id}.execution_models`),
     implementation_models: validateProviderModelList(raw.implementation_models, `providers.${id}.implementation_models`),
@@ -1046,6 +1051,7 @@ function serializeProvidersConfig(
       preset: provider.preset,
       protocol: provider.protocol,
       base_url: provider.base_url,
+      ...(provider.enabled === false ? { enabled: false } : {}),
       models: [...provider.models],
       execution_models: [...provider.execution_models],
       implementation_models: [...provider.implementation_models],

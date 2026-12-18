@@ -230,6 +230,7 @@ export interface ApiProviderConfig {
   review_models: string[];
   triage_models: string[];
   disclaimer_accepted_at?: string;
+  enabled?: boolean;
   mr_enabled?: boolean;
   allowed_hosts: string[];
 }
@@ -344,6 +345,7 @@ export interface SaveProviderRequest {
   review_models?: string[];
   triage_models?: string[];
   acceptDisclaimer?: boolean;
+  enabled?: boolean;
   apiKey?: string;
   clearApiKey?: boolean;
 }
