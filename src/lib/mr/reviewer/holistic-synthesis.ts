@@ -1,0 +1,303 @@
+import {
+  invokeReviewEngine,
+  NdjsonFindingStreamParser,
+  type ResolvedReviewEngine,
+} from "../engines.js";
+import type {
+  EngineReviewResult,
+  ReviewHunkItem,
+  SynthesizedReviewResult,
+} from "../types.js";
+import {
+  AsyncEventQueue,
+  isAbortError,
+  isEngineUsableForSynthesis,
+  throwIfAborted,
+} from "./helpers.js";
+import {
+  buildFinalFileItems,
+  buildHolisticClusters,
+  matchClusterFile,
+  normalizeSnappedFinding,
+} from "./holistic.js";
+import { computeSynthesisInputsHash } from "./merge.js";
+import { HOLISTIC_SYNTHESIS_SYSTEM_PROMPT } from "./prompts.js";
+import type {
+  ReviewableMrFile,
+  ReviewMrOptions,
+  ReviewStreamEvent,
+} from "./types.js";
+
+export async function* runHolisticSynthesisStage(params: {
+  options: ReviewMrOptions;
+  synthesizerEngineId: string;
+  byId: ReadonlyMap<string, ResolvedReviewEngine>;
+  reviewables: readonly ReviewableMrFile[];
+  resultsByPath: ReadonlyMap<string, ReadonlyMap<string, EngineReviewResult>>;
+  ensureStageDir: () => string;
+  timeoutMs: number;
+  idleTimeoutMs: number;
+  totalTimeoutMs: number;
+  emitEvent: (event: ReviewStreamEvent) => Promise<void>;
+}): AsyncGenerator<ReviewStreamEvent, SynthesizedReviewResult[], void> {
+  const {
+    options,
+    synthesizerEngineId,
+    byId,
+    reviewables,
+    resultsByPath,
+    ensureStageDir,
+    timeoutMs,
+    idleTimeoutMs,
+    totalTimeoutMs,
+    emitEvent,
+  } = params;
+
+  const syntheses: SynthesizedReviewResult[] = [];
+  const synthesizer = byId.get(synthesizerEngineId);
+  if (!synthesizer) {
+    const ev: ReviewStreamEvent = {
+      type: "synthesis_error",
+      error: `Configured synthesizer engine "${synthesizerEngineId}" was not found`,
+    };
+    await emitEvent(ev);
+    yield ev;
+    return syntheses;
+  }
+
+  if (!isEngineUsableForSynthesis(synthesizer)) {
+    const ev: ReviewStreamEvent = {
+      type: "synthesis_error",
+      error:
+        synthesizer.unavailableReason ??
+        `Synthesizer engine "${synthesizer.id}" lacks models or API key`,
+    };
+    await emitEvent(ev);
+    yield ev;
+    return syntheses;
+  }
+
+  interface DirtySynthFile {
+    item: ReviewableMrFile;
+    engineResults: EngineReviewResult[];
+    inputsHash: string;
+  }
+  const dirtySynthFiles: DirtySynthFile[] = [];
+
+  for (const item of reviewables) {
+    const perFileMap = resultsByPath.get(item.file.path);
+    const succeeded = perFileMap
+      ? Array.from(perFileMap.values()).filter((r) => !r.error)
+      : [];
+    if (succeeded.length < 2) continue;
+    const inputsHash = computeSynthesisInputsHash(synthesizer.id, succeeded);
+    const cached =
+      !options.forceRefresh && !options.forceSynthesis && options.store
+        ? options.store.getSynthesis({
+            canonicalUrl: options.canonicalUrl,
+            path: item.file.path,
+            fingerprint: item.fingerprint,
+            isLfs: item.isLfs,
+            inputsHash,
+          })
+        : null;
+
+    if (cached) {
+      syntheses.push(cached);
+      const ev: ReviewStreamEvent = {
+        type: "synthesis_cached",
+        path: item.file.path,
+        result: cached,
+      };
+      await emitEvent(ev);
+      yield ev;
+    } else if (!succeeded.some((r) => r.items.some((it) => it.risk !== "none"))) {
+      const cleanResult: SynthesizedReviewResult = {
+        synthesizerEngineId: synthesizer.id,
+        synthesizerName: synthesizer.name,
+        model: synthesizer.candidateModels[0] ?? synthesizer.model ?? "",
+        items: [],
+        inputsHash,
+        updatedAt: Date.now(),
+      };
+      options.store?.saveSynthesis({
+        canonicalUrl: options.canonicalUrl,
+        path: item.file.path,
+        fingerprint: item.fingerprint,
+        isLfs: item.isLfs,
+        result: cleanResult,
+      });
+      syntheses.push(cleanResult);
+      const ev: ReviewStreamEvent = {
+        type: "synthesis_file_done",
+        path: item.file.path,
+        result: cleanResult,
+      };
+      await emitEvent(ev);
+      yield ev;
+    } else {
+      dirtySynthFiles.push({ item, engineResults: succeeded, inputsHash });
+    }
+  }
+
+  if (dirtySynthFiles.length === 0) {
+    return syntheses;
+  }
+
+  const startEv: ReviewStreamEvent = {
+    type: "synthesis_start",
+    synthesizerEngineId: synthesizer.id,
+    synthesizerName: synthesizer.name,
+  };
+  await emitEvent(startEv);
+  yield startEv;
+
+  try {
+    const synthClusters = buildHolisticClusters(
+      dirtySynthFiles.map((d) => d.item),
+      options.priorityPath,
+    );
+    const dirtyByPath = new Map(dirtySynthFiles.map((d) => [d.item.file.path, d]));
+
+    for (const cluster of synthClusters) {
+      throwIfAborted(options.signal);
+      const queue = new AsyncEventQueue<ReviewStreamEvent>();
+      const parser = new NdjsonFindingStreamParser();
+      const findingsByPath = new Map<string, ReviewHunkItem[]>();
+      const finalizedPaths = new Set<string>();
+      let synthModel = synthesizer.candidateModels[0] ?? synthesizer.model ?? "";
+
+      const finalizeSynthFile = (
+        item: ReviewableMrFile,
+        summary?: string,
+        riskHint?: string,
+      ) => {
+        if (finalizedPaths.has(item.file.path)) return;
+        finalizedPaths.add(item.file.path);
+        const meta = dirtyByPath.get(item.file.path);
+        if (!meta) return;
+        const findings = findingsByPath.get(item.file.path) ?? [];
+        const synthResult: SynthesizedReviewResult = {
+          synthesizerEngineId: synthesizer.id,
+          synthesizerName: synthesizer.name,
+          model: synthModel,
+          items: buildFinalFileItems(findings, summary, riskHint),
+          inputsHash: meta.inputsHash,
+          updatedAt: Date.now(),
+        };
+        options.store?.saveSynthesis({
+          canonicalUrl: options.canonicalUrl,
+          path: item.file.path,
+          fingerprint: item.fingerprint,
+          isLfs: item.isLfs,
+          result: synthResult,
+        });
+        syntheses.push(synthResult);
+        queue.push({
+          type: "synthesis_file_done",
+          path: item.file.path,
+          result: synthResult,
+        });
+      };
+
+      const handleSynthEvents = (
+        events: ReturnType<NdjsonFindingStreamParser["push"]>,
+      ) => {
+        for (const ev of events) {
+          if (ev.type === "finding") {
+            const matched = matchClusterFile(ev.path, cluster.files);
+            if (!matched) continue;
+            const snapped = normalizeSnappedFinding(matched, ev);
+            const list = findingsByPath.get(matched.file.path) ?? [];
+            list.push(snapped);
+            findingsByPath.set(matched.file.path, list);
+          } else if (ev.type === "file_reviewed") {
+            const matched = matchClusterFile(ev.path, cluster.files);
+            if (!matched) continue;
+            finalizeSynthFile(matched, ev.summary, ev.risk);
+          }
+        }
+      };
+
+      const synthPrompt = JSON.stringify({
+        canonicalUrl: options.canonicalUrl,
+        title: options.title ?? "",
+        baseSha: options.baseSha,
+        headSha: options.headSha,
+        files: cluster.files.map((item) => {
+          const meta = dirtyByPath.get(item.file.path);
+          return {
+            path: item.file.path,
+            status: item.file.status,
+            annotatedDiff: item.annotatedPatch,
+            engineFindings: (meta?.engineResults ?? []).map((er) => ({
+              engineId: er.engineId,
+              engineName: er.engineName,
+              model: er.model,
+              items: er.items,
+            })),
+          };
+        }),
+      });
+
+      const runPromise = (async () => {
+        try {
+          const response = await invokeReviewEngine({
+            engine: synthesizer,
+            config: options.config,
+            secrets: options.secrets,
+            systemPrompt: HOLISTIC_SYNTHESIS_SYSTEM_PROMPT,
+            userPrompt: synthPrompt,
+            jsonSchema: { type: "object" },
+            timeoutMs,
+            idleTimeoutMs,
+            totalTimeoutMs,
+            cwd: ensureStageDir(),
+            repoDir: options.repoDir,
+            canonicalUrl: options.canonicalUrl,
+            outputMode: "ndjson",
+            onTextChunk: (chunk) => {
+              handleSynthEvents(parser.push(chunk));
+            },
+            signal: options.signal,
+            env: options.env,
+            cliRunnerOverride: options.cliRunnerOverride,
+            fetchOverride: options.fetchOverride,
+          });
+          synthModel = response.model;
+          handleSynthEvents(parser.flush());
+          for (const item of cluster.files) {
+            finalizeSynthFile(item);
+          }
+        } finally {
+          queue.finish();
+        }
+      })();
+
+      for await (const ev of queue) {
+        await emitEvent(ev);
+        yield ev;
+      }
+      await runPromise;
+    }
+
+    const synthDoneEv: ReviewStreamEvent = {
+      type: "synthesis_done",
+      results: syntheses,
+    };
+    await emitEvent(synthDoneEv);
+    yield synthDoneEv;
+  } catch (error) {
+    if (isAbortError(error)) {
+      throw error;
+    }
+    const errEv: ReviewStreamEvent = {
+      type: "synthesis_error",
+      error: error instanceof Error ? error.message : String(error),
+    };
+    await emitEvent(errEv);
+    yield errEv;
+  }
+
+  return syntheses;
+}
