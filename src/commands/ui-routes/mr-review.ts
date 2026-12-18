@@ -562,6 +562,8 @@ export function registerMrReviewRoutes(
         outgoing?.on("close", onOutgoingClose);
         incoming?.on("aborted", onIncomingAborted);
         socket?.on("close", onSocketClose);
+        socket?.on("end", onSocketClose);
+        socket?.on("error", onSocketClose);
 
         if (
           streamSignal.aborted ||
@@ -673,6 +675,8 @@ export function registerMrReviewRoutes(
           outgoing?.off("close", onOutgoingClose);
           incoming?.off("aborted", onIncomingAborted);
           socket?.off("close", onSocketClose);
+          socket?.off("end", onSocketClose);
+          socket?.off("error", onSocketClose);
         }
       },
       onFinally: () => {

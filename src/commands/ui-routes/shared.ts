@@ -204,6 +204,7 @@ export function createNdjsonStreamResponse(
   const reqSignal = c.req.raw.signal;
   const incoming = c.env?.incoming;
   const outgoing = c.env?.outgoing;
+  const socket = outgoing?.socket ?? incoming?.socket;
 
   const onReqAbort = () => abortStream("Client disconnected");
   const onOutgoingClose = () => {
@@ -220,9 +221,12 @@ export function createNdjsonStreamResponse(
       reqSignal.addEventListener("abort", onReqAbort, { once: true });
       outgoing?.on("close", onOutgoingClose);
       incoming?.on("aborted", onIncomingAborted);
+      socket?.on("close", onOutgoingClose);
+      socket?.on("end", onOutgoingClose);
+      socket?.on("error", onOutgoingClose);
       controller.signal.addEventListener("abort", onExternalControllerAbort, { once: true });
 
-      if (reqSignal.aborted || outgoing?.destroyed || incoming?.socket?.destroyed) {
+      if (reqSignal.aborted || outgoing?.destroyed || socket?.destroyed || incoming?.socket?.destroyed) {
         abortStream("Client disconnected");
       }
 
@@ -257,6 +261,9 @@ export function createNdjsonStreamResponse(
           reqSignal.removeEventListener("abort", onReqAbort);
           outgoing?.off("close", onOutgoingClose);
           incoming?.off("aborted", onIncomingAborted);
+          socket?.off("close", onOutgoingClose);
+          socket?.off("end", onOutgoingClose);
+          socket?.off("error", onOutgoingClose);
           controller.signal.removeEventListener("abort", onExternalControllerAbort);
           options.onFinally?.();
           if (!streamClosed) {

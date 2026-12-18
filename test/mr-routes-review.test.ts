@@ -500,6 +500,7 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
       cwd,
       env,
       heartbeatIntervalMs: 0,
+      reviewPingIntervalMs: 100,
       autoShutdown: false,
       mrFetchImpl: fakeGitHubFetch,
       mrReviewFetchOverride: fakeReviewFetch,
