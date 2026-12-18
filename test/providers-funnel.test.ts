@@ -2958,7 +2958,7 @@ describe("OpenAI-compatible HTTP 400 temperature fallback & L1 error deduplicati
       fetchOverride: async () => {
         callIdx += 1;
         if (callIdx === 2) {
-          return new Response("bad gateway", { status: 502 });
+          return new Response("not implemented", { status: 501 });
         }
         return new Response("upstream down", { status: 500 });
       },
@@ -2967,7 +2967,7 @@ describe("OpenAI-compatible HTTP 400 temperature fallback & L1 error deduplicati
     assert.equal(callIdx, 3);
     assert.equal(
       res.error,
-      'Engine "provider:kimi" (openai-compatible) HTTP 500: upstream down (×2); Engine "provider:kimi" (openai-compatible) HTTP 502: bad gateway',
+      'Engine "provider:kimi" (openai-compatible) HTTP 500: upstream down (×2); Engine "provider:kimi" (openai-compatible) HTTP 501: not implemented',
     );
   });
 });

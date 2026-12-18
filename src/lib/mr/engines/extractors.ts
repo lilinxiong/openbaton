@@ -273,13 +273,31 @@ export function unwrapCustomCliOutput(stdout: string): string {
   return trimmed;
 }
 
+/** Strip leading SSE keep-alive comment lines (e.g. `: PROCESSING`) from the start of a response body. */
+export function stripLeadingSseComments(text: string): string {
+  if (!text.trimStart().startsWith(":")) {
+    return text;
+  }
+  return text.replace(/^(?:[ \t\r\n]*:[^\r\n]*(?:\r?\n|$))+[ \t\r\n]*/, "");
+}
+
+function throwIfApiErrorPayload(payload: Record<string, unknown>): void {
+  if (!isRecord(payload.error)) return;
+  const detail =
+    typeof payload.error.message === "string" && payload.error.message.trim()
+      ? payload.error.message.trim()
+      : JSON.stringify(payload.error);
+  throw new Error(`API returned error payload: ${redactProxyCredentials(detail)}`);
+}
+
 export function extractApiResponseText(
   protocol: MrApiEngineProtocol,
   payloadText: string,
 ): string {
+  const cleaned = stripLeadingSseComments(payloadText);
   let payload: unknown;
   try {
-    payload = JSON.parse(payloadText);
+    payload = JSON.parse(cleaned);
   } catch (error) {
     throw new Error(
       `API returned non-JSON HTTP response: ${
@@ -305,6 +323,7 @@ export function extractApiResponseText(
         .join("");
       if (joined) return joined;
     }
+    throwIfApiErrorPayload(payload);
     throw new Error("OpenAI-compatible response missing choices[0].message.content");
   }
 
@@ -317,6 +336,7 @@ export function extractApiResponseText(
       .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
       .join("");
     if (text) return text;
+    throwIfApiErrorPayload(payload);
     throw new Error("Gemini response missing candidates[0].content.parts");
   }
 
@@ -326,5 +346,6 @@ export function extractApiResponseText(
     .map((block) => (block as Record<string, unknown>).text as string)
     .join("");
   if (text) return text;
+  throwIfApiErrorPayload(payload);
   throw new Error("Anthropic response missing text content blocks");
 }

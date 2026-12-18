@@ -11,7 +11,7 @@ import {
   resolveEffectiveTotalTimeoutMs,
   stripMrAuthEnv,
 } from "./env-proxy.js";
-import { extractApiResponseText } from "./extractors.js";
+import { extractApiResponseText, stripLeadingSseComments } from "./extractors.js";
 import { postJsonViaCurl } from "./http.js";
 import type { InvokeReviewEngineOptions } from "./types.js";
 
@@ -171,24 +171,29 @@ export function createSdkFetch(params: {
 
     const processBufferedSuccess = (status: number, text: string, respHeaders?: Headers): Response => {
       const contentType = (respHeaders?.get("content-type") ?? "").toLowerCase();
+      const cleaned = stripLeadingSseComments(text);
+      if (!cleaned.trim()) {
+        throw new Error(
+          `Engine "${model}" (${protocol}) returned empty response body after keep-alive comments`,
+        );
+      }
       if (wantsStream) {
         if (
           contentType.includes("text/event-stream") ||
-          text.trimStart().startsWith("data:") ||
-          text.trimStart().startsWith("event:")
+          /^(?:data|event|id|retry):/.test(cleaned)
         ) {
-          return new Response(text, {
+          return new Response(cleaned, {
             status,
             headers: { "Content-Type": "text/event-stream" },
           });
         }
-        const extracted = extractApiResponseText(protocol, text);
+        const extracted = extractApiResponseText(protocol, cleaned);
         return new Response(buildSynthesizedSseBody(protocol, model, extracted), {
           status,
           headers: { "Content-Type": "text/event-stream" },
         });
       }
-      const finalBody = protocol === "anthropic" ? normalizeAnthropicJsonResponse(text) : text;
+      const finalBody = protocol === "anthropic" ? normalizeAnthropicJsonResponse(cleaned) : cleaned;
       return new Response(finalBody, {
         status,
         headers: respHeaders ?? { "Content-Type": "application/json" },

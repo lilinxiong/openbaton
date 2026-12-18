@@ -49,7 +49,7 @@ export interface FileTreeSidebarProps {
   reviewingPaths: ReadonlySet<string>;
   searchQuery: string;
   unreadOnly: boolean;
-  hidePureMove: boolean;
+  hidePureMove?: boolean;
   hideFunnelFiltered?: boolean;
   funnelStageFilter?: FunnelStageFilter;
   sortByChurn: boolean;
@@ -61,7 +61,7 @@ export interface FileTreeSidebarProps {
   onToggleRead: (filePath: string) => void;
   onSearchChange: (query: string) => void;
   onUnreadOnlyChange: (val: boolean) => void;
-  onHidePureMoveChange: (val: boolean) => void;
+  onHidePureMoveChange?: (val: boolean) => void;
   onHideFunnelFilteredChange?: (val: boolean) => void;
   onFunnelStageFilterChange?: (stage: FunnelStageFilter) => void;
   onSortByChurnChange: (val: boolean) => void;
@@ -79,7 +79,7 @@ export function filterAndSortMrFiles(params: {
   readPaths: ReadonlySet<string>;
   searchQuery: string;
   unreadOnly: boolean;
-  hidePureMove: boolean;
+  hidePureMove?: boolean;
   hideFunnelFiltered?: boolean;
   funnelStageFilter?: FunnelStageFilter;
   triageByPath?: ReadonlyMap<string, FileTriageEntry>;
@@ -167,7 +167,7 @@ export function FileTreeSidebar({
   reviewingPaths,
   searchQuery,
   unreadOnly,
-  hidePureMove,
+  hidePureMove = false,
   hideFunnelFiltered = false,
   funnelStageFilter = "all",
   sortByChurn,
@@ -179,7 +179,6 @@ export function FileTreeSidebar({
   onToggleRead,
   onSearchChange,
   onUnreadOnlyChange,
-  onHidePureMoveChange,
   onHideFunnelFilteredChange,
   onFunnelStageFilterChange,
   onSortByChurnChange,
@@ -237,22 +236,9 @@ export function FileTreeSidebar({
     () => scopeFiles.filter((f) => !readPaths.has(f.path)).length,
     [scopeFiles, readPaths],
   );
-  const trivialMoveCount = useMemo(
-    () => files.filter((f) => isTrivialMoveFile(f)).length,
-    [files],
-  );
   const funnelFilteredCount = useMemo(
     () => files.filter((f) => classifyFileFunnelStage(f, triageByPath) !== "l2").length,
     [files, triageByPath],
-  );
-  const pureMoveIncludedInFunnel = useMemo(
-    () =>
-      hideFunnelFiltered &&
-      trivialMoveCount > 0 &&
-      files.every(
-        (f) => !isTrivialMoveFile(f) || classifyFileFunnelStage(f, triageByPath) !== "l2",
-      ),
-    [hideFunnelFiltered, trivialMoveCount, files, triageByPath],
   );
 
   useEffect(() => {
@@ -504,23 +490,6 @@ export function FileTreeSidebar({
               onClick={() => onUnreadOnlyChange(!unreadOnly)}
             >
               {t("mrFilterUnreadOnlyCount", { count: scopeUnreadCount })}
-            </button>
-            <button
-              type="button"
-              class={`mr-chip ${hidePureMove && !pureMoveIncludedInFunnel ? "active" : ""} ${
-                pureMoveIncludedInFunnel ? "is-included" : ""
-              }`}
-              style={pureMoveIncludedInFunnel ? { opacity: 0.55, cursor: "default" } : undefined}
-              disabled={pureMoveIncludedInFunnel}
-              aria-disabled={pureMoveIncludedInFunnel}
-              title={pureMoveIncludedInFunnel ? t("mrHidePureMoveIncluded") : undefined}
-              onClick={() => {
-                if (!pureMoveIncludedInFunnel) {
-                  onHidePureMoveChange(!hidePureMove);
-                }
-              }}
-            >
-              {t("mrFilterHidePureMoveCount", { count: trivialMoveCount })}
             </button>
             {onHideFunnelFilteredChange && (
               <button

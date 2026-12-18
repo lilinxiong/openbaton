@@ -15,6 +15,7 @@ import {
   resolveEffectiveTotalTimeoutMs,
   stripMrAuthEnv,
 } from "./env-proxy.js";
+import { stripLeadingSseComments } from "./extractors.js";
 import type { ReviewFetchLike } from "./types.js";
 
 function escapeCurlConfigValue(value: string): string {
@@ -284,6 +285,10 @@ export async function httpJsonRequest(options: {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let fullText = "";
+      const isSseBuffer = (): boolean =>
+        contentType.includes("text/event-stream") ||
+        fullText.trimStart().startsWith(":") ||
+        /^(?:data|event|id|retry):/.test(stripLeadingSseComments(fullText));
       const onStreamAbort = () => {
         reader.cancel().catch(() => {});
       };
@@ -310,7 +315,7 @@ export async function httpJsonRequest(options: {
           const chunk = decoder.decode(value, { stream: true });
           if (chunk) {
             fullText += chunk;
-            if (contentType.includes("text/event-stream") || fullText.trimStart().startsWith("data:")) {
+            if (isSseBuffer()) {
               options.onRawChunk(chunk);
             }
           }
@@ -321,7 +326,7 @@ export async function httpJsonRequest(options: {
       const tail = decoder.decode();
       if (tail) {
         fullText += tail;
-        if (contentType.includes("text/event-stream") || fullText.trimStart().startsWith("data:")) {
+        if (isSseBuffer()) {
           options.onRawChunk(tail);
         }
       }

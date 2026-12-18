@@ -129,9 +129,53 @@ function createReviewOutputSpec(
   };
 }
 
+const TRANSIENT_RETRY_DELAYS_MS = [1000, 2500] as const;
+
 function isMissingFinishReasonStreamError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /ended without a finish reason/i.test(message);
+}
+
+function isTransientApiEngineError(error: unknown): boolean {
+  if (isAbortError(error)) {
+    return false;
+  }
+  const httpStatus = (error as { httpStatus?: unknown } | null)?.httpStatus;
+  if (
+    httpStatus === 429 ||
+    httpStatus === 502 ||
+    httpStatus === 503 ||
+    httpStatus === 504 ||
+    httpStatus === 529
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    /\bHTTP (?:429|502|503|504|529)\b/.test(message) ||
+    /returned empty SSE stream/i.test(message) ||
+    /empty response body after keep-alive/i.test(message) ||
+    /timed out after/i.test(message) ||
+    /\b(?:ECONNRESET|EPIPE|ETIMEDOUT)\b/i.test(message) ||
+    /fetch failed/i.test(message)
+  );
+}
+
+function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(makeAbortError(signal.reason));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(makeAbortError(signal?.reason));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 /** Invoke an API-key review engine via the Vercel AI SDK with temperature compatibility retry. */
@@ -287,39 +331,56 @@ export async function invokeApiKeyEngine(
     }
   };
 
-  const tempCacheKey =
-    protocol === "openai-compatible"
-      ? getOpenAiTemperatureCompatKey(baseUrl, model)
-      : "";
-  const cachedTempMode =
-    protocol === "openai-compatible"
-      ? openAiTempCompatCache.get(tempCacheKey)
-      : undefined;
+  const executeWithTempCompat = async (): Promise<string> => {
+    const tempCacheKey =
+      protocol === "openai-compatible"
+        ? getOpenAiTemperatureCompatKey(baseUrl, model)
+        : "";
+    const cachedTempMode =
+      protocol === "openai-compatible"
+        ? openAiTempCompatCache.get(tempCacheKey)
+        : undefined;
 
-  const firstTemperature = resolveAttemptTemperature(cachedTempMode);
+    const firstTemperature = resolveAttemptTemperature(cachedTempMode);
+    try {
+      return await executeAttempt(firstTemperature);
+    } catch (error) {
+      const httpErr = error as Error & { httpStatus?: number; httpText?: string };
+      if (
+        protocol === "openai-compatible" &&
+        httpErr.httpStatus === 400 &&
+        typeof firstTemperature === "number"
+      ) {
+        const retryMode = resolveOpenAiTemperatureRetryMode(
+          httpErr.httpText ?? "",
+          firstTemperature,
+        );
+        if (retryMode) {
+          const retryTemp = resolveAttemptTemperature(retryMode);
+          const retried = await executeAttempt(retryTemp);
+          setOpenAiTemperatureCompatMode(tempCacheKey, retryMode);
+          return retried;
+        }
+      }
+      throw error;
+    }
+  };
+
   let rawText: string;
-  try {
-    rawText = await executeAttempt(firstTemperature);
-  } catch (error) {
-    const httpErr = error as Error & { httpStatus?: number; httpText?: string };
-    if (
-      protocol === "openai-compatible" &&
-      httpErr.httpStatus === 400 &&
-      typeof firstTemperature === "number"
-    ) {
-      const retryMode = resolveOpenAiTemperatureRetryMode(
-        httpErr.httpText ?? "",
-        firstTemperature,
-      );
-      if (retryMode) {
-        const retryTemp = resolveAttemptTemperature(retryMode);
-        rawText = await executeAttempt(retryTemp);
-        setOpenAiTemperatureCompatMode(tempCacheKey, retryMode);
-      } else {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      rawText = await executeWithTempCompat();
+      break;
+    } catch (error) {
+      if (
+        options.signal?.aborted ||
+        isAbortError(error) ||
+        attempt >= TRANSIENT_RETRY_DELAYS_MS.length ||
+        !isTransientApiEngineError(error)
+      ) {
         throw error;
       }
-    } else {
-      throw error;
+      await sleepWithAbort(TRANSIENT_RETRY_DELAYS_MS[attempt], options.signal);
     }
   }
 
