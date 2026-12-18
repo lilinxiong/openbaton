@@ -1,5 +1,6 @@
 import type {
   AboutInfo,
+  ApiProviderStatus,
   BatonConfig,
   BrowserCookieEntry,
   CancelProbeResponse,
@@ -8,6 +9,8 @@ import type {
   DiscoverModelsRequest,
   DiscoverModelsResponse,
   ExportMrCommentsResponse,
+  FetchProviderModelsRequest,
+  FetchProviderModelsResponse,
   HostAuthSessionSummary,
   MrAuthRequiredErrorPayload,
   MrConfig,
@@ -21,23 +24,30 @@ import type {
   OpenNativeHostLoginResult,
   PluginJobSseEvent,
   PluginsStatusResponse,
+  ProvidersListResponse,
   RestartServerResponse,
   ReviewStreamEvent,
   RunCodeRabbitActionRequest,
   SaveConfigResponse,
   SaveMrCommentRequest,
   SaveMrCommentResponse,
+  SaveProviderRequest,
+  SaveProviderResponse,
   SaveUiPrefsResponse,
   SseStatus,
   StartPluginActionResponse,
   StartProbeResponse,
   StartUpdateResponse,
   SubagentTestEventPayload,
+  TestProviderConnectionRequest,
+  TestProviderConnectionResponse,
   UiPrefs,
   UiStatePayload,
   UpdateCheckResponse,
   UpdateCodeRabbitConfigRequest,
   UpdateCodeRabbitConfigResponse,
+  UpdateProviderMrAccessRequest,
+  UpdateProviderMrAccessResponse,
   UpdateSseEventPayload,
 } from "./types";
 
@@ -254,6 +264,79 @@ export function runCodeRabbitPluginAction(
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+/* ---------- Global API Providers API ---------- */
+
+export function fetchProviders(token: string): Promise<ProvidersListResponse> {
+  return apiFetch<ProvidersListResponse>(token, "/api/providers");
+}
+
+export function saveProvider(
+  token: string,
+  id: string,
+  body: SaveProviderRequest,
+): Promise<SaveProviderResponse> {
+  return apiFetch<SaveProviderResponse>(token, `/api/providers/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function deleteProvider(
+  token: string,
+  id: string,
+): Promise<{ ok: boolean; providers?: ApiProviderStatus[] | Record<string, ApiProviderStatus> }> {
+  return apiFetch<{ ok: boolean; providers?: ApiProviderStatus[] | Record<string, ApiProviderStatus> }>(
+    token,
+    `/api/providers/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function fetchProviderModels(
+  token: string,
+  id: string,
+  body: FetchProviderModelsRequest = {},
+): Promise<FetchProviderModelsResponse> {
+  return apiFetch<FetchProviderModelsResponse>(
+    token,
+    `/api/providers/${encodeURIComponent(id)}/models`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function testProviderConnection(
+  token: string,
+  id: string,
+  body: TestProviderConnectionRequest = {},
+): Promise<TestProviderConnectionResponse> {
+  return apiFetch<TestProviderConnectionResponse>(
+    token,
+    `/api/providers/${encodeURIComponent(id)}/test`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function updateProviderMrAccess(
+  token: string,
+  id: string,
+  body: UpdateProviderMrAccessRequest,
+): Promise<UpdateProviderMrAccessResponse> {
+  return apiFetch<UpdateProviderMrAccessResponse>(
+    token,
+    `/api/providers/${encodeURIComponent(id)}/mr-access`,
+    {
+      method: "PUT",
+      body: JSON.stringify(body),
+    },
+  );
 }
 
 export interface BatonEventHandlers {

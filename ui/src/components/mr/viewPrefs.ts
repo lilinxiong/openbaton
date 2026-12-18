@@ -18,6 +18,7 @@ export interface MrViewPrefsLocal {
   viewMode: "tree" | "flat";
   unreadOnly: boolean;
   hidePureMove: boolean;
+  hideFunnelFiltered: boolean;
   sortByChurn: boolean;
   sidebarWidth: number;
   mainSidebarCollapsed: boolean;
@@ -31,6 +32,7 @@ export const DEFAULT_MR_VIEW_PREFS: MrViewPrefsLocal = {
   viewMode: "tree",
   unreadOnly: false,
   hidePureMove: false,
+  hideFunnelFiltered: false,
   sortByChurn: false,
   sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
   mainSidebarCollapsed: false,
@@ -68,6 +70,9 @@ function normalizePartialPrefs(raw: Record<string, unknown>): Partial<MrViewPref
   }
   if (typeof raw.hidePureMove === "boolean") {
     out.hidePureMove = raw.hidePureMove;
+  }
+  if (typeof raw.hideFunnelFiltered === "boolean") {
+    out.hideFunnelFiltered = raw.hideFunnelFiltered;
   }
   if (typeof raw.sortByChurn === "boolean") {
     out.sortByChurn = raw.sortByChurn;

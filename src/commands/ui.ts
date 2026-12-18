@@ -47,6 +47,7 @@ import { renderUiPage, uiDistDir } from "../ui/page.js";
 import { initProject } from "./init.js";
 import { createMrRouteHandler } from "./ui-mr-routes.js";
 import { createPluginsRouteHandler } from "./ui-plugins-routes.js";
+import { createProvidersRouteHandler } from "./ui-providers-routes.js";
 import type { CliRunnerOverride, ReviewFetchLike } from "../lib/mr/engines.js";
 import type { PluginSubprocessRunner } from "../lib/plugins/coderabbit.js";
 import {
@@ -264,6 +265,7 @@ export interface StartUiServerOptions {
   mrCliRunnerOverride?: CliRunnerOverride;
   mrReviewFetchOverride?: ReviewFetchLike;
   pluginSubprocessRunner?: PluginSubprocessRunner;
+  providerFetchOverride?: ReviewFetchLike;
 }
 
 export interface UiServer {
@@ -317,6 +319,11 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     activeAbortControllers: activeMrAbortControllers,
     isClosing: () => closing,
     subprocessRunner: options.pluginSubprocessRunner,
+  });
+  const handleProvidersApiRoute = createProvidersRouteHandler({
+    cwd,
+    env,
+    fetchOverride: options.providerFetchOverride,
   });
 
   let boundPort = requestedPort;
@@ -700,6 +707,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       const existing = loadSavedConfigOptional(cwd, env);
       const nextRawConfig = {
         ...body.config,
+        ...(existing?.providers !== undefined && body.config.providers === undefined
+          ? { providers: existing.providers }
+          : {}),
         ...(existing?.mr !== undefined && body.config.mr === undefined ? { mr: existing.mr } : {}),
         ...(existing?.plugins !== undefined && body.config.plugins === undefined
           ? { plugins: existing.plugins }
@@ -1085,6 +1095,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
 
     if (await handleCoreApiRoute(pathname, method, url, req, res, expectedOrigin)) return;
     if (await handleCliApiRoute(pathname, method, req, res)) return;
+    if (await handleProvidersApiRoute(pathname, method, req, res)) return;
     if (await handleMrApiRoute(pathname, method, req, res)) return;
     if (await handlePluginsApiRoute(pathname, method, req, res)) return;
     if (await handleUpdateApiRoute(pathname, method, url, req, res)) return;

@@ -366,6 +366,7 @@ function buildMrLoadResponsePayload(
       engineReviews: mrState.engineReviews,
       syntheses: mrState.syntheses,
       comments: mrState.comments,
+      fileTriages: mrState.fileTriages,
     },
     refreshSummary: result.refreshStats,
     repoFound: Boolean(result.repoDir),

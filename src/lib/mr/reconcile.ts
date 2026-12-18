@@ -341,6 +341,7 @@ export async function reconcileMrCommentsOnRefresh(
           timeoutMs,
           idleTimeoutMs: timeoutMs,
           totalTimeoutMs: timeoutMs,
+          canonicalUrl: options.canonicalUrl,
           signal,
           env,
           cliRunnerOverride,

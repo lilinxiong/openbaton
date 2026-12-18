@@ -1,4 +1,4 @@
-import type { MrFileDiff } from "./types.js";
+import type { FileTriageEntry, MrFileDiff, MrTriageCategory } from "./types.js";
 
 export type MoveClassification = "pure_move" | "mechanical_move" | "edited_move";
 
@@ -213,4 +213,194 @@ export function isPureMoveFile(file: MrFileDiff): boolean {
 export function isTrivialMoveFile(file: MrFileDiff): boolean {
   const kind = classifyMoveFile(file);
   return kind === "pure_move" || kind === "mechanical_move";
+}
+
+const LOCKFILE_BASENAMES = new Set([
+  "package-lock.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "podfile.lock",
+  "gemfile.lock",
+  "poetry.lock",
+  "uv.lock",
+  "composer.lock",
+  "go.sum",
+  "flake.lock",
+  "shrinkwrap.yaml",
+  "npm-shrinkwrap.json",
+  "pipfile.lock",
+  "mix.lock",
+  "pubspec.lock",
+  "package.resolved",
+]);
+
+const GENERATED_SUFFIXES = [
+  ".snap",
+  ".min.js",
+  ".min.css",
+  ".min.mjs",
+  ".min.cjs",
+  ".js.map",
+  ".css.map",
+  ".d.ts.map",
+  ".pb.go",
+  ".pb.ts",
+  ".pb.js",
+  ".pb.cc",
+  ".pb.h",
+  "_pb2.py",
+  "_pb2_grpc.py",
+  ".g.dart",
+  ".freezed.dart",
+];
+
+const DOC_EXTENSIONS = new Set([".md", ".mdx", ".markdown", ".rst", ".adoc", ".rdoc"]);
+
+const DOC_TEXT_BASENAMES = new Set([
+  "readme",
+  "readme.txt",
+  "changelog",
+  "changelog.txt",
+  "changes",
+  "changes.txt",
+  "history",
+  "history.txt",
+  "license",
+  "license.txt",
+  "licence",
+  "licence.txt",
+  "notice",
+  "notice.txt",
+  "authors",
+  "authors.txt",
+  "contributors",
+  "contributors.txt",
+  "copying",
+  "copying.txt",
+]);
+
+function hasDiffHunk(patch: string): boolean {
+  if (!patch) return false;
+  for (const line of patch.split("\n")) {
+    if (HUNK_HEADER_RE.test(line)) return true;
+  }
+  return false;
+}
+
+function isBinaryPatch(patch: string): boolean {
+  return (
+    patch.includes("GIT binary patch") ||
+    /^Binary files .+ differ$/m.test(patch)
+  );
+}
+
+function isGeneratedOrNoisePath(filePath: string): string | null {
+  const normalized = filePath.replace(/\\/g, "/").toLowerCase();
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1);
+  if (LOCKFILE_BASENAMES.has(base)) {
+    return `Lockfile (${base})`;
+  }
+  if (normalized.includes("/__snapshots__/") || normalized.startsWith("__snapshots__/")) {
+    return "Test snapshot directory";
+  }
+  for (const suffix of GENERATED_SUFFIXES) {
+    if (normalized.endsWith(suffix)) {
+      return `Generated/minified artifact (*${suffix})`;
+    }
+  }
+  if (/\.generated\.[^/]+$/i.test(base)) {
+    return "Generated artifact (*.generated.*)";
+  }
+  return null;
+}
+
+function isDocOnlyPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/").toLowerCase();
+  const base = normalized.slice(normalized.lastIndexOf("/") + 1);
+  const dotIdx = base.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? base.slice(dotIdx) : "";
+  if (DOC_EXTENSIONS.has(ext)) {
+    return true;
+  }
+  if (DOC_TEXT_BASENAMES.has(base)) {
+    return true;
+  }
+  if (ext === ".txt" && (normalized.startsWith("docs/") || normalized.includes("/docs/"))) {
+    return true;
+  }
+  return false;
+}
+
+export interface ClassifyFileL0Options {
+  canonicalUrl?: string;
+  fingerprint?: string;
+  updatedAt?: number;
+}
+
+/**
+ * Layer 0 deterministic pre-filter: classifies trivial moves, generated/noise/binary/0-hunk files,
+ * and documentation-only files without invoking any LLM.
+ */
+export function classifyFileL0(
+  file: MrFileDiff,
+  filterCategories: readonly Exclude<MrTriageCategory, "real_code">[] = [
+    "doc_only",
+    "rename_or_move",
+    "generated_or_noise",
+  ],
+  options: ClassifyFileL0Options = {},
+): FileTriageEntry | null {
+  const filterSet = new Set(filterCategories);
+  const updatedAt = options.updatedAt ?? Date.now();
+  const makeEntry = (
+    category: Exclude<MrTriageCategory, "real_code">,
+    reason: string,
+  ): FileTriageEntry => {
+    const skipDeepCr = filterSet.has(category);
+    return {
+      ...(options.canonicalUrl ? { canonicalUrl: options.canonicalUrl } : {}),
+      path: file.path,
+      fingerprint: options.fingerprint ?? "",
+      layer: "l0",
+      category,
+      priority: skipDeepCr ? "skip" : "low",
+      skipDeepCr,
+      reason,
+      updatedAt,
+    };
+  };
+
+  const moveKind = classifyMoveFile(file);
+  if (moveKind === "pure_move") {
+    return makeEntry("rename_or_move", "Pure file rename/move without content edits");
+  }
+  if (moveKind === "mechanical_move") {
+    return makeEntry(
+      "rename_or_move",
+      "Mechanical file move with import/package path rewrites only",
+    );
+  }
+
+  const generatedReason = isGeneratedOrNoisePath(file.path);
+  if (generatedReason) {
+    return makeEntry("generated_or_noise", generatedReason);
+  }
+  if (isBinaryPatch(file.patch)) {
+    return makeEntry("generated_or_noise", "Binary diff");
+  }
+  if (!hasDiffHunk(file.patch) && file.plus === 0 && file.minus === 0) {
+    return makeEntry("generated_or_noise", "Empty / 0-hunk diff");
+  }
+  if (!hasDiffHunk(file.patch)) {
+    return makeEntry("generated_or_noise", "Diff contains no reviewable hunks");
+  }
+
+  if (isDocOnlyPath(file.path)) {
+    return makeEntry("doc_only", "Documentation-only file change");
+  }
+
+  return null;
 }

@@ -4,10 +4,14 @@ import path from "node:path";
 import { mrDbPath } from "../paths.js";
 import type {
   EngineReviewResult,
+  FileTriageEntry,
   MrCommentSide,
   MrFileDiff,
   MrPlatform,
   MrReviewComment,
+  MrTriageCategory,
+  MrTriageLayer,
+  MrTriagePriority,
   ReviewRisk,
   SynthesizedReviewResult,
 } from "./types.js";
@@ -135,6 +139,7 @@ export interface MrStateSnapshot {
   engineReviews: StoredEngineReview[];
   syntheses: StoredSynthesis[];
   comments: MrReviewComment[];
+  fileTriages: FileTriageEntry[];
 }
 
 interface SqliteStatement {
@@ -312,7 +317,65 @@ CREATE TABLE IF NOT EXISTS mr_comments (
 
 CREATE INDEX IF NOT EXISTS idx_mr_comments_url_path
   ON mr_comments (canonical_url, path);
+
+CREATE TABLE IF NOT EXISTS mr_file_triage (
+  canonical_url TEXT NOT NULL,
+  path TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  layer TEXT NOT NULL,
+  category TEXT NOT NULL,
+  priority TEXT NOT NULL,
+  skip_deep_cr INTEGER NOT NULL DEFAULT 0,
+  reason TEXT NOT NULL,
+  summary TEXT,
+  provider_id TEXT,
+  model TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (canonical_url, path, fingerprint)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mr_file_triage_url
+  ON mr_file_triage (canonical_url);
 `;
+
+function mapFileTriageRow(row: Record<string, unknown>): FileTriageEntry {
+  const layer: MrTriageLayer = row.layer === "l0" ? "l0" : "l1";
+  const rawCategory = String(row.category);
+  const category: MrTriageCategory =
+    rawCategory === "doc_only" ||
+    rawCategory === "rename_or_move" ||
+    rawCategory === "generated_or_noise"
+      ? rawCategory
+      : "real_code";
+  const rawPriority = String(row.priority);
+  const priority: MrTriagePriority =
+    rawPriority === "high" ||
+    rawPriority === "medium" ||
+    rawPriority === "low" ||
+    rawPriority === "skip"
+      ? rawPriority
+      : "medium";
+  return {
+    canonicalUrl: String(row.canonical_url),
+    path: String(row.path),
+    fingerprint: String(row.fingerprint),
+    layer,
+    category,
+    priority,
+    skipDeepCr: Number(row.skip_deep_cr) !== 0,
+    reason: String(row.reason),
+    ...(row.summary !== null && row.summary !== undefined && String(row.summary)
+      ? { summary: String(row.summary) }
+      : {}),
+    ...(row.provider_id !== null && row.provider_id !== undefined && String(row.provider_id)
+      ? { providerId: String(row.provider_id) }
+      : {}),
+    ...(row.model !== null && row.model !== undefined && String(row.model)
+      ? { model: String(row.model) }
+      : {}),
+    updatedAt: Number(row.updated_at),
+  };
+}
 
 function mapHistoryRow(row: Record<string, unknown>): MrHistoryEntry {
   return {
@@ -921,6 +984,109 @@ export class MrStore {
     return { retainedEngineReviews, retainedSyntheses };
   }
 
+  saveFileTriages(canonicalUrl: string, entries: readonly FileTriageEntry[]): void {
+    if (entries.length === 0) return;
+    const stmt = this.db.prepare(
+      `INSERT INTO mr_file_triage (
+        canonical_url, path, fingerprint, layer, category, priority,
+        skip_deep_cr, reason, summary, provider_id, model, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(canonical_url, path, fingerprint) DO UPDATE SET
+        layer = excluded.layer,
+        category = excluded.category,
+        priority = excluded.priority,
+        skip_deep_cr = excluded.skip_deep_cr,
+        reason = excluded.reason,
+        summary = excluded.summary,
+        provider_id = excluded.provider_id,
+        model = excluded.model,
+        updated_at = excluded.updated_at`,
+    );
+
+    this.db.exec("BEGIN");
+    try {
+      for (const entry of entries) {
+        stmt.run(
+          canonicalUrl,
+          entry.path,
+          entry.fingerprint,
+          entry.layer,
+          entry.category,
+          entry.priority,
+          entry.skipDeepCr ? 1 : 0,
+          entry.reason,
+          entry.summary ?? null,
+          entry.providerId ?? null,
+          entry.model ?? null,
+          entry.updatedAt ?? Date.now(),
+        );
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  getFileTriage(
+    canonicalUrl: string,
+    filePath: string,
+    fingerprint: string,
+  ): FileTriageEntry | null {
+    const row = this.db
+      .prepare(
+        `SELECT canonical_url, path, fingerprint, layer, category, priority,
+                skip_deep_cr, reason, summary, provider_id, model, updated_at
+         FROM mr_file_triage
+         WHERE canonical_url = ? AND path = ? AND fingerprint = ?`,
+      )
+      .get(canonicalUrl, filePath, fingerprint) as Record<string, unknown> | undefined;
+    return row ? mapFileTriageRow(row) : null;
+  }
+
+  listFileTriages(canonicalUrl: string): FileTriageEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT canonical_url, path, fingerprint, layer, category, priority,
+                skip_deep_cr, reason, summary, provider_id, model, updated_at
+         FROM mr_file_triage
+         WHERE canonical_url = ?
+         ORDER BY path ASC`,
+      )
+      .all(canonicalUrl) as Record<string, unknown>[];
+    return rows.map(mapFileTriageRow);
+  }
+
+  retainTriagesByFingerprint(
+    canonicalUrl: string,
+    currentFiles: ReadonlyArray<{ path: string; fingerprint: string }>,
+  ): FileTriageEntry[] {
+    const currentByPath = new Map<string, string>();
+    for (const file of currentFiles) {
+      currentByPath.set(file.path, file.fingerprint);
+    }
+    const existing = this.listFileTriages(canonicalUrl);
+    const retained: FileTriageEntry[] = [];
+    const delStmt = this.db.prepare(
+      "DELETE FROM mr_file_triage WHERE canonical_url = ? AND path = ? AND fingerprint = ?",
+    );
+    this.db.exec("BEGIN");
+    try {
+      for (const entry of existing) {
+        if (currentByPath.get(entry.path) === entry.fingerprint) {
+          retained.push(entry);
+        } else {
+          delStmt.run(canonicalUrl, entry.path, entry.fingerprint);
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return retained;
+  }
+
   deleteSyntheses(query: {
     canonicalUrl: string;
     path?: string;
@@ -1096,6 +1262,7 @@ export class MrStore {
       engineReviews: this.listEngineReviews({ canonicalUrl }),
       syntheses: this.listSyntheses({ canonicalUrl }),
       comments: this.listMrComments(canonicalUrl),
+      fileTriages: this.listFileTriages(canonicalUrl),
     };
   }
 
@@ -1108,6 +1275,7 @@ export class MrStore {
       this.db.prepare("DELETE FROM mr_engine_reviews WHERE canonical_url = ?").run(canonicalUrl);
       this.db.prepare("DELETE FROM mr_syntheses WHERE canonical_url = ?").run(canonicalUrl);
       this.db.prepare("DELETE FROM mr_comments WHERE canonical_url = ?").run(canonicalUrl);
+      this.db.prepare("DELETE FROM mr_file_triage WHERE canonical_url = ?").run(canonicalUrl);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");

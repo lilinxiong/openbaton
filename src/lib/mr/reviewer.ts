@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "../../types.js";
-import { defaultMrConfig, type Config } from "../config.js";
+import { defaultMrConfig, defaultMrFunnelConfig, type Config } from "../config.js";
 import {
   extractHunkContexts,
   formatAnnotatedPatchForPrompt,
@@ -24,15 +24,18 @@ import {
   type ReviewFetchLike,
 } from "./engines.js";
 import { computeFileFingerprint } from "./fingerprint.js";
-import { isTrivialMoveFile } from "./move.js";
+import { runFunnelL1Triage } from "./funnel.js";
+import { classifyFileL0, isTrivialMoveFile } from "./move.js";
 import { runCodeRabbitMrReview } from "../plugins/coderabbit.js";
 import type { MrSecretsData, MrSecretsTarget } from "./secrets.js";
 import type { MrStore } from "./store.js";
 import type {
   EngineReviewContextMeta,
   EngineReviewResult,
+  FileTriageEntry,
   MrCommentSide,
   MrFileDiff,
+  MrFunnelConfig,
   ReviewHunkItem,
   ReviewRisk,
   SynthesizedReviewResult,
@@ -185,6 +188,18 @@ export type ReviewStreamEvent =
       results?: SynthesizedReviewResult[];
     }
   | { type: "synthesis_error"; error: string }
+  | {
+      type: "funnel_stage";
+      stage: "l0" | "l1_start" | "l1_progress" | "l1_done" | "l2_start";
+      totalFiles: number;
+      l0Filtered: number;
+      l1Filtered: number;
+      deepCrFiles: number;
+      triages?: FileTriageEntry[];
+      message?: string;
+      providerId?: string;
+      model?: string;
+    }
   | {
       type: "done";
       scope?: "file" | "mr";
@@ -707,6 +722,8 @@ async function runSingleEngineFileReview(options: {
   contextMeta: EngineReviewContextMeta;
   config: Config;
   secrets?: MrSecretsData | MrSecretsTarget;
+  canonicalUrl?: string;
+  repoDir?: string;
   timeoutMs: number;
   signal?: AbortSignal;
   cliRunnerOverride?: CliRunnerOverride;
@@ -759,6 +776,8 @@ async function runSingleEngineFileReview(options: {
       userPrompt,
       jsonSchema: buildReviewResponseSchema(expectedHunks.size),
       timeoutMs,
+      canonicalUrl: options.canonicalUrl,
+      repoDir: options.repoDir,
       signal,
       env,
       cliRunnerOverride,
@@ -895,6 +914,8 @@ async function runSynthesis(options: {
   inputsHash: string;
   config: Config;
   secrets?: MrSecretsData | MrSecretsTarget;
+  canonicalUrl?: string;
+  repoDir?: string;
   timeoutMs: number;
   signal?: AbortSignal;
   cliRunnerOverride?: CliRunnerOverride;
@@ -936,6 +957,8 @@ async function runSynthesis(options: {
       userPrompt,
       jsonSchema: buildReviewResponseSchema(expectedHunks.size),
       timeoutMs,
+      canonicalUrl: options.canonicalUrl,
+      repoDir: options.repoDir,
       signal,
       env,
       cliRunnerOverride,
@@ -1174,6 +1197,8 @@ export async function* streamReviewMrFile(
                 contextMeta,
                 config: options.config,
                 secrets: options.secrets,
+                canonicalUrl: options.canonicalUrl,
+                repoDir: options.repoDir,
                 timeoutMs,
                 signal: options.signal,
                 cliRunnerOverride: options.cliRunnerOverride,
@@ -1363,6 +1388,8 @@ export async function* streamReviewMrFile(
               contextMeta,
               config: options.config,
               secrets: options.secrets,
+              canonicalUrl: options.canonicalUrl,
+              repoDir: options.repoDir,
               timeoutMs,
               signal: options.signal,
               cliRunnerOverride: options.cliRunnerOverride,
@@ -1494,6 +1521,8 @@ export async function* streamReviewMrFile(
             inputsHash,
             config: options.config,
             secrets: options.secrets,
+            canonicalUrl: options.canonicalUrl,
+            repoDir: options.repoDir,
             timeoutMs,
             signal: options.signal,
             cliRunnerOverride: options.cliRunnerOverride,
@@ -1961,6 +1990,7 @@ async function runHolisticEngineClusters(options: {
       totalTimeoutMs,
       cwd: stageDir,
       repoDir,
+      canonicalUrl: mrMeta.canonicalUrl,
       outputMode: "ndjson",
       onTextChunk: (chunk) => {
         handleParsedEvents(parser.push(chunk));
@@ -2011,23 +2041,48 @@ export async function* streamReviewMr(
     options.targetPaths && options.targetPaths.length > 0
       ? new Set(options.targetPaths)
       : null;
-  const skippedFiles: string[] = [];
-  const reviewables: ReviewableMrFile[] = [];
+  const candidateFiles = targetSet
+    ? options.files.filter((file) => targetSet.has(file.path))
+    : [...options.files];
+  const totalFiles = candidateFiles.length;
+  const funnelConfig: MrFunnelConfig = mrConfig.funnel ?? defaultMrFunnelConfig();
+  const effectiveFilterCategories =
+    options.skipTrivialMoves === false
+      ? funnelConfig.filter_categories.filter((c) => c !== "rename_or_move")
+      : funnelConfig.filter_categories;
 
-  for (const file of options.files) {
-    if (targetSet && !targetSet.has(file.path)) continue;
-    if (options.skipTrivialMoves !== false && isTrivialMoveFile(file)) {
+  const skippedFiles: string[] = [];
+  const l0Triages: FileTriageEntry[] = [];
+  const postL0Reviewables: ReviewableMrFile[] = [];
+  let l0Filtered = 0;
+
+  for (const file of candidateFiles) {
+    const fingerprint = computeFileFingerprint(options.canonicalUrl, file);
+    if (funnelConfig.l0_enabled) {
+      const l0Entry = classifyFileL0(file, effectiveFilterCategories, {
+        canonicalUrl: options.canonicalUrl,
+        fingerprint,
+      });
+      if (l0Entry) {
+        l0Triages.push(l0Entry);
+        if (l0Entry.skipDeepCr) {
+          l0Filtered += 1;
+          skippedFiles.push(file.path);
+          continue;
+        }
+      }
+    } else if (options.skipTrivialMoves !== false && isTrivialMoveFile(file)) {
       skippedFiles.push(file.path);
       continue;
     }
+
     if (parsePatchHunks(file.patch).length === 0) {
       skippedFiles.push(file.path);
       continue;
     }
     const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
-    const fingerprint = computeFileFingerprint(options.canonicalUrl, file);
     const annotatedPatch = formatAnnotatedPatchForPrompt(file);
-    reviewables.push({
+    postL0Reviewables.push({
       file,
       fingerprint,
       isLfs,
@@ -2035,6 +2090,140 @@ export async function* streamReviewMr(
       patchBytes: Buffer.byteLength(annotatedPatch, "utf8"),
     });
   }
+
+  if (l0Triages.length > 0) {
+    options.store?.saveFileTriages(options.canonicalUrl, l0Triages);
+  }
+
+  const l0Event: ReviewStreamEvent = {
+    type: "funnel_stage",
+    stage: "l0",
+    totalFiles,
+    l0Filtered,
+    l1Filtered: 0,
+    deepCrFiles: postL0Reviewables.length,
+    ...(l0Triages.length > 0 ? { triages: l0Triages } : {}),
+  };
+  await emitEvent(l0Event);
+  yield l0Event;
+
+  let reviewables: ReviewableMrFile[] = postL0Reviewables;
+  let l1Filtered = 0;
+
+  if (
+    funnelConfig.l1_enabled &&
+    funnelConfig.l1_provider_id?.trim() &&
+    postL0Reviewables.length > 0
+  ) {
+    const l1StartEv: ReviewStreamEvent = {
+      type: "funnel_stage",
+      stage: "l1_start",
+      totalFiles,
+      l0Filtered,
+      l1Filtered: 0,
+      deepCrFiles: postL0Reviewables.length,
+      providerId: funnelConfig.l1_provider_id.trim(),
+      ...(funnelConfig.l1_model ? { model: funnelConfig.l1_model } : {}),
+    };
+    await emitEvent(l1StartEv);
+    yield l1StartEv;
+
+    try {
+      const l1Queue = new AsyncEventQueue<ReviewStreamEvent>();
+      const l1Promise = runFunnelL1Triage({
+        canonicalUrl: options.canonicalUrl,
+        repoDir: options.repoDir,
+        items: postL0Reviewables.map((r) => ({ file: r.file, fingerprint: r.fingerprint })),
+        funnelConfig,
+        config: options.config,
+        secrets: options.secrets,
+        store: options.store,
+        forceRefresh: options.forceRefresh,
+        timeoutMs,
+        signal: options.signal,
+        env: options.env,
+        cliRunnerOverride: options.cliRunnerOverride,
+        fetchOverride: options.fetchOverride,
+        onProgress: (info) => {
+          l1Queue.push({
+            type: "funnel_stage",
+            stage: "l1_progress",
+            totalFiles,
+            l0Filtered,
+            l1Filtered: 0,
+            deepCrFiles: postL0Reviewables.length,
+            message: info.message,
+            ...(info.providerId ? { providerId: info.providerId } : {}),
+            ...(info.model ? { model: info.model } : {}),
+          });
+        },
+      }).finally(() => l1Queue.finish());
+
+      for await (const progEv of l1Queue) {
+        await emitEvent(progEv);
+        yield progEv;
+      }
+      const l1Result = await l1Promise;
+
+      const triageByPath = new Map(l1Result.triages.map((t) => [t.path, t]));
+      const nextReviewables: ReviewableMrFile[] = [];
+      for (const item of postL0Reviewables) {
+        const entry = triageByPath.get(item.file.path);
+        if (entry?.skipDeepCr) {
+          l1Filtered += 1;
+          skippedFiles.push(item.file.path);
+        } else {
+          nextReviewables.push(item);
+        }
+      }
+      reviewables = nextReviewables;
+
+      const l1DoneEv: ReviewStreamEvent = {
+        type: "funnel_stage",
+        stage: "l1_done",
+        totalFiles,
+        l0Filtered,
+        l1Filtered,
+        deepCrFiles: reviewables.length,
+        triages: l1Result.triages,
+        ...(l1Result.providerId ? { providerId: l1Result.providerId } : {}),
+        ...(l1Result.model ? { model: l1Result.model } : {}),
+        ...(l1Result.error ? { message: l1Result.error } : {}),
+      };
+      await emitEvent(l1DoneEv);
+      yield l1DoneEv;
+    } catch (error) {
+      if (isAbortError(error)) {
+        throw error;
+      }
+      const msg = error instanceof Error ? error.message : String(error);
+      reviewables = postL0Reviewables;
+      const l1DoneErrEv: ReviewStreamEvent = {
+        type: "funnel_stage",
+        stage: "l1_done",
+        totalFiles,
+        l0Filtered,
+        l1Filtered: 0,
+        deepCrFiles: reviewables.length,
+        providerId: funnelConfig.l1_provider_id.trim(),
+        ...(funnelConfig.l1_model ? { model: funnelConfig.l1_model } : {}),
+        message: `L1 triage bypassed (${msg}); failing open to Deep CR`,
+      };
+      await emitEvent(l1DoneErrEv);
+      yield l1DoneErrEv;
+    }
+  }
+
+  const l2StartEv: ReviewStreamEvent = {
+    type: "funnel_stage",
+    stage: "l2_start",
+    totalFiles,
+    l0Filtered,
+    l1Filtered,
+    deepCrFiles: reviewables.length,
+  };
+  await emitEvent(l2StartEv);
+  yield l2StartEv;
 
   const allResolved = resolveAvailableEngines(options.config, options.secrets);
   const byId = new Map(allResolved.map((e) => [e.id, e]));
@@ -2155,6 +2344,7 @@ export async function* streamReviewMr(
                   baseSha: options.baseSha,
                   headSha: options.headSha,
                   files: remaining.map((item) => item.file),
+                  excludedPaths: skippedFiles,
                   repoDir: options.repoDir,
                   config: options.config,
                   env: options.env,
@@ -2337,6 +2527,7 @@ export async function* streamReviewMr(
                     baseSha: options.baseSha,
                     headSha: options.headSha,
                     files: dirty.map((item) => item.file),
+                    excludedPaths: skippedFiles,
                     repoDir: options.repoDir,
                     config: options.config,
                     env: options.env,
@@ -2625,6 +2816,7 @@ export async function* streamReviewMr(
                     totalTimeoutMs,
                     cwd: ensureStageDir(),
                     repoDir: options.repoDir,
+                    canonicalUrl: options.canonicalUrl,
                     outputMode: "ndjson",
                     onTextChunk: (chunk) => {
                       handleSynthEvents(parser.push(chunk));

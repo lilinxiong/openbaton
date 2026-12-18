@@ -18,6 +18,7 @@ import {
 } from "../../api";
 import type {
   EngineReviewResult,
+  FileTriageEntry,
   MrAuthRequiredErrorPayload,
   MrConfigResponse,
   MrFileDiff,
@@ -70,6 +71,19 @@ export interface MrWorkspaceProps {
   onHydrateMainSidebarCollapsed?: (collapsed: boolean) => void;
   onConfigInitialized?: () => void;
   onOpenPlugins?: () => void;
+  onOpenProviders?: () => void;
+  openSettingsSignal?: number;
+}
+
+export interface MrFunnelProgress {
+  stage: "l0" | "l1_start" | "l1_progress" | "l1_done" | "l2_start";
+  totalFiles: number;
+  l0Filtered: number;
+  l1Filtered: number;
+  deepCrFiles: number;
+  message?: string;
+  providerId?: string;
+  model?: string;
 }
 
 interface PendingAuthRetry {
@@ -312,6 +326,8 @@ export function MrWorkspace({
   onHydrateMainSidebarCollapsed,
   onConfigInitialized,
   onOpenPlugins,
+  onOpenProviders,
+  openSettingsSignal,
 }: MrWorkspaceProps) {
   const initialViewPrefs = useMemo(() => readMrViewPrefs(), []);
   const [subView, setSubView] = useState<MrSubView>("review");
@@ -364,6 +380,9 @@ export function MrWorkspace({
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [unreadOnly, setUnreadOnly] = useState<boolean>(initialViewPrefs.unreadOnly);
   const [hidePureMove, setHidePureMove] = useState<boolean>(initialViewPrefs.hidePureMove);
+  const [hideFunnelFiltered, setHideFunnelFiltered] = useState<boolean>(
+    initialViewPrefs.hideFunnelFiltered,
+  );
   const [sortByChurn, setSortByChurn] = useState<boolean>(initialViewPrefs.sortByChurn);
   const [viewMode, setViewMode] = useState<FileTreeViewMode>(initialViewPrefs.viewMode);
   const [diffMode, setDiffMode] = useState<DiffViewMode>(initialViewPrefs.diffMode);
@@ -384,13 +403,20 @@ export function MrWorkspace({
   const viewPrefsSaveSeqRef = useRef<number>(0);
   const [fileCommentSignal, setFileCommentSignal] = useState<number>(0);
 
-  // Comments & synced Markdown doc state
+  // Comments & synced Markdown doc state + Topbar Popovers
   const [markdownPath, setMarkdownPath] = useState<string>("");
   const [comments, setComments] = useState<MrReviewComment[]>([]);
-  const [commentsPopoverOpen, setCommentsPopoverOpen] = useState<boolean>(false);
+  const [activePopover, setActivePopover] = useState<"mr" | "status" | "doc" | null>(null);
   const [focusedCommentId, setFocusedCommentId] = useState<string | null>(null);
   const [copyFeedback, setCopyFeedback] = useState<"path" | "prompt" | null>(null);
   const copyFeedbackTimerRef = useRef<number | null>(null);
+  const topbarRef = useRef<HTMLElement | null>(null);
+
+  // 3-Layer Funnel Triage state
+  const [triageByPath, setTriageByPath] = useState<Map<string, FileTriageEntry>>(() => new Map());
+  const triageByPathRef = useRef<Map<string, FileTriageEntry>>(triageByPath);
+  triageByPathRef.current = triageByPath;
+  const [funnelProgress, setFunnelProgress] = useState<MrFunnelProgress | null>(null);
 
   // Holistic Whole-MR Streaming CR Session state
   const [mrReviewSession, setMrReviewSession] = useState<MrReviewSessionState | null>(null);
@@ -398,6 +424,34 @@ export function MrWorkspace({
   const activeReviewAbortRef = useRef<AbortController | null>(null);
   const activeReviewSeqRef = useRef<number>(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (openSettingsSignal && openSettingsSignal > 0) {
+      setSubView("settings");
+      setActivePopover(null);
+    }
+  }, [openSettingsSignal]);
+
+  useEffect(() => {
+    if (!activePopover) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const topbarEl = topbarRef.current;
+      if (topbarEl && e.target instanceof Node && !topbarEl.contains(e.target)) {
+        setActivePopover(null);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setActivePopover(null);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [activePopover]);
 
   // Auth modal / native retry state
   const [authDialog, setAuthDialog] = useState<PendingAuthRetry | null>(null);
@@ -447,6 +501,7 @@ export function MrWorkspace({
     if (patch.viewMode !== undefined) setViewMode(patch.viewMode);
     if (patch.unreadOnly !== undefined) setUnreadOnly(patch.unreadOnly);
     if (patch.hidePureMove !== undefined) setHidePureMove(patch.hidePureMove);
+    if (patch.hideFunnelFiltered !== undefined) setHideFunnelFiltered(patch.hideFunnelFiltered);
     if (patch.sortByChurn !== undefined) setSortByChurn(patch.sortByChurn);
     if (patch.sidebarWidth !== undefined) setSidebarWidth(patch.sidebarWidth);
     if (patch.showNoneFindings !== undefined) setShowNoneFindings(patch.showNoneFindings);
@@ -688,10 +743,23 @@ export function MrWorkspace({
 
       const isLoadBalance = cfg.config.mode === "load_balance";
       const targetSet = new Set(opts.targetPaths);
+      const skippedByTriage = new Set<string>();
+      if (opts.scope === "mr") {
+        for (const f of snap.files) {
+          if (
+            isTrivialMoveFile(f) ||
+            parseUnifiedDiffHunks(f.patch).length === 0 ||
+            triageByPathRef.current.get(f.path)?.skipDeepCr
+          ) {
+            skippedByTriage.add(f.path);
+          }
+        }
+      }
 
       setReviewsByPath((prev) => {
         const next = { ...prev };
         for (const p of targetSet) {
+          if (skippedByTriage.has(p)) continue;
           const existing = prev[p];
           const covered =
             !opts.force &&
@@ -912,6 +980,51 @@ export function MrWorkspace({
 
       const applyStreamEvent = (ev: ReviewStreamEvent) => {
         if (activeReviewSeqRef.current !== seq || controller.signal.aborted) return;
+
+        if (ev.type === "funnel_stage") {
+          setFunnelProgress({
+            stage: ev.stage,
+            totalFiles: ev.totalFiles,
+            l0Filtered: ev.l0Filtered,
+            l1Filtered: ev.l1Filtered,
+            deepCrFiles: ev.deepCrFiles,
+            message: ev.message,
+            providerId: ev.providerId,
+            model: ev.model,
+          });
+          if (Array.isArray(ev.triages) && ev.triages.length > 0) {
+            const newlySkipped: string[] = [];
+            setTriageByPath((prev) => {
+              const next = new Map(prev);
+              for (const entry of ev.triages!) {
+                next.set(entry.path, entry);
+                if (entry.skipDeepCr) newlySkipped.push(entry.path);
+              }
+              triageByPathRef.current = next;
+              return next;
+            });
+            if (newlySkipped.length > 0) {
+              setReviewsByPath((prev) => {
+                let changed = false;
+                const next = { ...prev };
+                for (const p of newlySkipped) {
+                  const curr = next[p];
+                  if (curr && (curr.reviewing || curr.synthesizing)) {
+                    changed = true;
+                    next[p] = { ...curr, reviewing: false, synthesizing: null };
+                  }
+                }
+                return changed ? next : prev;
+              });
+            }
+          }
+          if (ev.stage === "l1_done" || ev.stage === "l2_start") {
+            setMrReviewSession((prev) =>
+              prev ? { ...prev, totalFiles: ev.deepCrFiles } : prev,
+            );
+          }
+          return;
+        }
 
         if (ev.type === "engine_start") {
           setMrReviewSession((prev) => {
@@ -1466,9 +1579,7 @@ export function MrWorkspace({
       const enabledIds = cfg.engines.filter((e) => e.enabled).map((e) => e.id);
       if (enabledIds.length === 0) return;
 
-      const reviewablePaths = snap.files
-        .filter((f) => !isTrivialMoveFile(f) && parseUnifiedDiffHunks(f.patch).length > 0)
-        .map((f) => f.path);
+      const reviewablePaths = snap.files.map((f) => f.path);
       if (reviewablePaths.length === 0) return;
 
       runReviewStream({
@@ -1486,6 +1597,7 @@ export function MrWorkspace({
       snap: MrSnapshot,
       hydrated: Record<string, FileReviewRuntimeState>,
       cfg: MrConfigResponse,
+      triages?: ReadonlyMap<string, FileTriageEntry>,
     ): boolean => {
       const enabledIds = cfg.engines.filter((e) => e.enabled).map((e) => e.id);
       if (enabledIds.length === 0) return false;
@@ -1493,6 +1605,7 @@ export function MrWorkspace({
       for (const file of snap.files) {
         if (isTrivialMoveFile(file)) continue;
         if (parseUnifiedDiffHunks(file.patch).length === 0) continue;
+        if (triages?.get(file.path)?.skipDeepCr) continue;
         if (
           !isFileReviewCovered(
             hydrated[file.path],
@@ -1552,8 +1665,12 @@ export function MrWorkspace({
         selectedPathRef.current = null;
         setMarkdownPath("");
         setComments([]);
-        setCommentsPopoverOpen(false);
+        setActivePopover(null);
         setFocusedCommentId(null);
+        const emptyTriages = new Map<string, FileTriageEntry>();
+        setTriageByPath(emptyTriages);
+        triageByPathRef.current = emptyTriages;
+        setFunnelProgress(null);
         setSearchQuery("");
         setRefreshingMr(false);
         setLoadingMr(true);
@@ -1686,10 +1803,21 @@ export function MrWorkspace({
         setMarkdownPath(res.markdownPath ?? "");
         const nextComments = res.state.comments ?? [];
         setComments(nextComments);
-        setCommentsPopoverOpen(false);
+        setActivePopover(null);
         setFocusedCommentId((prevFocused) =>
           prevFocused && nextComments.some((c) => c.id === prevFocused) ? prevFocused : null,
         );
+
+        const nextTriages = new Map<string, FileTriageEntry>();
+        for (const entry of res.state.fileTriages ?? []) {
+          if (!entry.fingerprint || res.fingerprints[entry.path] === entry.fingerprint) {
+            nextTriages.set(entry.path, entry);
+          }
+        }
+        setTriageByPath(nextTriages);
+        triageByPathRef.current = nextTriages;
+        setFunnelProgress(null);
+
         setRepoFound(res.repoFound);
         setRefreshSummary(refresh ? res.refreshSummary : null);
         setPointerFilesByPath({});
@@ -1724,7 +1852,7 @@ export function MrWorkspace({
         if (
           latestConfig?.config.enabled &&
           latestConfig.config.auto_review &&
-          hasUncachedReviewableFiles(res.snapshot, hydrated, latestConfig)
+          hasUncachedReviewableFiles(res.snapshot, hydrated, latestConfig, nextTriages)
         ) {
           startHolisticMrReview({
             force: false,
@@ -1906,10 +2034,22 @@ export function MrWorkspace({
       searchQuery,
       unreadOnly,
       hidePureMove,
+      hideFunnelFiltered,
+      triageByPath,
       sortByChurn,
       viewMode,
     });
-  }, [snapshot, readPaths, searchQuery, unreadOnly, hidePureMove, sortByChurn, viewMode]);
+  }, [
+    snapshot,
+    readPaths,
+    searchQuery,
+    unreadOnly,
+    hidePureMove,
+    hideFunnelFiltered,
+    triageByPath,
+    sortByChurn,
+    viewMode,
+  ]);
 
   const handleToggleRead = useCallback(
     async (filePath: string) => {
@@ -2306,18 +2446,60 @@ export function MrWorkspace({
     [configData],
   );
 
-  const reviewableCount = useMemo(() => {
-    if (!snapshot) return 0;
-    return snapshot.files.filter(
-      (f) => !isTrivialMoveFile(f) && parseUnifiedDiffHunks(f.patch).length > 0,
-    ).length;
-  }, [snapshot]);
+  const funnelStats = useMemo(() => {
+    const total = snapshot?.files.length ?? funnelProgress?.totalFiles ?? 0;
+    if (triageByPath.size > 0) {
+      let l0 = 0;
+      let l1 = 0;
+      for (const entry of triageByPath.values()) {
+        if (!entry.skipDeepCr) continue;
+        if (entry.layer === "l0") l0 += 1;
+        else l1 += 1;
+      }
+      const deepCr = snapshot
+        ? snapshot.files.filter(
+            (f) =>
+              !triageByPath.get(f.path)?.skipDeepCr &&
+              !isTrivialMoveFile(f) &&
+              parseUnifiedDiffHunks(f.patch).length > 0,
+          ).length
+        : Math.max(0, total - l0 - l1);
+      return { total, l0Filtered: l0, l1Filtered: l1, deepCrFiles: deepCr };
+    }
+    if (funnelProgress) {
+      return {
+        total: funnelProgress.totalFiles || total,
+        l0Filtered: funnelProgress.l0Filtered,
+        l1Filtered: funnelProgress.l1Filtered,
+        deepCrFiles: funnelProgress.deepCrFiles,
+      };
+    }
+    const defaultReviewable = snapshot
+      ? snapshot.files.filter(
+          (f) => !isTrivialMoveFile(f) && parseUnifiedDiffHunks(f.patch).length > 0,
+        ).length
+      : 0;
+    return {
+      total,
+      l0Filtered: Math.max(0, total - defaultReviewable),
+      l1Filtered: 0,
+      deepCrFiles: defaultReviewable,
+    };
+  }, [snapshot, triageByPath, funnelProgress]);
+
+  const reviewableCount = funnelStats.deepCrFiles;
 
   const reviewedCount = useMemo(() => {
     if (!snapshot) return 0;
     let count = 0;
     for (const file of snapshot.files) {
-      if (isTrivialMoveFile(file) || parseUnifiedDiffHunks(file.patch).length === 0) continue;
+      if (
+        isTrivialMoveFile(file) ||
+        parseUnifiedDiffHunks(file.patch).length === 0 ||
+        triageByPath.get(file.path)?.skipDeepCr
+      ) {
+        continue;
+      }
       const state = reviewsByPath[file.path];
       if (
         state &&
@@ -2328,7 +2510,7 @@ export function MrWorkspace({
       }
     }
     return count;
-  }, [snapshot, reviewsByPath]);
+  }, [snapshot, reviewsByPath, triageByPath]);
 
   const activeSessionEngines = useMemo(() => {
     if (!mrReviewSession?.running) return [];
@@ -2353,10 +2535,71 @@ export function MrWorkspace({
     return "";
   }, [activeSessionEngines]);
 
+  const isFunnelL1Running =
+    Boolean(mrReviewSession?.running) &&
+    (funnelProgress?.stage === "l0" ||
+      funnelProgress?.stage === "l1_start" ||
+      funnelProgress?.stage === "l1_progress");
+
+  const statusPillVariant =
+    isFunnelL1Running || mrReviewSession?.synthesizing || mrReviewSession?.running
+      ? "is-running"
+      : mrReviewSession?.streamError
+        ? "is-error"
+        : mrReviewSession?.paused
+          ? "is-warn"
+          : configData?.config.enabled && (reviewedCount > 0 || mrReviewSession)
+            ? "is-done"
+            : "";
+
+  const statusPillLabel = isFunnelL1Running
+    ? t("mrTopbarStatusFunnelL1")
+    : mrReviewSession?.synthesizing
+      ? t("mrTopbarStatusSynth")
+      : mrReviewSession?.running
+        ? t("mrTopbarStatusDeepCr", {
+            done: reviewedCount,
+            total: reviewableCount,
+            findings: sessionFindingsCount,
+          })
+        : mrReviewSession?.paused
+          ? `⏸ ${t("mrTopbarStatusPaused", { findings: sessionFindingsCount })}`
+          : mrReviewSession?.streamError
+            ? `⚠ ${t("mrTopbarStatusError")}`
+            : !configData?.config.enabled
+              ? t("mrTopbarStatusDisabled")
+              : (mrReviewSession && mrReviewSession.scope === "mr" && !mrReviewSession.running) ||
+                  reviewedCount > 0
+                ? `✓ ${t("mrTopbarStatusDone", {
+                    done: reviewedCount,
+                    total: snapshot?.files.length ?? reviewableCount,
+                    findings: totalFindingsCount,
+                  })}`
+                : t("mrTopbarStatusIdle", {
+                    done: reviewableCount,
+                    total: snapshot?.files.length ?? reviewableCount,
+                  });
+
+  const engineEntries = useMemo<MrSessionEngineProgress[]>(() => {
+    if (mrReviewSession && Object.keys(mrReviewSession.engines).length > 0) {
+      return Object.values(mrReviewSession.engines);
+    }
+    return enabledEngines.map((e) => ({
+      engineId: e.id,
+      engineName: e.name,
+      model: e.model,
+      status: "pending" as const,
+      findingsCount: 0,
+    }));
+  }, [mrReviewSession, enabledEngines]);
+
   return (
     <div class="mr-workspace">
-      {/* Top Bar */}
-      <header class="mr-topbar">
+      {/* Top Bar: Single sleek ~44px row when MR loaded, or inline URL loader when empty */}
+      <header
+        class={`mr-topbar ${snapshot ? "mr-topbar-compact" : ""}`}
+        ref={topbarRef}
+      >
         <div class="mr-topbar-left">
           <button
             type="button"
@@ -2371,135 +2614,422 @@ export function MrWorkspace({
             {mainSidebarCollapsed ? "☰" : "◧"}
           </button>
 
-          <form
-            class="mr-url-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void executeLoadMr(urlInput, false);
-            }}
-          >
-            <input
-              type="url"
-              class="input mr-url-input mono"
-              value={urlInput}
-              placeholder={t("mrUrlPlaceholder")}
-              onInput={(e) => setUrlInput((e.currentTarget as HTMLInputElement).value)}
-            />
-            <select
-              class="select mr-history-select"
-              value=""
-              aria-label={t("mrHistoryPlaceholder")}
-              onChange={(e) => {
-                const chosen = (e.currentTarget as HTMLSelectElement).value;
-                if (chosen) {
-                  setUrlInput(chosen);
-                  void executeLoadMr(chosen, false);
-                }
+          {!snapshot ? (
+            <form
+              class="mr-url-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void executeLoadMr(urlInput, false);
               }}
             >
-              <option value="">
-                {configData?.history?.length
-                  ? t("mrHistoryPlaceholder")
-                  : t("mrHistoryEmpty")}
-              </option>
-              {(configData?.history ?? []).map((item) => (
-                <option key={item.canonicalUrl} value={item.canonicalUrl}>
-                  [{item.platform === "github" ? "PR" : "MR"} !{item.iid}] {item.projectPath} —{" "}
-                  {item.title}
+              <input
+                type="url"
+                class="input mr-url-input mono"
+                value={urlInput}
+                placeholder={t("mrUrlPlaceholder")}
+                onInput={(e) => setUrlInput((e.currentTarget as HTMLInputElement).value)}
+              />
+              <select
+                class="select mr-history-select"
+                value=""
+                aria-label={t("mrHistoryPlaceholder")}
+                onChange={(e) => {
+                  const chosen = (e.currentTarget as HTMLSelectElement).value;
+                  if (chosen) {
+                    setUrlInput(chosen);
+                    void executeLoadMr(chosen, false);
+                  }
+                }}
+              >
+                <option value="">
+                  {configData?.history?.length
+                    ? t("mrHistoryPlaceholder")
+                    : t("mrHistoryEmpty")}
                 </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              class="btn btn-primary"
-              disabled={
-                !urlInput.trim() ||
-                ((loadingMr || refreshingMr) &&
-                  isSameMrUrl(
-                    activeLoadTargetUrlRef.current ?? snapshot?.canonicalUrl,
-                    urlInput,
-                  ))
-              }
-            >
-              {loadingMr ? t("mrLoadingBtn") : t("mrLoadBtn")}
-            </button>
-            {snapshot && (
+                {(configData?.history ?? []).map((item) => (
+                  <option key={item.canonicalUrl} value={item.canonicalUrl}>
+                    [{item.platform === "github" ? "PR" : "MR"} !{item.iid}] {item.projectPath} —{" "}
+                    {item.title}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                class="btn btn-primary"
+                disabled={
+                  !urlInput.trim() ||
+                  ((loadingMr || refreshingMr) &&
+                    isSameMrUrl(
+                      activeLoadTargetUrlRef.current ?? undefined,
+                      urlInput,
+                    ))
+                }
+              >
+                {loadingMr ? t("mrLoadingBtn") : t("mrLoadBtn")}
+              </button>
+            </form>
+          ) : (
+            <div class="mr-compact-left-group">
+              <div class="mr-popover-anchor">
+                <button
+                  type="button"
+                  id="btn-mr-switcher-pill"
+                  class={`mr-topbar-pill mr-pill-mr ${activePopover === "mr" ? "active" : ""}`}
+                  aria-expanded={activePopover === "mr"}
+                  title={`${snapshot.title} (${snapshot.canonicalUrl})`}
+                  onClick={() =>
+                    setActivePopover((prev) => (prev === "mr" ? null : "mr"))
+                  }
+                >
+                  <span class="mr-pill-tag mono">
+                    {snapshot.platform === "github" ? "PR" : "MR"} #{snapshot.iid}
+                  </span>
+                  <span class="mr-pill-title">{snapshot.title}</span>
+                  <span class="mr-pill-caret">{activePopover === "mr" ? "▴" : "▾"}</span>
+                </button>
+
+                {activePopover === "mr" && (
+                  <div
+                    class="mr-popover mr-popover-mr"
+                    role="dialog"
+                    aria-label={t("mrTopbarSwitchTitle")}
+                  >
+                    <div class="mr-popover-header">
+                      <span class="mr-popover-title">{t("mrTopbarSwitchTitle")}</span>
+                      {snapshot.webUrl && (
+                        <a
+                          class="btn btn-sm"
+                          href={snapshot.webUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {t("mrOpenExternal")}
+                        </a>
+                      )}
+                    </div>
+
+                    <div class="mr-popover-meta-card">
+                      <div class="mr-popover-meta-title">{snapshot.title}</div>
+                      <div class="mr-popover-meta-badges">
+                        <span class="badge custom">
+                          {snapshot.platform === "github" ? "GitHub PR" : "GitLab MR"} #{snapshot.iid}
+                        </span>
+                        <span class="badge mono">
+                          {snapshot.base.sha.slice(0, 7)}..{snapshot.head.sha.slice(0, 7)}
+                        </span>
+                        <span class="badge">
+                          {snapshot.source === "local-git"
+                            ? t("mrSourceLocal")
+                            : snapshot.source === "hybrid"
+                              ? t("mrSourceHybrid")
+                              : t("mrSourceRemote")}
+                        </span>
+                        <span class={`badge ${repoFound ? "enabled" : ""}`}>
+                          {repoFound ? t("mrRepoFound") : t("mrRepoNotFound")}
+                        </span>
+                      </div>
+                    </div>
+
+                    <form
+                      class="mr-popover-url-form"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        setActivePopover(null);
+                        void executeLoadMr(urlInput, false);
+                      }}
+                    >
+                      <input
+                        type="url"
+                        class="input mono"
+                        value={urlInput}
+                        placeholder={t("mrUrlPlaceholder")}
+                        onInput={(e) =>
+                          setUrlInput((e.currentTarget as HTMLInputElement).value)
+                        }
+                      />
+                      <div class="mr-popover-url-actions">
+                        <select
+                          class="select"
+                          value=""
+                          aria-label={t("mrHistoryPlaceholder")}
+                          onChange={(e) => {
+                            const chosen = (e.currentTarget as HTMLSelectElement).value;
+                            if (chosen) {
+                              setUrlInput(chosen);
+                              setActivePopover(null);
+                              void executeLoadMr(chosen, false);
+                            }
+                          }}
+                        >
+                          <option value="">
+                            {configData?.history?.length
+                              ? t("mrHistoryPlaceholder")
+                              : t("mrHistoryEmpty")}
+                          </option>
+                          {(configData?.history ?? []).map((item) => (
+                            <option key={item.canonicalUrl} value={item.canonicalUrl}>
+                              [{item.platform === "github" ? "PR" : "MR"} !{item.iid}]{" "}
+                              {item.projectPath} — {item.title}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="submit"
+                          class="btn btn-sm btn-primary"
+                          disabled={!urlInput.trim() || loadingMr || refreshingMr}
+                        >
+                          {loadingMr ? t("mrLoadingBtn") : t("mrLoadBtn")}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
-                class="btn"
+                id="btn-mr-refresh-compact"
+                class="btn btn-sm btn-icon mr-compact-icon-btn"
+                title={t("mrRefreshBtn")}
+                aria-label={t("mrRefreshBtn")}
                 disabled={loadingMr || refreshingMr}
                 onClick={() => void executeLoadMr(snapshot.canonicalUrl, true)}
               >
-                {refreshingMr ? t("mrRefreshingBtn") : t("mrRefreshBtn")}
+                {refreshingMr ? <span class="mr-mini-spinner" aria-hidden="true" /> : "↻"}
               </button>
-            )}
-          </form>
+            </div>
+          )}
         </div>
 
         <div class="mr-topbar-right">
-          <div class="theme-segmented" role="group">
-            <button
-              type="button"
-              class={`theme-seg-btn ${subView === "review" ? "active" : ""}`}
-              onClick={() => setSubView("review")}
-            >
-              {t("mrSubViewReview")}
-            </button>
-            <button
-              type="button"
-              class={`theme-seg-btn ${subView === "settings" ? "active" : ""}`}
-              onClick={() => setSubView("settings")}
-            >
-              {t("mrSubViewSettings")}
-            </button>
-          </div>
-        </div>
-      </header>
+          {snapshot && (
+            <>
+              {/* Funnel & Review Status Pill + Inspector Popover */}
+              <div class="mr-popover-anchor">
+                <button
+                  type="button"
+                  id="btn-mr-status-pill"
+                  class={`mr-topbar-pill mr-pill-status ${statusPillVariant} ${
+                    activePopover === "status" ? "active" : ""
+                  }`}
+                  aria-expanded={activePopover === "status"}
+                  onClick={() =>
+                    setActivePopover((prev) => (prev === "status" ? null : "status"))
+                  }
+                >
+                  {(isFunnelL1Running ||
+                    mrReviewSession?.synthesizing ||
+                    mrReviewSession?.running) && (
+                    <span class="mr-mini-spinner" aria-hidden="true" />
+                  )}
+                  <span>{statusPillLabel}</span>
+                  <span class="mr-pill-caret">{activePopover === "status" ? "▴" : "▾"}</span>
+                </button>
 
-      {subView === "settings" ? (
-        <MrSettingsPanel
-          token={token}
-          configData={configData}
-          t={t}
-          onConfigUpdated={(next) => {
-            setConfigData(next);
-            configDataRef.current = next;
-            const nextSize = clampDiffFontSize(next.config.diff_font_size);
-            setDiffFontSize(nextSize);
-            viewPrefsRef.current = { ...viewPrefsRef.current, diffFontSize: nextSize };
-            writeMrViewPrefs({ diffFontSize: nextSize });
-          }}
-          onConfigSaved={onConfigInitialized}
-          onOpenPlugins={onOpenPlugins}
-        />
-      ) : (
-        <div class="mr-review-shell">
-          {/* Synced Markdown Review Doc Bar */}
-          {snapshot && markdownPath && (
-            <div class="mr-doc-bar">
-              <div class="mr-doc-bar-left">
-                <span class="mr-doc-bar-label">
-                  <span aria-hidden="true">📝</span> {t("mrDocBarLabel")}
-                </span>
-                <code class="mr-doc-path-pill mono" title={markdownPath}>
-                  {markdownPath}
-                </code>
-                <div class="mr-doc-count-wrap">
+                {activePopover === "status" && (
+                  <div
+                    class="mr-popover mr-popover-status mr-popover-right"
+                    role="dialog"
+                    aria-label={t("mrPopoverFunnelTitle")}
+                  >
+                    <div class="mr-popover-header">
+                      <span class="mr-popover-title">{t("mrPopoverFunnelTitle")}</span>
+                      <span class="badge">
+                        {t("mrStatusBarRead", {
+                          read: readPaths.size,
+                          total: snapshot.files.length,
+                        })}
+                      </span>
+                    </div>
+
+                    {/* 3-Layer Funnel Breakdown */}
+                    <div class="mr-funnel-breakdown">
+                      <span class="badge mono">
+                        {t("mrFunnelStatTotal", { count: funnelStats.total })}
+                      </span>
+                      <span class="mr-funnel-arrow">→</span>
+                      <span class="badge mono">
+                        {t("mrFunnelStatL0", { count: funnelStats.l0Filtered })}
+                      </span>
+                      <span class="mr-funnel-arrow">→</span>
+                      <span class="badge mono">
+                        {t("mrFunnelStatL1", { count: funnelStats.l1Filtered })}
+                      </span>
+                      <span class="mr-funnel-arrow">→</span>
+                      <span class="badge custom mono">
+                        {t("mrFunnelStatL2", {
+                          done: reviewedCount,
+                          total: funnelStats.deepCrFiles,
+                        })}
+                      </span>
+                    </div>
+
+                    {funnelProgress?.message && isFunnelL1Running && (
+                      <div class="field-hint" style={{ marginBottom: "8px" }}>
+                        {funnelProgress.message}
+                        {activeFocusFile ? ` (${activeFocusFile})` : ""}
+                      </div>
+                    )}
+
+                    {/* Per-engine live status */}
+                    <div class="mr-popover-section-label">{t("mrPopoverEnginesTitle")}</div>
+                    {engineEntries.length === 0 ? (
+                      <div class="field-hint" style={{ marginBottom: "8px" }}>
+                        {t("mrPopoverNoActiveEngines")}
+                      </div>
+                    ) : (
+                      <div class="mr-popover-engine-list">
+                        {engineEntries.map((eng) => (
+                          <div key={eng.engineId} class="mr-popover-engine-row">
+                            <div class="mr-popover-engine-main">
+                              <strong>{eng.engineName}</strong>
+                              {eng.model && <span class="badge mono">{eng.model}</span>}
+                              <span
+                                class={`badge ${
+                                  eng.status === "running"
+                                    ? "custom"
+                                    : eng.status === "done"
+                                      ? "enabled"
+                                      : eng.status === "error"
+                                        ? "danger"
+                                        : ""
+                                }`}
+                              >
+                                {eng.status}
+                              </span>
+                            </div>
+                            <div class="mr-popover-engine-meta">
+                              {eng.findingsCount > 0 && (
+                                <span class="badge custom">{eng.findingsCount}</span>
+                              )}
+                              {eng.currentPath && eng.status === "running" && (
+                                <span class="field-hint mono">
+                                  {basenameOfPath(eng.currentPath)}
+                                </span>
+                              )}
+                              {eng.error && (
+                                <span class="field-error" title={eng.error}>
+                                  {eng.error}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {mrReviewSession?.synthesizing && (
+                      <div class="notice info" style={{ marginTop: "6px", padding: "6px 8px" }}>
+                        <span class="mr-mini-spinner" aria-hidden="true" />{" "}
+                        {t("mrStatusBarSynthesizing", {
+                          name: mrReviewSession.synthesizing.engineName,
+                        })}
+                      </div>
+                    )}
+                    {(mrReviewSession?.synthesisError || mrReviewSession?.streamError) && (
+                      <div class="notice error" style={{ marginTop: "6px", padding: "6px 8px" }}>
+                        {mrReviewSession.synthesisError || mrReviewSession.streamError}
+                      </div>
+                    )}
+
+                    {/* Quick Controls */}
+                    <div class="mr-popover-actions">
+                      {configData?.config.enabled && enabledEngines.length > 0 && (
+                        <>
+                          {(mrReviewSession?.running || mrReviewSession?.paused) && (
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              onClick={handleTogglePause}
+                            >
+                              {mrReviewSession.paused ? t("mrResumeBtn") : t("mrPauseBtn")}
+                            </button>
+                          )}
+                          {snapshot.files.length > 0 && (
+                            <button
+                              type="button"
+                              class="btn btn-sm btn-primary"
+                              disabled={Boolean(mrReviewSession?.running)}
+                              onClick={() => {
+                                setActivePopover(null);
+                                startHolisticMrReview({
+                                  force: reviewableCount > 0 && reviewedCount >= reviewableCount,
+                                  priorityPath: selectedPathRef.current ?? undefined,
+                                });
+                              }}
+                            >
+                              {reviewableCount > 0 && reviewedCount >= reviewableCount
+                                ? t("mrRereviewAllBtn")
+                                : t("mrReviewAllBtn")}
+                            </button>
+                          )}
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() => {
+                          setActivePopover(null);
+                          handleNextRiskJump();
+                        }}
+                      >
+                        {t("mrNextRiskBtn")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Review Doc Pill + Popover */}
+              {markdownPath && (
+                <div class="mr-popover-anchor">
                   <button
                     type="button"
-                    class={`mr-chip mr-doc-count-btn ${commentsPopoverOpen ? "active" : ""}`}
-                    aria-expanded={commentsPopoverOpen}
-                    onClick={() => setCommentsPopoverOpen((v) => !v)}
+                    id="btn-mr-doc-pill"
+                    class={`mr-topbar-pill mr-pill-doc ${activePopover === "doc" ? "active" : ""}`}
+                    aria-expanded={activePopover === "doc"}
+                    onClick={() =>
+                      setActivePopover((prev) => (prev === "doc" ? null : "doc"))
+                    }
                   >
-                    {t("mrDocCommentCount", { count: comments.length })}{" "}
-                    {commentsPopoverOpen ? "▴" : "▾"}
+                    <span aria-hidden="true">📝</span>
+                    <span>{t("mrTopbarDocPill", { count: comments.length })}</span>
+                    <span class="mr-pill-caret">{activePopover === "doc" ? "▴" : "▾"}</span>
                   </button>
-                  {commentsPopoverOpen && (
+
+                  {activePopover === "doc" && (
                     <div
-                      class="mr-doc-comments-popover"
+                      class="mr-popover mr-popover-doc mr-popover-right"
                       role="dialog"
                       aria-label={t("mrDocBarLabel")}
                     >
+                      <div class="mr-popover-header">
+                        <span class="mr-popover-title">📝 {t("mrDocBarLabel")}</span>
+                      </div>
+                      <code class="mr-doc-path-pill mono" title={markdownPath}>
+                        {markdownPath}
+                      </code>
+                      <div class="mr-popover-doc-actions">
+                        <button
+                          type="button"
+                          class={`btn btn-sm ${copyFeedback === "path" ? "mr-btn-read-active" : ""}`}
+                          onClick={handleCopyMarkdownPath}
+                        >
+                          {copyFeedback === "path" ? t("mrDocCopiedPath") : t("mrDocCopyPath")}
+                        </button>
+                        <button
+                          type="button"
+                          class={`btn btn-sm ${
+                            copyFeedback === "prompt" ? "mr-btn-read-active" : "btn-primary"
+                          }`}
+                          onClick={handleCopyAgentPrompt}
+                        >
+                          {copyFeedback === "prompt"
+                            ? t("mrDocCopiedPrompt")
+                            : t("mrDocCopyPrompt")}
+                        </button>
+                      </div>
+
                       {comments.length === 0 ? (
                         <div class="mr-doc-popover-empty">{t("mrDocEmptyComments")}</div>
                       ) : (
@@ -2523,7 +3053,8 @@ export function MrWorkspace({
                                 onClick={() => {
                                   setSelectedPath(c.path);
                                   setFocusedCommentId(c.id);
-                                  setCommentsPopoverOpen(false);
+                                  setActivePopover(null);
+                                  setSubView("review");
                                 }}
                               >
                                 <div class="mr-doc-popover-item-top">
@@ -2539,168 +3070,45 @@ export function MrWorkspace({
                     </div>
                   )}
                 </div>
-              </div>
-              <div class="mr-doc-bar-actions">
-                <button
-                  type="button"
-                  class={`btn btn-sm ${copyFeedback === "path" ? "mr-btn-read-active" : ""}`}
-                  onClick={handleCopyMarkdownPath}
-                >
-                  {copyFeedback === "path" ? t("mrDocCopiedPath") : t("mrDocCopyPath")}
-                </button>
-                <button
-                  type="button"
-                  class={`btn btn-sm ${copyFeedback === "prompt" ? "mr-btn-read-active" : "btn-primary"}`}
-                  onClick={handleCopyAgentPrompt}
-                >
-                  {copyFeedback === "prompt" ? t("mrDocCopiedPrompt") : t("mrDocCopyPrompt")}
-                </button>
-              </div>
-            </div>
+              )}
+            </>
           )}
 
-          {/* Snapshot metadata + AI Review progress bar */}
-          {snapshot && (
-            <div class="mr-meta-and-status">
-              <div class="mr-snapshot-meta">
-                <span class="badge custom">
-                  {snapshot.platform === "github" ? "GitHub PR" : "GitLab MR"} #{snapshot.iid}
-                </span>
-                <strong class="mr-snapshot-title">{snapshot.title}</strong>
-                <span class="mr-snapshot-shas mono">
-                  {snapshot.base.sha.slice(0, 7)}..{snapshot.head.sha.slice(0, 7)}
-                </span>
-                <span class="badge">
-                  {snapshot.source === "local-git"
-                    ? t("mrSourceLocal")
-                    : snapshot.source === "hybrid"
-                      ? t("mrSourceHybrid")
-                      : t("mrSourceRemote")}
-                </span>
-                <span
-                  class={`badge ${repoFound ? "enabled" : ""}`}
-                  title={repoFound ? t("mrRepoFound") : t("mrRepoNotFound")}
-                >
-                  {repoFound ? t("mrRepoFound") : t("mrRepoNotFound")}
-                </span>
-                {snapshot.webUrl && (
-                  <a
-                    class="btn btn-sm"
-                    href={snapshot.webUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {t("mrOpenExternal")}
-                  </a>
-                )}
-              </div>
+          {/* Compact Settings Toggle */}
+          <button
+            type="button"
+            id="btn-mr-settings-toggle"
+            class={`btn btn-sm mr-settings-toggle-btn ${subView === "settings" ? "btn-primary" : ""}`}
+            onClick={() => {
+              setActivePopover(null);
+              setSubView((prev) => (prev === "settings" ? "review" : "settings"));
+            }}
+          >
+            <span aria-hidden="true">⚙</span>{" "}
+            <span>{subView === "settings" ? t("mrSubViewReview") : t("mrSubViewSettings")}</span>
+          </button>
+        </div>
+      </header>
 
-              <div class="mr-status-bar">
-                <div class="mr-status-bar-left">
-                  <span class="badge">
-                    {t("mrStatusBarFiles", {
-                      done: reviewedCount,
-                      total: reviewableCount,
-                    })}
-                  </span>
-                  <span class="badge">
-                    {t("mrStatusBarRead", {
-                      read: readPaths.size,
-                      total: snapshot.files.length,
-                    })}
-                  </span>
-                  {totalFindingsCount > 0 && (
-                    <span class="badge custom">
-                      {t("mrStatusBarFindings", { count: totalFindingsCount })}
-                    </span>
-                  )}
-
-                  {mrReviewSession?.synthesizing ? (
-                    <span class="badge custom">
-                      <span class="mr-mini-spinner" aria-hidden="true" />{" "}
-                      {t("mrStatusBarSynthesizing", {
-                        name: mrReviewSession.synthesizing.engineName,
-                      })}
-                    </span>
-                  ) : mrReviewSession?.running ? (
-                    <span class="badge custom">
-                      <span class="mr-mini-spinner" aria-hidden="true" />{" "}
-                      {activeFocusFile
-                        ? t("mrStatusBarHolisticRunningFile", {
-                            engines:
-                              activeSessionEngines.map((e) => e.engineName).join(", ") ||
-                              enabledEngines.map((e) => e.name).join(", "),
-                            file: activeFocusFile,
-                            findings: sessionFindingsCount,
-                            done: reviewedCount,
-                            total: reviewableCount,
-                          })
-                        : t("mrStatusBarHolisticRunning", {
-                            engines:
-                              activeSessionEngines.map((e) => e.engineName).join(", ") ||
-                              enabledEngines.map((e) => e.name).join(", "),
-                            findings: sessionFindingsCount,
-                            done: reviewedCount,
-                            total: reviewableCount,
-                          })}
-                    </span>
-                  ) : mrReviewSession?.paused ? (
-                    <span class="badge warn">{t("mrStatusBarPaused")}</span>
-                  ) : mrReviewSession?.streamError ? (
-                    <span class="badge warn">{mrReviewSession.streamError}</span>
-                  ) : !configData?.config.enabled ? (
-                    <span class="field-hint">{t("mrStatusBarDisabled")}</span>
-                  ) : mrReviewSession && mrReviewSession.scope === "mr" && !mrReviewSession.running ? (
-                    <span class="field-hint">
-                      {t("mrStatusBarHolisticDone", {
-                        done: mrReviewSession.reviewedFiles || reviewedCount,
-                        total: mrReviewSession.totalFiles || reviewableCount,
-                        findings: sessionFindingsCount,
-                      })}
-                    </span>
-                  ) : (
-                    <span class="field-hint">{t("mrStatusBarIdle")}</span>
-                  )}
-                </div>
-
-                <div class="mr-status-bar-actions">
-                  {configData?.config.enabled && enabledEngines.length > 0 && (
-                    <>
-                      {(mrReviewSession?.running || mrReviewSession?.paused) && (
-                        <button
-                          type="button"
-                          class="btn btn-sm"
-                          onClick={handleTogglePause}
-                        >
-                          {mrReviewSession.paused ? t("mrResumeBtn") : t("mrPauseBtn")}
-                        </button>
-                      )}
-                      {reviewableCount > 0 && (
-                        <button
-                          type="button"
-                          class="btn btn-sm"
-                          disabled={Boolean(mrReviewSession?.running)}
-                          onClick={() =>
-                            startHolisticMrReview({
-                              force: reviewedCount >= reviewableCount,
-                              priorityPath: selectedPathRef.current ?? undefined,
-                            })
-                          }
-                        >
-                          {reviewedCount >= reviewableCount
-                            ? t("mrRereviewAllBtn")
-                            : t("mrReviewAllBtn")}
-                        </button>
-                      )}
-                    </>
-                  )}
-                  <button type="button" class="btn btn-sm" onClick={handleNextRiskJump}>
-                    {t("mrNextRiskBtn")}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
+      {subView === "settings" ? (
+        <MrSettingsPanel
+          token={token}
+          configData={configData}
+          t={t}
+          onConfigUpdated={(next) => {
+            setConfigData(next);
+            configDataRef.current = next;
+            const nextSize = clampDiffFontSize(next.config.diff_font_size);
+            setDiffFontSize(nextSize);
+            viewPrefsRef.current = { ...viewPrefsRef.current, diffFontSize: nextSize };
+            writeMrViewPrefs({ diffFontSize: nextSize });
+          }}
+          onConfigSaved={onConfigInitialized}
+          onOpenPlugins={onOpenPlugins}
+          onOpenProviders={onOpenProviders}
+        />
+      ) : (
+        <div class="mr-review-shell">
 
           {snapshot && (loadingMr || refreshingMr) && loadingProgress && (
             <div class="mr-load-progress-bar" role="status" aria-live="polite">
@@ -2833,11 +3241,13 @@ export function MrWorkspace({
                 selectedPath={selectedPath}
                 readPaths={readPaths}
                 riskByPath={riskByPath}
+                triageByPath={triageByPath}
                 commentCountsByPath={commentCountsByPath}
                 reviewingPaths={reviewingPaths}
                 searchQuery={searchQuery}
                 unreadOnly={unreadOnly}
                 hidePureMove={hidePureMove}
+                hideFunnelFiltered={hideFunnelFiltered}
                 sortByChurn={sortByChurn}
                 viewMode={viewMode}
                 sidebarWidth={sidebarWidth}
@@ -2851,6 +3261,7 @@ export function MrWorkspace({
                 onSearchChange={setSearchQuery}
                 onUnreadOnlyChange={(val) => updateViewPref({ unreadOnly: val })}
                 onHidePureMoveChange={(val) => updateViewPref({ hidePureMove: val })}
+                onHideFunnelFilteredChange={(val) => updateViewPref({ hideFunnelFiltered: val })}
                 onSortByChurnChange={(val) => updateViewPref({ sortByChurn: val })}
                 onViewModeChange={(mode) => updateViewPref({ viewMode: mode })}
                 onSidebarWidthChange={(width) => updateViewPref({ sidebarWidth: width })}

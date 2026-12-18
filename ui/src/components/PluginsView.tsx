@@ -16,7 +16,6 @@ import type {
   TranslateFn,
   UiLang,
 } from "../types";
-import { trapModalTabKey } from "./UnsavedChangesModal";
 
 export interface PluginsViewProps {
   token: string;
@@ -26,60 +25,8 @@ export interface PluginsViewProps {
   pluginJobEvent?: PluginJobSseEvent | null;
   onStatusChange?: (status: CodeRabbitPluginStatus) => void;
   onOpenMr?: () => void;
+  onOpenMrSettings?: () => void;
   onBanner?: (type: BannerType, text: string) => void;
-}
-
-const HOSTNAME_RE =
-  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
-
-function validateHostInput(
-  raw: string,
-  existingHosts: readonly string[],
-  t: TranslateFn,
-): { host: string | null; error: string | null } {
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed) {
-    return { host: null, error: t("pluginWhitelistInvalidEmpty") };
-  }
-  if (trimmed.includes("*")) {
-    return { host: null, error: t("pluginWhitelistInvalidWildcard") };
-  }
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-    return { host: null, error: t("pluginWhitelistInvalidScheme") };
-  }
-  if (
-    trimmed.includes("/") ||
-    trimmed.includes("?") ||
-    trimmed.includes("#") ||
-    trimmed.includes("@") ||
-    /\s/.test(trimmed)
-  ) {
-    return { host: null, error: t("pluginWhitelistInvalidPath") };
-  }
-
-  let hostPart = trimmed;
-  const colonIdx = trimmed.lastIndexOf(":");
-  if (colonIdx !== -1) {
-    hostPart = trimmed.slice(0, colonIdx);
-    const portStr = trimmed.slice(colonIdx + 1);
-    if (!/^\d{1,5}$/.test(portStr)) {
-      return { host: null, error: t("pluginWhitelistInvalidPath") };
-    }
-    const portNum = Number(portStr);
-    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
-      return { host: null, error: t("pluginWhitelistInvalidPath") };
-    }
-  }
-
-  if (!hostPart || hostPart.length > 253 || !HOSTNAME_RE.test(hostPart)) {
-    return { host: null, error: t("pluginWhitelistInvalidPath") };
-  }
-
-  if (existingHosts.some((item) => item.toLowerCase() === trimmed)) {
-    return { host: null, error: t("pluginWhitelistDuplicate", { host: trimmed }) };
-  }
-
-  return { host: trimmed, error: null };
 }
 
 function installSourceLabel(source: CodeRabbitInstallSource, t: TranslateFn): string {
@@ -105,235 +52,6 @@ function jobActionLabel(action: PluginJobAction, t: TranslateFn): string {
   return t(`pluginJobAction_${action}`);
 }
 
-interface AddHostConfirmModalProps {
-  targetHost: string | null;
-  t: TranslateFn;
-  submitting: boolean;
-  error: string | null;
-  onClose: () => void;
-  onConfirm: (confirmHostMatch: string) => Promise<void> | void;
-}
-
-function AddHostConfirmModal({
-  targetHost,
-  t,
-  submitting,
-  error,
-  onClose,
-  onConfirm,
-}: AddHostConfirmModalProps) {
-  const [step, setStep] = useState<1 | 2>(1);
-  const [confirmRiskAccepted, setConfirmRiskAccepted] = useState(false);
-  const [confirmHostMatch, setConfirmHostMatch] = useState("");
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const submittingRef = useRef(submitting);
-  submittingRef.current = submitting;
-  const onCloseRef = useRef(onClose);
-  onCloseRef.current = onClose;
-
-  useEffect(() => {
-    if (!targetHost) return;
-    setStep(1);
-    setConfirmRiskAccepted(false);
-    setConfirmHostMatch("");
-  }, [targetHost]);
-
-  useEffect(() => {
-    if (!targetHost) return;
-    const prevActive = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        if (!submittingRef.current) {
-          onCloseRef.current();
-        }
-        return;
-      }
-      const dialog = dialogRef.current;
-      if (dialog) {
-        trapModalTabKey(e, dialog, document.activeElement);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown, true);
-      if (prevActive && prevActive.isConnected) {
-        prevActive.focus();
-      }
-    };
-  }, [targetHost]);
-
-  if (!targetHost) return null;
-
-  const trimmedMatch = confirmHostMatch.trim();
-  const hostMatches = trimmedMatch === targetHost;
-  const canConfirm = confirmRiskAccepted && hostMatches && !submitting;
-
-  return (
-    <div
-      id="plugin-host-confirm-backdrop"
-      class="modal-backdrop"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        ref={dialogRef}
-        id="plugin-host-confirm-modal"
-        class="modal-dialog plugin-host-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="plugin-host-modal-title"
-        tabIndex={-1}
-      >
-        <div class="modal-header">
-          <span class="dot warn" aria-hidden="true" />
-          <h3 id="plugin-host-modal-title" class="modal-title">
-            {t("pluginHostModalTitle")}
-          </h3>
-        </div>
-
-        <div class="plugin-modal-step-row">
-          <span class={`badge ${step === 1 ? "direct" : "warn"}`}>
-            {step === 1 ? t("pluginHostModalStep1Badge") : t("pluginHostModalStep2Badge")}
-          </span>
-        </div>
-
-        <div class="plugin-modal-target-box">
-          <span class="field-label">{t("pluginHostModalTargetLabel")}</span>
-          <code class="plugin-modal-target-host mono" id="plugin-modal-target-host">
-            {targetHost}
-          </code>
-        </div>
-
-        {step === 1 ? (
-          <div class="plugin-modal-step-body">
-            <div class="notice error plugin-risk-notice">
-              <div>
-                <div style={{ fontWeight: 650, marginBottom: "4px" }}>
-                  {t("pluginHostModalStep1Forbidden")}
-                </div>
-                <div>{t("pluginHostModalStep1Warning", { host: targetHost })}</div>
-              </div>
-            </div>
-
-            <div class="plugin-modal-disclaimer-summary">
-              <div class="field-label" style={{ marginBottom: "6px" }}>
-                {t("pluginHostModalDisclaimerSummaryTitle")}
-              </div>
-              <ul class="plugin-disclaimer-list">
-                <li>{t("pluginDisclaimerP1")}</li>
-                <li>{t("pluginDisclaimerP2")}</li>
-                <li>{t("pluginDisclaimerP3")}</li>
-                <li>{t("pluginDisclaimerP4")}</li>
-              </ul>
-            </div>
-
-            <div class="modal-actions">
-              <button
-                type="button"
-                class="btn"
-                id="btn-plugin-host-cancel-step1"
-                onClick={onClose}
-              >
-                {t("pluginCancelBtn")}
-              </button>
-              <button
-                type="button"
-                class="btn btn-primary"
-                id="btn-plugin-host-next"
-                onClick={() => setStep(2)}
-              >
-                {t("pluginHostModalNextBtn")}
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div class="plugin-modal-step-body">
-            <label class="plugin-confirm-checkbox-row" htmlFor="chk-plugin-host-risk">
-              <input
-                id="chk-plugin-host-risk"
-                type="checkbox"
-                checked={confirmRiskAccepted}
-                disabled={submitting}
-                onChange={(e) =>
-                  setConfirmRiskAccepted((e.currentTarget as HTMLInputElement).checked)
-                }
-              />
-              <span>{t("pluginHostModalRiskCheckbox", { host: targetHost })}</span>
-            </label>
-
-            <div class="field">
-              <label class="field-label" htmlFor="input-plugin-host-retype">
-                {t("pluginHostModalRetypeLabel", { host: targetHost })}
-              </label>
-              <input
-                id="input-plugin-host-retype"
-                type="text"
-                class={`input mono ${trimmedMatch.length > 0 && !hostMatches ? "invalid" : ""}`}
-                value={confirmHostMatch}
-                placeholder={t("pluginHostModalRetypePlaceholder", { host: targetHost })}
-                autocomplete="off"
-                spellcheck={false}
-                disabled={submitting}
-                onInput={(e) =>
-                  setConfirmHostMatch((e.currentTarget as HTMLInputElement).value)
-                }
-              />
-              {trimmedMatch.length > 0 && !hostMatches && (
-                <span class="field-error">{t("pluginHostModalRetypeMismatch")}</span>
-              )}
-            </div>
-
-            {error && (
-              <div class="notice error" role="alert">
-                <span>{error}</span>
-              </div>
-            )}
-
-            <div class="modal-actions">
-              <button
-                type="button"
-                class="btn"
-                id="btn-plugin-host-back"
-                disabled={submitting}
-                onClick={() => setStep(1)}
-              >
-                {t("pluginHostModalBackBtn")}
-              </button>
-              <div class="modal-actions-right">
-                <button
-                  type="button"
-                  class="btn"
-                  id="btn-plugin-host-cancel-step2"
-                  disabled={submitting}
-                  onClick={onClose}
-                >
-                  {t("pluginCancelBtn")}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-danger-solid"
-                  id="btn-plugin-host-final-confirm"
-                  disabled={!canConfirm}
-                  onClick={() => void onConfirm(trimmedMatch)}
-                >
-                  {submitting
-                    ? t("pluginHostModalSubmitting")
-                    : t("pluginHostModalFinalConfirmBtn")}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export function PluginsView({
   token,
   lang,
@@ -342,6 +60,7 @@ export function PluginsView({
   pluginJobEvent = null,
   onStatusChange,
   onOpenMr,
+  onOpenMrSettings,
   onBanner,
 }: PluginsViewProps) {
   const [status, setStatus] = useState<CodeRabbitPluginStatus | null>(initialStatus);
@@ -363,13 +82,6 @@ export function PluginsView({
   // Uninstall confirmation box
   const [showUninstallConfirm, setShowUninstallConfirm] = useState<boolean>(false);
   const [purgeDataOnUninstall, setPurgeDataOnUninstall] = useState<boolean>(false);
-
-  // Whitelist add input & strict two-step modal
-  const [hostInput, setHostInput] = useState<string>("");
-  const [hostInputError, setHostInputError] = useState<string | null>(null);
-  const [pendingAddHost, setPendingAddHost] = useState<string | null>(null);
-  const [modalSubmitting, setModalSubmitting] = useState<boolean>(false);
-  const [modalError, setModalError] = useState<string | null>(null);
 
   const logsPreRef = useRef<HTMLPreElement | null>(null);
 
@@ -457,8 +169,6 @@ export function PluginsView({
   const installed = Boolean(status?.installed);
   const disclaimerAcceptedAt = status?.config.disclaimer_accepted_at || "";
   const hasAcceptedDisclaimer = Boolean(disclaimerAcceptedAt);
-  const canToggleEnable = installed && hasAcceptedDisclaimer;
-  const allowedHosts = status?.config.allowed_hosts ?? [];
   const authInfo = status?.auth ?? null;
 
   const authSummaryText = useMemo(() => {
@@ -469,19 +179,6 @@ export function PluginsView({
       ? `${t("pluginAuthAuthenticated")} (${details.join(" · ")})`
       : t("pluginAuthAuthenticated");
   }, [authInfo, t]);
-
-  const handleToggleEnabled = async (nextEnabled: boolean) => {
-    if (!canToggleEnable || savingConfig) return;
-    setSavingConfig(true);
-    try {
-      const res = await updateCodeRabbitPluginConfig(token, { enabled: nextEnabled });
-      applyPluginStatus(res.plugin);
-    } catch (err) {
-      onBanner?.("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingConfig(false);
-    }
-  };
 
   const handleAcceptDisclaimer = async () => {
     if (!disclaimerChecked || savingConfig) return;
@@ -527,55 +224,8 @@ export function PluginsView({
     }
   };
 
-  const handleStartAddHost = () => {
-    const { host, error } = validateHostInput(hostInput, allowedHosts, t);
-    if (error || !host) {
-      setHostInputError(error);
-      return;
-    }
-    setHostInputError(null);
-    setModalError(null);
-    setPendingAddHost(host);
-  };
-
-  const handleConfirmAddHost = async (confirmHostMatch: string) => {
-    if (!pendingAddHost || modalSubmitting) return;
-    setModalSubmitting(true);
-    setModalError(null);
-    try {
-      const res = await updateCodeRabbitPluginConfig(token, {
-        acceptDisclaimer: true,
-        addHost: {
-          host: pendingAddHost,
-          confirmRiskAccepted: true,
-          confirmHostMatch,
-        },
-      });
-      applyPluginStatus(res.plugin);
-      setHostInput("");
-      setHostInputError(null);
-      setPendingAddHost(null);
-    } catch (err) {
-      setModalError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setModalSubmitting(false);
-    }
-  };
-
-  const handleRemoveHost = async (host: string) => {
-    if (savingConfig) return;
-    setSavingConfig(true);
-    try {
-      const res = await updateCodeRabbitPluginConfig(token, { removeHost: host });
-      applyPluginStatus(res.plugin);
-    } catch (err) {
-      onBanner?.("error", err instanceof Error ? err.message : String(err));
-    } finally {
-      setSavingConfig(false);
-    }
-  };
-
   const installSourceText = status ? installSourceLabel(status.installSource, t) : "";
+  const goToMrSettings = onOpenMrSettings ?? onOpenMr;
 
   return (
     <div class="content-container plugins-view" id="plugins-view">
@@ -584,17 +234,17 @@ export function PluginsView({
         <div class="card-header" style={{ marginBottom: 0 }}>
           <div>
             <h2 class="card-title">{t("pluginsTitle")}</h2>
-            <div class="card-subtitle">{t("pluginsSubtitle")}</div>
+            <div class="card-subtitle">{t("pluginsSlimSubtitle")}</div>
           </div>
           <div class="header-actions">
-            {onOpenMr && (
+            {goToMrSettings && (
               <button
                 type="button"
-                class="btn btn-sm"
-                id="btn-plugins-open-mr"
-                onClick={onOpenMr}
+                class="btn btn-sm btn-primary"
+                id="btn-plugins-open-mr-settings"
+                onClick={goToMrSettings}
               >
-                {t("pluginsOpenMrBtn")}
+                {t("pluginsGoToMrSettingsBtn")}
               </button>
             )}
             <button
@@ -623,9 +273,9 @@ export function PluginsView({
         </div>
       )}
 
-      {/* CodeRabbit Review Plugin Card */}
+      {/* CodeRabbit Review Plugin Card (Pure Lifecycle Management) */}
       <div class="card plugin-card" id="plugin-card-coderabbit">
-        {/* (a) Header & Status Pills */}
+        {/* Header & Status Pills */}
         <div class="card-header">
           <div class="plugin-header-main">
             <div class="plugin-title-row">
@@ -662,39 +312,9 @@ export function PluginsView({
               </div>
             )}
           </div>
-
-          <div
-            class="plugin-enable-wrap"
-            title={!canToggleEnable ? t("pluginEnableDisabledTooltip") : undefined}
-          >
-            <label
-              class={`toggle ${!canToggleEnable ? "is-disabled" : ""}`}
-              title={!canToggleEnable ? t("pluginEnableDisabledTooltip") : undefined}
-            >
-              <input
-                id="toggle-coderabbit-enabled"
-                type="checkbox"
-                checked={Boolean(status?.config.enabled)}
-                disabled={!canToggleEnable || savingConfig}
-                onChange={(e) =>
-                  void handleToggleEnabled((e.currentTarget as HTMLInputElement).checked)
-                }
-              />
-              <span class="toggle-track">
-                <span class="toggle-thumb" />
-              </span>
-              <span>{t("pluginEnableToggleLabel")}</span>
-            </label>
-          </div>
         </div>
 
-        {status?.config.enabled && allowedHosts.length === 0 && (
-          <div class="notice warning" style={{ marginBottom: "12px" }}>
-            <span>{t("pluginEnabledNoHostHint")}</span>
-          </div>
-        )}
-
-        {/* (b) Lifecycle Action Bar */}
+        {/* Lifecycle Action Bar */}
         <div class="plugin-action-bar" id="coderabbit-action-bar">
           {!installed ? (
             <button
@@ -922,7 +542,7 @@ export function PluginsView({
           </div>
         )}
 
-        {/* (c) Prominent Disclaimer Card */}
+        {/* Prominent Disclaimer Card */}
         <div class="plugin-disclaimer-card" id="coderabbit-disclaimer-card">
           <div class="plugin-disclaimer-header">
             <span class="dot warn" aria-hidden="true" />
@@ -968,112 +588,20 @@ export function PluginsView({
           )}
         </div>
 
-        {/* (d) Default-Empty Git Host Whitelist + Permanent Risk Warning */}
-        <div class="plugin-whitelist-section" id="coderabbit-whitelist-section">
-          <div class="plugin-section-header">
-            <h4 class="plugin-section-title">{t("pluginWhitelistTitle")}</h4>
+        {/* Link to MR Settings for Enable + Whitelist */}
+        {goToMrSettings && (
+          <div class="plugin-mr-link-footer">
+            <button
+              type="button"
+              class="btn btn-sm"
+              id="btn-coderabbit-goto-mr-settings"
+              onClick={goToMrSettings}
+            >
+              {t("pluginsGoToMrSettingsBtn")}
+            </button>
           </div>
-
-          <div
-            class="notice error plugin-whitelist-risk-banner"
-            id="coderabbit-whitelist-risk-banner"
-            role="note"
-          >
-            <span>{t("pluginWhitelistRiskBanner")}</span>
-          </div>
-
-          {allowedHosts.length === 0 ? (
-            <div class="plugin-whitelist-empty" id="coderabbit-whitelist-empty">
-              {t("pluginWhitelistEmpty")}
-            </div>
-          ) : (
-            <div class="plugin-host-chips" id="coderabbit-whitelist-chips">
-              {allowedHosts.map((host) => (
-                <div key={host} class="plugin-host-chip">
-                  <span class="mono">{host}</span>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-danger plugin-host-remove-btn"
-                    disabled={savingConfig}
-                    onClick={() => void handleRemoveHost(host)}
-                  >
-                    {t("pluginWhitelistRemoveBtn")}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div class="plugin-whitelist-add-box">
-            <label class="field-label" htmlFor="input-coderabbit-host">
-              {t("pluginWhitelistInputLabel")}
-            </label>
-            <div class="mr-inline-add-row">
-              <input
-                id="input-coderabbit-host"
-                type="text"
-                class={`input mono ${hostInputError ? "invalid" : ""}`}
-                value={hostInput}
-                placeholder={t("pluginWhitelistInputPlaceholder")}
-                autocomplete="off"
-                spellcheck={false}
-                onInput={(e) => {
-                  setHostInput((e.currentTarget as HTMLInputElement).value);
-                  if (hostInputError) setHostInputError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    handleStartAddHost();
-                  }
-                }}
-              />
-              <button
-                type="button"
-                class="btn btn-primary"
-                id="btn-coderabbit-add-host"
-                disabled={savingConfig}
-                onClick={handleStartAddHost}
-              >
-                {t("pluginWhitelistAddBtn")}
-              </button>
-            </div>
-            {hostInputError && (
-              <div class="field-error" id="coderabbit-host-error">
-                {hostInputError}
-              </div>
-            )}
-            <div class="plugin-quick-fill-row">
-              <span class="field-hint">{t("pluginWhitelistQuickFillLabel")}</span>
-              <button
-                type="button"
-                class="mr-chip mono"
-                id="btn-coderabbit-quickfill-github"
-                onClick={() => {
-                  setHostInput("github.com");
-                  setHostInputError(null);
-                }}
-              >
-                github.com
-              </button>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
-
-      <AddHostConfirmModal
-        targetHost={pendingAddHost}
-        t={t}
-        submitting={modalSubmitting}
-        error={modalError}
-        onClose={() => {
-          if (!modalSubmitting) {
-            setPendingAddHost(null);
-            setModalError(null);
-          }
-        }}
-        onConfirm={handleConfirmAddHost}
-      />
     </div>
   );
 }

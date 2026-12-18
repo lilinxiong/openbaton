@@ -3,6 +3,7 @@ import {
   connectBatonEvents,
   discoverModels,
   fetchPlugins,
+  fetchProviders,
   fetchState,
   initBaton,
   saveConfig,
@@ -13,6 +14,7 @@ import InsightsView from "./components/InsightsView";
 import { MrWorkspace } from "./components/mr/MrWorkspace";
 import { readMrViewPrefs, writeMrViewPrefs } from "./components/mr/viewPrefs";
 import { PluginsView } from "./components/PluginsView";
+import { normalizeProvidersCollection, ProvidersView } from "./components/ProvidersView";
 import { resolveTabSwitchAction, UnsavedChangesModal } from "./components/UnsavedChangesModal";
 import WorkspaceView, {
   isDraftDirty,
@@ -27,6 +29,7 @@ import { createTranslator } from "./i18n";
 import {
   ALLOWED_PAGE_SIZES,
   ALLOWED_REFRESH_SECS,
+  type ApiProviderStatus,
   type BannerState,
   type BannerType,
   type BootstrapConfig,
@@ -69,6 +72,8 @@ function normalizeTabAlias(raw: string): string {
   switch (trimmed.toLowerCase()) {
     case "mr":
       return "__mr__";
+    case "providers":
+      return "__providers__";
     case "plugins":
       return "__plugins__";
     case "insights":
@@ -219,6 +224,8 @@ export default function App() {
   const [probeByCli, setProbeByCli] = useState<Record<string, SubagentProbeState>>({});
   const [codeRabbitStatus, setCodeRabbitStatus] = useState<CodeRabbitPluginStatus | null>(null);
   const [pluginJobEvent, setPluginJobEvent] = useState<PluginJobSseEvent | null>(null);
+  const [providersList, setProvidersList] = useState<ApiProviderStatus[]>([]);
+  const [mrSettingsOpenSeq, setMrSettingsOpenSeq] = useState<number>(0);
   const pendingCheckUpdatesRef = useRef(false);
   const {
     updateInfo,
@@ -420,6 +427,7 @@ export default function App() {
       const resolvedTab =
         candidate === "__insights__" ||
         candidate === "__mr__" ||
+        candidate === "__providers__" ||
         candidate === "__plugins__" ||
         candidate === "__settings__" ||
         candidate === "__about__" ||
@@ -432,6 +440,7 @@ export default function App() {
         payload.initialized &&
         resolvedTab !== "__insights__" &&
         resolvedTab !== "__mr__" &&
+        resolvedTab !== "__providers__" &&
         resolvedTab !== "__plugins__" &&
         resolvedTab !== "__settings__" &&
         resolvedTab !== "__about__"
@@ -441,6 +450,9 @@ export default function App() {
       if (payload.initialized) {
         void fetchPlugins(token)
           .then((res) => setCodeRabbitStatus(res.plugins.coderabbit))
+          .catch(() => {});
+        void fetchProviders(token)
+          .then((res) => setProvidersList(normalizeProvidersCollection(res.providers)))
           .catch(() => {});
       }
     },
@@ -581,6 +593,7 @@ export default function App() {
         if (
           !initialized ||
           activeTabRef.current === "__mr__" ||
+          activeTabRef.current === "__providers__" ||
           activeTabRef.current === "__plugins__"
         ) {
           return;
@@ -619,6 +632,7 @@ export default function App() {
       if (
         tab !== "__insights__" &&
         tab !== "__mr__" &&
+        tab !== "__providers__" &&
         tab !== "__plugins__" &&
         tab !== "__settings__" &&
         tab !== "__about__"
@@ -699,6 +713,11 @@ export default function App() {
     if (saving) return;
     setPendingTab(null);
   }, [saving]);
+
+  const openMrSettingsFromExternal = useCallback(() => {
+    setMrSettingsOpenSeq((n) => n + 1);
+    handleSelectTab("__mr__");
+  }, [handleSelectTab]);
 
   const handleThemeChange = (nextTheme: UiTheme) => {
     setThemeState(nextTheme);
@@ -933,6 +952,27 @@ export default function App() {
           </button>
           <button
             type="button"
+            class={`nav-item ${activeTab === "__providers__" ? "active" : ""}`}
+            data-nav="__providers__"
+            onClick={() => handleSelectTab("__providers__")}
+          >
+            <span class="nav-item-main">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+                <rect x="2" y="2.5" width="12" height="4" rx="1.2" stroke="currentColor" stroke-width="1.3" opacity="0.88" />
+                <rect x="2" y="9.5" width="12" height="4" rx="1.2" stroke="currentColor" stroke-width="1.3" opacity="0.88" />
+                <circle cx="4.5" cy="4.5" r="0.8" fill="currentColor" />
+                <circle cx="4.5" cy="11.5" r="0.8" fill="currentColor" />
+              </svg>
+              <span class="nav-item-label">{t("navProviders")}</span>
+            </span>
+            <span class="nav-badges">
+              {providersList.length > 0 && (
+                <span class="badge mono">{providersList.length}</span>
+              )}
+            </span>
+          </button>
+          <button
+            type="button"
             class={`nav-item ${activeTab === "__plugins__" ? "active" : ""}`}
             data-nav="__plugins__"
             onClick={() => handleSelectTab("__plugins__")}
@@ -1094,6 +1134,17 @@ export default function App() {
                 }
               }}
               onOpenPlugins={() => handleSelectTab("__plugins__")}
+              onOpenProviders={() => handleSelectTab("__providers__")}
+              openSettingsSignal={mrSettingsOpenSeq}
+            />
+          ) : activeTab === "__providers__" ? (
+            <ProvidersView
+              token={token}
+              lang={lang}
+              t={t}
+              onOpenMrSettings={openMrSettingsFromExternal}
+              onProvidersChanged={setProvidersList}
+              onBanner={showBanner}
             />
           ) : activeTab === "__plugins__" ? (
             <PluginsView
@@ -1104,6 +1155,7 @@ export default function App() {
               pluginJobEvent={pluginJobEvent}
               onStatusChange={setCodeRabbitStatus}
               onOpenMr={() => handleSelectTab("__mr__")}
+              onOpenMrSettings={openMrSettingsFromExternal}
               onBanner={showBanner}
             />
           ) : activeTab === "__about__" ? (
@@ -1147,7 +1199,7 @@ export default function App() {
           ) : null}
         </main>
 
-        {activeTab !== "__about__" && activeTab !== "__mr__" && activeTab !== "__plugins__" && (
+        {activeTab !== "__about__" && activeTab !== "__mr__" && activeTab !== "__providers__" && activeTab !== "__plugins__" && (
         <footer class="sticky-footer">
           <div class="footer-status">
             {dirty ? (

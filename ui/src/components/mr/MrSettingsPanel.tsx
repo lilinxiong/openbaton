@@ -1,32 +1,42 @@
 /** @jsxImportSource preact */
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   clearMrAuth,
   clearNativeHostCookies,
+  fetchMrConfig,
+  fetchPlugins,
+  fetchProviders,
   isNativeAuthBridgeAvailable,
   openNativeHostLogin,
   saveMrAuthCookies,
   saveMrAuthToken,
   saveMrConfig,
+  updateCodeRabbitPluginConfig,
+  updateProviderMrAccess,
 } from "../../api";
+import { formatFetchedAt } from "../../i18n";
 import type {
-  ApiEnginePresetMeta,
+  ApiProviderStatus,
+  CodeRabbitPluginStatus,
   HostAuthSessionSummary,
   LocalCliPresetMeta,
-  MrApiEnginePreset,
-  MrApiEngineProtocol,
   MrCollaborationMode,
   MrConfig,
   MrConfigResponse,
+  MrFunnelConfig,
   MrLocalCliPreset,
   MrPlatform,
   MrReviewEngineConfig,
   MrReviewEngineKind,
   MrShortcutAction,
   MrShortcutsConfig,
+  MrTriageCategory,
   ResolvedEngineSummary,
   TranslateFn,
+  UpdateCodeRabbitAddHostRequest,
 } from "../../types";
+import { normalizeProvidersCollection } from "../ProvidersView";
+import { HostWhitelistSection } from "./HostWhitelistSection";
 import {
   DEFAULT_MR_SHORTCUTS,
   eventToShortcutString,
@@ -43,6 +53,7 @@ export interface MrSettingsPanelProps {
   onConfigUpdated: (next: MrConfigResponse) => void;
   onConfigSaved?: () => void;
   onOpenPlugins?: () => void;
+  onOpenProviders?: () => void;
 }
 
 interface DraftEngineRow {
@@ -54,12 +65,8 @@ interface DraftEngineRow {
   cliPreset?: MrLocalCliPreset;
   command?: string;
   args?: string[];
-  protocol?: MrApiEngineProtocol;
-  preset?: MrApiEnginePreset;
-  baseUrl?: string;
   model?: string;
   useProxy?: boolean;
-  // Read-only metadata from ResolvedEngineSummary
   hasApiKey: boolean;
   maskedApiKey: string;
   batonReviewModels: string[];
@@ -80,25 +87,18 @@ interface LocalCliFormState {
   useProxy: boolean;
 }
 
-interface ApiEngineFormState {
-  editingId: string | null;
-  id: string;
-  name: string;
-  preset: MrApiEnginePreset;
-  protocol: MrApiEngineProtocol;
-  baseUrl: string;
-  model: string;
-  apiKey: string;
-  useProxy: boolean;
-}
+type FunnelNoiseCategory = Exclude<MrTriageCategory, "real_code">;
 
-const PRESET_ORDER: readonly MrApiEnginePreset[] = [
-  "deepseek",
-  "kimi",
-  "gemini",
-  "openai",
-  "anthropic",
-  "custom",
+const FUNNEL_NOISE_CATEGORIES: readonly FunnelNoiseCategory[] = [
+  "doc_only",
+  "rename_or_move",
+  "generated_or_noise",
+];
+
+const DEFAULT_FUNNEL_CATEGORIES: FunnelNoiseCategory[] = [
+  "doc_only",
+  "rename_or_move",
+  "generated_or_noise",
 ];
 
 const LOCAL_CLI_PRESET_ORDER: readonly MrLocalCliPreset[] = ["gemini-api", "custom"];
@@ -179,24 +179,6 @@ function makeInitialLocalCliForm(
   };
 }
 
-function makeInitialForm(
-  presets: Record<MrApiEnginePreset, ApiEnginePresetMeta> | undefined,
-  preset: MrApiEnginePreset = "deepseek",
-): ApiEngineFormState {
-  const meta = presets?.[preset];
-  return {
-    editingId: null,
-    id: preset === "custom" ? "" : preset,
-    name: meta?.label ?? "DeepSeek",
-    preset,
-    protocol: meta?.protocol ?? "openai-compatible",
-    baseUrl: meta?.baseUrl ?? "https://api.deepseek.com/v1",
-    model: meta?.defaultModel ?? "deepseek-chat",
-    apiKey: "",
-    useProxy: false,
-  };
-}
-
 function deriveLoginInfo(
   rawUrlOrHost: string,
   platformChoice: MrPlatform,
@@ -250,13 +232,13 @@ export function MrSettingsPanel({
   onConfigUpdated,
   onConfigSaved,
   onOpenPlugins,
+  onOpenProviders,
 }: MrSettingsPanelProps) {
   const [enabled, setEnabled] = useState<boolean>(false);
   const [autoReview, setAutoReview] = useState<boolean>(true);
   const [mode, setMode] = useState<MrCollaborationMode>("cross_review");
   const [synthesizerEnabled, setSynthesizerEnabled] = useState<boolean>(true);
   const [synthesizerEngineId, setSynthesizerEngineId] = useState<string>("codex");
-  const [maxConcurrency, setMaxConcurrency] = useState<string>("2");
   const [timeoutSec, setTimeoutSec] = useState<string>("90");
   const [diffFontSize, setDiffFontSize] = useState<number>(DEFAULT_DIFF_FONT_SIZE);
   const [shortcuts, setShortcuts] = useState<MrShortcutsConfig>(() => ({
@@ -267,8 +249,27 @@ export function MrSettingsPanel({
   const [newWorkspaceDir, setNewWorkspaceDir] = useState<string>("");
   const [engines, setEngines] = useState<DraftEngineRow[]>([]);
 
-  // In-memory only API key mutations; never stored in localStorage.
-  const [pendingApiKeys, setPendingApiKeys] = useState<Record<string, string | null>>({});
+  // 3-Layer Funnel Pipeline state
+  const [funnelL0Enabled, setFunnelL0Enabled] = useState<boolean>(true);
+  const [funnelL1Enabled, setFunnelL1Enabled] = useState<boolean>(true);
+  const [funnelL1ProviderId, setFunnelL1ProviderId] = useState<string>("");
+  const [funnelL1Model, setFunnelL1Model] = useState<string>("");
+  const [funnelCategories, setFunnelCategories] = useState<FunnelNoiseCategory[]>(
+    DEFAULT_FUNNEL_CATEGORIES,
+  );
+
+  // CodeRabbit Plugin + Global API Providers live access state
+  const [codeRabbit, setCodeRabbit] = useState<CodeRabbitPluginStatus | null>(null);
+  const [crBusy, setCrBusy] = useState<boolean>(false);
+  const [crDisclaimerChecked, setCrDisclaimerChecked] = useState<boolean>(false);
+  const [providers, setProviders] = useState<ApiProviderStatus[]>([]);
+  const [providerBusyIds, setProviderBusyIds] = useState<Record<string, boolean>>({});
+  const [providerDisclaimerChecked, setProviderDisclaimerChecked] = useState<
+    Record<string, boolean>
+  >({});
+  const [cloudNotice, setCloudNotice] = useState<{ type: "success" | "error"; text: string } | null>(
+    null,
+  );
 
   // Add/Edit Local CLI engine form
   const [showLocalCliForm, setShowLocalCliForm] = useState<boolean>(false);
@@ -276,13 +277,6 @@ export function MrSettingsPanel({
     makeInitialLocalCliForm(configData?.localCliPresets),
   );
   const [localCliFormError, setLocalCliFormError] = useState<string | null>(null);
-
-  // Add/Edit API engine form
-  const [showApiForm, setShowApiForm] = useState<boolean>(false);
-  const [apiForm, setApiForm] = useState<ApiEngineFormState>(() =>
-    makeInitialForm(configData?.presets),
-  );
-  const [formError, setFormError] = useState<string | null>(null);
 
   // Auth sessions & login inputs
   const [sessions, setSessions] = useState<HostAuthSessionSummary[]>([]);
@@ -302,20 +296,68 @@ export function MrSettingsPanel({
 
   const hasNativeBridge = useMemo(() => isNativeAuthBridgeAvailable(), []);
 
+  const refreshCloudAccessState = useCallback(async () => {
+    try {
+      const [pluginsRes, providersRes] = await Promise.all([
+        fetchPlugins(token).catch(() => null),
+        fetchProviders(token).catch(() => null),
+      ]);
+      if (pluginsRes?.plugins?.coderabbit) {
+        setCodeRabbit(pluginsRes.plugins.coderabbit);
+      }
+      if (providersRes) {
+        setProviders(normalizeProvidersCollection(providersRes.providers));
+      }
+    } catch {
+      // ignore background load errors
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void refreshCloudAccessState();
+  }, [refreshCloudAccessState]);
+
+  const skipNextConfigHydrateRef = useRef(false);
+
+  const syncMrConfigFromServer = useCallback(async () => {
+    try {
+      const updated = await fetchMrConfig(token);
+      skipNextConfigHydrateRef.current = true;
+      onConfigUpdated(updated);
+    } catch {
+      skipNextConfigHydrateRef.current = false;
+    }
+  }, [token, onConfigUpdated]);
+
   useEffect(() => {
     if (!configData) return;
+    if (skipNextConfigHydrateRef.current) {
+      skipNextConfigHydrateRef.current = false;
+      return;
+    }
     const cfg = configData.config;
     setEnabled(cfg.enabled);
     setAutoReview(cfg.auto_review);
     setMode(cfg.mode);
     setSynthesizerEnabled(cfg.synthesizer_enabled);
     setSynthesizerEngineId(cfg.synthesizer_engine_id || "codex");
-    setMaxConcurrency(String(cfg.max_concurrency ?? 2));
     setTimeoutSec(String(cfg.timeout_sec ?? 90));
     setDiffFontSize(clampDiffFontSize(cfg.diff_font_size));
     setShortcuts(resolveShortcuts(cfg.shortcuts));
     setRecordingAction(null);
     setWorkspaceDirs([...(cfg.workspace_dirs ?? [])]);
+
+    const funnel = cfg.funnel;
+    setFunnelL0Enabled(funnel?.l0_enabled !== false);
+    setFunnelL1Enabled(funnel?.l1_enabled !== false);
+    setFunnelL1ProviderId(funnel?.l1_provider_id ?? "");
+    setFunnelL1Model(funnel?.l1_model ?? "");
+    setFunnelCategories(
+      funnel?.filter_categories && funnel.filter_categories.length > 0
+        ? [...funnel.filter_categories]
+        : [...DEFAULT_FUNNEL_CATEGORIES],
+    );
+
     setEngines(
       configData.engines.map((e: ResolvedEngineSummary) => ({
         id: e.id,
@@ -326,9 +368,6 @@ export function MrSettingsPanel({
         cliPreset: e.cliPreset,
         command: e.command,
         args: e.args ? [...e.args] : undefined,
-        protocol: e.protocol,
-        preset: e.preset,
-        baseUrl: e.baseUrl,
         model: e.model,
         useProxy: e.kind === "local-cli" ? e.useProxy !== false : Boolean(e.useProxy),
         hasApiKey: e.hasApiKey,
@@ -341,12 +380,57 @@ export function MrSettingsPanel({
       })),
     );
     setSessions([...(configData.authSessions ?? [])]);
-    setPendingApiKeys({});
   }, [configData]);
 
   const builtinEngines = useMemo(
     () => engines.filter((e) => e.kind === "builtin-cli"),
     [engines],
+  );
+  const localCliEngines = useMemo(
+    () => engines.filter((e) => e.kind === "local-cli"),
+    [engines],
+  );
+  const synthesizableEngines = useMemo(
+    () => engines.filter((e) => e.kind !== "plugin"),
+    [engines],
+  );
+
+  // L1 Triage selector options: configured Global Providers + Local/Builtin engines
+  const l1TriageOptions = useMemo(() => {
+    const opts: Array<{
+      id: string;
+      label: string;
+      resolvedModel: string;
+    }> = [];
+    for (const p of providers) {
+      const resolved = p.triage_models?.[0] || p.models?.[0] || "";
+      opts.push({
+        id: p.id,
+        label: `${p.name} (${p.protocol})`,
+        resolvedModel: resolved,
+      });
+    }
+    for (const e of builtinEngines) {
+      const resolved = e.batonReviewModels[0] || e.fallbackModels[0] || e.model || "";
+      opts.push({
+        id: e.id,
+        label: `${e.name} (${e.cli || e.id})`,
+        resolvedModel: resolved,
+      });
+    }
+    for (const e of localCliEngines) {
+      opts.push({
+        id: e.id,
+        label: `${e.name} (CLI)`,
+        resolvedModel: e.model || "",
+      });
+    }
+    return opts;
+  }, [providers, builtinEngines, localCliEngines]);
+
+  const selectedL1Option = useMemo(
+    () => l1TriageOptions.find((o) => o.id === funnelL1ProviderId) ?? null,
+    [l1TriageOptions, funnelL1ProviderId],
   );
 
   useEffect(() => {
@@ -401,16 +485,6 @@ export function MrSettingsPanel({
       ),
     [shortcuts],
   );
-  const localCliEngines = useMemo(
-    () => engines.filter((e) => e.kind === "local-cli"),
-    [engines],
-  );
-  const apiEngines = useMemo(() => engines.filter((e) => e.kind === "api-key"), [engines]);
-  const pluginEngines = useMemo(() => engines.filter((e) => e.kind === "plugin"), [engines]);
-  const synthesizableEngines = useMemo(
-    () => engines.filter((e) => e.kind !== "plugin"),
-    [engines],
-  );
 
   const toggleEngineEnabled = (engineId: string, nextVal: boolean) => {
     setEngines((prev) =>
@@ -421,6 +495,12 @@ export function MrSettingsPanel({
   const toggleEngineProxy = (engineId: string, nextVal: boolean) => {
     setEngines((prev) =>
       prev.map((e) => (e.id === engineId ? { ...e, useProxy: nextVal } : e)),
+    );
+  };
+
+  const toggleFunnelCategory = (cat: FunnelNoiseCategory) => {
+    setFunnelCategories((prev) =>
+      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat],
     );
   };
 
@@ -438,7 +518,6 @@ export function MrSettingsPanel({
     const base = makeInitialLocalCliForm(configData?.localCliPresets, "gemini-api");
     base.id = nextUniqueEngineId("gemini-api", localCliEngines.length);
     setLocalCliForm(base);
-    setShowApiForm(false);
     setShowLocalCliForm(true);
   };
 
@@ -474,7 +553,6 @@ export function MrSettingsPanel({
       model: engine.model ?? "",
       useProxy: engine.useProxy !== false,
     });
-    setShowApiForm(false);
     setShowLocalCliForm(true);
   };
 
@@ -552,131 +630,166 @@ export function MrSettingsPanel({
     setLocalCliFormError(null);
   };
 
-  const handleOpenAddForm = () => {
-    setFormError(null);
-    const base = makeInitialForm(configData?.presets, "deepseek");
-    // Ensure unique id if deepseek already exists
-    if (engines.some((e) => e.id === base.id)) {
-      base.id = `${base.preset}-${engines.filter((e) => e.kind === "api-key").length + 1}`;
+  /* ---------- CodeRabbit & Global Provider MR Access / Whitelist Handlers ---------- */
+
+  const handleCodeRabbitToggle = async (nextEnabled: boolean) => {
+    if (crBusy) return;
+    setCrBusy(true);
+    setCloudNotice(null);
+    try {
+      const res = await updateCodeRabbitPluginConfig(token, {
+        enabled: nextEnabled,
+        ...(nextEnabled && !codeRabbit?.config.disclaimer_accepted_at && crDisclaimerChecked
+          ? { acceptDisclaimer: true }
+          : {}),
+      });
+      setCodeRabbit(res.plugin);
+      await syncMrConfigFromServer();
+    } catch (err) {
+      setCloudNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCrBusy(false);
     }
-    setApiForm(base);
-    setShowLocalCliForm(false);
-    setShowApiForm(true);
   };
 
-  const handleSelectPreset = (preset: MrApiEnginePreset) => {
-    const meta = configData?.presets?.[preset];
-    setFormError(null);
-    setApiForm((prev) => {
-      const nextId =
-        prev.editingId !== null
-          ? prev.id
-          : preset === "custom"
-            ? prev.id.startsWith("custom")
-              ? prev.id
-              : `custom-${apiEngines.length + 1}`
-            : engines.some((e) => e.id === preset)
-              ? `${preset}-${apiEngines.length + 1}`
-              : preset;
-      return {
-        ...prev,
-        id: nextId,
-        name: meta?.label ?? preset,
-        preset,
-        protocol: meta?.protocol ?? "openai-compatible",
-        baseUrl: meta?.baseUrl ?? "",
-        model: meta?.defaultModel ?? "",
-      };
+  const handleCodeRabbitAcceptDisclaimer = async () => {
+    if (crBusy || !crDisclaimerChecked) return;
+    setCrBusy(true);
+    setCloudNotice(null);
+    try {
+      const res = await updateCodeRabbitPluginConfig(token, { acceptDisclaimer: true });
+      setCodeRabbit(res.plugin);
+      setCrDisclaimerChecked(false);
+      await syncMrConfigFromServer();
+    } catch (err) {
+      setCloudNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCrBusy(false);
+    }
+  };
+
+  const handleCodeRabbitAddHost = async (payload: UpdateCodeRabbitAddHostRequest) => {
+    const res = await updateCodeRabbitPluginConfig(token, {
+      acceptDisclaimer: true,
+      addHost: payload,
     });
+    setCodeRabbit(res.plugin);
+    await syncMrConfigFromServer();
   };
 
-  const handleEditApiEngine = (engine: DraftEngineRow) => {
-    setFormError(null);
-    setApiForm({
-      editingId: engine.id,
-      id: engine.id,
-      name: engine.name,
-      preset: engine.preset ?? "custom",
-      protocol: engine.protocol ?? "openai-compatible",
-      baseUrl: engine.baseUrl ?? "",
-      model: engine.model ?? "",
-      apiKey: pendingApiKeys[engine.id] ?? "",
-      useProxy: Boolean(engine.useProxy),
+  const handleCodeRabbitRemoveHost = async (host: string) => {
+    if (crBusy) return;
+    setCrBusy(true);
+    setCloudNotice(null);
+    try {
+      const res = await updateCodeRabbitPluginConfig(token, { removeHost: host });
+      setCodeRabbit(res.plugin);
+      await syncMrConfigFromServer();
+    } catch (err) {
+      setCloudNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCrBusy(false);
+    }
+  };
+
+  const updateProviderLocal = (updated: ApiProviderStatus) => {
+    setProviders((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+  };
+
+  const handleProviderToggleMr = async (provider: ApiProviderStatus, nextEnabled: boolean) => {
+    if (providerBusyIds[provider.id]) return;
+    setProviderBusyIds((prev) => ({ ...prev, [provider.id]: true }));
+    setCloudNotice(null);
+    try {
+      const res = await updateProviderMrAccess(token, provider.id, {
+        mrEnabled: nextEnabled,
+        ...(nextEnabled && !provider.disclaimer_accepted_at && providerDisclaimerChecked[provider.id]
+          ? { acceptDisclaimer: true }
+          : {}),
+      });
+      updateProviderLocal(res.provider);
+      await syncMrConfigFromServer();
+    } catch (err) {
+      setCloudNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setProviderBusyIds((prev) => ({ ...prev, [provider.id]: false }));
+    }
+  };
+
+  const handleProviderAcceptDisclaimer = async (provider: ApiProviderStatus) => {
+    if (providerBusyIds[provider.id] || !providerDisclaimerChecked[provider.id]) return;
+    setProviderBusyIds((prev) => ({ ...prev, [provider.id]: true }));
+    setCloudNotice(null);
+    try {
+      const res = await updateProviderMrAccess(token, provider.id, { acceptDisclaimer: true });
+      updateProviderLocal(res.provider);
+      setProviderDisclaimerChecked((prev) => ({ ...prev, [provider.id]: false }));
+      await syncMrConfigFromServer();
+    } catch (err) {
+      setCloudNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setProviderBusyIds((prev) => ({ ...prev, [provider.id]: false }));
+    }
+  };
+
+  const handleProviderAddHost = async (
+    providerId: string,
+    payload: UpdateCodeRabbitAddHostRequest,
+  ) => {
+    const res = await updateProviderMrAccess(token, providerId, {
+      acceptDisclaimer: true,
+      addHost: payload,
     });
-    setShowApiForm(true);
+    updateProviderLocal(res.provider);
+    await syncMrConfigFromServer();
   };
 
-  const handleDeleteApiEngine = (engineId: string) => {
-    setEngines((prev) => prev.filter((e) => e.id !== engineId));
-    setPendingApiKeys((prev) => ({ ...prev, [engineId]: null }));
-    if (synthesizerEngineId === engineId) {
-      setSynthesizerEngineId("codex");
+  const handleProviderRemoveHost = async (providerId: string, host: string) => {
+    if (providerBusyIds[providerId]) return;
+    setProviderBusyIds((prev) => ({ ...prev, [providerId]: true }));
+    setCloudNotice(null);
+    try {
+      const res = await updateProviderMrAccess(token, providerId, { removeHost: host });
+      updateProviderLocal(res.provider);
+      await syncMrConfigFromServer();
+    } catch (err) {
+      setCloudNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setProviderBusyIds((prev) => ({ ...prev, [providerId]: false }));
     }
   };
 
-  const handleSubmitApiForm = () => {
-    const cleanId = apiForm.id.trim();
-    const cleanName = apiForm.name.trim() || cleanId;
-    const cleanUrl = apiForm.baseUrl.trim();
-    const cleanModel = apiForm.model.trim();
-    const cleanKey = apiForm.apiKey.trim();
-
-    if (!cleanId || !cleanUrl || !cleanModel) {
-      setFormError(t("mrSettingsInvalidEngine"));
-      return;
-    }
-
-    if (apiForm.editingId === null && engines.some((e) => e.id === cleanId)) {
-      setFormError(`Duplicate engine ID "${cleanId}"`);
-      return;
-    }
-
-    if (apiForm.editingId !== null) {
-      setEngines((prev) =>
-        prev.map((e) =>
-          e.id === apiForm.editingId
-            ? {
-                ...e,
-                name: cleanName,
-                preset: apiForm.preset,
-                protocol: apiForm.protocol,
-                baseUrl: cleanUrl,
-                model: cleanModel,
-                useProxy: apiForm.useProxy,
-                hasApiKey: Boolean(cleanKey) || e.hasApiKey,
-              }
-            : e,
-        ),
-      );
-      if (cleanKey) {
-        setPendingApiKeys((prev) => ({ ...prev, [apiForm.editingId!]: cleanKey }));
-      }
-    } else {
-      const nextEngine: DraftEngineRow = {
-        id: cleanId,
-        name: cleanName,
-        kind: "api-key",
-        enabled: true,
-        protocol: apiForm.protocol,
-        preset: apiForm.preset,
-        baseUrl: cleanUrl,
-        model: cleanModel,
-        useProxy: apiForm.useProxy,
-        hasApiKey: Boolean(cleanKey),
-        maskedApiKey: cleanKey ? "••••" : "",
-        batonReviewModels: [],
-        fallbackModels: [],
-        cliAvailable: false,
-        available: Boolean(cleanKey),
-      };
-      setEngines((prev) => [...prev, nextEngine]);
-      if (cleanKey) {
-        setPendingApiKeys((prev) => ({ ...prev, [cleanId]: cleanKey }));
-      }
-    }
-
-    setShowApiForm(false);
-    setFormError(null);
+  const handleProviderReuseCodeRabbitHosts = async (
+    providerId: string,
+    hosts: readonly string[],
+  ) => {
+    const res = await updateProviderMrAccess(token, providerId, {
+      acceptDisclaimer: true,
+      importFromCodeRabbit: {
+        confirmRiskAccepted: true,
+        hosts: [...hosts],
+      },
+    });
+    updateProviderLocal(res.provider);
+    await syncMrConfigFromServer();
   };
 
   const handleAddWorkspaceDir = () => {
@@ -689,14 +802,8 @@ export function MrSettingsPanel({
   };
 
   const handleSaveSettings = async () => {
-    const parsedConcurrency = Number(maxConcurrency);
     const parsedTimeout = Number(timeoutSec);
-    if (
-      !Number.isInteger(parsedConcurrency) ||
-      parsedConcurrency < 1 ||
-      !Number.isInteger(parsedTimeout) ||
-      parsedTimeout < 1
-    ) {
+    if (!Number.isInteger(parsedTimeout) || parsedTimeout < 1) {
       setSaveNotice({ type: "error", text: t("mrSettingsInvalidNumber") });
       return;
     }
@@ -704,8 +811,14 @@ export function MrSettingsPanel({
     setSaving(true);
     setSaveNotice(null);
     try {
+      const providerIdSet = new Set(providers.map((p) => p.id));
       const serializedEngines: MrReviewEngineConfig[] = engines
-        .filter((e) => e.kind !== "plugin")
+        .filter(
+          (e) =>
+            e.kind !== "plugin" &&
+            !e.id.startsWith("provider:") &&
+            !(e.kind === "api-key" && providerIdSet.has(e.id)),
+        )
         .map((e) =>
           e.kind === "builtin-cli"
             ? {
@@ -716,29 +829,17 @@ export function MrSettingsPanel({
                 ...(e.cli ? { cli: e.cli } : {}),
                 ...(e.model ? { model: e.model } : {}),
               }
-            : e.kind === "local-cli"
-              ? {
-                  id: e.id,
-                  name: e.name,
-                  kind: "local-cli",
-                  enabled: e.enabled,
-                  ...(e.cliPreset ? { cliPreset: e.cliPreset } : {}),
-                  ...(e.command ? { command: e.command } : {}),
-                  ...(e.args?.length ? { args: e.args } : {}),
-                  ...(e.model ? { model: e.model } : {}),
-                  ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
-                }
-              : {
-                  id: e.id,
-                  name: e.name,
-                  kind: "api-key",
-                  enabled: e.enabled,
-                  ...(e.protocol ? { protocol: e.protocol } : {}),
-                  ...(e.preset ? { preset: e.preset } : {}),
-                  ...(e.baseUrl ? { baseUrl: e.baseUrl } : {}),
-                  ...(e.model ? { model: e.model } : {}),
-                  ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
-                },
+            : {
+                id: e.id,
+                name: e.name,
+                kind: "local-cli",
+                enabled: e.enabled,
+                ...(e.cliPreset ? { cliPreset: e.cliPreset } : {}),
+                ...(e.command ? { command: e.command } : {}),
+                ...(e.args?.length ? { args: e.args } : {}),
+                ...(e.model ? { model: e.model } : {}),
+                ...(typeof e.useProxy === "boolean" ? { useProxy: e.useProxy } : {}),
+              },
         );
 
       const safeSynthesizerId = synthesizableEngines.some(
@@ -747,29 +848,33 @@ export function MrSettingsPanel({
         ? synthesizerEngineId
         : synthesizableEngines[0]?.id || "codex";
 
+      const funnelPayload: MrFunnelConfig = {
+        l0_enabled: funnelL0Enabled,
+        l1_enabled: funnelL1Enabled,
+        ...(funnelL1ProviderId ? { l1_provider_id: funnelL1ProviderId } : {}),
+        ...(funnelL1Model.trim() ? { l1_model: funnelL1Model.trim() } : {}),
+        filter_categories: funnelCategories,
+      };
+
       const mrPayload: MrConfig = {
         enabled,
         auto_review: autoReview,
         mode,
         synthesizer_enabled: synthesizerEnabled,
         synthesizer_engine_id: safeSynthesizerId,
-        max_concurrency: parsedConcurrency,
+        max_concurrency: configData?.config.max_concurrency ?? 2,
         timeout_sec: parsedTimeout,
         diff_font_size: clampDiffFontSize(diffFontSize),
         ...(configData?.config.view_prefs ? { view_prefs: configData.config.view_prefs } : {}),
         shortcuts: resolveShortcuts(shortcuts),
         workspace_dirs: workspaceDirs,
         engines: serializedEngines,
+        funnel: funnelPayload,
       };
 
-      const hasKeyMutations = Object.keys(pendingApiKeys).length > 0;
-      const updated = await saveMrConfig(token, {
-        mr: mrPayload,
-        ...(hasKeyMutations ? { engineApiKeys: pendingApiKeys } : {}),
-      });
+      const updated = await saveMrConfig(token, { mr: mrPayload });
       onConfigUpdated(updated);
       onConfigSaved?.();
-      setPendingApiKeys({});
       setSaveNotice({ type: "success", text: t("mrSettingsSaved") });
     } catch (err) {
       setSaveNotice({
@@ -876,9 +981,16 @@ export function MrSettingsPanel({
     }
   };
 
+  const codeRabbitInstalled = Boolean(codeRabbit?.installed);
+  const codeRabbitHosts = codeRabbit?.config.allowed_hosts ?? [];
+  const codeRabbitDisclaimerAccepted = Boolean(codeRabbit?.config.disclaimer_accepted_at);
+  const canToggleCodeRabbit =
+    codeRabbitInstalled && (codeRabbitDisclaimerAccepted || crDisclaimerChecked);
+
   return (
     <div class="mr-settings-scroll">
       <div class="content-container mr-settings-container">
+        {/* General Settings */}
         <div class="card">
           <div class="card-header">
             <div>
@@ -956,260 +1068,421 @@ export function MrSettingsPanel({
           </div>
         </div>
 
-        {/* Code Display / Diff Font Size */}
-        <div class="card">
+        {/* Three-Layer Review Funnel Pipeline */}
+        <div class="card" id="mr-funnel-pipeline-card">
           <div class="card-header">
             <div>
-              <h3 class="card-title">{t("mrCodeDisplaySection")}</h3>
-              <div class="card-subtitle">{t("mrCodeDisplayHint")}</div>
+              <h3 class="card-title">{t("mrFunnelSection")}</h3>
+              <div class="card-subtitle">{t("mrFunnelHint")}</div>
             </div>
           </div>
+
           <div class="pref-rows">
             <div class="pref-row">
-              <div style={{ flex: "1 1 200px", minWidth: 0 }}>
-                <label class="pref-row-label" for="mr-diff-font-size-slider">
-                  {t("mrDiffFontSizeLabel")}
-                </label>
+              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <div class="pref-row-label">{t("mrFunnelL0Label")}</div>
+                <div class="field-hint">{t("mrFunnelL0Hint")}</div>
               </div>
-              <div class="mr-font-size-controls">
-                <input
-                  id="mr-diff-font-size-slider"
-                  type="range"
-                  min={MIN_DIFF_FONT_SIZE}
-                  max={MAX_DIFF_FONT_SIZE}
-                  step={1}
-                  class="mr-font-size-slider"
-                  value={diffFontSize}
-                  onInput={(e) =>
-                    setDiffFontSize(
-                      clampDiffFontSize(Number((e.currentTarget as HTMLInputElement).value)),
-                    )
-                  }
-                />
-                <span class="badge mono mr-font-size-badge">{diffFontSize}px</span>
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  disabled={diffFontSize === DEFAULT_DIFF_FONT_SIZE}
-                  onClick={() => setDiffFontSize(DEFAULT_DIFF_FONT_SIZE)}
-                >
-                  {t("mrDiffFontSizeReset")}
-                </button>
-              </div>
-            </div>
-          </div>
-          <div class="mr-font-preview-wrap">
-            <div class="mr-font-preview-label">{t("mrDiffFontSizePreview")}</div>
-            <div class="mr-font-preview-box mono" style={{ fontSize: `${diffFontSize}px` }}>
-              <div class="mr-font-preview-line">
-                <span class="mr-font-preview-ln">14</span>
-                <span class="mr-font-preview-code">{"  const timeoutMs = config.timeoutSec * 1000;"}</span>
-              </div>
-              <div class="mr-font-preview-line is-del">
-                <span class="mr-font-preview-ln">15</span>
-                <span class="mr-font-preview-code">{"- return fetchWithRetry(url, timeoutMs);"}</span>
-              </div>
-              <div class="mr-font-preview-line is-add">
-                <span class="mr-font-preview-ln">15</span>
-                <span class="mr-font-preview-code">{"+ return fetchWithRetry(url, Math.max(timeoutMs, 5000));"}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Keyboard Shortcuts */}
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">{t("mrShortcutsSection")}</h3>
-              <div class="card-subtitle">{t("mrShortcutsHint")}</div>
-            </div>
-            <button
-              type="button"
-              class="btn btn-sm"
-              disabled={allShortcutsDefault}
-              onClick={() => {
-                setShortcuts({ ...DEFAULT_MR_SHORTCUTS });
-                setRecordingAction(null);
-              }}
-            >
-              {t("mrShortcutsResetAll")}
-            </button>
-          </div>
-
-          <div class="mr-shortcuts-list">
-            {MR_SHORTCUT_ACTIONS.map((action) => {
-              const currentBinding = shortcuts[action];
-              const isRecording = recordingAction === action;
-              const isModified =
-                normalizeShortcutString(currentBinding) !==
-                normalizeShortcutString(DEFAULT_MR_SHORTCUTS[action]);
-              const conflicts = shortcutConflicts.get(action);
-              const displayLabel = formatShortcutLabel(currentBinding);
-
-              return (
-                <div
-                  key={action}
-                  class={`mr-shortcut-row ${conflicts ? "has-conflict" : ""}`}
-                >
-                  <div class="mr-shortcut-info">
-                    <span class="mr-shortcut-label">{t(`mrShortcutAction_${action}`)}</span>
-                    {conflicts && (
-                      <span class="mr-shortcut-conflict">
-                        ⚠{" "}
-                        {t("mrShortcutsConflict", {
-                          actions: conflicts
-                            .map((a) => t(`mrShortcutAction_${a}`))
-                            .join(", "),
-                        })}
-                      </span>
-                    )}
-                  </div>
-                  <div class="mr-shortcut-controls">
-                    <button
-                      type="button"
-                      class={`btn btn-sm mr-shortcut-record-btn ${
-                        isRecording ? "is-recording" : !displayLabel ? "is-unassigned" : ""
-                      }`}
-                      onClick={() =>
-                        setRecordingAction((curr) => (curr === action ? null : action))
-                      }
-                      onBlur={() =>
-                        setRecordingAction((curr) => (curr === action ? null : curr))
-                      }
-                    >
-                      {isRecording
-                        ? t("mrShortcutsRecording")
-                        : displayLabel || t("mrShortcutsUnassigned")}
-                    </button>
-                    {currentBinding !== "" && !isRecording && (
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onClick={() =>
-                          setShortcuts((prev) => ({
-                            ...prev,
-                            [action]: "",
-                          }))
-                        }
-                      >
-                        {t("mrShortcutsClearRow")}
-                      </button>
-                    )}
-                    {isModified && (
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onClick={() => {
-                          setShortcuts((prev) => ({
-                            ...prev,
-                            [action]: DEFAULT_MR_SHORTCUTS[action],
-                          }));
-                          if (isRecording) setRecordingAction(null);
-                        }}
-                      >
-                        {t("mrShortcutsResetRow")}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Final Synthesizer */}
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3 class="card-title">{t("mrSynthesizerSection")}</h3>
-              <div class="card-subtitle">{t("mrSynthesizerHint")}</div>
-            </div>
-          </div>
-          <div class="pref-rows">
-            <div class="pref-row">
-              <span class="pref-row-label">{t("mrSynthesizerEnabledLabel")}</span>
               <label class="toggle">
                 <input
+                  id="toggle-funnel-l0"
                   type="checkbox"
-                  checked={synthesizerEnabled}
+                  checked={funnelL0Enabled}
                   onChange={(e) =>
-                    setSynthesizerEnabled((e.currentTarget as HTMLInputElement).checked)
+                    setFunnelL0Enabled((e.currentTarget as HTMLInputElement).checked)
                   }
                 />
                 <span class="toggle-track"><span class="toggle-thumb" /></span>
-                <span>{synthesizerEnabled ? t("enabled") : t("disabled")}</span>
+                <span>{funnelL0Enabled ? t("enabled") : t("disabled")}</span>
               </label>
             </div>
+
             <div class="pref-row">
-              <label class="pref-row-label" for="mr-synthesizer-select">
-                {t("mrSynthesizerEngineLabel")}
+              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <div class="pref-row-label">{t("mrFunnelL1Label")}</div>
+                <div class="field-hint">{t("mrFunnelL1Hint")}</div>
+              </div>
+              <label class="toggle">
+                <input
+                  id="toggle-funnel-l1"
+                  type="checkbox"
+                  checked={funnelL1Enabled}
+                  onChange={(e) =>
+                    setFunnelL1Enabled((e.currentTarget as HTMLInputElement).checked)
+                  }
+                />
+                <span class="toggle-track"><span class="toggle-thumb" /></span>
+                <span>{funnelL1Enabled ? t("enabled") : t("disabled")}</span>
               </label>
-              <select
-                id="mr-synthesizer-select"
-                class="select mr-settings-select"
-                value={synthesizerEngineId}
-                disabled={!synthesizerEnabled}
-                onChange={(e) =>
-                  setSynthesizerEngineId((e.currentTarget as HTMLSelectElement).value)
-                }
-              >
-                {synthesizableEngines.map((eng) => (
-                  <option key={eng.id} value={eng.id}>
-                    {eng.name} ({eng.id})
-                  </option>
-                ))}
-              </select>
+            </div>
+
+            {funnelL1Enabled && (
+              <>
+                <div class="pref-row">
+                  <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                    <label class="pref-row-label" htmlFor="select-funnel-l1-provider">
+                      {t("mrFunnelL1ProviderLabel")}
+                    </label>
+                    <div class="field-hint">
+                      {selectedL1Option?.resolvedModel
+                        ? t("mrFunnelL1ResolvedModel", { model: selectedL1Option.resolvedModel })
+                        : selectedL1Option
+                          ? t("mrFunnelL1NoTriageModel")
+                          : t("mrFunnelL1AutoOption")}
+                    </div>
+                  </div>
+                  <select
+                    id="select-funnel-l1-provider"
+                    class="select mr-settings-select"
+                    value={funnelL1ProviderId}
+                    onChange={(e) =>
+                      setFunnelL1ProviderId((e.currentTarget as HTMLSelectElement).value)
+                    }
+                  >
+                    <option value="">{t("mrFunnelL1AutoOption")}</option>
+                    {l1TriageOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div class="pref-row">
+                  <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                    <label class="pref-row-label" htmlFor="input-funnel-l1-model">
+                      {t("mrFunnelL1ModelOverrideLabel")}
+                    </label>
+                  </div>
+                  <input
+                    id="input-funnel-l1-model"
+                    type="text"
+                    class="input mono mr-settings-select"
+                    value={funnelL1Model}
+                    placeholder={
+                      selectedL1Option?.resolvedModel
+                        ? t("mrFunnelL1ModelOverridePlaceholder", {
+                            model: selectedL1Option.resolvedModel,
+                          })
+                        : "mimo-v2-flash / deepseek-chat"
+                    }
+                    onInput={(e) =>
+                      setFunnelL1Model((e.currentTarget as HTMLInputElement).value)
+                    }
+                  />
+                </div>
+              </>
+            )}
+
+            <div class="pref-row">
+              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <div class="pref-row-label">{t("mrFunnelCategoriesLabel")}</div>
+              </div>
+              <div class="mr-funnel-category-chips">
+                {FUNNEL_NOISE_CATEGORIES.map((cat) => {
+                  const checked = funnelCategories.includes(cat);
+                  return (
+                    <label key={cat} class={`mr-chip mr-funnel-cat-check ${checked ? "active" : ""}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleFunnelCategory(cat)}
+                      />
+                      <span>{t(`mrFunnelCat_${cat}`)}</span>
+                    </label>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
 
-        {/* Multi-Engine Pool */}
-        <div class="card">
+        {/* L2 Deep CR Engine Pool & Cloud Outbound Whitelist */}
+        <div class="card" id="mr-engines-pool-card">
           <div class="card-header">
             <div>
               <h3 class="card-title">{t("mrEnginesSection")}</h3>
             </div>
           </div>
 
-          {pluginEngines.length > 0 && (
-            <div class="mr-plugin-notice-row" id="mr-plugin-engines-notice">
-              <div class="mr-plugin-notice-info">
-                <div class="mr-engine-group-title" style={{ marginBottom: 0 }}>
-                  {t("mrPluginEnginesTitle")}
-                </div>
-                <div class="field-hint">{t("mrPluginEnginesHint")}</div>
-                <div class="mr-plugin-notice-chips">
-                  {pluginEngines.map((eng) => (
-                    <span key={eng.id} class="mr-engine-card-info">
-                      <strong>{eng.name}</strong>
-                      <span class="badge mono">{eng.id}</span>
-                      <span class={`badge ${eng.enabled && eng.available ? "enabled" : "warn"}`}>
-                        {eng.enabled && eng.available
-                          ? t("mrPluginEngineActive")
-                          : t("mrPluginEngineInactive")}
-                      </span>
-                      {eng.unavailableReason && (
-                        <span class="field-hint">{eng.unavailableReason}</span>
-                      )}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              {onOpenPlugins && (
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  id="btn-mr-open-plugins"
-                  onClick={onOpenPlugins}
-                >
-                  {t("mrPluginEnginesManageBtn")}
-                </button>
-              )}
+          {cloudNotice && (
+            <div class={`notice ${cloudNotice.type}`} style={{ marginBottom: "12px" }}>
+              <span>{cloudNotice.text}</span>
+              <button type="button" class="btn btn-sm" onClick={() => setCloudNotice(null)}>
+                {t("dismiss")}
+              </button>
             </div>
           )}
 
-          <div class="mr-engine-group-title">{t("mrBuiltinClisTitle")}</div>
+          {/* Cloud Services & Unified Outbound Git Host Whitelist */}
+          <div class="mr-engine-group-title">{t("mrL2CloudSectionTitle")}</div>
+          <div class="field-hint" style={{ marginBottom: "10px" }}>
+            {t("mrL2CloudSectionHint")}
+          </div>
+
+          {/* CodeRabbit Review Card */}
+          <div class="mr-engine-card mr-cloud-engine-card" id="mr-coderabbit-access-card">
+            <div class="mr-engine-card-top">
+              <div class="mr-engine-card-info">
+                <strong>{t("mrCodeRabbitCardTitle")}</strong>
+                <span class="badge mono">coderabbit</span>
+                <span class={`badge ${codeRabbitInstalled ? "enabled" : "warn"}`}>
+                  {codeRabbitInstalled
+                    ? t("pluginInstalledBadge")
+                    : t("pluginNotInstalledBadge")}
+                </span>
+                {codeRabbitInstalled && (
+                  <span
+                    class={`badge ${codeRabbit?.auth?.authenticated ? "enabled" : "warn"}`}
+                  >
+                    {codeRabbit?.auth?.authenticated
+                      ? t("pluginAuthAuthenticated")
+                      : t("pluginAuthNotLoggedIn")}
+                  </span>
+                )}
+              </div>
+              <div class="mr-engine-card-actions">
+                {onOpenPlugins && (
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    id="btn-mr-open-plugins"
+                    onClick={onOpenPlugins}
+                  >
+                    {t("mrCodeRabbitManageBtn")}
+                  </button>
+                )}
+                <label
+                  class={`toggle ${!canToggleCodeRabbit ? "is-disabled" : ""}`}
+                  title={!codeRabbitInstalled ? t("mrCodeRabbitNeedInstallHint") : undefined}
+                >
+                  <input
+                    id="toggle-mr-coderabbit-enabled"
+                    type="checkbox"
+                    checked={Boolean(codeRabbit?.config.enabled)}
+                    disabled={!canToggleCodeRabbit || crBusy}
+                    onChange={(e) =>
+                      void handleCodeRabbitToggle((e.currentTarget as HTMLInputElement).checked)
+                    }
+                  />
+                  <span class="toggle-track"><span class="toggle-thumb" /></span>
+                  <span>{t("pluginEnableToggleLabel")}</span>
+                </label>
+              </div>
+            </div>
+
+            {!codeRabbitInstalled && (
+              <div class="field-hint" style={{ marginTop: "6px" }}>
+                {t("mrCodeRabbitNeedInstallHint")}
+              </div>
+            )}
+
+            {codeRabbitDisclaimerAccepted ? (
+              <div class="field-hint" style={{ marginTop: "6px" }}>
+                <span class="badge enabled">
+                  {t("pluginDisclaimerAcceptedAt", {
+                    time:
+                      formatFetchedAt(codeRabbit?.config.disclaimer_accepted_at, "zh-CN") ||
+                      codeRabbit?.config.disclaimer_accepted_at ||
+                      "",
+                  })}
+                </span>
+              </div>
+            ) : (
+              <div class="plugin-disclaimer-ack-row" style={{ marginTop: "8px" }}>
+                <label class="plugin-confirm-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={crDisclaimerChecked}
+                    disabled={crBusy}
+                    onChange={(e) =>
+                      setCrDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
+                    }
+                  />
+                  <span>{t("mrProviderDisclaimerQuickAccept")}</span>
+                </label>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  disabled={!crDisclaimerChecked || crBusy}
+                  onClick={() => void handleCodeRabbitAcceptDisclaimer()}
+                >
+                  {t("pluginDisclaimerAcceptBtn")}
+                </button>
+              </div>
+            )}
+
+            <HostWhitelistSection
+              idPrefix="mr-coderabbit"
+              serviceName="CodeRabbit"
+              allowedHosts={codeRabbitHosts}
+              disclaimerPoints={[
+                t("pluginDisclaimerP1"),
+                t("pluginDisclaimerP2"),
+                t("pluginDisclaimerP3"),
+                t("pluginDisclaimerP4"),
+              ]}
+              saving={crBusy}
+              t={t}
+              onAddHost={handleCodeRabbitAddHost}
+              onRemoveHost={handleCodeRabbitRemoveHost}
+            />
+          </div>
+
+          {/* Global API Providers List */}
+          <div class="mr-engine-group-header" style={{ marginTop: "14px" }}>
+            <div class="mr-engine-group-title">{t("mrGlobalProvidersTitle")}</div>
+            {onOpenProviders && (
+              <button
+                type="button"
+                class="btn btn-sm"
+                id="btn-mr-open-providers"
+                onClick={onOpenProviders}
+              >
+                {t("mrGlobalProvidersManageBtn")}
+              </button>
+            )}
+          </div>
+
+          {providers.length === 0 ? (
+            <div class="field-hint" style={{ padding: "6px 0" }}>
+              {t("mrGlobalProvidersEmpty")}
+            </div>
+          ) : (
+            <div class="mr-engine-cards">
+              {providers.map((provider) => {
+                const busy = Boolean(providerBusyIds[provider.id]);
+                const disclaimerAccepted = Boolean(provider.disclaimer_accepted_at);
+                const reviewModel = provider.review_models?.[0] || provider.models?.[0];
+                const triageModel = provider.triage_models?.[0];
+                const canToggle =
+                  provider.hasApiKey &&
+                  (disclaimerAccepted || Boolean(providerDisclaimerChecked[provider.id]));
+
+                return (
+                  <div
+                    key={provider.id}
+                    class="mr-engine-card mr-cloud-engine-card"
+                    id={`mr-provider-card-${provider.id}`}
+                  >
+                    <div class="mr-engine-card-top">
+                      <div class="mr-engine-card-info">
+                        <strong>{provider.name}</strong>
+                        <span class="badge mono">{provider.id}</span>
+                        <span class="badge">{provider.protocol}</span>
+                        {reviewModel && (
+                          <span class="badge mono">
+                            {t("mrProviderReviewModelBadge", { model: reviewModel })}
+                          </span>
+                        )}
+                        {triageModel && (
+                          <span class="badge mono">
+                            {t("mrProviderTriageModelBadge", { model: triageModel })}
+                          </span>
+                        )}
+                        <span class={`badge ${provider.hasApiKey ? "enabled" : "warn"}`}>
+                          {provider.hasApiKey
+                            ? t("providerApiKeyConfiguredHint", {
+                                hint: provider.apiKeyHint || "••••",
+                              })
+                            : t("providerApiKeyNotSet")}
+                        </span>
+                      </div>
+                      <div class="mr-engine-card-actions">
+                        <label
+                          class={`toggle ${!canToggle ? "is-disabled" : ""}`}
+                          title={
+                            !provider.hasApiKey
+                              ? t("mrProviderNeedKeyHint")
+                              : !disclaimerAccepted
+                                ? t("mrProviderNeedDisclaimer")
+                                : undefined
+                          }
+                        >
+                          <input
+                            id={`toggle-mr-provider-${provider.id}`}
+                            type="checkbox"
+                            checked={Boolean(provider.mr_enabled)}
+                            disabled={!canToggle || busy}
+                            onChange={(e) =>
+                              void handleProviderToggleMr(
+                                provider,
+                                (e.currentTarget as HTMLInputElement).checked,
+                              )
+                            }
+                          />
+                          <span class="toggle-track"><span class="toggle-thumb" /></span>
+                          <span>{t("mrProviderParticipateToggle")}</span>
+                        </label>
+                      </div>
+                    </div>
+
+                    {!provider.hasApiKey && (
+                      <div class="field-hint" style={{ marginTop: "6px" }}>
+                        {t("mrProviderNeedKeyHint")}
+                      </div>
+                    )}
+
+                    {!disclaimerAccepted && (
+                      <div class="plugin-disclaimer-ack-row" style={{ marginTop: "8px" }}>
+                        <label class="plugin-confirm-checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(providerDisclaimerChecked[provider.id])}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setProviderDisclaimerChecked((prev) => ({
+                                ...prev,
+                                [provider.id]: (e.currentTarget as HTMLInputElement).checked,
+                              }))
+                            }
+                          />
+                          <span>{t("mrProviderDisclaimerQuickAccept")}</span>
+                        </label>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-primary"
+                          disabled={!providerDisclaimerChecked[provider.id] || busy}
+                          onClick={() => void handleProviderAcceptDisclaimer(provider)}
+                        >
+                          {t("providerDisclaimerAcceptBtn")}
+                        </button>
+                      </div>
+                    )}
+
+                    <HostWhitelistSection
+                      idPrefix={`mr-provider-${provider.id}`}
+                      serviceName={provider.name}
+                      allowedHosts={provider.allowed_hosts ?? []}
+                      disclaimerPoints={[
+                        t("providerDisclaimerP1"),
+                        t("providerDisclaimerP2"),
+                        t("providerDisclaimerP3"),
+                      ]}
+                      saving={busy}
+                      t={t}
+                      onAddHost={(payload) => handleProviderAddHost(provider.id, payload)}
+                      onRemoveHost={(host) => handleProviderRemoveHost(provider.id, host)}
+                      reuseWhitelist={
+                        codeRabbitHosts.length > 0
+                          ? {
+                              hosts: codeRabbitHosts,
+                              onReuseHosts: (hosts) =>
+                                handleProviderReuseCodeRabbitHosts(provider.id, hosts),
+                            }
+                          : undefined
+                      }
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Built-in Local Agents */}
+          <div class="mr-engine-group-title" style={{ marginTop: "16px" }}>
+            {t("mrBuiltinClisTitle")}
+          </div>
           <div class="mr-engine-cards">
             {builtinEngines.map((eng) => {
               const models =
@@ -1249,6 +1522,7 @@ export function MrSettingsPanel({
             })}
           </div>
 
+          {/* Local CLI / Skill Engines */}
           <div class="mr-engine-group-header">
             <div class="mr-engine-group-title">{t("mrLocalClisTitle")}</div>
             <button
@@ -1529,273 +1803,60 @@ export function MrSettingsPanel({
               </div>
             </div>
           )}
-
-          <div class="mr-engine-group-header">
-            <div class="mr-engine-group-title">{t("mrApiEnginesTitle")}</div>
-            <button type="button" class="btn btn-sm btn-primary" onClick={handleOpenAddForm}>
-              {t("mrAddApiEngineBtn")}
-            </button>
-          </div>
-
-          {apiEngines.length === 0 && !showApiForm && (
-            <div class="field-hint" style={{ padding: "6px 0" }}>
-              {t("mrNoApiEngines")}
-            </div>
-          )}
-
-          <div class="mr-engine-cards">
-            {apiEngines.map((eng) => {
-              const hasPendingKey = typeof pendingApiKeys[eng.id] === "string";
-              const keyConfigured = hasPendingKey || eng.hasApiKey;
-              return (
-                <div key={eng.id} class="mr-engine-card">
-                  <div class="mr-engine-card-top">
-                    <div class="mr-engine-card-info">
-                      <strong>{eng.name}</strong>
-                      <span class="badge mono">{eng.id}</span>
-                      {eng.protocol && <span class="badge">{eng.protocol}</span>}
-                      {eng.model && <span class="badge mono">{eng.model}</span>}
-                      <span class={`badge ${keyConfigured ? "enabled" : "warn"}`}>
-                        {keyConfigured
-                          ? t("mrEngineMaskedKey", {
-                              masked: hasPendingKey ? "•••• (pending save)" : eng.maskedApiKey,
-                            })
-                          : t("mrEngineMissingKey")}
-                      </span>
-                    </div>
-                    <div class="mr-engine-card-actions">
-                      <label class="toggle" title={t("mrEngineUseProxyLabel")}>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(eng.useProxy)}
-                          onChange={(e) =>
-                            toggleEngineProxy(
-                              eng.id,
-                              (e.currentTarget as HTMLInputElement).checked,
-                            )
-                          }
-                        />
-                        <span class="toggle-track"><span class="toggle-thumb" /></span>
-                        <span class="field-hint">Proxy</span>
-                      </label>
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onClick={() => handleEditApiEngine(eng)}
-                      >
-                        {t("mrEditEngineBtn")}
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-sm btn-danger"
-                        onClick={() => handleDeleteApiEngine(eng.id)}
-                      >
-                        {t("mrDeleteEngineBtn")}
-                      </button>
-                      <label class="toggle">
-                        <input
-                          type="checkbox"
-                          checked={eng.enabled}
-                          onChange={(e) =>
-                            toggleEngineEnabled(
-                              eng.id,
-                              (e.currentTarget as HTMLInputElement).checked,
-                            )
-                          }
-                        />
-                        <span class="toggle-track"><span class="toggle-thumb" /></span>
-                      </label>
-                    </div>
-                  </div>
-                  {eng.baseUrl && (
-                    <div class="mr-engine-card-meta mono field-hint">{eng.baseUrl}</div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {showApiForm && (
-            <div class="mr-api-form-box">
-              <div class="field-label" style={{ marginBottom: "8px" }}>
-                {t("mrPresetLabel")}
-              </div>
-              <div class="mr-preset-pills">
-                {PRESET_ORDER.map((presetKey) => {
-                  const meta = configData?.presets?.[presetKey];
-                  return (
-                    <button
-                      key={presetKey}
-                      type="button"
-                      class={`mr-chip ${apiForm.preset === presetKey ? "active" : ""}`}
-                      onClick={() => handleSelectPreset(presetKey)}
-                    >
-                      {meta?.label ?? presetKey}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {formError && (
-                <div class="notice error" style={{ margin: "10px 0" }}>
-                  {formError}
-                </div>
-              )}
-
-              <div class="form-grid" style={{ marginTop: "12px" }}>
-                <div class="field">
-                  <label class="field-label">{t("mrEngineIdLabel")}</label>
-                  <input
-                    type="text"
-                    class="input mono"
-                    value={apiForm.id}
-                    disabled={apiForm.editingId !== null}
-                    onInput={(e) =>
-                      setApiForm((p) => ({ ...p, id: (e.currentTarget as HTMLInputElement).value }))
-                    }
-                  />
-                </div>
-                <div class="field">
-                  <label class="field-label">{t("mrEngineNameLabel")}</label>
-                  <input
-                    type="text"
-                    class="input"
-                    value={apiForm.name}
-                    onInput={(e) =>
-                      setApiForm((p) => ({
-                        ...p,
-                        name: (e.currentTarget as HTMLInputElement).value,
-                      }))
-                    }
-                  />
-                </div>
-                <div class="field">
-                  <label class="field-label">{t("mrEngineProtocolLabel")}</label>
-                  <select
-                    class="select"
-                    value={apiForm.protocol}
-                    onChange={(e) =>
-                      setApiForm((p) => ({
-                        ...p,
-                        protocol: (e.currentTarget as HTMLSelectElement)
-                          .value as MrApiEngineProtocol,
-                      }))
-                    }
-                  >
-                    <option value="openai-compatible">openai-compatible</option>
-                    <option value="gemini">gemini</option>
-                    <option value="anthropic">anthropic</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label class="field-label">{t("mrEngineModelLabel")}</label>
-                  <input
-                    type="text"
-                    class="input mono"
-                    value={apiForm.model}
-                    onInput={(e) =>
-                      setApiForm((p) => ({
-                        ...p,
-                        model: (e.currentTarget as HTMLInputElement).value,
-                      }))
-                    }
-                  />
-                </div>
-                <div class="field full">
-                  <label class="field-label">{t("mrEngineBaseUrlLabel")}</label>
-                  <input
-                    type="url"
-                    class="input mono"
-                    value={apiForm.baseUrl}
-                    onInput={(e) =>
-                      setApiForm((p) => ({
-                        ...p,
-                        baseUrl: (e.currentTarget as HTMLInputElement).value,
-                      }))
-                    }
-                  />
-                </div>
-                <div class="field full">
-                  <label class="field-label">{t("mrEngineApiKeyLabel")}</label>
-                  <input
-                    type="password"
-                    autocomplete="off"
-                    class="input mono"
-                    value={apiForm.apiKey}
-                    placeholder={
-                      apiForm.editingId !== null
-                        ? t("mrEngineApiKeyKeepPlaceholder")
-                        : t("mrEngineApiKeyPlaceholder")
-                    }
-                    onInput={(e) =>
-                      setApiForm((p) => ({
-                        ...p,
-                        apiKey: (e.currentTarget as HTMLInputElement).value,
-                      }))
-                    }
-                  />
-                </div>
-              </div>
-
-              <div class="mr-api-form-footer">
-                <label class="toggle">
-                  <input
-                    type="checkbox"
-                    checked={apiForm.useProxy}
-                    onChange={(e) =>
-                      setApiForm((p) => ({
-                        ...p,
-                        useProxy: (e.currentTarget as HTMLInputElement).checked,
-                      }))
-                    }
-                  />
-                  <span class="toggle-track"><span class="toggle-thumb" /></span>
-                  <span>{t("mrEngineUseProxyLabel")}</span>
-                </label>
-
-                <div class="mr-api-form-actions">
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    onClick={() => {
-                      setShowApiForm(false);
-                      setFormError(null);
-                    }}
-                  >
-                    {t("mrCancelBtn")}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    onClick={handleSubmitApiForm}
-                  >
-                    {apiForm.editingId !== null
-                      ? t("mrUpdateEngineBtn")
-                      : t("mrConfirmAddEngineBtn")}
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
 
-        {/* Concurrency & Workspace Dirs */}
+        {/* Final Synthesizer */}
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("mrSynthesizerSection")}</h3>
+              <div class="card-subtitle">{t("mrSynthesizerHint")}</div>
+            </div>
+          </div>
+          <div class="pref-rows">
+            <div class="pref-row">
+              <span class="pref-row-label">{t("mrSynthesizerEnabledLabel")}</span>
+              <label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={synthesizerEnabled}
+                  onChange={(e) =>
+                    setSynthesizerEnabled((e.currentTarget as HTMLInputElement).checked)
+                  }
+                />
+                <span class="toggle-track"><span class="toggle-thumb" /></span>
+                <span>{synthesizerEnabled ? t("enabled") : t("disabled")}</span>
+              </label>
+            </div>
+            <div class="pref-row">
+              <label class="pref-row-label" for="mr-synthesizer-select">
+                {t("mrSynthesizerEngineLabel")}
+              </label>
+              <select
+                id="mr-synthesizer-select"
+                class="select mr-settings-select"
+                value={synthesizerEngineId}
+                disabled={!synthesizerEnabled}
+                onChange={(e) =>
+                  setSynthesizerEngineId((e.currentTarget as HTMLSelectElement).value)
+                }
+              >
+                {synthesizableEngines.map((eng) => (
+                  <option key={eng.id} value={eng.id}>
+                    {eng.name} ({eng.id})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* Timeout & Workspace Dirs (Max Concurrency Removed) */}
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">{t("mrExecutionSection")}</h3>
           </div>
           <div class="form-grid">
-            <div class="field">
-              <label class="field-label">{t("mrMaxConcurrencyLabel")}</label>
-              <input
-                type="number"
-                min="1"
-                max="16"
-                class="input"
-                value={maxConcurrency}
-                onInput={(e) => setMaxConcurrency((e.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
             <div class="field">
               <label class="field-label">{t("mrTimeoutSecLabel")}</label>
               <input
@@ -1847,6 +1908,168 @@ export function MrSettingsPanel({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+
+        {/* Code Display / Diff Font Size */}
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("mrCodeDisplaySection")}</h3>
+              <div class="card-subtitle">{t("mrCodeDisplayHint")}</div>
+            </div>
+          </div>
+          <div class="pref-rows">
+            <div class="pref-row">
+              <div style={{ flex: "1 1 200px", minWidth: 0 }}>
+                <label class="pref-row-label" for="mr-diff-font-size-slider">
+                  {t("mrDiffFontSizeLabel")}
+                </label>
+              </div>
+              <div class="mr-font-size-controls">
+                <input
+                  id="mr-diff-font-size-slider"
+                  type="range"
+                  min={MIN_DIFF_FONT_SIZE}
+                  max={MAX_DIFF_FONT_SIZE}
+                  step={1}
+                  class="mr-font-size-slider"
+                  value={diffFontSize}
+                  onInput={(e) =>
+                    setDiffFontSize(
+                      clampDiffFontSize(Number((e.currentTarget as HTMLInputElement).value)),
+                    )
+                  }
+                />
+                <span class="badge mono mr-font-size-badge">{diffFontSize}px</span>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  disabled={diffFontSize === DEFAULT_DIFF_FONT_SIZE}
+                  onClick={() => setDiffFontSize(DEFAULT_DIFF_FONT_SIZE)}
+                >
+                  {t("mrDiffFontSizeReset")}
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="mr-font-preview-wrap">
+            <div class="mr-font-preview-label">{t("mrDiffFontSizePreview")}</div>
+            <div class="mr-font-preview-box mono" style={{ fontSize: `${diffFontSize}px` }}>
+              <div class="mr-font-preview-line">
+                <span class="mr-font-preview-ln">14</span>
+                <span class="mr-font-preview-code">{"  const timeoutMs = config.timeoutSec * 1000;"}</span>
+              </div>
+              <div class="mr-font-preview-line is-del">
+                <span class="mr-font-preview-ln">15</span>
+                <span class="mr-font-preview-code">{"- return fetchWithRetry(url, timeoutMs);"}</span>
+              </div>
+              <div class="mr-font-preview-line is-add">
+                <span class="mr-font-preview-ln">15</span>
+                <span class="mr-font-preview-code">{"+ return fetchWithRetry(url, Math.max(timeoutMs, 5000));"}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Keyboard Shortcuts */}
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">{t("mrShortcutsSection")}</h3>
+              <div class="card-subtitle">{t("mrShortcutsHint")}</div>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={allShortcutsDefault}
+              onClick={() => {
+                setShortcuts({ ...DEFAULT_MR_SHORTCUTS });
+                setRecordingAction(null);
+              }}
+            >
+              {t("mrShortcutsResetAll")}
+            </button>
+          </div>
+
+          <div class="mr-shortcuts-list">
+            {MR_SHORTCUT_ACTIONS.map((action) => {
+              const currentBinding = shortcuts[action];
+              const isRecording = recordingAction === action;
+              const isModified =
+                normalizeShortcutString(currentBinding) !==
+                normalizeShortcutString(DEFAULT_MR_SHORTCUTS[action]);
+              const conflicts = shortcutConflicts.get(action);
+              const displayLabel = formatShortcutLabel(currentBinding);
+
+              return (
+                <div
+                  key={action}
+                  class={`mr-shortcut-row ${conflicts ? "has-conflict" : ""}`}
+                >
+                  <div class="mr-shortcut-info">
+                    <span class="mr-shortcut-label">{t(`mrShortcutAction_${action}`)}</span>
+                    {conflicts && (
+                      <span class="mr-shortcut-conflict">
+                        ⚠{" "}
+                        {t("mrShortcutsConflict", {
+                          actions: conflicts
+                            .map((a) => t(`mrShortcutAction_${a}`))
+                            .join(", "),
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <div class="mr-shortcut-controls">
+                    <button
+                      type="button"
+                      class={`btn btn-sm mr-shortcut-record-btn ${
+                        isRecording ? "is-recording" : !displayLabel ? "is-unassigned" : ""
+                      }`}
+                      onClick={() =>
+                        setRecordingAction((curr) => (curr === action ? null : action))
+                      }
+                      onBlur={() =>
+                        setRecordingAction((curr) => (curr === action ? null : curr))
+                      }
+                    >
+                      {isRecording
+                        ? t("mrShortcutsRecording")
+                        : displayLabel || t("mrShortcutsUnassigned")}
+                    </button>
+                    {currentBinding !== "" && !isRecording && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() =>
+                          setShortcuts((prev) => ({
+                            ...prev,
+                            [action]: "",
+                          }))
+                        }
+                      >
+                        {t("mrShortcutsClearRow")}
+                      </button>
+                    )}
+                    {isModified && (
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={() => {
+                          setShortcuts((prev) => ({
+                            ...prev,
+                            [action]: DEFAULT_MR_SHORTCUTS[action],
+                          }));
+                          if (isRecording) setRecordingAction(null);
+                        }}
+                      >
+                        {t("mrShortcutsResetRow")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 

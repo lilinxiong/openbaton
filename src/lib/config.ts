@@ -3,17 +3,20 @@ import { isRecord, type CodedError, type UnknownRecord } from "../types.js";
 import type { CliId } from "../adapters/registry.js";
 import { writeFileAtomicSync } from "./fs-utils.js";
 import {
+  type FileTriageEntry,
   type MrApiEnginePreset,
   type MrApiEngineProtocol,
   type MrCollaborationMode,
   type MrConfig,
   type MrDiffMode,
+  type MrFunnelConfig,
   type MrLocalCliPreset,
   type MrReviewEngineConfig,
   type MrReviewEngineKind,
   type MrShortcutAction,
   type MrShortcutsConfig,
   type MrTreeViewMode,
+  type MrTriageCategory,
   type MrViewPrefs,
 } from "./mr/types.js";
 import { configPath } from "./paths.js";
@@ -32,18 +35,21 @@ import { parseToml, stringifyToml } from "./toml.js";
 export type {
   CliProxyMode,
   CliProxySettings,
+  FileTriageEntry,
   GlobalProxySettings,
   MrApiEnginePreset,
   MrApiEngineProtocol,
   MrCollaborationMode,
   MrConfig,
   MrDiffMode,
+  MrFunnelConfig,
   MrLocalCliPreset,
   MrReviewEngineConfig,
   MrReviewEngineKind,
   MrShortcutAction,
   MrShortcutsConfig,
   MrTreeViewMode,
+  MrTriageCategory,
   MrViewPrefs,
   ProxySettings,
 };
@@ -92,6 +98,33 @@ export interface CliProfileSettings {
   proxy?: CliProxySettings;
 }
 export type CliProfiles = Partial<Record<CliId, CliProfileSettings>>;
+export type ApiProviderProtocol = "openai-compatible" | "anthropic" | "gemini";
+export type ApiProviderPresetId =
+  | "deepseek"
+  | "kimi"
+  | "mimo"
+  | "openai"
+  | "anthropic"
+  | "gemini"
+  | "custom";
+
+export interface ApiProviderConfig {
+  id: string;
+  name: string;
+  preset: ApiProviderPresetId;
+  protocol: ApiProviderProtocol;
+  base_url: string;
+  models: string[];
+  execution_models: string[];
+  implementation_models: string[];
+  investigation_models: string[];
+  review_models: string[];
+  triage_models: string[];
+  disclaimer_accepted_at?: string;
+  mr_enabled?: boolean;
+  allowed_hosts: string[];
+}
+
 export interface CodeRabbitPluginConfig {
   enabled: boolean;
   disclaimer_accepted_at?: string;
@@ -104,6 +137,7 @@ export interface Config {
   schema_version: number;
   proxy?: GlobalProxySettings;
   cli: CliProfiles;
+  providers?: Record<string, ApiProviderConfig>;
   mr?: MrConfig;
   plugins?: PluginsConfig;
 }
@@ -118,11 +152,34 @@ export const MR_API_PROTOCOLS = ["openai-compatible", "gemini", "anthropic"] as 
 export const MR_API_PRESETS = [
   "deepseek",
   "kimi",
+  "mimo",
   "gemini",
   "openai",
   "anthropic",
   "custom",
 ] as const;
+export const API_PROVIDER_PRESETS_IDS = [
+  "deepseek",
+  "kimi",
+  "mimo",
+  "openai",
+  "anthropic",
+  "gemini",
+  "custom",
+] as const satisfies readonly ApiProviderPresetId[];
+export const MR_FUNNEL_FILTER_CATEGORIES = [
+  "doc_only",
+  "rename_or_move",
+  "generated_or_noise",
+] as const satisfies readonly Exclude<MrTriageCategory, "real_code">[];
+
+export function defaultMrFunnelConfig(): MrFunnelConfig {
+  return {
+    l0_enabled: true,
+    l1_enabled: false,
+    filter_categories: [...MR_FUNNEL_FILTER_CATEGORIES],
+  };
+}
 export const DEFAULT_MR_SYNTHESIZER_ENGINE_ID = "codex";
 export const DEFAULT_MR_MAX_CONCURRENCY = 2;
 export const DEFAULT_MR_TIMEOUT_SEC = 90;
@@ -457,6 +514,11 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
     engines.push(engine);
   }
 
+  const funnel =
+    raw.funnel !== undefined && raw.funnel !== null
+      ? normalizeMrFunnelConfig(raw.funnel)
+      : undefined;
+
   return {
     enabled: raw.enabled === true,
     auto_review,
@@ -470,7 +532,187 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
     ...(view_prefs ? { view_prefs } : {}),
     workspace_dirs,
     engines,
+    ...(funnel ? { funnel } : {}),
   };
+}
+
+export function normalizeMrFunnelConfig(raw: unknown): MrFunnelConfig {
+  if (!isRecord(raw)) {
+    throw new Error("Invalid mr.funnel config: expected table");
+  }
+  if (raw.l0_enabled !== undefined && typeof raw.l0_enabled !== "boolean") {
+    throw new Error("mr.funnel.l0_enabled must be a boolean");
+  }
+  if (raw.l1_enabled !== undefined && typeof raw.l1_enabled !== "boolean") {
+    throw new Error("mr.funnel.l1_enabled must be a boolean");
+  }
+  let l1_provider_id: string | undefined;
+  if (raw.l1_provider_id !== undefined && raw.l1_provider_id !== null) {
+    if (typeof raw.l1_provider_id !== "string") {
+      throw new Error("mr.funnel.l1_provider_id must be a string");
+    }
+    const trimmed = raw.l1_provider_id.trim();
+    if (trimmed) l1_provider_id = trimmed;
+  }
+  let l1_model: string | undefined;
+  if (raw.l1_model !== undefined && raw.l1_model !== null) {
+    if (typeof raw.l1_model !== "string") {
+      throw new Error("mr.funnel.l1_model must be a string");
+    }
+    const trimmed = raw.l1_model.trim();
+    if (trimmed) l1_model = trimmed;
+  }
+  let filter_categories: Exclude<MrTriageCategory, "real_code">[];
+  if (raw.filter_categories === undefined || raw.filter_categories === null) {
+    filter_categories = [...MR_FUNNEL_FILTER_CATEGORIES];
+  } else {
+    if (!Array.isArray(raw.filter_categories)) {
+      throw new Error("Invalid mr.funnel.filter_categories: expected array");
+    }
+    const seen = new Set<Exclude<MrTriageCategory, "real_code">>();
+    filter_categories = [];
+    for (const item of raw.filter_categories) {
+      const cat = validateEnum(
+        item,
+        MR_FUNNEL_FILTER_CATEGORIES,
+        "mr.funnel.filter_categories",
+      );
+      if (!seen.has(cat)) {
+        seen.add(cat);
+        filter_categories.push(cat);
+      }
+    }
+  }
+  return {
+    l0_enabled: typeof raw.l0_enabled === "boolean" ? raw.l0_enabled : true,
+    l1_enabled: typeof raw.l1_enabled === "boolean" ? raw.l1_enabled : false,
+    ...(l1_provider_id ? { l1_provider_id } : {}),
+    ...(l1_model ? { l1_model } : {}),
+    filter_categories,
+  };
+}
+
+const DEFAULT_PROVIDER_PRESET_PROTOCOLS: Record<ApiProviderPresetId, ApiProviderProtocol> = {
+  deepseek: "openai-compatible",
+  kimi: "openai-compatible",
+  mimo: "openai-compatible",
+  openai: "openai-compatible",
+  anthropic: "anthropic",
+  gemini: "gemini",
+  custom: "openai-compatible",
+};
+
+const DEFAULT_PROVIDER_PRESET_URLS: Record<ApiProviderPresetId, string> = {
+  deepseek: "https://api.deepseek.com/v1",
+  kimi: "https://api.moonshot.cn/v1",
+  mimo: "https://api.xiaomimimo.com/v1",
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com/v1",
+  gemini: "https://generativelanguage.googleapis.com/v1beta",
+  custom: "",
+};
+
+function validateProviderModelList(value: unknown, field: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new Error(`Invalid ${field}: expected array of strings`);
+  }
+  return stringList(value);
+}
+
+export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiProviderConfig {
+  if (!isRecord(raw)) {
+    throw new Error(`Invalid providers${keyId ? `.${keyId}` : ""} config: expected table`);
+  }
+  const id = optionalTrimmedString(raw.id) ?? optionalTrimmedString(keyId);
+  if (!id) {
+    throw new Error("Invalid provider id: expected non-empty string");
+  }
+  validateCliKey(id);
+  if (keyId && optionalTrimmedString(raw.id) && optionalTrimmedString(raw.id) !== keyId) {
+    throw new Error(`Provider id "${raw.id}" does not match key "${keyId}"`);
+  }
+  const preset: ApiProviderPresetId =
+    raw.preset === undefined || raw.preset === null || raw.preset === ""
+      ? "custom"
+      : validateEnum(raw.preset, API_PROVIDER_PRESETS_IDS, `providers.${id}.preset`);
+  const protocol: ApiProviderProtocol =
+    raw.protocol === undefined || raw.protocol === null || raw.protocol === ""
+      ? DEFAULT_PROVIDER_PRESET_PROTOCOLS[preset]
+      : validateEnum(raw.protocol, MR_API_PROTOCOLS, `providers.${id}.protocol`);
+  const rawBaseUrl = raw.base_url ?? raw.baseUrl;
+  if (rawBaseUrl !== undefined && rawBaseUrl !== null && typeof rawBaseUrl !== "string") {
+    throw new Error(`providers.${id}.base_url must be a string`);
+  }
+  const base_url = (
+    optionalTrimmedString(rawBaseUrl) ?? DEFAULT_PROVIDER_PRESET_URLS[preset]
+  ).replace(/\/+$/, "");
+  if (raw.name !== undefined && raw.name !== null && typeof raw.name !== "string") {
+    throw new Error(`providers.${id}.name must be a string`);
+  }
+  const name = optionalTrimmedString(raw.name) ?? id;
+
+  let disclaimer_accepted_at: string | undefined;
+  if (raw.disclaimer_accepted_at !== undefined && raw.disclaimer_accepted_at !== null) {
+    if (typeof raw.disclaimer_accepted_at !== "string") {
+      throw new Error(`providers.${id}.disclaimer_accepted_at must be a string`);
+    }
+    const trimmed = raw.disclaimer_accepted_at.trim();
+    if (trimmed) disclaimer_accepted_at = trimmed;
+  }
+  if (raw.mr_enabled !== undefined && typeof raw.mr_enabled !== "boolean") {
+    throw new Error(`providers.${id}.mr_enabled must be a boolean`);
+  }
+  if (
+    raw.allowed_hosts !== undefined &&
+    raw.allowed_hosts !== null &&
+    !Array.isArray(raw.allowed_hosts)
+  ) {
+    throw new Error(`Invalid providers.${id}.allowed_hosts: expected array`);
+  }
+  const allowed_hosts: string[] = [];
+  const seenHosts = new Set<string>();
+  for (const entry of Array.isArray(raw.allowed_hosts) ? raw.allowed_hosts : []) {
+    const normalized = normalizeAllowedGitHost(entry);
+    if (!seenHosts.has(normalized)) {
+      seenHosts.add(normalized);
+      allowed_hosts.push(normalized);
+    }
+  }
+
+  return {
+    id,
+    name,
+    preset,
+    protocol,
+    base_url,
+    models: validateProviderModelList(raw.models, `providers.${id}.models`),
+    execution_models: validateProviderModelList(raw.execution_models, `providers.${id}.execution_models`),
+    implementation_models: validateProviderModelList(raw.implementation_models, `providers.${id}.implementation_models`),
+    investigation_models: validateProviderModelList(raw.investigation_models, `providers.${id}.investigation_models`),
+    review_models: validateProviderModelList(raw.review_models, `providers.${id}.review_models`),
+    triage_models: validateProviderModelList(raw.triage_models, `providers.${id}.triage_models`),
+    ...(disclaimer_accepted_at ? { disclaimer_accepted_at } : {}),
+    ...(typeof raw.mr_enabled === "boolean" ? { mr_enabled: raw.mr_enabled } : {}),
+    allowed_hosts,
+  };
+}
+
+export function normalizeProvidersConfig(
+  raw: unknown,
+): Record<string, ApiProviderConfig> | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (!isRecord(raw)) {
+    throw new Error("Invalid providers config: expected table");
+  }
+  const out: Record<string, ApiProviderConfig> = {};
+  for (const [id, value] of Object.entries(raw)) {
+    validateCliKey(id);
+    out[id] = normalizeApiProviderConfig(value, id);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -618,6 +860,10 @@ export function normalizeConfig(raw: unknown): Config {
     validateCliKey(id);
     if (isRecord(value)) profiles[id] = normalizeCliProfile(value, id);
   }
+  const providers =
+    source.providers !== undefined && source.providers !== null
+      ? normalizeProvidersConfig(source.providers)
+      : undefined;
   const mr =
     source.mr !== undefined && source.mr !== null
       ? normalizeMrConfig(source.mr)
@@ -630,6 +876,7 @@ export function normalizeConfig(raw: unknown): Config {
     schema_version: CONFIG_SCHEMA_VERSION,
     ...(proxy ? { proxy } : {}),
     cli: profiles,
+    ...(providers ? { providers } : {}),
     ...(mr ? { mr } : {}),
     ...(plugins ? { plugins } : {}),
   };
@@ -678,7 +925,46 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
       ...(engine.model ? { model: engine.model } : {}),
       ...(typeof engine.useProxy === "boolean" ? { useProxy: engine.useProxy } : {}),
     })),
+    ...(mr.funnel
+      ? {
+          funnel: {
+            l0_enabled: mr.funnel.l0_enabled,
+            l1_enabled: mr.funnel.l1_enabled,
+            ...(mr.funnel.l1_provider_id ? { l1_provider_id: mr.funnel.l1_provider_id } : {}),
+            ...(mr.funnel.l1_model ? { l1_model: mr.funnel.l1_model } : {}),
+            filter_categories: [...mr.funnel.filter_categories],
+          },
+        }
+      : {}),
   };
+}
+
+function serializeProvidersConfig(
+  providers: Record<string, ApiProviderConfig>,
+): UnknownRecord | undefined {
+  const out: UnknownRecord = {};
+  for (const [id, provider] of Object.entries(providers)) {
+    if (!provider) continue;
+    out[id] = {
+      id: provider.id,
+      name: provider.name,
+      preset: provider.preset,
+      protocol: provider.protocol,
+      base_url: provider.base_url,
+      models: [...provider.models],
+      execution_models: [...provider.execution_models],
+      implementation_models: [...provider.implementation_models],
+      investigation_models: [...provider.investigation_models],
+      review_models: [...provider.review_models],
+      triage_models: [...provider.triage_models],
+      ...(provider.disclaimer_accepted_at
+        ? { disclaimer_accepted_at: provider.disclaimer_accepted_at }
+        : {}),
+      ...(provider.mr_enabled !== undefined ? { mr_enabled: provider.mr_enabled } : {}),
+      allowed_hosts: [...provider.allowed_hosts],
+    };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function serializePluginsConfig(plugins: PluginsConfig): UnknownRecord | undefined {
@@ -739,11 +1025,13 @@ function serializeConfig(config: Config): UnknownRecord {
             }
           : {}),
       };
+  const providers = config.providers ? serializeProvidersConfig(config.providers) : undefined;
   const plugins = config.plugins ? serializePluginsConfig(config.plugins) : undefined;
   return {
     schema_version: CONFIG_SCHEMA_VERSION,
     ...(proxy ? { proxy } : {}),
     cli,
+    ...(providers ? { providers } : {}),
     ...(config.mr ? { mr: serializeMrConfig(config.mr) } : {}),
     ...(plugins ? { plugins } : {}),
   };

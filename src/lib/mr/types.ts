@@ -63,10 +63,44 @@ export type MrApiEngineProtocol = "openai-compatible" | "gemini" | "anthropic";
 export type MrApiEnginePreset =
   | "deepseek"
   | "kimi"
+  | "mimo"
   | "gemini"
   | "openai"
   | "anthropic"
   | "custom";
+
+export type MrTriageCategory =
+  | "real_code"
+  | "doc_only"
+  | "rename_or_move"
+  | "generated_or_noise";
+
+export type MrTriageLayer = "l0" | "l1";
+
+export type MrTriagePriority = "high" | "medium" | "low" | "skip";
+
+export interface FileTriageEntry {
+  canonicalUrl?: string;
+  path: string;
+  fingerprint: string;
+  layer: MrTriageLayer;
+  category: MrTriageCategory;
+  priority: MrTriagePriority;
+  skipDeepCr: boolean;
+  reason: string;
+  summary?: string;
+  providerId?: string;
+  model?: string;
+  updatedAt: number;
+}
+
+export interface MrFunnelConfig {
+  l0_enabled: boolean;
+  l1_enabled: boolean;
+  l1_provider_id?: string;
+  l1_model?: string;
+  filter_categories: Exclude<MrTriageCategory, "real_code">[];
+}
 
 export interface EngineReviewContextMeta {
   mode: string;
@@ -161,6 +195,7 @@ export interface MrConfig {
   view_prefs?: MrViewPrefs;
   workspace_dirs: string[];
   engines: MrReviewEngineConfig[];
+  funnel?: MrFunnelConfig;
 }
 
 export interface MrReviewComment {

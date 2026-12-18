@@ -198,11 +198,141 @@ export interface PluginJobSseEvent {
   timestamp?: string;
 }
 
+export type ApiProviderProtocol = "openai-compatible" | "anthropic" | "gemini";
+
+export type ApiProviderPresetId =
+  | "deepseek"
+  | "kimi"
+  | "mimo"
+  | "openai"
+  | "anthropic"
+  | "gemini"
+  | "custom";
+
+export type ApiProviderWorkMode =
+  | "execution"
+  | "implementation"
+  | "investigation"
+  | "review"
+  | "triage";
+
+export interface ApiProviderConfig {
+  id: string;
+  name: string;
+  preset: ApiProviderPresetId;
+  protocol: ApiProviderProtocol;
+  base_url: string;
+  models: string[];
+  execution_models: string[];
+  implementation_models: string[];
+  investigation_models: string[];
+  review_models: string[];
+  triage_models: string[];
+  disclaimer_accepted_at?: string;
+  mr_enabled?: boolean;
+  allowed_hosts: string[];
+}
+
+export interface ApiProviderPreset {
+  id: ApiProviderPresetId;
+  preset?: ApiProviderPresetId;
+  label: string;
+  protocol: ApiProviderProtocol;
+  base_url?: string;
+  baseUrl?: string;
+  defaultModel?: string;
+  default_model?: string;
+  defaultModels?: string[];
+  default_models?: string[];
+  defaultTriageModel?: string;
+  default_triage_model?: string;
+}
+
+export interface ApiProviderStatus extends ApiProviderConfig {
+  hasApiKey: boolean;
+  apiKeyHint: string;
+  maskedApiKey?: string;
+}
+
+export interface ProvidersListResponse {
+  ok?: boolean;
+  presets: ApiProviderPreset[] | Record<string, ApiProviderPreset>;
+  providers: ApiProviderStatus[] | Record<string, ApiProviderStatus>;
+}
+
+export interface SaveProviderRequest {
+  name?: string;
+  preset?: ApiProviderPresetId;
+  protocol?: ApiProviderProtocol;
+  base_url?: string;
+  models?: string[];
+  execution_models?: string[];
+  implementation_models?: string[];
+  investigation_models?: string[];
+  review_models?: string[];
+  triage_models?: string[];
+  acceptDisclaimer?: boolean;
+  apiKey?: string;
+  clearApiKey?: boolean;
+}
+
+export interface SaveProviderResponse {
+  ok: boolean;
+  provider: ApiProviderStatus;
+}
+
+export interface FetchProviderModelsRequest {
+  save?: boolean;
+  apiKey?: string;
+  base_url?: string;
+  protocol?: ApiProviderProtocol;
+}
+
+export interface FetchProviderModelsResponse {
+  ok: boolean;
+  models: string[];
+  latencyMs?: number;
+  provider?: ApiProviderStatus;
+  error?: string;
+}
+
+export interface TestProviderConnectionRequest {
+  apiKey?: string;
+  base_url?: string;
+  protocol?: ApiProviderProtocol;
+  model?: string;
+}
+
+export interface TestProviderConnectionResponse {
+  ok: boolean;
+  latencyMs?: number;
+  modelsCount?: number;
+  models?: string[];
+  error?: string;
+}
+
+export interface UpdateProviderMrAccessRequest {
+  mrEnabled?: boolean;
+  acceptDisclaimer?: boolean;
+  addHost?: UpdateCodeRabbitAddHostRequest;
+  removeHost?: string;
+  importFromCodeRabbit?: {
+    confirmRiskAccepted: boolean;
+    hosts?: string[];
+  };
+}
+
+export interface UpdateProviderMrAccessResponse {
+  ok: boolean;
+  provider: ApiProviderStatus;
+}
+
 export interface BatonConfig {
   schema_version: number;
   proxy?: GlobalProxySettings;
   cli: Record<string, CliProfileSettings>;
   plugins?: PluginsConfig;
+  providers?: Record<string, ApiProviderConfig>;
 }
 
 export type Config = BatonConfig;
@@ -514,6 +644,7 @@ export type MrApiEngineProtocol = "openai-compatible" | "gemini" | "anthropic";
 export type MrApiEnginePreset =
   | "deepseek"
   | "kimi"
+  | "mimo"
   | "gemini"
   | "openai"
   | "anthropic"
@@ -590,6 +721,35 @@ export interface MrViewPrefs {
   show_none_findings?: boolean;
 }
 
+export type MrTriageCategory =
+  | "real_code"
+  | "doc_only"
+  | "rename_or_move"
+  | "generated_or_noise";
+
+export interface MrFunnelConfig {
+  l0_enabled: boolean;
+  l1_enabled: boolean;
+  l1_provider_id?: string;
+  l1_model?: string;
+  filter_categories: Array<Exclude<MrTriageCategory, "real_code">>;
+}
+
+export interface FileTriageEntry {
+  canonicalUrl?: string;
+  path: string;
+  fingerprint?: string;
+  layer: "l0" | "l1";
+  category: MrTriageCategory;
+  priority?: "high" | "medium" | "low" | "skip";
+  skipDeepCr: boolean;
+  reason?: string;
+  summary?: string;
+  providerId?: string;
+  model?: string;
+  updatedAt?: number;
+}
+
 export interface MrConfig {
   enabled: boolean;
   auto_review: boolean;
@@ -603,6 +763,7 @@ export interface MrConfig {
   shortcuts?: MrShortcutsConfig;
   workspace_dirs: string[];
   engines: MrReviewEngineConfig[];
+  funnel?: MrFunnelConfig;
 }
 
 export type MrCommentSide = "old" | "new" | "file";
@@ -782,16 +943,19 @@ export interface MrLoadMeta {
   source: MrSnapshot["source"];
 }
 
+export interface MrStateSnapshot {
+  readFiles: MrReadFileEntry[];
+  engineReviews: StoredEngineReview[];
+  syntheses: StoredSynthesis[];
+  comments?: MrReviewComment[];
+  fileTriages?: FileTriageEntry[];
+}
+
 export interface MrLoadResponse {
   snapshot: MrSnapshot;
   fingerprints: Record<string, string>;
   markdownPath?: string;
-  state: {
-    readFiles: MrReadFileEntry[];
-    engineReviews: StoredEngineReview[];
-    syntheses: StoredSynthesis[];
-    comments?: MrReviewComment[];
-  };
+  state: MrStateSnapshot;
   refreshSummary: MrRefreshStats | null;
   repoFound: boolean;
 }
@@ -874,6 +1038,18 @@ export interface MrLfsResponse {
 
 export type ReviewStreamEvent =
   | { type: "ping" }
+  | {
+      type: "funnel_stage";
+      stage: "l0" | "l1_start" | "l1_progress" | "l1_done" | "l2_start";
+      totalFiles: number;
+      l0Filtered: number;
+      l1Filtered: number;
+      deepCrFiles: number;
+      triages?: FileTriageEntry[];
+      message?: string;
+      providerId?: string;
+      model?: string;
+    }
   | {
       type: "engine_start";
       engineId: string;

@@ -57,6 +57,7 @@ type UiDaemonIpcMessage =
 
 const UI_TAB_ALIASES: Record<string, string> = {
   mr: "__mr__",
+  providers: "__providers__",
   plugins: "__plugins__",
   insights: "__insights__",
   settings: "__settings__",

@@ -5,6 +5,7 @@ import path from "node:path";
 import type { CliId } from "../../adapters/contract.js";
 import { isRecord } from "../../types.js";
 import type { Config } from "../config.js";
+import { assertProviderHostAllowed } from "../providers/registry.js";
 import {
   applyProxyEnv,
   hasProxyUrlFields,
@@ -65,6 +66,13 @@ export const API_ENGINE_PRESETS: Record<MrApiEnginePreset, ApiEnginePresetMeta> 
     protocol: "openai-compatible",
     baseUrl: "https://api.moonshot.cn/v1",
     defaultModel: "moonshot-v1-auto",
+  },
+  mimo: {
+    preset: "mimo",
+    label: "Xiaomi MiMo",
+    protocol: "openai-compatible",
+    baseUrl: "https://api.xiaomimimo.com/v1",
+    defaultModel: "mimo-v2-flash",
   },
   gemini: {
     preset: "gemini",
@@ -151,6 +159,7 @@ export interface ResolvedReviewEngine extends MrReviewEngineConfig {
   hasApiKey?: boolean;
   available: boolean;
   unavailableReason?: string;
+  providerId?: string;
 }
 
 export interface CliRunRequest {
@@ -196,6 +205,7 @@ export interface InvokeReviewEngineOptions {
   totalTimeoutMs?: number;
   cwd?: string;
   repoDir?: string;
+  canonicalUrl?: string;
   outputMode?: "json" | "ndjson";
   onTextChunk?: (chunk: string) => void;
   signal?: AbortSignal;
@@ -437,6 +447,49 @@ export function resolveAvailableEngines(
       model: "coderabbit-cli",
       candidateModels: ["coderabbit-cli"],
       available: enabled,
+      ...(missingParts.length ? { unavailableReason: missingParts.join("; ") } : {}),
+    });
+  }
+
+  for (const provider of Object.values(config.providers ?? {})) {
+    if (!provider || provider.mr_enabled !== true) continue;
+    const engineId = `provider:${provider.id}`;
+    const hasApiKey = Boolean(
+      secretsData
+        ? secretsData.engineApiKeys[engineId]?.trim()
+        : resolveApiKeyForEngine(engineId, secrets),
+    );
+    const candidateModels = [...provider.review_models];
+    const model = candidateModels[0] ?? "";
+    const missingParts: string[] = [];
+    if (!provider.disclaimer_accepted_at) {
+      missingParts.push("Provider disclaimer has not been accepted");
+    }
+    if (provider.allowed_hosts.length === 0) {
+      missingParts.push("No allowed Git hosts configured");
+    }
+    if (!hasApiKey) missingParts.push("Missing API key");
+    if (!provider.base_url) missingParts.push("Missing base_url");
+    if (!model) missingParts.push("No review_models configured");
+
+    results.push({
+      id: engineId,
+      providerId: provider.id,
+      name: provider.name,
+      kind: "api-key",
+      enabled: true,
+      protocol: provider.protocol,
+      preset: provider.preset as MrApiEnginePreset,
+      baseUrl: provider.base_url,
+      ...(model ? { model } : {}),
+      candidateModels,
+      hasApiKey,
+      available:
+        Boolean(provider.disclaimer_accepted_at) &&
+        provider.allowed_hosts.length > 0 &&
+        hasApiKey &&
+        Boolean(provider.base_url) &&
+        Boolean(model),
       ...(missingParts.length ? { unavailableReason: missingParts.join("; ") } : {}),
     });
   }
@@ -2029,9 +2082,10 @@ function extractSseDeltaText(
 }
 
 async function postJsonViaCurl(options: {
+  method?: "GET" | "POST";
   url: string;
   headers: Record<string, string>;
-  body: string;
+  body?: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   idleTimeoutMs?: number;
@@ -2047,11 +2101,13 @@ async function postJsonViaCurl(options: {
     throw makeAbortError(options.signal.reason);
   }
 
+  const method = options.method ?? "POST";
+  const hasBody = method !== "GET" && options.body !== undefined;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-curl-"));
   const cfgFile = path.join(tmpDir, "curl.cfg");
   const lines = [
     `url = "${escapeCurlConfigValue(options.url)}"`,
-    'request = "POST"',
+    `request = "${method}"`,
     ...Object.entries(options.headers).map(
       ([k, v]) => `header = "${escapeCurlConfigValue(`${k}: ${v}`)}"`,
     ),
@@ -2073,23 +2129,23 @@ async function postJsonViaCurl(options: {
 
   try {
     return await new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const curlArgs = [
+        "-sS",
+        ...(options.onRawChunk ? ["-N"] : []),
+        "--max-time",
+        String(Math.max(1, Math.ceil(totalTimeoutMs / 1000))),
+        "--config",
+        cfgFile,
+        ...(hasBody ? ["--data-binary", "@-"] : []),
+        "--write-out",
+        "\n%{http_code}",
+      ];
       const child = spawn(
         curlBin,
-        [
-          "-sS",
-          ...(options.onRawChunk ? ["-N"] : []),
-          "--max-time",
-          String(Math.max(1, Math.ceil(totalTimeoutMs / 1000))),
-          "--config",
-          cfgFile,
-          "--data-binary",
-          "@-",
-          "--write-out",
-          "\n%{http_code}",
-        ],
+        curlArgs,
         {
           env: options.env,
-          stdio: ["pipe", "pipe", "pipe"],
+          stdio: [hasBody ? "pipe" : "ignore", "pipe", "pipe"],
         },
       );
 
@@ -2185,18 +2241,21 @@ async function postJsonViaCurl(options: {
         resolve({ status, text: bodyText });
       });
 
-      child.stdin?.on("error", () => {});
-      child.stdin?.end(options.body, "utf8");
+      if (hasBody) {
+        child.stdin?.on("error", () => {});
+        child.stdin?.end(options.body ?? "", "utf8");
+      }
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
-async function postJsonRequest(options: {
+export async function httpJsonRequest(options: {
+  method?: "GET" | "POST";
   url: string;
   headers: Record<string, string>;
-  body: string;
+  body?: string;
   effectiveProxy: EffectiveProxy | null;
   baseEnv: NodeJS.ProcessEnv;
   timeoutMs: number;
@@ -2206,6 +2265,7 @@ async function postJsonRequest(options: {
   fetchOverride?: ReviewFetchLike;
   onRawChunk?: (chunk: string) => void;
 }): Promise<{ status: number; text: string; contentType: string }> {
+  const method = options.method ?? "POST";
   if (
     !options.fetchOverride &&
     options.effectiveProxy &&
@@ -2217,9 +2277,10 @@ async function postJsonRequest(options: {
       options.effectiveProxy,
     );
     const res = await postJsonViaCurl({
+      method,
       url: options.url,
       headers: options.headers,
-      body: options.body,
+      ...(options.body !== undefined ? { body: options.body } : {}),
       env: proxyEnv,
       timeoutMs: options.timeoutMs,
       idleTimeoutMs: options.idleTimeoutMs,
@@ -2269,9 +2330,9 @@ async function postJsonRequest(options: {
 
   try {
     const response = await doFetch(options.url, {
-      method: "POST",
+      method,
       headers: options.headers,
-      body: options.body,
+      ...(method !== "GET" && options.body !== undefined ? { body: options.body } : {}),
       signal: controller.signal,
     });
     resetIdle();
@@ -2413,6 +2474,29 @@ async function invokeApiKeyEngine(
   options: InvokeReviewEngineOptions,
 ): Promise<InvokeReviewEngineResult> {
   const { engine, config, secrets, systemPrompt, userPrompt, jsonSchema } = options;
+  const providerId =
+    "providerId" in engine && typeof engine.providerId === "string" && engine.providerId.trim()
+      ? engine.providerId.trim()
+      : engine.id.startsWith("provider:")
+        ? engine.id.slice("provider:".length)
+        : undefined;
+  if (providerId) {
+    const provider = config.providers?.[providerId];
+    if (!provider) {
+      throw new Error(`Global provider "${providerId}" was not found in config`);
+    }
+    if (!options.canonicalUrl) {
+      throw new Error(
+        `Missing MR canonicalUrl for global provider "${providerId}" host whitelist check`,
+      );
+    }
+    assertProviderHostAllowed({
+      provider,
+      canonicalUrl: options.canonicalUrl,
+      repoDir: options.repoDir,
+    });
+  }
+
   const apiKey = resolveApiKeyForEngine(engine.id, secrets);
   if (!apiKey) {
     throw new Error(`Missing API key for MR review engine "${engine.id}"`);
@@ -2514,7 +2598,8 @@ async function invokeApiKeyEngine(
     }
   });
 
-  const { status, text, contentType } = await postJsonRequest({
+  const { status, text, contentType } = await httpJsonRequest({
+    method: "POST",
     url,
     headers,
     body: JSON.stringify(bodyObj),

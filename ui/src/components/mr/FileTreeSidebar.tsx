@@ -1,7 +1,7 @@
 /** @jsxImportSource preact */
 import type { RefObject } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { MrFileDiff, ReviewRisk, TranslateFn } from "../../types";
+import type { FileTriageEntry, MrFileDiff, ReviewRisk, TranslateFn } from "../../types";
 import {
   buildCompressedFileTree,
   classifyMoveFile,
@@ -28,11 +28,13 @@ export interface FileTreeSidebarProps {
   selectedPath: string | null;
   readPaths: ReadonlySet<string>;
   riskByPath: ReadonlyMap<string, ReviewRisk>;
+  triageByPath?: ReadonlyMap<string, FileTriageEntry>;
   commentCountsByPath?: ReadonlyMap<string, number>;
   reviewingPaths: ReadonlySet<string>;
   searchQuery: string;
   unreadOnly: boolean;
   hidePureMove: boolean;
+  hideFunnelFiltered?: boolean;
   sortByChurn: boolean;
   viewMode: FileTreeViewMode;
   sidebarWidth?: number;
@@ -43,6 +45,7 @@ export interface FileTreeSidebarProps {
   onSearchChange: (query: string) => void;
   onUnreadOnlyChange: (val: boolean) => void;
   onHidePureMoveChange: (val: boolean) => void;
+  onHideFunnelFilteredChange?: (val: boolean) => void;
   onSortByChurnChange: (val: boolean) => void;
   onViewModeChange: (mode: FileTreeViewMode) => void;
   onSidebarWidthChange?: (width: number) => void;
@@ -59,6 +62,8 @@ export function filterAndSortMrFiles(params: {
   searchQuery: string;
   unreadOnly: boolean;
   hidePureMove: boolean;
+  hideFunnelFiltered?: boolean;
+  triageByPath?: ReadonlyMap<string, FileTriageEntry>;
   sortByChurn: boolean;
   viewMode: FileTreeViewMode;
 }): {
@@ -71,6 +76,9 @@ export function filterAndSortMrFiles(params: {
   const filtered = params.files.filter((file) => {
     if (params.unreadOnly && params.readPaths.has(file.path)) return false;
     if (params.hidePureMove && isTrivialMoveFile(file)) return false;
+    if (params.hideFunnelFiltered && params.triageByPath?.get(file.path)?.skipDeepCr) {
+      return false;
+    }
     if (
       q &&
       !file.path.toLowerCase().includes(q) &&
@@ -122,11 +130,13 @@ export function FileTreeSidebar({
   selectedPath,
   readPaths,
   riskByPath,
+  triageByPath,
   commentCountsByPath,
   reviewingPaths,
   searchQuery,
   unreadOnly,
   hidePureMove,
+  hideFunnelFiltered = false,
   sortByChurn,
   viewMode,
   sidebarWidth,
@@ -137,6 +147,7 @@ export function FileTreeSidebar({
   onSearchChange,
   onUnreadOnlyChange,
   onHidePureMoveChange,
+  onHideFunnelFilteredChange,
   onSortByChurnChange,
   onViewModeChange,
   onSidebarWidthChange,
@@ -163,10 +174,22 @@ export function FileTreeSidebar({
         searchQuery,
         unreadOnly,
         hidePureMove,
+        hideFunnelFiltered,
+        triageByPath,
         sortByChurn,
         viewMode,
       }),
-    [files, readPaths, searchQuery, unreadOnly, hidePureMove, sortByChurn, viewMode],
+    [
+      files,
+      readPaths,
+      searchQuery,
+      unreadOnly,
+      hidePureMove,
+      hideFunnelFiltered,
+      triageByPath,
+      sortByChurn,
+      viewMode,
+    ],
   );
 
   const treeNodes = useMemo(
@@ -181,6 +204,10 @@ export function FileTreeSidebar({
   const trivialMoveCount = useMemo(
     () => files.filter((f) => isTrivialMoveFile(f)).length,
     [files],
+  );
+  const funnelFilteredCount = useMemo(
+    () => (triageByPath ? files.filter((f) => triageByPath.get(f.path)?.skipDeepCr).length : 0),
+    [files, triageByPath],
   );
 
   useEffect(() => {
@@ -262,6 +289,25 @@ export function FileTreeSidebar({
     const isReviewing = reviewingPaths.has(file.path);
     const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
     const moveKind = classifyMoveFile(file);
+    const triage = triageByPath?.get(file.path);
+    const showTriageBadge =
+      Boolean(triage?.skipDeepCr) &&
+      !(
+        triage?.category === "rename_or_move" &&
+        (moveKind === "pure_move" || moveKind === "mechanical_move")
+      );
+    const triageBadgeLabel =
+      triage?.category === "doc_only"
+        ? t("mrBadgeTriageDoc")
+        : triage?.category === "rename_or_move"
+          ? t("mrBadgeTriageMove")
+          : t("mrBadgeTriageNoise");
+    const triageBadgeClass =
+      triage?.category === "doc_only"
+        ? "triage-doc"
+        : triage?.category === "rename_or_move"
+          ? "move-mech"
+          : "triage-noise";
     const lastSlash = file.path.lastIndexOf("/");
     const dirHint = showDirHint && lastSlash > 0 ? file.path.slice(0, lastSlash) : "";
 
@@ -299,6 +345,18 @@ export function FileTreeSidebar({
             )}
             {moveKind === "mechanical_move" && (
               <span class="mr-mini-badge move-mech">{t("mrBadgeMechMove")}</span>
+            )}
+            {showTriageBadge && triage && (
+              <span
+                class={`mr-mini-badge ${triageBadgeClass}`}
+                title={t("mrTriageTooltip", {
+                  layer: triage.layer.toUpperCase(),
+                  category: t(`mrFunnelCat_${triage.category}`),
+                  reason: triage.reason || triage.summary || "",
+                })}
+              >
+                {triageBadgeLabel}
+              </span>
             )}
             {isReviewing && <span class="mr-mini-spinner" aria-hidden="true" />}
           </div>
@@ -378,6 +436,16 @@ export function FileTreeSidebar({
             >
               {t("mrFilterHidePureMoveCount", { count: trivialMoveCount })}
             </button>
+            {onHideFunnelFilteredChange && (
+              <button
+                type="button"
+                class={`mr-chip ${hideFunnelFiltered ? "active" : ""}`}
+                id="btn-mr-filter-hide-funnel"
+                onClick={() => onHideFunnelFilteredChange(!hideFunnelFiltered)}
+              >
+                {t("mrFilterHideFunnelCount", { count: funnelFilteredCount })}
+              </button>
+            )}
             <button
               type="button"
               class={`mr-chip ${sortByChurn ? "active" : ""}`}

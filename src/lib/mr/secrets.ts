@@ -224,6 +224,36 @@ export function getEngineApiKey(
   return secrets.engineApiKeys[id];
 }
 
+export function providerSecretKey(providerId: string): string {
+  const normalizedId = normalizeEngineKey(providerId);
+  if (normalizedId.includes(":")) {
+    throw new Error(`Invalid provider id "${providerId}"`);
+  }
+  return `provider:${normalizedId}`;
+}
+
+export function setProviderApiKey(
+  providerId: string,
+  apiKey: string,
+  target?: MrSecretsTarget,
+): MrSecretsData {
+  return setEngineApiKey(providerSecretKey(providerId), apiKey, target);
+}
+
+export function getProviderApiKey(
+  providerId: string,
+  target?: MrSecretsTarget,
+): string | undefined {
+  return getEngineApiKey(providerSecretKey(providerId), target);
+}
+
+export function deleteProviderApiKey(
+  providerId: string,
+  target?: MrSecretsTarget,
+): boolean {
+  return deleteEngineApiKey(providerSecretKey(providerId), target);
+}
+
 export function maskSecret(secret: string | undefined | null): string {
   if (!secret) return "";
   const trimmed = secret.trim();

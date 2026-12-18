@@ -567,6 +567,14 @@ export async function loadMrSnapshot(
         })),
       );
 
+      store.retainTriagesByFingerprint(
+        parsed.canonicalUrl,
+        indexedFiles.map((f) => ({
+          path: f.path,
+          fingerprint: f.fingerprint!,
+        })),
+      );
+
       const fpDiff = prevIndex
         ? diffFileFingerprints(prevIndex.files, indexedFiles, parsed.canonicalUrl)
         : null;
