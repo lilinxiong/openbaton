@@ -740,6 +740,7 @@ export function MrSettingsPanel({
         max_concurrency: parsedConcurrency,
         timeout_sec: parsedTimeout,
         diff_font_size: clampDiffFontSize(diffFontSize),
+        ...(configData?.config.view_prefs ? { view_prefs: configData.config.view_prefs } : {}),
         shortcuts: resolveShortcuts(shortcuts),
         workspace_dirs: workspaceDirs,
         engines: serializedEngines,

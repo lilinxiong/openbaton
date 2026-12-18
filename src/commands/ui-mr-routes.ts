@@ -41,7 +41,7 @@ import {
   syncMrReviewMarkdown,
   type MrReviewMarkdownMeta,
 } from "../lib/mr/markdown.js";
-import { reviewMrFile, type ReviewStreamEvent } from "../lib/mr/reviewer.js";
+import { reviewMr, reviewMrFile, type ReviewStreamEvent } from "../lib/mr/reviewer.js";
 import {
   clearHostAuth,
   deleteEngineApiKey,
@@ -348,10 +348,12 @@ function buildMrLoadResponsePayload(
     baseSha: result.snapshot.base.sha,
     headSha: result.snapshot.head.sha,
   };
+  const mdPath = getMrReviewMarkdownPath(markdownMeta, { env });
+  const prunedCount = result.refreshStats?.prunedCommentsCount ?? 0;
   const markdownPath =
-    mrState.comments.length > 0
+    mrState.comments.length > 0 || prunedCount > 0 || fs.existsSync(mdPath)
       ? syncMrReviewMarkdown(markdownMeta, mrState.comments, { env })
-      : getMrReviewMarkdownPath(markdownMeta, { env });
+      : mdPath;
   return {
     snapshot: result.snapshot,
     fingerprints,
@@ -429,8 +431,17 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       let normalizedMr: MrConfig | undefined;
       if (isRecord(body.mr)) {
         const baseMr = savedConfig?.mr ?? defaultMrConfig();
+        const mergedViewPrefs = isRecord(body.mr.view_prefs)
+          ? { ...(baseMr.view_prefs ?? {}), ...body.mr.view_prefs }
+          : body.mr.view_prefs === undefined
+            ? baseMr.view_prefs
+            : body.mr.view_prefs;
         try {
-          normalizedMr = normalizeMrConfig({ ...baseMr, ...body.mr });
+          normalizedMr = normalizeMrConfig({
+            ...baseMr,
+            ...body.mr,
+            ...(mergedViewPrefs !== undefined ? { view_prefs: mergedViewPrefs } : {}),
+          });
         } catch (error) {
           throw new HttpError(400, error instanceof Error ? error.message : String(error));
         }
@@ -570,7 +581,10 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
             cwd,
             env,
             store,
+            config: savedConfig ?? undefined,
             fetchImpl: options.fetchImpl,
+            cliRunnerOverride: options.cliRunnerOverride,
+            reviewFetchOverride: options.reviewFetchOverride,
           });
           sendJson(res, 200, buildMrLoadResponsePayload(result, store, env));
           return true;
@@ -656,7 +670,10 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           cwd,
           env,
           store,
+          config: savedConfig ?? undefined,
           fetchImpl: options.fetchImpl,
+          cliRunnerOverride: options.cliRunnerOverride,
+          reviewFetchOverride: options.reviewFetchOverride,
           signal: controller.signal,
           onProgress: (info: MrLoadProgressInfo) => {
             writeNdjson({ type: "progress", ...info });
@@ -675,10 +692,13 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
               baseSha: meta.base.sha,
               headSha: meta.head.sha,
             };
+            const mdPath = getMrReviewMarkdownPath(markdownMeta, { env });
             const markdownPath =
-              comments.length > 0
-                ? syncMrReviewMarkdown(markdownMeta, comments, { env })
-                : getMrReviewMarkdownPath(markdownMeta, { env });
+              body.refresh === true
+                ? mdPath
+                : comments.length > 0
+                  ? syncMrReviewMarkdown(markdownMeta, comments, { env })
+                  : mdPath;
             writeNdjson({
               type: "meta",
               meta,
@@ -768,6 +788,14 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           ? body.sourceModel.trim()
           : undefined;
       const risk = optionalCommentRisk(body.risk);
+      const headSha =
+        typeof body.headSha === "string" && body.headSha.trim()
+          ? body.headSha.trim()
+          : undefined;
+      const fileFingerprint =
+        typeof body.fileFingerprint === "string" && body.fileFingerprint.trim()
+          ? body.fileFingerprint.trim()
+          : undefined;
       const parsed = safeParseMrUrl(canonicalUrl);
       const store = await openMrStore({ env });
       try {
@@ -784,6 +812,8 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           sourceEngine,
           sourceModel,
           risk,
+          headSha,
+          fileFingerprint,
         });
         const comments = store.listMrComments(parsed.canonicalUrl);
         const markdownPath = syncMrReviewMarkdown(
@@ -947,10 +977,18 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
         throw new HttpError(503, "Server is shutting down");
       }
 
-      const canonicalUrl = requireNonEmptyString(body.canonicalUrl, "canonicalUrl");
-      const baseSha = requireNonEmptyString(body.baseSha, "baseSha");
-      const headSha = requireNonEmptyString(body.headSha, "headSha");
-      const filePath = requireNonEmptyString(body.path, "path");
+      const rawUrl = requireNonEmptyString(body.canonicalUrl ?? body.url, "url");
+      const hasPath = typeof body.path === "string" && body.path.trim().length > 0;
+      let scope: "mr" | "file";
+      if (body.scope !== undefined && body.scope !== null && body.scope !== "") {
+        if (body.scope !== "mr" && body.scope !== "file") {
+          throw new HttpError(400, "scope must be mr or file");
+        }
+        scope = body.scope;
+      } else {
+        scope = hasPath ? "file" : "mr";
+      }
+
       if (body.isLfs !== undefined && typeof body.isLfs !== "boolean") {
         throw new HttpError(400, "isLfs must be a boolean");
       }
@@ -960,15 +998,39 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       if (body.forceSynthesis !== undefined && typeof body.forceSynthesis !== "boolean") {
         throw new HttpError(400, "forceSynthesis must be a boolean");
       }
-      let engineIds: string[] | undefined;
-      if (body.engineIds !== undefined) {
-        if (!Array.isArray(body.engineIds) || body.engineIds.some((id) => typeof id !== "string" || !id.trim())) {
-          throw new HttpError(400, "engineIds must be an array of non-empty strings");
-        }
-        engineIds = body.engineIds.map((id) => id.trim());
+      if (body.skipTrivialMoves !== undefined && typeof body.skipTrivialMoves !== "boolean") {
+        throw new HttpError(400, "skipTrivialMoves must be a boolean");
       }
 
-      const parsed = safeParseMrUrl(canonicalUrl);
+      const rawEngineIds = body.engineIds ?? body.engines;
+      let engineIds: string[] | undefined;
+      if (rawEngineIds !== undefined) {
+        if (
+          !Array.isArray(rawEngineIds) ||
+          rawEngineIds.some((id) => typeof id !== "string" || !id.trim())
+        ) {
+          throw new HttpError(400, "engines must be an array of non-empty strings");
+        }
+        engineIds = rawEngineIds.map((id) => id.trim());
+      }
+
+      let targetPaths: string[] | undefined;
+      if (body.paths !== undefined) {
+        if (
+          !Array.isArray(body.paths) ||
+          body.paths.some((p) => typeof p !== "string" || !p.trim())
+        ) {
+          throw new HttpError(400, "paths must be an array of non-empty strings");
+        }
+        targetPaths = body.paths.map((p) => p.trim());
+      }
+
+      const priorityPath =
+        typeof body.priorityPath === "string" && body.priorityPath.trim()
+          ? body.priorityPath.trim()
+          : undefined;
+
+      const parsed = safeParseMrUrl(rawUrl);
       const savedConfig = loadSavedConfigOptional(cwd, env);
       const effectiveConfig: Config = savedConfig ?? {
         schema_version: CONFIG_SCHEMA_VERSION,
@@ -978,6 +1040,12 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       const store: MrStore = await openMrStore({ env });
 
       let targetFile: MrFileDiff | undefined;
+      let mrFiles: MrFileDiff[] = [];
+      let mrTitle = "";
+      let baseSha =
+        typeof body.baseSha === "string" && body.baseSha.trim() ? body.baseSha.trim() : "";
+      let headSha =
+        typeof body.headSha === "string" && body.headSha.trim() ? body.headSha.trim() : "";
       let pointerFingerprint = "";
       let repoDir: string | null = null;
       let snapshotMeta = {
@@ -988,68 +1056,123 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       };
 
       try {
-        if (cached && cached.snapshot.base.sha === baseSha && cached.snapshot.head.sha === headSha) {
-          targetFile = cached.snapshot.files.find((f) => f.path === filePath);
-          repoDir = cached.repoDir;
-          snapshotMeta = {
-            canonicalUrl: cached.snapshot.canonicalUrl,
-            platform: cached.snapshot.platform,
-            host: cached.snapshot.host,
-            projectPath: cached.snapshot.projectPath,
-          };
-        }
-
-        if (!targetFile) {
-          const index = store.getFileIndex(parsed.canonicalUrl);
-          if (index && index.baseSha === baseSha && index.headSha === headSha) {
-            targetFile = index.files.find((f) => f.path === filePath);
-          }
-          const history = store.getHistory(parsed.canonicalUrl);
-          if (history) {
+        if (scope === "mr") {
+          const shaMatchesCache =
+            cached &&
+            (!baseSha || cached.snapshot.base.sha === baseSha) &&
+            (!headSha || cached.snapshot.head.sha === headSha);
+          if (shaMatchesCache && cached) {
+            mrFiles = cached.snapshot.files;
+            mrTitle = cached.snapshot.title;
+            baseSha = cached.snapshot.base.sha;
+            headSha = cached.snapshot.head.sha;
+            repoDir = cached.repoDir;
             snapshotMeta = {
-              canonicalUrl: history.canonicalUrl,
-              platform: history.platform,
-              host: history.host,
-              projectPath: history.projectPath,
+              canonicalUrl: cached.snapshot.canonicalUrl,
+              platform: cached.snapshot.platform,
+              host: cached.snapshot.host,
+              projectPath: cached.snapshot.projectPath,
+            };
+          } else {
+            const index = store.getFileIndex(parsed.canonicalUrl);
+            const history = store.getHistory(parsed.canonicalUrl);
+            const shaMatchesIndex =
+              index &&
+              (!baseSha || index.baseSha === baseSha) &&
+              (!headSha || index.headSha === headSha);
+            if (shaMatchesIndex && index) {
+              mrFiles = index.files;
+              baseSha = index.baseSha;
+              headSha = index.headSha;
+              mrTitle = history?.title ?? "";
+              if (history) {
+                snapshotMeta = {
+                  canonicalUrl: history.canonicalUrl,
+                  platform: history.platform,
+                  host: history.host,
+                  projectPath: history.projectPath,
+                };
+              }
+            } else if (Array.isArray(body.files) && baseSha && headSha) {
+              mrFiles = body.files
+                .map((f) => parseFallbackFile(f))
+                .filter((f): f is MrFileDiff => Boolean(f));
+            }
+          }
+
+          if (mrFiles.length === 0 && !cached && !store.getFileIndex(parsed.canonicalUrl)) {
+            throw new HttpError(404, `MR "${parsed.canonicalUrl}" has not been loaded yet`);
+          }
+          if (!baseSha) baseSha = cached?.snapshot.base.sha ?? "";
+          if (!headSha) headSha = cached?.snapshot.head.sha ?? "";
+        } else {
+          const filePath = requireNonEmptyString(body.path, "path");
+          if (!baseSha) baseSha = requireNonEmptyString(body.baseSha, "baseSha");
+          if (!headSha) headSha = requireNonEmptyString(body.headSha, "headSha");
+
+          if (cached && cached.snapshot.base.sha === baseSha && cached.snapshot.head.sha === headSha) {
+            targetFile = cached.snapshot.files.find((f) => f.path === filePath);
+            repoDir = cached.repoDir;
+            snapshotMeta = {
+              canonicalUrl: cached.snapshot.canonicalUrl,
+              platform: cached.snapshot.platform,
+              host: cached.snapshot.host,
+              projectPath: cached.snapshot.projectPath,
             };
           }
-        }
 
-        if (!targetFile) {
-          const fallback = parseFallbackFile(body.file);
-          if (fallback && fallback.path === filePath) {
-            targetFile = fallback;
+          if (!targetFile) {
+            const index = store.getFileIndex(parsed.canonicalUrl);
+            if (index && index.baseSha === baseSha && index.headSha === headSha) {
+              targetFile = index.files.find((f) => f.path === filePath);
+            }
+            const history = store.getHistory(parsed.canonicalUrl);
+            if (history) {
+              snapshotMeta = {
+                canonicalUrl: history.canonicalUrl,
+                platform: history.platform,
+                host: history.host,
+                projectPath: history.projectPath,
+              };
+            }
           }
-        }
 
-        if (!targetFile) {
-          throw new HttpError(404, `File "${filePath}" not found in MR "${parsed.canonicalUrl}"`);
-        }
+          if (!targetFile) {
+            const fallback = parseFallbackFile(body.file);
+            if (fallback && fallback.path === filePath) {
+              targetFile = fallback;
+            }
+          }
 
-        pointerFingerprint = computeFileFingerprint(parsed.canonicalUrl, targetFile);
+          if (!targetFile) {
+            throw new HttpError(404, `File "${filePath}" not found in MR "${parsed.canonicalUrl}"`);
+          }
 
-        if (body.isLfs === true && targetFile.lfs !== "expanded") {
-          const fallback = parseFallbackFile(body.file);
-          if (fallback && fallback.path === filePath && fallback.lfs === "expanded") {
-            targetFile = fallback;
-          } else if (cached) {
-            try {
-              targetFile = await expandMrLfs(parsed.canonicalUrl, baseSha, headSha, filePath, {
-                snapshot: cached.snapshot,
-                repoDir: cached.repoDir,
-                auth: cached.auth,
-                env,
-                fetchImpl: options.fetchImpl,
-              });
-            } catch (error) {
-              if (error instanceof MrAuthRequiredError) {
-                sendAuthRequired(res, error, parsed.canonicalUrl);
-                return true;
+          pointerFingerprint = computeFileFingerprint(parsed.canonicalUrl, targetFile);
+
+          if (body.isLfs === true && targetFile.lfs !== "expanded") {
+            const fallback = parseFallbackFile(body.file);
+            if (fallback && fallback.path === filePath && fallback.lfs === "expanded") {
+              targetFile = fallback;
+            } else if (cached) {
+              try {
+                targetFile = await expandMrLfs(parsed.canonicalUrl, baseSha, headSha, filePath, {
+                  snapshot: cached.snapshot,
+                  repoDir: cached.repoDir,
+                  auth: cached.auth,
+                  env,
+                  fetchImpl: options.fetchImpl,
+                });
+              } catch (error) {
+                if (error instanceof MrAuthRequiredError) {
+                  sendAuthRequired(res, error, parsed.canonicalUrl);
+                  return true;
+                }
+                throw new HttpError(
+                  502,
+                  redactProxyCredentials(error instanceof Error ? error.message : String(error)),
+                );
               }
-              throw new HttpError(
-                502,
-                redactProxyCredentials(error instanceof Error ? error.message : String(error)),
-              );
             }
           }
         }
@@ -1068,18 +1191,22 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
         throw error;
       }
 
-      const effectiveIsLfs = Boolean(targetFile.isLfsPointer || targetFile.lfs === "expanded" || body.isLfs === true);
-      const fingerprint = effectiveIsLfs
-        ? pointerFingerprint
-        : computeFileFingerprint(parsed.canonicalUrl, targetFile);
+      if (scope === "file" && targetFile) {
+        const effectiveIsLfs = Boolean(
+          targetFile.isLfsPointer || targetFile.lfs === "expanded" || body.isLfs === true,
+        );
+        const fingerprint = effectiveIsLfs
+          ? pointerFingerprint
+          : computeFileFingerprint(parsed.canonicalUrl, targetFile);
 
-      if (body.forceSynthesis === true && body.force !== true) {
-        store.deleteSyntheses({
-          canonicalUrl: parsed.canonicalUrl,
-          path: targetFile.path,
-          fingerprint,
-          isLfs: effectiveIsLfs,
-        });
+        if (body.forceSynthesis === true && body.force !== true) {
+          store.deleteSyntheses({
+            canonicalUrl: parsed.canonicalUrl,
+            path: targetFile.path,
+            fingerprint,
+            isLfs: effectiveIsLfs,
+          });
+        }
       }
 
       const controller = new AbortController();
@@ -1149,34 +1276,76 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       roundRobinCounter = (roundRobinCounter + 1) % Number.MAX_SAFE_INTEGER;
 
       try {
-        await reviewMrFile({
-          canonicalUrl: parsed.canonicalUrl,
-          baseSha,
-          headSha,
-          file: targetFile,
-          fingerprint,
-          config: effectiveConfig,
-          secrets: { env },
-          store,
-          repoDir: repoDir ?? undefined,
-          fetchRemoteBlob: async (sha, sidePath) =>
-            await fetchFileBlob(snapshotMeta, sha, sidePath, {
-              repoDir,
-              auth: cached?.auth,
-              env,
-              fetchImpl: options.fetchImpl,
-            }),
-          engineIds,
-          forceRefresh: body.force === true,
-          roundRobinOffset,
-          signal: controller.signal,
-          cliRunnerOverride: options.cliRunnerOverride,
-          fetchOverride: options.reviewFetchOverride,
-          env,
-          onEvent: (event) => {
-            writeNdjson(event);
-          },
-        });
+        if (scope === "mr") {
+          await reviewMr({
+            canonicalUrl: parsed.canonicalUrl,
+            baseSha,
+            headSha,
+            title: mrTitle,
+            files: mrFiles,
+            targetPaths,
+            priorityPath,
+            skipTrivialMoves: body.skipTrivialMoves !== false,
+            config: effectiveConfig,
+            secrets: { env },
+            store,
+            repoDir: repoDir ?? undefined,
+            fetchRemoteBlob: async (sha, sidePath) =>
+              await fetchFileBlob(snapshotMeta, sha, sidePath, {
+                repoDir,
+                auth: cached?.auth,
+                env,
+                fetchImpl: options.fetchImpl,
+              }),
+            engineIds,
+            forceRefresh: body.force === true,
+            forceSynthesis: body.forceSynthesis === true,
+            roundRobinOffset,
+            signal: controller.signal,
+            cliRunnerOverride: options.cliRunnerOverride,
+            fetchOverride: options.reviewFetchOverride,
+            env,
+            onEvent: (event) => {
+              writeNdjson(event);
+            },
+          });
+        } else {
+          const fileForReview = targetFile!;
+          const effectiveIsLfs = Boolean(
+            fileForReview.isLfsPointer || fileForReview.lfs === "expanded" || body.isLfs === true,
+          );
+          const fingerprint = effectiveIsLfs
+            ? pointerFingerprint
+            : computeFileFingerprint(parsed.canonicalUrl, fileForReview);
+          await reviewMrFile({
+            canonicalUrl: parsed.canonicalUrl,
+            baseSha,
+            headSha,
+            file: fileForReview,
+            fingerprint,
+            config: effectiveConfig,
+            secrets: { env },
+            store,
+            repoDir: repoDir ?? undefined,
+            fetchRemoteBlob: async (sha, sidePath) =>
+              await fetchFileBlob(snapshotMeta, sha, sidePath, {
+                repoDir,
+                auth: cached?.auth,
+                env,
+                fetchImpl: options.fetchImpl,
+              }),
+            engineIds,
+            forceRefresh: body.force === true,
+            roundRobinOffset,
+            signal: controller.signal,
+            cliRunnerOverride: options.cliRunnerOverride,
+            fetchOverride: options.reviewFetchOverride,
+            env,
+            onEvent: (event) => {
+              writeNdjson(event);
+            },
+          });
+        }
       } catch (error) {
         const isAborted =
           controller.signal.aborted ||

@@ -551,10 +551,15 @@ export function expandMrLfsFile(
 }
 
 export interface StreamMrReviewRequest {
-  canonicalUrl: string;
-  baseSha: string;
-  headSha: string;
-  path: string;
+  url?: string;
+  canonicalUrl?: string;
+  baseSha?: string;
+  headSha?: string;
+  path?: string;
+  scope?: "mr" | "file";
+  paths?: string[];
+  priorityPath?: string;
+  skipTrivialMoves?: boolean;
   isLfs?: boolean;
   force?: boolean;
   forceSynthesis?: boolean;

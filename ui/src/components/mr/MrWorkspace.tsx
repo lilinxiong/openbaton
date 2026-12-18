@@ -26,6 +26,7 @@ import type {
   MrRefreshStats,
   MrReviewComment,
   MrSnapshot,
+  ReviewHunkItem,
   ReviewRisk,
   ReviewStreamEvent,
   SaveMrCommentRequest,
@@ -35,9 +36,11 @@ import type {
 import { DiffViewer, type DiffViewMode, type FileReviewRuntimeState } from "./DiffViewer";
 import {
   getFileSummaryRisk,
+  getReviewFindingKey,
   isTrivialMoveFile,
   parseUnifiedDiffHunks,
   RISK_WEIGHT,
+  upsertReviewItems,
 } from "./diffUtils";
 import {
   FileTreeSidebar,
@@ -46,6 +49,15 @@ import {
 } from "./FileTreeSidebar";
 import { MrSettingsPanel } from "./MrSettingsPanel";
 import { matchesShortcut, resolveShortcuts } from "./shortcuts";
+import {
+  clampDiffFontSize,
+  DEFAULT_DIFF_FONT_SIZE,
+  localPrefsToServerConfig,
+  readMrViewPrefs,
+  serverConfigToLocalPrefs,
+  writeMrViewPrefs,
+  type MrViewPrefsLocal,
+} from "./viewPrefs";
 
 export type MrSubView = "review" | "settings";
 
@@ -55,6 +67,7 @@ export interface MrWorkspaceProps {
   mainSidebarCollapsed: boolean;
   t: TranslateFn;
   onToggleMainSidebar: () => void;
+  onHydrateMainSidebarCollapsed?: (collapsed: boolean) => void;
   onConfigInitialized?: () => void;
 }
 
@@ -63,10 +76,30 @@ interface PendingAuthRetry {
   retry: () => Promise<void>;
 }
 
-interface QueueItem {
-  path: string;
-  force?: boolean;
-  forceSynthesis?: boolean;
+export interface MrSessionEngineProgress {
+  engineId: string;
+  engineName: string;
+  model?: string;
+  status: "pending" | "running" | "done" | "error";
+  findingsCount: number;
+  currentPath?: string;
+  doneFiles?: number;
+  totalFiles?: number;
+  message?: string;
+  error?: string;
+}
+
+export interface MrReviewSessionState {
+  scope: "mr" | "file";
+  running: boolean;
+  paused: boolean;
+  engines: Record<string, MrSessionEngineProgress>;
+  synthesizing: { engineId: string; engineName: string; currentPath?: string } | null;
+  synthesisError: string | null;
+  summary?: string;
+  reviewedFiles: number;
+  totalFiles: number;
+  streamError: string | null;
 }
 
 function hydrateReviewsFromLoadResponse(
@@ -134,17 +167,6 @@ function isEditableEventTarget(target: EventTarget | null): boolean {
   const tag = target.tagName.toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return true;
   return target.isContentEditable;
-}
-
-const MIN_DIFF_FONT_SIZE = 11;
-const MAX_DIFF_FONT_SIZE = 22;
-const DEFAULT_DIFF_FONT_SIZE = 13;
-
-function clampDiffFontSize(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return DEFAULT_DIFF_FONT_SIZE;
-  }
-  return Math.min(MAX_DIFF_FONT_SIZE, Math.max(MIN_DIFF_FONT_SIZE, Math.round(value)));
 }
 
 function normalizeMrComparisonUrl(raw: string): string | null {
@@ -215,6 +237,8 @@ function formatLoadStageLabel(progress: MrLoadProgressState | null, t: Translate
       return t("mrLoadingStageFetchingRemoteDiffs");
     case "hydrating":
       return t("mrLoadingStageHydrating");
+    case "verifying_comments":
+      return t("mrLoadingStageVerifyingComments");
     default:
       return progress.message || t("mrLoadingStageMetadata");
   }
@@ -244,14 +268,50 @@ function copyTextFallback(text: string): boolean {
   }
 }
 
+function isFileReviewCovered(
+  state: FileReviewRuntimeState | undefined,
+  enabledIds: readonly string[],
+  isLoadBalance: boolean,
+  synthesizerEnabled: boolean,
+): boolean {
+  if (!state) return false;
+  const hasEngineSuccess = (id: string) =>
+    state.engineStates.some(
+      (es) => es.engineId === id && es.result && !es.result.error,
+    );
+  if (isLoadBalance) {
+    return enabledIds.some((id) => hasEngineSuccess(id));
+  }
+  return (
+    enabledIds.every((id) => hasEngineSuccess(id)) &&
+    (!synthesizerEnabled || Boolean(state.synthesis))
+  );
+}
+
+function countNonNoneItems(items: readonly ReviewHunkItem[] | undefined): number {
+  if (!items) return 0;
+  let n = 0;
+  for (const it of items) {
+    if (it.risk !== "none") n += 1;
+  }
+  return n;
+}
+
+function basenameOfPath(filePath: string): string {
+  const idx = filePath.lastIndexOf("/");
+  return idx >= 0 ? filePath.slice(idx + 1) : filePath;
+}
+
 export function MrWorkspace({
   token,
   initialMrUrl,
   mainSidebarCollapsed,
   t,
   onToggleMainSidebar,
+  onHydrateMainSidebarCollapsed,
   onConfigInitialized,
 }: MrWorkspaceProps) {
+  const initialViewPrefs = useMemo(() => readMrViewPrefs(), []);
   const [subView, setSubView] = useState<MrSubView>("review");
   const [configData, setConfigData] = useState<MrConfigResponse | null>(null);
   const configDataRef = useRef<MrConfigResponse | null>(null);
@@ -294,22 +354,32 @@ export function MrWorkspace({
 
   const lastLoadedStateRef = useRef<MrLoadResponse["state"] | null>(null);
 
-  // Sidebar / Viewer preferences
+  // Sidebar / Viewer preferences (dual localStorage + server MrConfig.view_prefs)
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const selectedPathRef = useRef<string | null>(null);
   selectedPathRef.current = selectedPath;
 
   const [searchQuery, setSearchQuery] = useState<string>("");
-  const [unreadOnly, setUnreadOnly] = useState<boolean>(false);
-  const [hidePureMove, setHidePureMove] = useState<boolean>(false);
-  const [sortByChurn, setSortByChurn] = useState<boolean>(false);
-  const [viewMode, setViewMode] = useState<FileTreeViewMode>("tree");
-  const [diffMode, setDiffMode] = useState<DiffViewMode>("split");
-  const [wrapLines, setWrapLines] = useState<boolean>(false);
-  const [diffFontSize, setDiffFontSize] = useState<number>(DEFAULT_DIFF_FONT_SIZE);
-  const diffFontSizeRef = useRef<number>(diffFontSize);
-  diffFontSizeRef.current = diffFontSize;
-  const fontSizeSaveSeqRef = useRef<number>(0);
+  const [unreadOnly, setUnreadOnly] = useState<boolean>(initialViewPrefs.unreadOnly);
+  const [hidePureMove, setHidePureMove] = useState<boolean>(initialViewPrefs.hidePureMove);
+  const [sortByChurn, setSortByChurn] = useState<boolean>(initialViewPrefs.sortByChurn);
+  const [viewMode, setViewMode] = useState<FileTreeViewMode>(initialViewPrefs.viewMode);
+  const [diffMode, setDiffMode] = useState<DiffViewMode>(initialViewPrefs.diffMode);
+  const [wrapLines, setWrapLines] = useState<boolean>(initialViewPrefs.wrapLines);
+  const [diffFontSize, setDiffFontSize] = useState<number>(initialViewPrefs.diffFontSize);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(initialViewPrefs.sidebarWidth);
+  const [showNoneFindings, setShowNoneFindings] = useState<boolean>(
+    initialViewPrefs.showNoneFindings,
+  );
+
+  const viewPrefsRef = useRef<MrViewPrefsLocal>({
+    ...initialViewPrefs,
+    mainSidebarCollapsed,
+  });
+  const dirtyViewPrefsRef = useRef<Set<keyof MrViewPrefsLocal>>(new Set());
+  const hasHydratedServerPrefsRef = useRef<boolean>(false);
+  const viewPrefsSyncTimerRef = useRef<number | null>(null);
+  const viewPrefsSaveSeqRef = useRef<number>(0);
   const [fileCommentSignal, setFileCommentSignal] = useState<number>(0);
 
   // Comments & synced Markdown doc state
@@ -320,17 +390,11 @@ export function MrWorkspace({
   const [copyFeedback, setCopyFeedback] = useState<"path" | "prompt" | null>(null);
   const copyFeedbackTimerRef = useRef<number | null>(null);
 
-  // Auto-review queue state
-  const [paused, setPaused] = useState<boolean>(false);
-  const pausedRef = useRef<boolean>(false);
-  pausedRef.current = paused;
-  const [autoPaused, setAutoPaused] = useState<boolean>(false);
-  const [queueTick, setQueueTick] = useState<number>(0);
-
-  const queueRef = useRef<QueueItem[]>([]);
-  const activeReviewPathRef = useRef<string | null>(null);
-  const activeAbortRef = useRef<AbortController | null>(null);
-  const consecutiveFailuresRef = useRef<number>(0);
+  // Holistic Whole-MR Streaming CR Session state
+  const [mrReviewSession, setMrReviewSession] = useState<MrReviewSessionState | null>(null);
+  const [summaryDismissed, setSummaryDismissed] = useState<boolean>(false);
+  const activeReviewAbortRef = useRef<AbortController | null>(null);
+  const activeReviewSeqRef = useRef<number>(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Auth modal / native retry state
@@ -340,26 +404,163 @@ export function MrWorkspace({
   const [patError, setPatError] = useState<string | null>(null);
 
   const hasAutoLoadedInitialUrlRef = useRef<boolean>(false);
+  const onHydrateMainSidebarCollapsedRef = useRef(onHydrateMainSidebarCollapsed);
+  onHydrateMainSidebarCollapsedRef.current = onHydrateMainSidebarCollapsed;
+
+  const scheduleServerViewPrefsSync = useCallback(() => {
+    if (viewPrefsSyncTimerRef.current !== null) {
+      window.clearTimeout(viewPrefsSyncTimerRef.current);
+    }
+    viewPrefsSyncTimerRef.current = window.setTimeout(() => {
+      viewPrefsSyncTimerRef.current = null;
+      const payload = localPrefsToServerConfig(viewPrefsRef.current);
+      const seq = ++viewPrefsSaveSeqRef.current;
+      void saveMrConfig(token, { mr: payload })
+        .then((updated) => {
+          if (viewPrefsSaveSeqRef.current !== seq) return;
+          setConfigData((prev) =>
+            prev
+              ? {
+                  ...updated,
+                  config: {
+                    ...updated.config,
+                    // Keep any newer in-memory local prefs if user kept toggling
+                    diff_font_size: viewPrefsRef.current.diffFontSize,
+                    view_prefs: localPrefsToServerConfig(viewPrefsRef.current).view_prefs,
+                  },
+                }
+              : updated,
+          );
+        })
+        .catch(() => {
+          // keep localStorage state; user can adjust again or save in settings
+        });
+    }, 300);
+  }, [token]);
+
+  const applyLocalPrefsToState = useCallback((patch: Partial<MrViewPrefsLocal>) => {
+    if (patch.diffMode !== undefined) setDiffMode(patch.diffMode);
+    if (patch.wrapLines !== undefined) setWrapLines(patch.wrapLines);
+    if (patch.diffFontSize !== undefined) setDiffFontSize(patch.diffFontSize);
+    if (patch.viewMode !== undefined) setViewMode(patch.viewMode);
+    if (patch.unreadOnly !== undefined) setUnreadOnly(patch.unreadOnly);
+    if (patch.hidePureMove !== undefined) setHidePureMove(patch.hidePureMove);
+    if (patch.sortByChurn !== undefined) setSortByChurn(patch.sortByChurn);
+    if (patch.sidebarWidth !== undefined) setSidebarWidth(patch.sidebarWidth);
+    if (patch.showNoneFindings !== undefined) setShowNoneFindings(patch.showNoneFindings);
+  }, []);
+
+  const updateViewPref = useCallback(
+    (patch: Partial<MrViewPrefsLocal>) => {
+      const next = writeMrViewPrefs({ ...viewPrefsRef.current, ...patch });
+      viewPrefsRef.current = {
+        ...next,
+        mainSidebarCollapsed: patch.mainSidebarCollapsed ?? viewPrefsRef.current.mainSidebarCollapsed,
+      };
+      for (const key of Object.keys(patch) as Array<keyof MrViewPrefsLocal>) {
+        dirtyViewPrefsRef.current.add(key);
+      }
+      applyLocalPrefsToState(patch);
+
+      const serverPatch = localPrefsToServerConfig(viewPrefsRef.current);
+      setConfigData((prev) =>
+        prev
+          ? {
+              ...prev,
+              config: {
+                ...prev.config,
+                diff_font_size: serverPatch.diff_font_size,
+                view_prefs: serverPatch.view_prefs,
+              },
+            }
+          : prev,
+      );
+      scheduleServerViewPrefsSync();
+    },
+    [applyLocalPrefsToState, scheduleServerViewPrefsSync],
+  );
+
+  // Sync mainSidebarCollapsed changes from App.tsx into viewPrefsRef & server MrConfig
+  useEffect(() => {
+    if (viewPrefsRef.current.mainSidebarCollapsed === mainSidebarCollapsed) return;
+    dirtyViewPrefsRef.current.add("mainSidebarCollapsed");
+    viewPrefsRef.current = {
+      ...viewPrefsRef.current,
+      mainSidebarCollapsed,
+    };
+    writeMrViewPrefs({ mainSidebarCollapsed });
+    const serverPatch = localPrefsToServerConfig(viewPrefsRef.current);
+    setConfigData((prev) =>
+      prev
+        ? {
+            ...prev,
+            config: {
+              ...prev.config,
+              view_prefs: serverPatch.view_prefs,
+            },
+          }
+        : prev,
+    );
+    scheduleServerViewPrefsSync();
+  }, [mainSidebarCollapsed, scheduleServerViewPrefsSync]);
 
   const refreshConfig = useCallback(async (): Promise<MrConfigResponse | null> => {
     try {
       const res = await fetchMrConfig(token);
       setConfigData(res);
       configDataRef.current = res;
-      setDiffFontSize(clampDiffFontSize(res.config.diff_font_size));
+
+      if (!hasHydratedServerPrefsRef.current) {
+        hasHydratedServerPrefsRef.current = true;
+        const serverPatch = serverConfigToLocalPrefs(res.config);
+        const filteredPatch: Partial<MrViewPrefsLocal> = {};
+        for (const [k, v] of Object.entries(serverPatch) as Array<
+          [keyof MrViewPrefsLocal, MrViewPrefsLocal[keyof MrViewPrefsLocal]]
+        >) {
+          if (v !== undefined && !dirtyViewPrefsRef.current.has(k)) {
+            (filteredPatch as Record<string, unknown>)[k] = v;
+          }
+        }
+        if (Object.keys(filteredPatch).length > 0) {
+          const merged = writeMrViewPrefs(filteredPatch);
+          viewPrefsRef.current = {
+            ...merged,
+            mainSidebarCollapsed:
+              filteredPatch.mainSidebarCollapsed !== undefined
+                ? filteredPatch.mainSidebarCollapsed
+                : viewPrefsRef.current.mainSidebarCollapsed,
+          };
+          applyLocalPrefsToState(filteredPatch);
+          if (filteredPatch.mainSidebarCollapsed !== undefined) {
+            onHydrateMainSidebarCollapsedRef.current?.(filteredPatch.mainSidebarCollapsed);
+          }
+        }
+      }
       return res;
     } catch {
       return null;
     }
-  }, [token]);
+  }, [token, applyLocalPrefsToState]);
 
-  const stopReviewQueue = useCallback(() => {
-    queueRef.current = [];
-    if (activeAbortRef.current) {
-      activeAbortRef.current.abort();
-      activeAbortRef.current = null;
+  const stopActiveReviewStream = useCallback(() => {
+    activeReviewSeqRef.current += 1;
+    if (activeReviewAbortRef.current) {
+      activeReviewAbortRef.current.abort();
+      activeReviewAbortRef.current = null;
     }
-    activeReviewPathRef.current = null;
+    setReviewsByPath((prev) => {
+      let changed = false;
+      const next: Record<string, FileReviewRuntimeState> = {};
+      for (const [p, st] of Object.entries(prev)) {
+        if (st.reviewing || st.synthesizing) {
+          changed = true;
+          next[p] = { ...st, reviewing: false, synthesizing: null };
+        } else {
+          next[p] = st;
+        }
+      }
+      return changed ? next : prev;
+    });
   }, []);
 
   useEffect(() => {
@@ -368,12 +569,15 @@ export function MrWorkspace({
         loadAbortRef.current.abort();
         loadAbortRef.current = null;
       }
-      stopReviewQueue();
+      stopActiveReviewStream();
+      if (viewPrefsSyncTimerRef.current !== null) {
+        window.clearTimeout(viewPrefsSyncTimerRef.current);
+      }
       if (copyFeedbackTimerRef.current !== null) {
         window.clearTimeout(copyFeedbackTimerRef.current);
       }
     };
-  }, [stopReviewQueue]);
+  }, [stopActiveReviewStream]);
 
   const handleAuthRequired = useCallback(
     async (
@@ -433,402 +637,874 @@ export function MrWorkspace({
     [token, refreshConfig, t],
   );
 
-  const processNextInQueue = useCallback(() => {
-    if (pausedRef.current) return;
-    if (activeReviewPathRef.current !== null) return;
-    const nextItem = queueRef.current.shift();
-    if (!nextItem) return;
+  const runReviewStream = useCallback(
+    (opts: {
+      scope: "mr" | "file";
+      targetPaths: string[];
+      singleFile?: MrFileDiff;
+      priorityPath?: string;
+      force?: boolean;
+      forceSynthesis?: boolean;
+    }) => {
+      const snap = snapshotRef.current;
+      const cfg = configDataRef.current;
+      if (!snap || !cfg) return;
+      const enabledEngines = cfg.engines.filter((e) => e.enabled);
+      if (enabledEngines.length === 0) return;
 
-    const currentSnap = snapshotRef.current;
-    const currentCfg = configDataRef.current;
-    if (!currentSnap || !currentCfg) return;
-    const file = currentSnap.files.find((f) => f.path === nextItem.path);
-    if (!file) {
-      setQueueTick((n) => n + 1);
-      processNextInQueue();
-      return;
-    }
+      stopActiveReviewStream();
+      const seq = ++activeReviewSeqRef.current;
+      const controller = new AbortController();
+      activeReviewAbortRef.current = controller;
+      setSummaryDismissed(false);
 
-    const hunks = parseUnifiedDiffHunks(file.patch);
-    if (hunks.length === 0) {
-      setQueueTick((n) => n + 1);
-      processNextInQueue();
-      return;
-    }
-
-    const enabledEngines = currentCfg.engines.filter((e) => e.enabled);
-    if (enabledEngines.length === 0) {
-      queueRef.current = [];
-      return;
-    }
-
-    activeReviewPathRef.current = file.path;
-    const controller = new AbortController();
-    activeAbortRef.current = controller;
-
-    setReviewsByPath((prev) => {
-      const existing = prev[file.path];
-      const engineStates = enabledEngines.map((eng) => {
-        const prevEng = existing?.engineStates.find((e) => e.engineId === eng.id);
-        if (nextItem.forceSynthesis && prevEng?.result && !prevEng.result.error) {
-          return prevEng;
-        }
-        return {
+      const fallbackPath = opts.scope === "file" ? opts.singleFile?.path : undefined;
+      const initialEngineMap: Record<string, MrSessionEngineProgress> = {};
+      for (const eng of enabledEngines) {
+        initialEngineMap[eng.id] = {
           engineId: eng.id,
           engineName: eng.name,
           model: eng.model,
-          status: "pending" as const,
-          result: nextItem.force ? undefined : prevEng?.result,
+          status: "pending",
+          findingsCount: 0,
+          totalFiles: opts.targetPaths.length,
         };
+      }
+
+      setMrReviewSession({
+        scope: opts.scope,
+        running: true,
+        paused: false,
+        engines: initialEngineMap,
+        synthesizing: null,
+        synthesisError: null,
+        summary: undefined,
+        reviewedFiles: 0,
+        totalFiles: opts.targetPaths.length,
+        streamError: null,
       });
-      return {
-        ...prev,
-        [file.path]: {
-          reviewing: true,
-          engineStates,
-          synthesis:
-            nextItem.force || nextItem.forceSynthesis
-              ? null
-              : (existing?.synthesis ?? null),
-          synthesizing: null,
-          synthesisError: null,
-          streamError: null,
-        },
-      };
-    });
-    setQueueTick((n) => n + 1);
-
-    let streamFailed = false;
-    let finalEngines: EngineReviewResult[] = [];
-    let receivedStreamError = false;
-
-    const applyStreamEvent = (ev: ReviewStreamEvent) => {
-      if (ev.type === "engine_cached") {
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          const engineStates = curr.engineStates.map((e) =>
-            e.engineId === ev.engineId
-              ? {
-                  ...e,
-                  engineName: ev.result.engineName || e.engineName,
-                  model: ev.result.model || e.model,
-                  status: ev.result.error ? ("error" as const) : ("cached" as const),
-                  result: ev.result,
-                  error: ev.result.error,
-                }
-              : e,
-          );
-          return { ...prev, [file.path]: { ...curr, engineStates } };
-        });
-      } else if (ev.type === "engine_batch") {
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          const engineStates = curr.engineStates.map((e) => {
-            if (e.engineId !== ev.engineId) return e;
-            const prevItems = e.result?.items ?? [];
-            const mergedMap = new Map(prevItems.map((it) => [it.hunk, it]));
-            for (const it of ev.items) mergedMap.set(it.hunk, it);
-            const partialResult: EngineReviewResult = {
-              engineId: ev.engineId,
-              engineName: ev.engineName,
-              engineKind:
-                e.result?.engineKind ??
-                configDataRef.current?.engines.find((cfg) => cfg.id === ev.engineId)?.kind ??
-                "builtin-cli",
-              model: ev.model,
-              items: Array.from(mergedMap.values()),
-              context: ev.context,
-              updatedAt: Date.now(),
-            };
-            return {
-              ...e,
-              engineName: ev.engineName || e.engineName,
-              model: ev.model || e.model,
-              status: "running" as const,
-              batchDone: ev.done,
-              batchTotal: ev.total,
-              result: partialResult,
-              error: undefined,
-            };
-          });
-          return { ...prev, [file.path]: { ...curr, engineStates } };
-        });
-      } else if (ev.type === "engine_done") {
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          const engineStates = curr.engineStates.map((e) =>
-            e.engineId === ev.engineId
-              ? {
-                  ...e,
-                  engineName: ev.result.engineName || e.engineName,
-                  model: ev.result.model || e.model,
-                  status: "done" as const,
-                  result: ev.result,
-                  error: undefined,
-                }
-              : e,
-          );
-          return { ...prev, [file.path]: { ...curr, engineStates } };
-        });
-      } else if (ev.type === "engine_error") {
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          const engineStates = curr.engineStates.map((e) =>
-            e.engineId === ev.engineId
-              ? {
-                  ...e,
-                  engineName: ev.engineName || e.engineName,
-                  status: "error" as const,
-                  error: ev.error,
-                }
-              : e,
-          );
-          return { ...prev, [file.path]: { ...curr, engineStates } };
-        });
-      } else if (ev.type === "synthesis_cached" || ev.type === "synthesis_done") {
-        const synResult: SynthesizedReviewResult = ev.result;
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          return {
-            ...prev,
-            [file.path]: {
-              ...curr,
-              synthesis: synResult,
-              synthesizing: null,
-              synthesisError: null,
-            },
-          };
-        });
-      } else if (ev.type === "synthesis_start") {
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          return {
-            ...prev,
-            [file.path]: {
-              ...curr,
-              synthesizing: {
-                engineId: ev.synthesizerEngineId,
-                engineName: ev.synthesizerName,
-              },
-              synthesisError: null,
-            },
-          };
-        });
-      } else if (ev.type === "synthesis_error") {
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          return {
-            ...prev,
-            [file.path]: {
-              ...curr,
-              synthesizing: null,
-              synthesisError: ev.error,
-            },
-          };
-        });
-      } else if (ev.type === "done") {
-        finalEngines = ev.engines;
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          const byId = new Map(ev.engines.map((r) => [r.engineId, r]));
-          const isLoadBalance = configDataRef.current?.config.mode === "load_balance";
-          const engineStates = curr.engineStates
-            .filter((e) => !isLoadBalance || byId.has(e.engineId) || e.status !== "pending")
-            .map((e) => {
-              const res = byId.get(e.engineId);
-              if (!res) return e;
-              return {
-                ...e,
-                engineName: res.engineName || e.engineName,
-                model: res.model || e.model,
-                status: res.error ? ("error" as const) : ("done" as const),
-                result: res,
-                error: res.error,
-              };
-            });
-          return {
-            ...prev,
-            [file.path]: {
-              ...curr,
-              reviewing: false,
-              synthesizing: null,
-              synthesis: ev.synthesis ?? (curr.synthesisError ? null : curr.synthesis),
-              engineStates,
-            },
-          };
-        });
-      } else if (ev.type === "error") {
-        receivedStreamError = true;
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          return {
-            ...prev,
-            [file.path]: {
-              ...curr,
-              reviewing: false,
-              synthesizing: null,
-              streamError: ev.error,
-            },
-          };
-        });
-      }
-    };
-
-    void streamMrReview(
-      token,
-      {
-        canonicalUrl: currentSnap.canonicalUrl,
-        baseSha: currentSnap.base.sha,
-        headSha: currentSnap.head.sha,
-        path: file.path,
-        isLfs: Boolean(file.isLfsPointer || file.lfs === "expanded"),
-        force: nextItem.force,
-        forceSynthesis: nextItem.forceSynthesis,
-        file,
-      },
-      {
-        signal: controller.signal,
-        onEvent: applyStreamEvent,
-      },
-    )
-      .catch((err) => {
-        if (controller.signal.aborted) return;
-        streamFailed = true;
-        const msg = err instanceof Error ? err.message : String(err);
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr) return prev;
-          return {
-            ...prev,
-            [file.path]: {
-              ...curr,
-              reviewing: false,
-              synthesizing: null,
-              streamError: msg,
-            },
-          };
-        });
-      })
-      .finally(() => {
-        const wasAborted = controller.signal.aborted;
-        if (activeAbortRef.current === controller) {
-          activeAbortRef.current = null;
-        }
-        if (activeReviewPathRef.current === file.path) {
-          activeReviewPathRef.current = null;
-        }
-
-        setReviewsByPath((prev) => {
-          const curr = prev[file.path];
-          if (!curr || !curr.reviewing) return prev;
-          return { ...prev, [file.path]: { ...curr, reviewing: false, synthesizing: null } };
-        });
-
-        if (!wasAborted) {
-          const allEnginesFailed =
-            finalEngines.length > 0 && finalEngines.every((e) => Boolean(e.error));
-          if (streamFailed || receivedStreamError || allEnginesFailed) {
-            consecutiveFailuresRef.current += 1;
-            if (consecutiveFailuresRef.current >= 3) {
-              queueRef.current = [];
-              setPaused(true);
-              pausedRef.current = true;
-              setAutoPaused(true);
-            }
-          } else if (finalEngines.some((e) => !e.error)) {
-            consecutiveFailuresRef.current = 0;
-            setAutoPaused(false);
-          }
-          setQueueTick((n) => n + 1);
-          processNextInQueue();
-        } else {
-          setQueueTick((n) => n + 1);
-        }
-      });
-  }, [token]);
-
-  const enqueueReviewFiles = useCallback(
-    (items: QueueItem[], prioritizeFront = false) => {
-      if (items.length === 0) return;
-      const existingPaths = new Set(queueRef.current.map((q) => q.path));
-      for (const item of items) {
-        if (item.path === activeReviewPathRef.current && !item.force && !item.forceSynthesis) {
-          continue;
-        }
-        if (existingPaths.has(item.path)) {
-          if (prioritizeFront) {
-            queueRef.current = [
-              item,
-              ...queueRef.current.filter((q) => q.path !== item.path),
-            ];
-          }
-          continue;
-        }
-        if (prioritizeFront) queueRef.current.unshift(item);
-        else queueRef.current.push(item);
-        existingPaths.add(item.path);
-      }
-      setQueueTick((n) => n + 1);
-      if (!pausedRef.current) {
-        processNextInQueue();
-      }
-    },
-    [processNextInQueue],
-  );
-
-  const enqueueRemainingUncachedFiles = useCallback(
-    (snap: MrSnapshot, hydrated: Record<string, FileReviewRuntimeState>, cfg: MrConfigResponse) => {
-      const enabledIds = cfg.engines.filter((e) => e.enabled).map((e) => e.id);
-      if (enabledIds.length === 0) return;
-      const candidates: QueueItem[] = [];
-      const ordered = filterAndSortMrFiles({
-        files: snap.files,
-        readPaths: readPathsRef.current,
-        searchQuery: "",
-        unreadOnly: false,
-        hidePureMove: false,
-        sortByChurn: false,
-        viewMode,
-      }).orderedPaths;
-
-      const selectedFirst = selectedPathRef.current;
-      const sortedPaths = selectedFirst && ordered.includes(selectedFirst)
-        ? [selectedFirst, ...ordered.filter((p) => p !== selectedFirst)]
-        : ordered;
 
       const isLoadBalance = cfg.config.mode === "load_balance";
-      for (const filePath of sortedPaths) {
-        const file = snap.files.find((f) => f.path === filePath);
-        if (!file || isTrivialMoveFile(file)) continue;
-        if (parseUnifiedDiffHunks(file.patch).length === 0) continue;
-        const existing = hydrated[filePath];
-        const hasEngineSuccess = (id: string) =>
-          existing?.engineStates.some(
-            (es) => es.engineId === id && es.result && !es.result.error,
-          ) ?? false;
-        const allCovered = isLoadBalance
-          ? Boolean(existing && enabledIds.some((id) => hasEngineSuccess(id)))
-          : Boolean(
-              existing &&
-                enabledIds.every((id) => hasEngineSuccess(id)) &&
-                (!cfg.config.synthesizer_enabled || Boolean(existing.synthesis)),
+      const targetSet = new Set(opts.targetPaths);
+
+      setReviewsByPath((prev) => {
+        const next = { ...prev };
+        for (const p of targetSet) {
+          const existing = prev[p];
+          const covered =
+            !opts.force &&
+            !opts.forceSynthesis &&
+            isFileReviewCovered(
+              existing,
+              enabledEngines.map((e) => e.id),
+              isLoadBalance,
+              cfg.config.synthesizer_enabled,
             );
-        if (!allCovered) {
-          candidates.push({ path: filePath });
+          if (covered && existing) continue;
+          const engineStates = enabledEngines.map((eng) => {
+            const prevEng = existing?.engineStates.find((e) => e.engineId === eng.id);
+            if (opts.forceSynthesis && prevEng?.result && !prevEng.result.error) {
+              return prevEng;
+            }
+            if (!opts.force && prevEng?.result && !prevEng.result.error) {
+              return prevEng;
+            }
+            return {
+              engineId: eng.id,
+              engineName: eng.name,
+              model: eng.model,
+              status: "pending" as const,
+              result: opts.force ? undefined : prevEng?.result,
+            };
+          });
+          next[p] = {
+            reviewing: true,
+            engineStates,
+            synthesis:
+              opts.force || opts.forceSynthesis ? null : (existing?.synthesis ?? null),
+            synthesizing: null,
+            synthesisError: null,
+            streamError: null,
+          };
+        }
+        return next;
+      });
+
+      const engineNameById = new Map(enabledEngines.map((e) => [e.id, e.name]));
+      const engineKindById = new Map(enabledEngines.map((e) => [e.id, e.kind]));
+      const seenFindingKeysByEngine = new Map<string, Set<string>>();
+
+      const mergeEngineItemsForPath = (
+        filePath: string,
+        engineId: string,
+        engineName: string | undefined,
+        model: string | undefined,
+        incomingItems: readonly ReviewHunkItem[],
+        status: "running" | "done" | "cached",
+        batchDone?: number,
+        batchTotal?: number,
+      ) => {
+        const seen = seenFindingKeysByEngine.get(engineId) ?? new Set<string>();
+        let addedNonNone = 0;
+        for (const it of incomingItems) {
+          const composite = `${filePath}::${getReviewFindingKey(it)}`;
+          if (!seen.has(composite)) {
+            seen.add(composite);
+            if (it.risk !== "none") addedNonNone += 1;
+          }
+        }
+        seenFindingKeysByEngine.set(engineId, seen);
+
+        setReviewsByPath((prev) => {
+          const curr: FileReviewRuntimeState = prev[filePath] ?? {
+            reviewing: true,
+            engineStates: [],
+            synthesis: null,
+            synthesizing: null,
+            synthesisError: null,
+            streamError: null,
+          };
+          const resolvedName = engineName || engineNameById.get(engineId) || engineId;
+          const idx = curr.engineStates.findIndex((e) => e.engineId === engineId);
+          const prevEntry = idx >= 0 ? curr.engineStates[idx] : undefined;
+          const mergedItems = upsertReviewItems(prevEntry?.result?.items ?? [], incomingItems);
+          const nextResult: EngineReviewResult = {
+            engineId,
+            engineName: resolvedName,
+            engineKind: prevEntry?.result?.engineKind ?? engineKindById.get(engineId) ?? "builtin-cli",
+            model: model ?? prevEntry?.model ?? "",
+            items: mergedItems,
+            updatedAt: Date.now(),
+          };
+          const updatedEntry = {
+            engineId,
+            engineName: resolvedName,
+            model: model || prevEntry?.model,
+            status,
+            batchDone: batchDone ?? prevEntry?.batchDone,
+            batchTotal: batchTotal ?? prevEntry?.batchTotal,
+            result: nextResult,
+            error: undefined,
+          };
+          const nextEngineStates =
+            idx >= 0
+              ? curr.engineStates.map((e, i) => (i === idx ? updatedEntry : e))
+              : [...curr.engineStates, updatedEntry];
+          return {
+            ...prev,
+            [filePath]: {
+              ...curr,
+              engineStates: nextEngineStates,
+            },
+          };
+        });
+
+        if (addedNonNone > 0) {
+          setMrReviewSession((prev) => {
+            if (!prev) return prev;
+            const prevEng = prev.engines[engineId] ?? {
+              engineId,
+              engineName: engineName || engineNameById.get(engineId) || engineId,
+              model,
+              status: "running" as const,
+              findingsCount: 0,
+            };
+            return {
+              ...prev,
+              engines: {
+                ...prev.engines,
+                [engineId]: {
+                  ...prevEng,
+                  status: prevEng.status === "pending" ? "running" : prevEng.status,
+                  findingsCount: prevEng.findingsCount + addedNonNone,
+                },
+              },
+            };
+          });
+        }
+      };
+
+      const applyFinalEngineResultForPath = (
+        filePath: string,
+        engineId: string,
+        result: EngineReviewResult,
+        status: "cached" | "done" | "error",
+      ) => {
+        const seen = seenFindingKeysByEngine.get(engineId) ?? new Set<string>();
+        let addedNonNone = 0;
+        for (const it of result.items) {
+          const composite = `${filePath}::${getReviewFindingKey(it)}`;
+          if (!seen.has(composite)) {
+            seen.add(composite);
+            if (it.risk !== "none") addedNonNone += 1;
+          }
+        }
+        seenFindingKeysByEngine.set(engineId, seen);
+
+        setReviewsByPath((prev) => {
+          const curr: FileReviewRuntimeState = prev[filePath] ?? {
+            reviewing: false,
+            engineStates: [],
+            synthesis: null,
+            synthesizing: null,
+            synthesisError: null,
+            streamError: null,
+          };
+          const resolvedName = result.engineName || engineNameById.get(engineId) || engineId;
+          const idx = curr.engineStates.findIndex((e) => e.engineId === engineId);
+          const updatedEntry = {
+            engineId,
+            engineName: resolvedName,
+            model: result.model || curr.engineStates[idx]?.model,
+            status: result.error ? ("error" as const) : status,
+            result,
+            error: result.error,
+          };
+          const nextEngineStates =
+            idx >= 0
+              ? curr.engineStates.map((e, i) => (i === idx ? updatedEntry : e))
+              : [...curr.engineStates, updatedEntry];
+
+          const allEnginesFinished = nextEngineStates.every(
+            (e) => e.status !== "pending" && e.status !== "running",
+          );
+          const anyEngineSucceeded = nextEngineStates.some(
+            (e) => e.result && !e.result.error,
+          );
+          const keepReviewing =
+            curr.reviewing &&
+            (!allEnginesFinished ||
+              (anyEngineSucceeded &&
+                cfg.config.synthesizer_enabled &&
+                !curr.synthesis &&
+                !curr.synthesisError));
+
+          return {
+            ...prev,
+            [filePath]: {
+              ...curr,
+              reviewing: keepReviewing,
+              engineStates: nextEngineStates,
+            },
+          };
+        });
+
+        if (addedNonNone > 0) {
+          setMrReviewSession((prev) => {
+            if (!prev) return prev;
+            const prevEng = prev.engines[engineId];
+            if (!prevEng) return prev;
+            return {
+              ...prev,
+              engines: {
+                ...prev.engines,
+                [engineId]: {
+                  ...prevEng,
+                  findingsCount: prevEng.findingsCount + addedNonNone,
+                },
+              },
+            };
+          });
+        }
+      };
+
+      const applyStreamEvent = (ev: ReviewStreamEvent) => {
+        if (activeReviewSeqRef.current !== seq || controller.signal.aborted) return;
+
+        if (ev.type === "engine_start") {
+          setMrReviewSession((prev) => {
+            if (!prev) return prev;
+            const existing = prev.engines[ev.engineId];
+            return {
+              ...prev,
+              totalFiles: ev.totalFiles ?? ev.fileCount ?? prev.totalFiles,
+              engines: {
+                ...prev.engines,
+                [ev.engineId]: {
+                  engineId: ev.engineId,
+                  engineName: ev.engineName || existing?.engineName || ev.engineId,
+                  model: ev.model || existing?.model,
+                  status: "running",
+                  findingsCount: existing?.findingsCount ?? 0,
+                  totalFiles: ev.totalFiles ?? ev.fileCount ?? existing?.totalFiles,
+                  doneFiles: existing?.doneFiles ?? 0,
+                },
+              },
+            };
+          });
+          return;
+        }
+
+        if (ev.type === "engine_progress") {
+          setMrReviewSession((prev) => {
+            if (!prev) return prev;
+            const existing = prev.engines[ev.engineId] ?? {
+              engineId: ev.engineId,
+              engineName: ev.engineName || engineNameById.get(ev.engineId) || ev.engineId,
+              model: ev.model,
+              status: "running" as const,
+              findingsCount: 0,
+            };
+            return {
+              ...prev,
+              engines: {
+                ...prev.engines,
+                [ev.engineId]: {
+                  ...existing,
+                  engineName: ev.engineName || existing.engineName,
+                  model: ev.model || existing.model,
+                  status: "running",
+                  currentPath: ev.path ?? ev.currentPath ?? existing.currentPath,
+                  doneFiles: ev.done ?? existing.doneFiles,
+                  totalFiles: ev.total ?? existing.totalFiles,
+                  findingsCount: ev.findingsCount ?? existing.findingsCount,
+                  message: ev.message ?? existing.message,
+                },
+              },
+            };
+          });
+          return;
+        }
+
+        if (ev.type === "engine_finding") {
+          const targetPath = ev.path || ev.item.path || fallbackPath;
+          if (!targetPath) return;
+          mergeEngineItemsForPath(
+            targetPath,
+            ev.engineId,
+            ev.engineName,
+            ev.model,
+            [ev.item],
+            "running",
+          );
+          return;
+        }
+
+        if (ev.type === "engine_batch") {
+          const grouped = new Map<string, ReviewHunkItem[]>();
+          for (const item of ev.items) {
+            const p = item.path || ev.path || fallbackPath;
+            if (!p) continue;
+            const list = grouped.get(p) ?? [];
+            list.push(item);
+            grouped.set(p, list);
+          }
+          for (const [p, items] of grouped) {
+            mergeEngineItemsForPath(
+              p,
+              ev.engineId,
+              ev.engineName,
+              ev.model,
+              items,
+              "running",
+              ev.done,
+              ev.total,
+            );
+          }
+          return;
+        }
+
+        if (ev.type === "engine_cached") {
+          const targetPath = ev.path || fallbackPath;
+          if (!targetPath) return;
+          applyFinalEngineResultForPath(
+            targetPath,
+            ev.engineId,
+            ev.result,
+            ev.result.error ? "error" : "cached",
+          );
+          return;
+        }
+
+        if (ev.type === "engine_file_done") {
+          const targetPath = ev.path || fallbackPath;
+          if (!targetPath) return;
+          applyFinalEngineResultForPath(
+            targetPath,
+            ev.engineId,
+            ev.result,
+            ev.result.error ? "error" : "done",
+          );
+          setMrReviewSession((prev) => {
+            if (!prev) return prev;
+            const existing = prev.engines[ev.engineId];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              engines: {
+                ...prev.engines,
+                [ev.engineId]: {
+                  ...existing,
+                  currentPath: targetPath,
+                },
+              },
+            };
+          });
+          return;
+        }
+
+        if (ev.type === "engine_done") {
+          const targetPath = ev.path || fallbackPath;
+          if (targetPath && ev.result) {
+            applyFinalEngineResultForPath(
+              targetPath,
+              ev.engineId,
+              ev.result,
+              ev.result.error ? "error" : "done",
+            );
+          }
+          setMrReviewSession((prev) => {
+            if (!prev) return prev;
+            const existing = prev.engines[ev.engineId];
+            if (!existing) return prev;
+            return {
+              ...prev,
+              engines: {
+                ...prev.engines,
+                [ev.engineId]: {
+                  ...existing,
+                  status: "done",
+                  findingsCount: ev.findingsCount ?? existing.findingsCount,
+                },
+              },
+            };
+          });
+          return;
+        }
+
+        if (ev.type === "engine_error") {
+          const targetPath = ev.path || fallbackPath;
+          if (targetPath) {
+            setReviewsByPath((prev) => {
+              const curr = prev[targetPath];
+              if (!curr) return prev;
+              const engineStates = curr.engineStates.map((e) =>
+                e.engineId === ev.engineId
+                  ? {
+                      ...e,
+                      engineName: ev.engineName || e.engineName,
+                      status: "error" as const,
+                      error: ev.error,
+                    }
+                  : e,
+              );
+              return { ...prev, [targetPath]: { ...curr, engineStates } };
+            });
+          }
+          setMrReviewSession((prev) => {
+            if (!prev) return prev;
+            const existing = prev.engines[ev.engineId] ?? {
+              engineId: ev.engineId,
+              engineName: ev.engineName || ev.engineId,
+              status: "error" as const,
+              findingsCount: 0,
+            };
+            return {
+              ...prev,
+              engines: {
+                ...prev.engines,
+                [ev.engineId]: {
+                  ...existing,
+                  engineName: ev.engineName || existing.engineName,
+                  status: "error",
+                  error: ev.error,
+                },
+              },
+            };
+          });
+          return;
+        }
+
+        if (ev.type === "synthesis_start") {
+          setMrReviewSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  synthesizing: {
+                    engineId: ev.synthesizerEngineId,
+                    engineName: ev.synthesizerName,
+                    currentPath: ev.path,
+                  },
+                  synthesisError: null,
+                }
+              : prev,
+          );
+          const targetPath = ev.path || fallbackPath;
+          if (targetPath) {
+            setReviewsByPath((prev) => {
+              const curr = prev[targetPath];
+              if (!curr) return prev;
+              return {
+                ...prev,
+                [targetPath]: {
+                  ...curr,
+                  synthesizing: {
+                    engineId: ev.synthesizerEngineId,
+                    engineName: ev.synthesizerName,
+                  },
+                  synthesisError: null,
+                },
+              };
+            });
+          }
+          return;
+        }
+
+        if (ev.type === "synthesis_file_done" || ev.type === "synthesis_cached") {
+          const targetPath = ev.path || fallbackPath;
+          if (!targetPath) return;
+          const synResult: SynthesizedReviewResult = ev.result;
+          setReviewsByPath((prev) => {
+            const curr: FileReviewRuntimeState = prev[targetPath] ?? {
+              reviewing: false,
+              engineStates: [],
+              synthesis: null,
+              synthesizing: null,
+              synthesisError: null,
+              streamError: null,
+            };
+            return {
+              ...prev,
+              [targetPath]: {
+                ...curr,
+                reviewing: false,
+                synthesis: synResult,
+                synthesizing: null,
+                synthesisError: null,
+              },
+            };
+          });
+          return;
+        }
+
+        if (ev.type === "synthesis_done") {
+          setMrReviewSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  synthesizing: null,
+                  synthesisError: null,
+                  summary: ev.summary ?? prev.summary,
+                }
+              : prev,
+          );
+          const targetPath = ev.path || fallbackPath;
+          if (targetPath && ev.result) {
+            const synResult = ev.result;
+            setReviewsByPath((prev) => {
+              const curr = prev[targetPath];
+              if (!curr) return prev;
+              return {
+                ...prev,
+                [targetPath]: {
+                  ...curr,
+                  reviewing: false,
+                  synthesis: synResult,
+                  synthesizing: null,
+                  synthesisError: null,
+                },
+              };
+            });
+          }
+          return;
+        }
+
+        if (ev.type === "synthesis_error") {
+          setMrReviewSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  synthesizing: null,
+                  synthesisError: ev.error,
+                }
+              : prev,
+          );
+          const targetPath = ev.path || fallbackPath;
+          if (targetPath) {
+            setReviewsByPath((prev) => {
+              const curr = prev[targetPath];
+              if (!curr) return prev;
+              return {
+                ...prev,
+                [targetPath]: {
+                  ...curr,
+                  synthesizing: null,
+                  synthesisError: ev.error,
+                },
+              };
+            });
+          }
+          return;
+        }
+
+        if (ev.type === "done") {
+          setReviewsByPath((prev) => {
+            const next = { ...prev };
+            if (ev.byPath) {
+              for (const [p, entry] of Object.entries(ev.byPath)) {
+                const curr: FileReviewRuntimeState = next[p] ?? {
+                  reviewing: false,
+                  engineStates: [],
+                  synthesis: null,
+                  synthesizing: null,
+                  synthesisError: null,
+                  streamError: null,
+                };
+                const byId = new Map((entry.engines ?? []).map((r) => [r.engineId, r]));
+                const engineStates = curr.engineStates
+                  .filter((e) => !isLoadBalance || byId.has(e.engineId) || e.status !== "pending")
+                  .map((e) => {
+                    const r = byId.get(e.engineId);
+                    if (!r) return e;
+                    return {
+                      ...e,
+                      engineName: r.engineName || e.engineName,
+                      model: r.model || e.model,
+                      status: r.error ? ("error" as const) : ("done" as const),
+                      result: r,
+                      error: r.error,
+                    };
+                  });
+                for (const r of entry.engines ?? []) {
+                  if (!engineStates.some((e) => e.engineId === r.engineId)) {
+                    engineStates.push({
+                      engineId: r.engineId,
+                      engineName: r.engineName,
+                      model: r.model,
+                      status: r.error ? "error" : "done",
+                      result: r,
+                      error: r.error,
+                    });
+                  }
+                }
+                next[p] = {
+                  ...curr,
+                  reviewing: false,
+                  synthesizing: null,
+                  synthesis: entry.synthesis ?? curr.synthesis,
+                  engineStates,
+                };
+              }
+            } else if (fallbackPath && ev.engines) {
+              const curr: FileReviewRuntimeState = next[fallbackPath] ?? {
+                reviewing: false,
+                engineStates: [],
+                synthesis: null,
+                synthesizing: null,
+                synthesisError: null,
+                streamError: null,
+              };
+              const byId = new Map(ev.engines.map((r) => [r.engineId, r]));
+              const engineStates = curr.engineStates
+                .filter((e) => !isLoadBalance || byId.has(e.engineId) || e.status !== "pending")
+                .map((e) => {
+                  const r = byId.get(e.engineId);
+                  if (!r) return e;
+                  return {
+                    ...e,
+                    engineName: r.engineName || e.engineName,
+                    model: r.model || e.model,
+                    status: r.error ? ("error" as const) : ("done" as const),
+                    result: r,
+                    error: r.error,
+                  };
+                });
+              next[fallbackPath] = {
+                ...curr,
+                reviewing: false,
+                synthesizing: null,
+                synthesis: ev.synthesis ?? (curr.synthesisError ? null : curr.synthesis),
+                engineStates,
+              };
+            }
+
+            // Clear any remaining reviewing/synthesizing flags on targeted files
+            for (const p of targetSet) {
+              const st = next[p];
+              if (st && (st.reviewing || st.synthesizing)) {
+                next[p] = { ...st, reviewing: false, synthesizing: null };
+              }
+            }
+            return next;
+          });
+
+          setMrReviewSession((prev) => {
+            if (!prev) return prev;
+            const engines: Record<string, MrSessionEngineProgress> = {};
+            for (const [id, eng] of Object.entries(prev.engines)) {
+              engines[id] =
+                eng.status === "pending" || eng.status === "running"
+                  ? { ...eng, status: "done" }
+                  : eng;
+            }
+            return {
+              ...prev,
+              running: false,
+              synthesizing: null,
+              engines,
+              summary: ev.summary ?? prev.summary,
+              reviewedFiles: ev.reviewedFiles ?? prev.totalFiles,
+              totalFiles: ev.totalFiles ?? prev.totalFiles,
+            };
+          });
+          return;
+        }
+
+        if (ev.type === "error") {
+          setMrReviewSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  running: false,
+                  synthesizing: null,
+                  streamError: ev.error,
+                }
+              : prev,
+          );
+          setReviewsByPath((prev) => {
+            const next = { ...prev };
+            for (const p of targetSet) {
+              const curr = next[p];
+              if (curr) {
+                next[p] = {
+                  ...curr,
+                  reviewing: false,
+                  synthesizing: null,
+                  streamError: ev.error,
+                };
+              }
+            }
+            return next;
+          });
+        }
+      };
+
+      const requestBody =
+        opts.scope === "file" && opts.singleFile
+          ? {
+              url: snap.canonicalUrl,
+              canonicalUrl: snap.canonicalUrl,
+              baseSha: snap.base.sha,
+              headSha: snap.head.sha,
+              scope: "file" as const,
+              path: opts.singleFile.path,
+              isLfs: Boolean(opts.singleFile.isLfsPointer || opts.singleFile.lfs === "expanded"),
+              force: opts.force,
+              forceSynthesis: opts.forceSynthesis,
+              file: opts.singleFile,
+            }
+          : {
+              url: snap.canonicalUrl,
+              canonicalUrl: snap.canonicalUrl,
+              baseSha: snap.base.sha,
+              headSha: snap.head.sha,
+              scope: "mr" as const,
+              priorityPath: opts.priorityPath ?? selectedPathRef.current ?? undefined,
+              skipTrivialMoves: true,
+              force: opts.force,
+              ...(opts.targetPaths.length > 0 ? { paths: opts.targetPaths } : {}),
+            };
+
+      void streamMrReview(token, requestBody, {
+        signal: controller.signal,
+        onEvent: applyStreamEvent,
+      })
+        .catch((err) => {
+          if (controller.signal.aborted || activeReviewSeqRef.current !== seq) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          setMrReviewSession((prev) =>
+            prev ? { ...prev, running: false, synthesizing: null, streamError: msg } : prev,
+          );
+          if (fallbackPath) {
+            setReviewsByPath((prev) => {
+              const curr = prev[fallbackPath];
+              if (!curr) return prev;
+              return {
+                ...prev,
+                [fallbackPath]: {
+                  ...curr,
+                  reviewing: false,
+                  synthesizing: null,
+                  streamError: msg,
+                },
+              };
+            });
+          }
+        })
+        .finally(() => {
+          if (activeReviewAbortRef.current === controller) {
+            activeReviewAbortRef.current = null;
+          }
+          if (activeReviewSeqRef.current !== seq) return;
+          setMrReviewSession((prev) =>
+            prev && prev.running ? { ...prev, running: false, synthesizing: null } : prev,
+          );
+          setReviewsByPath((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const p of targetSet) {
+              const curr = next[p];
+              if (curr && (curr.reviewing || curr.synthesizing)) {
+                changed = true;
+                next[p] = { ...curr, reviewing: false, synthesizing: null };
+              }
+            }
+            return changed ? next : prev;
+          });
+        });
+    },
+    [token, stopActiveReviewStream],
+  );
+
+  const startHolisticMrReview = useCallback(
+    (opts: { force?: boolean; priorityPath?: string } = {}) => {
+      const snap = snapshotRef.current;
+      const cfg = configDataRef.current;
+      if (!snap || !cfg) return;
+      const enabledIds = cfg.engines.filter((e) => e.enabled).map((e) => e.id);
+      if (enabledIds.length === 0) return;
+
+      const reviewablePaths = snap.files
+        .filter((f) => !isTrivialMoveFile(f) && parseUnifiedDiffHunks(f.patch).length > 0)
+        .map((f) => f.path);
+      if (reviewablePaths.length === 0) return;
+
+      runReviewStream({
+        scope: "mr",
+        targetPaths: reviewablePaths,
+        priorityPath: opts.priorityPath ?? selectedPathRef.current ?? undefined,
+        force: opts.force,
+      });
+    },
+    [runReviewStream],
+  );
+
+  const hasUncachedReviewableFiles = useCallback(
+    (
+      snap: MrSnapshot,
+      hydrated: Record<string, FileReviewRuntimeState>,
+      cfg: MrConfigResponse,
+    ): boolean => {
+      const enabledIds = cfg.engines.filter((e) => e.enabled).map((e) => e.id);
+      if (enabledIds.length === 0) return false;
+      const isLoadBalance = cfg.config.mode === "load_balance";
+      for (const file of snap.files) {
+        if (isTrivialMoveFile(file)) continue;
+        if (parseUnifiedDiffHunks(file.patch).length === 0) continue;
+        if (
+          !isFileReviewCovered(
+            hydrated[file.path],
+            enabledIds,
+            isLoadBalance,
+            cfg.config.synthesizer_enabled,
+          )
+        ) {
+          return true;
         }
       }
-      enqueueReviewFiles(candidates, false);
+      return false;
     },
-    [enqueueReviewFiles, viewMode],
+    [],
   );
 
   const executeLoadMr = useCallback(
@@ -848,11 +1524,9 @@ export function MrWorkspace({
       loadAbortRef.current = controller;
       activeLoadTargetUrlRef.current = trimmed;
 
-      stopReviewQueue();
-      consecutiveFailuresRef.current = 0;
-      setAutoPaused(false);
-      setPaused(false);
-      pausedRef.current = false;
+      stopActiveReviewStream();
+      setMrReviewSession(null);
+      setSummaryDismissed(false);
       setAuthDialog(null);
       setLoadError(null);
       setInfoNotice(null);
@@ -1008,9 +1682,12 @@ export function MrWorkspace({
         setFingerprints(res.fingerprints);
         fingerprintsRef.current = res.fingerprints;
         setMarkdownPath(res.markdownPath ?? "");
-        setComments(res.state.comments ?? []);
+        const nextComments = res.state.comments ?? [];
+        setComments(nextComments);
         setCommentsPopoverOpen(false);
-        setFocusedCommentId(null);
+        setFocusedCommentId((prevFocused) =>
+          prevFocused && nextComments.some((c) => c.id === prevFocused) ? prevFocused : null,
+        );
         setRepoFound(res.repoFound);
         setRefreshSummary(refresh ? res.refreshSummary : null);
         setPointerFilesByPath({});
@@ -1042,8 +1719,15 @@ export function MrWorkspace({
         setSelectedPath(nextSelected);
         selectedPathRef.current = nextSelected;
 
-        if (latestConfig?.config.enabled && latestConfig.config.auto_review) {
-          enqueueRemainingUncachedFiles(res.snapshot, hydrated, latestConfig);
+        if (
+          latestConfig?.config.enabled &&
+          latestConfig.config.auto_review &&
+          hasUncachedReviewableFiles(res.snapshot, hydrated, latestConfig)
+        ) {
+          startHolisticMrReview({
+            force: false,
+            priorityPath: nextSelected ?? undefined,
+          });
         }
       } catch (err) {
         if (
@@ -1077,9 +1761,10 @@ export function MrWorkspace({
     },
     [
       token,
-      stopReviewQueue,
+      stopActiveReviewStream,
       refreshConfig,
-      enqueueRemainingUncachedFiles,
+      hasUncachedReviewableFiles,
+      startHolisticMrReview,
       handleAuthRequired,
     ],
   );
@@ -1301,22 +1986,19 @@ export function MrWorkspace({
 
   const handleReviewFile = useCallback(
     (filePath: string, opts?: { force?: boolean; forceSynthesis?: boolean }) => {
-      setPaused(false);
-      pausedRef.current = false;
-      setAutoPaused(false);
-      consecutiveFailuresRef.current = 0;
-      enqueueReviewFiles(
-        [
-          {
-            path: filePath,
-            force: opts?.force,
-            forceSynthesis: opts?.forceSynthesis,
-          },
-        ],
-        true,
-      );
+      const snap = snapshotRef.current;
+      if (!snap) return;
+      const targetFile = snap.files.find((f) => f.path === filePath);
+      if (!targetFile) return;
+      runReviewStream({
+        scope: "file",
+        targetPaths: [filePath],
+        singleFile: targetFile,
+        force: opts?.force,
+        forceSynthesis: opts?.forceSynthesis,
+      });
     },
-    [enqueueReviewFiles],
+    [runReviewStream],
   );
 
   const riskByPath = useMemo(() => {
@@ -1339,6 +2021,25 @@ export function MrWorkspace({
     return set;
   }, [reviewsByPath]);
 
+  const totalFindingsCount = useMemo(() => {
+    let total = 0;
+    for (const state of Object.values(reviewsByPath)) {
+      if (state.synthesis && state.synthesis.items.length > 0) {
+        total += countNonNoneItems(state.synthesis.items);
+      } else {
+        const seen = new Set<string>();
+        for (const eng of state.engineStates) {
+          for (const it of eng.result?.items ?? []) {
+            if (it.risk === "none") continue;
+            seen.add(`${eng.engineId}:${getReviewFindingKey(it)}`);
+          }
+        }
+        total += seen.size;
+      }
+    }
+    return total;
+  }, [reviewsByPath]);
+
   const handleNextRiskJump = () => {
     if (!orderedPaths.length) return;
     const isRisky = (p: string): boolean => {
@@ -1358,29 +2059,16 @@ export function MrWorkspace({
   };
 
   const handleTogglePause = () => {
-    if (paused) {
-      setPaused(false);
-      pausedRef.current = false;
-      setAutoPaused(false);
-      consecutiveFailuresRef.current = 0;
-      if (queueRef.current.length > 0) {
-        processNextInQueue();
-      } else if (snapshot && configData) {
-        enqueueRemainingUncachedFiles(snapshot, reviewsByPathRef.current, configData);
-      }
+    if (mrReviewSession?.running) {
+      stopActiveReviewStream();
+      setMrReviewSession((prev) =>
+        prev ? { ...prev, running: false, paused: true, synthesizing: null } : prev,
+      );
     } else {
-      setPaused(true);
-      pausedRef.current = true;
-      if (activeAbortRef.current) {
-        const currentActive = activeReviewPathRef.current;
-        activeAbortRef.current.abort();
-        activeAbortRef.current = null;
-        if (currentActive) {
-          queueRef.current.unshift({ path: currentActive });
-        }
-        activeReviewPathRef.current = null;
-      }
-      setQueueTick((n) => n + 1);
+      startHolisticMrReview({
+        force: false,
+        priorityPath: selectedPathRef.current ?? undefined,
+      });
     }
   };
 
@@ -1440,30 +2128,9 @@ export function MrWorkspace({
 
   const handleDiffFontSizeChange = useCallback(
     (nextSize: number) => {
-      const clamped = clampDiffFontSize(nextSize);
-      diffFontSizeRef.current = clamped;
-      setDiffFontSize(clamped);
-      setConfigData((prev) =>
-        prev
-          ? {
-              ...prev,
-              config: { ...prev.config, diff_font_size: clamped },
-            }
-          : prev,
-      );
-      const seq = ++fontSizeSaveSeqRef.current;
-      void saveMrConfig(token, { mr: { diff_font_size: clamped } })
-        .then((updated) => {
-          if (fontSizeSaveSeqRef.current !== seq) return;
-          setConfigData(updated);
-          configDataRef.current = updated;
-          setDiffFontSize(clampDiffFontSize(updated.config.diff_font_size));
-        })
-        .catch(() => {
-          // keep local visual size; user can adjust again or save in settings
-        });
+      updateViewPref({ diffFontSize: clampDiffFontSize(nextSize) });
     },
-    [token],
+    [updateViewPref],
   );
 
   // Configurable MR Review keyboard shortcuts
@@ -1485,12 +2152,12 @@ export function MrWorkspace({
 
       if (matchesShortcut(e, activeShortcuts.font_increase)) {
         e.preventDefault();
-        handleDiffFontSizeChange(diffFontSizeRef.current + 1);
+        handleDiffFontSizeChange(viewPrefsRef.current.diffFontSize + 1);
         return;
       }
       if (matchesShortcut(e, activeShortcuts.font_decrease)) {
         e.preventDefault();
-        handleDiffFontSizeChange(diffFontSizeRef.current - 1);
+        handleDiffFontSizeChange(viewPrefsRef.current.diffFontSize - 1);
         return;
       }
       if (matchesShortcut(e, activeShortcuts.font_reset)) {
@@ -1546,13 +2213,21 @@ export function MrWorkspace({
       if (matchesShortcut(e, activeShortcuts.toggle_wrap)) {
         if (selectedPathRef.current) {
           e.preventDefault();
-          setWrapLines((v) => !v);
+          updateViewPref({ wrapLines: !viewPrefsRef.current.wrapLines });
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [subView, authDialog, activeShortcuts, orderedPaths, handleToggleRead, handleDiffFontSizeChange]);
+  }, [
+    subView,
+    authDialog,
+    activeShortcuts,
+    orderedPaths,
+    handleToggleRead,
+    handleDiffFontSizeChange,
+    updateViewPref,
+  ]);
 
   const handleSaveComment = useCallback(
     async (input: Omit<SaveMrCommentRequest, "canonicalUrl">) => {
@@ -1651,19 +2326,30 @@ export function MrWorkspace({
       }
     }
     return count;
-  }, [snapshot, reviewsByPath, queueTick]);
+  }, [snapshot, reviewsByPath]);
 
-  const activeRunningEngines = useMemo(() => {
-    if (!activeReviewPathRef.current) return [];
-    const st = reviewsByPath[activeReviewPathRef.current];
-    if (!st) return [];
-    return st.engineStates
-      .filter((e) => e.status === "running" || e.status === "pending")
-      .map((e) => e.engineName);
-  }, [reviewsByPath, queueTick]);
+  const activeSessionEngines = useMemo(() => {
+    if (!mrReviewSession?.running) return [];
+    return Object.values(mrReviewSession.engines).filter(
+      (e) => e.status === "running" || e.status === "pending",
+    );
+  }, [mrReviewSession]);
 
-  const isQueueActive =
-    activeReviewPathRef.current !== null || queueRef.current.length > 0;
+  const sessionFindingsCount = useMemo(() => {
+    if (!mrReviewSession) return totalFindingsCount;
+    const sessionSum = Object.values(mrReviewSession.engines).reduce(
+      (sum, e) => sum + e.findingsCount,
+      0,
+    );
+    return Math.max(totalFindingsCount, sessionSum);
+  }, [mrReviewSession, totalFindingsCount]);
+
+  const activeFocusFile = useMemo(() => {
+    for (const eng of activeSessionEngines) {
+      if (eng.currentPath) return basenameOfPath(eng.currentPath);
+    }
+    return "";
+  }, [activeSessionEngines]);
 
   return (
     <div class="mr-workspace">
@@ -1776,7 +2462,10 @@ export function MrWorkspace({
           onConfigUpdated={(next) => {
             setConfigData(next);
             configDataRef.current = next;
-            setDiffFontSize(clampDiffFontSize(next.config.diff_font_size));
+            const nextSize = clampDiffFontSize(next.config.diff_font_size);
+            setDiffFontSize(nextSize);
+            viewPrefsRef.current = { ...viewPrefsRef.current, diffFontSize: nextSize };
+            writeMrViewPrefs({ diffFontSize: nextSize });
           }}
           onConfigSaved={onConfigInitialized}
         />
@@ -1799,10 +2488,15 @@ export function MrWorkspace({
                     aria-expanded={commentsPopoverOpen}
                     onClick={() => setCommentsPopoverOpen((v) => !v)}
                   >
-                    {t("mrDocCommentCount", { count: comments.length })} {commentsPopoverOpen ? "▴" : "▾"}
+                    {t("mrDocCommentCount", { count: comments.length })}{" "}
+                    {commentsPopoverOpen ? "▴" : "▾"}
                   </button>
                   {commentsPopoverOpen && (
-                    <div class="mr-doc-comments-popover" role="dialog" aria-label={t("mrDocBarLabel")}>
+                    <div
+                      class="mr-doc-comments-popover"
+                      role="dialog"
+                      aria-label={t("mrDocBarLabel")}
+                    >
                       {comments.length === 0 ? (
                         <div class="mr-doc-popover-empty">{t("mrDocEmptyComments")}</div>
                       ) : (
@@ -1912,19 +2606,55 @@ export function MrWorkspace({
                       total: snapshot.files.length,
                     })}
                   </span>
-                  {autoPaused ? (
-                    <span class="badge warn">{t("mrStatusBarAutoPaused")}</span>
-                  ) : paused ? (
-                    <span class="badge warn">{t("mrStatusBarPaused")}</span>
-                  ) : activeRunningEngines.length > 0 ? (
+                  {totalFindingsCount > 0 && (
+                    <span class="badge custom">
+                      {t("mrStatusBarFindings", { count: totalFindingsCount })}
+                    </span>
+                  )}
+
+                  {mrReviewSession?.synthesizing ? (
                     <span class="badge custom">
                       <span class="mr-mini-spinner" aria-hidden="true" />{" "}
-                      {t("mrStatusBarActiveEngines", {
-                        engines: activeRunningEngines.join(", "),
+                      {t("mrStatusBarSynthesizing", {
+                        name: mrReviewSession.synthesizing.engineName,
                       })}
                     </span>
+                  ) : mrReviewSession?.running ? (
+                    <span class="badge custom">
+                      <span class="mr-mini-spinner" aria-hidden="true" />{" "}
+                      {activeFocusFile
+                        ? t("mrStatusBarHolisticRunningFile", {
+                            engines:
+                              activeSessionEngines.map((e) => e.engineName).join(", ") ||
+                              enabledEngines.map((e) => e.name).join(", "),
+                            file: activeFocusFile,
+                            findings: sessionFindingsCount,
+                            done: reviewedCount,
+                            total: reviewableCount,
+                          })
+                        : t("mrStatusBarHolisticRunning", {
+                            engines:
+                              activeSessionEngines.map((e) => e.engineName).join(", ") ||
+                              enabledEngines.map((e) => e.name).join(", "),
+                            findings: sessionFindingsCount,
+                            done: reviewedCount,
+                            total: reviewableCount,
+                          })}
+                    </span>
+                  ) : mrReviewSession?.paused ? (
+                    <span class="badge warn">{t("mrStatusBarPaused")}</span>
+                  ) : mrReviewSession?.streamError ? (
+                    <span class="badge warn">{mrReviewSession.streamError}</span>
                   ) : !configData?.config.enabled ? (
                     <span class="field-hint">{t("mrStatusBarDisabled")}</span>
+                  ) : mrReviewSession && mrReviewSession.scope === "mr" && !mrReviewSession.running ? (
+                    <span class="field-hint">
+                      {t("mrStatusBarHolisticDone", {
+                        done: mrReviewSession.reviewedFiles || reviewedCount,
+                        total: mrReviewSession.totalFiles || reviewableCount,
+                        findings: sessionFindingsCount,
+                      })}
+                    </span>
                   ) : (
                     <span class="field-hint">{t("mrStatusBarIdle")}</span>
                   )}
@@ -1933,35 +2663,32 @@ export function MrWorkspace({
                 <div class="mr-status-bar-actions">
                   {configData?.config.enabled && enabledEngines.length > 0 && (
                     <>
-                      {(isQueueActive || paused) && (
+                      {(mrReviewSession?.running || mrReviewSession?.paused) && (
                         <button
                           type="button"
                           class="btn btn-sm"
                           onClick={handleTogglePause}
                         >
-                          {paused ? t("mrResumeBtn") : t("mrPauseBtn")}
+                          {mrReviewSession.paused ? t("mrResumeBtn") : t("mrPauseBtn")}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        disabled={isQueueActive && !paused}
-                        onClick={() => {
-                          setPaused(false);
-                          pausedRef.current = false;
-                          setAutoPaused(false);
-                          consecutiveFailuresRef.current = 0;
-                          if (configData) {
-                            enqueueRemainingUncachedFiles(
-                              snapshot,
-                              reviewsByPathRef.current,
-                              configData,
-                            );
+                      {reviewableCount > 0 && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={Boolean(mrReviewSession?.running)}
+                          onClick={() =>
+                            startHolisticMrReview({
+                              force: reviewedCount >= reviewableCount,
+                              priorityPath: selectedPathRef.current ?? undefined,
+                            })
                           }
-                        }}
-                      >
-                        {t("mrReviewAllBtn")}
-                      </button>
+                        >
+                          {reviewedCount >= reviewableCount
+                            ? t("mrRereviewAllBtn")
+                            : t("mrReviewAllBtn")}
+                        </button>
+                      )}
                     </>
                   )}
                   <button type="button" class="btn btn-sm" onClick={handleNextRiskJump}>
@@ -2021,9 +2748,36 @@ export function MrWorkspace({
             </div>
           )}
 
+          {mrReviewSession?.summary && !mrReviewSession.running && !summaryDismissed && (
+            <div class="notice info mr-top-banner mr-holistic-summary-banner">
+              <span>
+                <strong>{t("mrHolisticSummaryLabel")}</strong> {mrReviewSession.summary}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onClick={() => setSummaryDismissed(true)}
+              >
+                {t("dismiss")}
+              </button>
+            </div>
+          )}
+
           {refreshSummary && (
             <div class="notice info mr-top-banner">
-              <span>{t("mrRefreshBanner", refreshSummary as unknown as Record<string, number>)}</span>
+              <span>
+                {t("mrRefreshBanner", refreshSummary as unknown as Record<string, number>)}
+                {(refreshSummary.prunedCommentsCount ?? 0) > 0 && (
+                  <>
+                    {" "}
+                    <strong>
+                      {t("mrRefreshPrunedSuffix", {
+                        count: refreshSummary.prunedCommentsCount!,
+                      })}
+                    </strong>
+                  </>
+                )}
+              </span>
               <button
                 type="button"
                 class="btn btn-sm"
@@ -2083,6 +2837,7 @@ export function MrWorkspace({
                 hidePureMove={hidePureMove}
                 sortByChurn={sortByChurn}
                 viewMode={viewMode}
+                sidebarWidth={sidebarWidth}
                 searchInputRef={searchInputRef}
                 t={t}
                 onSelectFile={(p) => {
@@ -2091,10 +2846,11 @@ export function MrWorkspace({
                 }}
                 onToggleRead={(p) => void handleToggleRead(p)}
                 onSearchChange={setSearchQuery}
-                onUnreadOnlyChange={setUnreadOnly}
-                onHidePureMoveChange={setHidePureMove}
-                onSortByChurnChange={setSortByChurn}
-                onViewModeChange={setViewMode}
+                onUnreadOnlyChange={(val) => updateViewPref({ unreadOnly: val })}
+                onHidePureMoveChange={(val) => updateViewPref({ hidePureMove: val })}
+                onSortByChurnChange={(val) => updateViewPref({ sortByChurn: val })}
+                onViewModeChange={(mode) => updateViewPref({ viewMode: mode })}
+                onSidebarWidthChange={(width) => updateViewPref({ sidebarWidth: width })}
               />
 
               <div class="mr-diff-pane">
@@ -2118,12 +2874,14 @@ export function MrWorkspace({
                   diffMode={diffMode}
                   wrapLines={wrapLines}
                   diffFontSize={diffFontSize}
+                  showNoneFindings={showNoneFindings}
                   shortcuts={activeShortcuts}
                   fileCommentSignal={fileCommentSignal}
                   t={t}
-                  onDiffModeChange={setDiffMode}
-                  onWrapLinesChange={setWrapLines}
+                  onDiffModeChange={(mode) => updateViewPref({ diffMode: mode })}
+                  onWrapLinesChange={(wrap) => updateViewPref({ wrapLines: wrap })}
                   onDiffFontSizeChange={handleDiffFontSizeChange}
+                  onShowNoneFindingsChange={(show) => updateViewPref({ showNoneFindings: show })}
                   onToggleRead={(p) => void handleToggleRead(p)}
                   onReviewFile={handleReviewFile}
                   onRetryLfsExpand={(p) => void expandLfs(p)}

@@ -10,6 +10,7 @@ import {
 import { AboutView } from "./components/AboutView";
 import InsightsView from "./components/InsightsView";
 import { MrWorkspace } from "./components/mr/MrWorkspace";
+import { readMrViewPrefs, writeMrViewPrefs } from "./components/mr/viewPrefs";
 import { resolveTabSwitchAction, UnsavedChangesModal } from "./components/UnsavedChangesModal";
 import WorkspaceView, {
   isDraftDirty,
@@ -188,7 +189,9 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<string>(() =>
     initialStoredTab === "__global_proxy__" ? "__settings__" : initialStoredTab,
   );
-  const [mrSidebarCollapsed, setMrSidebarCollapsed] = useState<boolean>(false);
+  const [mrSidebarCollapsed, setMrSidebarCollapsed] = useState<boolean>(
+    () => readMrViewPrefs().mainSidebarCollapsed,
+  );
   const [pendingTab, setPendingTab] = useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -1004,7 +1007,17 @@ export default function App() {
               initialMrUrl={bootstrap.initialMrUrl}
               mainSidebarCollapsed={mrSidebarCollapsed}
               t={t}
-              onToggleMainSidebar={() => setMrSidebarCollapsed((prev) => !prev)}
+              onToggleMainSidebar={() =>
+                setMrSidebarCollapsed((prev) => {
+                  const next = !prev;
+                  writeMrViewPrefs({ mainSidebarCollapsed: next });
+                  return next;
+                })
+              }
+              onHydrateMainSidebarCollapsed={(collapsed) => {
+                setMrSidebarCollapsed(collapsed);
+                writeMrViewPrefs({ mainSidebarCollapsed: collapsed });
+              }}
               onConfigInitialized={() => {
                 if (!initialized) {
                   void fetchState(token).then(applyServerState).catch(() => {});

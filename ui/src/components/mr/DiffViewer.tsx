@@ -1,10 +1,11 @@
 /** @jsxImportSource preact */
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
   EngineReviewResult,
   MrFileDiff,
   MrReviewComment,
   MrShortcutsConfig,
+  ReviewHunkItem,
   SaveMrCommentRequest,
   SynthesizedReviewResult,
   TranslateFn,
@@ -15,6 +16,8 @@ import {
   classifyMoveFile,
   computeUnifiedIntralineMap,
   DEFAULT_DIFF_PAGE_LINES,
+  extractLineWindowSnippet,
+  getReviewFindingKey,
   getRiskBadgeClass,
   isPureMoveFile,
   paginateDiffHunks,
@@ -23,18 +26,18 @@ import {
   type IntralineSegment,
   type ParsedDiffHunk,
   type ParsedDiffLine,
+  type SplitDiffRow,
 } from "./diffUtils";
 import {
   HunkReviewCard,
+  InlineAiFindingList,
   type AdoptFindingInput,
   type HunkEngineFindingState,
+  type InlineAiFindingEntry,
 } from "./HunkReviewCard";
+import { DEFAULT_DIFF_FONT_SIZE, MAX_DIFF_FONT_SIZE, MIN_DIFF_FONT_SIZE } from "./viewPrefs";
 
 export type DiffViewMode = "split" | "unified";
-
-const MIN_DIFF_FONT_SIZE = 11;
-const MAX_DIFF_FONT_SIZE = 22;
-const DEFAULT_DIFF_FONT_SIZE = 13;
 
 export interface FileReviewRuntimeState {
   reviewing: boolean;
@@ -71,12 +74,14 @@ export interface DiffViewerProps {
   diffMode: DiffViewMode;
   wrapLines: boolean;
   diffFontSize: number;
+  showNoneFindings?: boolean;
   shortcuts?: MrShortcutsConfig;
   fileCommentSignal?: number;
   t: TranslateFn;
   onDiffModeChange: (mode: DiffViewMode) => void;
   onWrapLinesChange: (wrap: boolean) => void;
   onDiffFontSizeChange: (size: number) => void;
+  onShowNoneFindingsChange?: (show: boolean) => void;
   onToggleRead: (filePath: string) => void;
   onReviewFile: (filePath: string, opts?: { force?: boolean; forceSynthesis?: boolean }) => void;
   onRetryLfsExpand: (filePath: string) => void;
@@ -100,6 +105,17 @@ interface CommentComposerState {
   target: CommentComposerTarget;
   editingId?: string;
   body: string;
+}
+
+interface SplitBandInlineWidget {
+  comments: MrReviewComment[];
+  findings: InlineAiFindingEntry[];
+  showComposer: boolean;
+}
+
+interface SplitBand {
+  rows: Array<{ row: SplitDiffRow; rowIndex: number }>;
+  widget: SplitBandInlineWidget | null;
 }
 
 function renderHighlightedSegments(
@@ -169,6 +185,46 @@ function isSameLineTarget(
   return side === "old" ? a.oldLine === lineNum : a.newLine === lineNum;
 }
 
+function resolveFindingLineTarget(
+  item: ReviewHunkItem,
+): { side: "old" | "new"; line: number } | null {
+  if (item.side === "file" || item.hunk === 0) return null;
+  const targetOld = item.endOldLine ?? item.oldLine;
+  const targetNew = item.endNewLine ?? item.newLine;
+  if (item.side === "old" && targetOld !== undefined) {
+    return { side: "old", line: targetOld };
+  }
+  if (targetNew !== undefined) {
+    return { side: "new", line: targetNew };
+  }
+  if (targetOld !== undefined) {
+    return { side: "old", line: targetOld };
+  }
+  return null;
+}
+
+function doesFindingMatchUnifiedLine(item: ReviewHunkItem, line: ParsedDiffLine): boolean {
+  const target = resolveFindingLineTarget(item);
+  if (!target) return false;
+  if (target.side === "old") {
+    return (line.type === "del" || line.type === "context") && line.oldLine === target.line;
+  }
+  return (line.type === "add" || line.type === "context") && line.newLine === target.line;
+}
+
+function doesFindingMatchSplitRow(
+  item: ReviewHunkItem,
+  left: ParsedDiffLine | null,
+  right: ParsedDiffLine | null,
+): boolean {
+  const target = resolveFindingLineTarget(item);
+  if (!target) return false;
+  if (target.side === "old") {
+    return left !== null && left.oldLine !== null && left.oldLine === target.line;
+  }
+  return right !== null && right.newLine !== null && right.newLine === target.line;
+}
+
 export function DiffViewer({
   file,
   pointerFile,
@@ -183,12 +239,14 @@ export function DiffViewer({
   diffMode,
   wrapLines,
   diffFontSize,
+  showNoneFindings,
   shortcuts,
   fileCommentSignal,
   t,
   onDiffModeChange,
   onWrapLinesChange,
   onDiffFontSizeChange,
+  onShowNoneFindingsChange,
   onToggleRead,
   onReviewFile,
   onRetryLfsExpand,
@@ -201,7 +259,16 @@ export function DiffViewer({
   const [savingComment, setSavingComment] = useState(false);
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
   const [commentError, setCommentError] = useState<string | null>(null);
+  const [splitScrollMetrics, setSplitScrollMetrics] = useState<{
+    overflowing: boolean;
+    trackWidth: number;
+    maxScrollLeft: number;
+  }>({ overflowing: false, trackWidth: 0, maxScrollLeft: 0 });
+
+  const viewerRef = useRef<HTMLDivElement>(null);
   const diffBodyRef = useRef<HTMLDivElement>(null);
+  const splitDockedScrollRef = useRef<HTMLDivElement>(null);
+  const splitScrollLeftRef = useRef<number>(0);
   const commentTextareaRef = useRef<HTMLTextAreaElement>(null);
   const prevFileCommentSignalRef = useRef<number>(fileCommentSignal ?? 0);
   const activeShortcuts = shortcuts ?? DEFAULT_MR_SHORTCUTS;
@@ -213,12 +280,34 @@ export function DiffViewer({
     setCommentError(null);
   }, [file?.path, file?.lfs, file?.patch]);
 
+  // Clean up composer if the comment being edited was pruned on MR refresh
   useEffect(() => {
+    if (composer?.editingId && !fileComments.some((c) => c.id === composer.editingId)) {
+      setComposer(null);
+      setCommentError(null);
+    }
+  }, [composer?.editingId, fileComments]);
+
+  useEffect(() => {
+    splitScrollLeftRef.current = 0;
     if (diffBodyRef.current) {
       diffBodyRef.current.scrollTop = 0;
       diffBodyRef.current.scrollLeft = 0;
     }
+    if (splitDockedScrollRef.current) {
+      splitDockedScrollRef.current.scrollLeft = 0;
+    }
   }, [file?.path]);
+
+  useEffect(() => {
+    splitScrollLeftRef.current = 0;
+    if (diffBodyRef.current) {
+      diffBodyRef.current.scrollLeft = 0;
+    }
+    if (splitDockedScrollRef.current) {
+      splitDockedScrollRef.current.scrollLeft = 0;
+    }
+  }, [diffMode, wrapLines, page]);
 
   useEffect(() => {
     const sig = fileCommentSignal ?? 0;
@@ -289,6 +378,142 @@ export function DiffViewer({
     [hunks, page],
   );
 
+  const syncSplitScrollLeft = useCallback((nextLeft: number, source?: HTMLElement | null) => {
+    const safeLeft = Math.max(0, nextLeft);
+    splitScrollLeftRef.current = safeLeft;
+    const body = diffBodyRef.current;
+    if (body) {
+      const halves = body.querySelectorAll<HTMLElement>(".mr-split-half");
+      for (const half of halves) {
+        if (half !== source && Math.abs(half.scrollLeft - safeLeft) >= 1) {
+          half.scrollLeft = safeLeft;
+        }
+      }
+    }
+    const docked = splitDockedScrollRef.current;
+    if (docked && docked !== source && Math.abs(docked.scrollLeft - safeLeft) >= 1) {
+      docked.scrollLeft = safeLeft;
+    }
+  }, []);
+
+  const handleSplitHalfScroll = useCallback(
+    (e: Event) => {
+      const el = e.currentTarget as HTMLElement;
+      if (Math.abs(el.scrollLeft - splitScrollLeftRef.current) < 1) return;
+      syncSplitScrollLeft(el.scrollLeft, el);
+    },
+    [syncSplitScrollLeft],
+  );
+
+  const handleDockedScrollbarScroll = useCallback(
+    (e: Event) => {
+      const el = e.currentTarget as HTMLElement;
+      if (Math.abs(el.scrollLeft - splitScrollLeftRef.current) < 1) return;
+      syncSplitScrollLeft(el.scrollLeft, el);
+    },
+    [syncSplitScrollLeft],
+  );
+
+  const measureViewportAndSplit = useCallback(() => {
+    const viewer = viewerRef.current;
+    const body = diffBodyRef.current;
+    if (!viewer || !body) return;
+
+    const viewportW = body.clientWidth;
+    if (viewportW > 0) {
+      viewer.style.setProperty("--mr-diff-viewport-w", `${viewportW}px`);
+    }
+
+    if (diffMode === "split" && !wrapLines) {
+      viewer.style.setProperty("--mr-split-max-scroll-w", "0px");
+      const halves = body.querySelectorAll<HTMLElement>(".mr-split-half");
+      let halfClientW = 0;
+      let maxScrollW = 0;
+      for (const half of halves) {
+        if (half.clientWidth > 0) {
+          halfClientW = halfClientW === 0 ? half.clientWidth : Math.min(halfClientW, half.clientWidth);
+        }
+        const table = half.querySelector<HTMLElement>("table.mr-diff-split-half");
+        const w = table ? Math.max(table.scrollWidth, half.clientWidth) : half.scrollWidth;
+        if (w > maxScrollW) maxScrollW = w;
+      }
+      if (maxScrollW > 0) {
+        viewer.style.setProperty("--mr-split-max-scroll-w", `${maxScrollW}px`);
+      }
+
+      const maxScrollLeft = halfClientW > 0 ? Math.max(0, maxScrollW - halfClientW) : 0;
+      const overflowing = maxScrollLeft > 1;
+      const dockedW = splitDockedScrollRef.current?.clientWidth || viewportW;
+      const trackWidth = overflowing ? dockedW + maxScrollLeft : 0;
+
+      const clampedLeft = Math.min(splitScrollLeftRef.current, maxScrollLeft);
+      splitScrollLeftRef.current = clampedLeft;
+      for (const half of halves) {
+        if (Math.abs(half.scrollLeft - clampedLeft) >= 1) {
+          half.scrollLeft = clampedLeft;
+        }
+      }
+      if (splitDockedScrollRef.current && Math.abs(splitDockedScrollRef.current.scrollLeft - clampedLeft) >= 1) {
+        splitDockedScrollRef.current.scrollLeft = clampedLeft;
+      }
+
+      setSplitScrollMetrics((prev) =>
+        prev.overflowing === overflowing &&
+        prev.trackWidth === trackWidth &&
+        prev.maxScrollLeft === maxScrollLeft
+          ? prev
+          : { overflowing, trackWidth, maxScrollLeft },
+      );
+    } else {
+      viewer.style.removeProperty("--mr-split-max-scroll-w");
+      setSplitScrollMetrics((prev) =>
+        !prev.overflowing && prev.trackWidth === 0 && prev.maxScrollLeft === 0
+          ? prev
+          : { overflowing: false, trackWidth: 0, maxScrollLeft: 0 },
+      );
+    }
+  }, [diffMode, wrapLines]);
+
+  useLayoutEffect(() => {
+    measureViewportAndSplit();
+  }, [
+    measureViewportAndSplit,
+    file?.path,
+    file?.patch,
+    file?.lfs,
+    diffFontSize,
+    page,
+    showLfsPointerView,
+    reviewState,
+    fileComments.length,
+    composer,
+  ]);
+
+  useEffect(() => {
+    const body = diffBodyRef.current;
+    if (!body || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      measureViewportAndSplit();
+    });
+    ro.observe(body);
+    return () => ro.disconnect();
+  }, [measureViewportAndSplit]);
+
+  const handleSplitWheel = useCallback(
+    (e: WheelEvent) => {
+      if (diffMode !== "split" || wrapLines) return;
+      if (!e.shiftKey || e.deltaY === 0 || e.deltaX !== 0) return;
+      if (splitScrollMetrics.maxScrollLeft <= 0) return;
+      e.preventDefault();
+      const nextLeft = Math.min(
+        splitScrollMetrics.maxScrollLeft,
+        Math.max(0, splitScrollLeftRef.current + e.deltaY),
+      );
+      syncSplitScrollLeft(nextLeft);
+    },
+    [diffMode, wrapLines, splitScrollMetrics.maxScrollLeft, syncSplitScrollLeft],
+  );
+
   if (!file || !effectiveFile) {
     return (
       <div class="mr-diff-empty">
@@ -310,20 +535,39 @@ export function DiffViewer({
     reviewState?.engineStates.some((e) => e.result && !e.result.error && e.result.items.length > 0),
   );
 
-  const buildHunkEngineStates = (hunkIndex: number): HunkEngineFindingState[] => {
-    if (!reviewState) return [];
-    return reviewState.engineStates.map((eng) => ({
-      engineId: eng.engineId,
-      engineName: eng.engineName,
-      preset: enginePresetsById?.get(eng.engineId),
-      model: eng.model ?? eng.result?.model,
-      status: eng.status,
-      batchDone: eng.batchDone,
-      batchTotal: eng.batchTotal,
-      item: eng.result?.items.find((it) => it.hunk === hunkIndex),
-      error: eng.error ?? eng.result?.error,
-    }));
-  };
+  const fileLevelAiFindings: InlineAiFindingEntry[] = [];
+  if (reviewState?.synthesis) {
+    reviewState.synthesis.items.forEach((item, idx) => {
+      if (item.hunk !== 0 && item.side !== "file") return;
+      if (item.risk === "none" && !showNoneFindings) return;
+      fileLevelAiFindings.push({
+        key: `file:syn:${getReviewFindingKey(item)}:${idx}`,
+        kind: "synthesis",
+        engineId: reviewState.synthesis!.synthesizerEngineId,
+        engineName: reviewState.synthesis!.synthesizerName,
+        model: reviewState.synthesis!.model,
+        item,
+      });
+    });
+  }
+  if (reviewState) {
+    for (const eng of reviewState.engineStates) {
+      const items = eng.result?.items ?? [];
+      items.forEach((item, idx) => {
+        if (item.hunk !== 0 && item.side !== "file") return;
+        if (item.risk === "none" && !showNoneFindings) return;
+        fileLevelAiFindings.push({
+          key: `file:eng:${eng.engineId}:${getReviewFindingKey(item)}:${idx}`,
+          kind: "engine",
+          engineId: eng.engineId,
+          engineName: eng.engineName,
+          preset: enginePresetsById?.get(eng.engineId),
+          model: eng.model ?? eng.result?.model,
+          item,
+        });
+      });
+    }
+  }
 
   const fileLevelComments = fileComments.filter(
     (c) =>
@@ -457,12 +701,17 @@ export function DiffViewer({
     }
   };
 
-  const handleAdoptFinding = async (hunk: ParsedDiffHunk, input: AdoptFindingInput) => {
-    const snippet = extractHunkSnippet(hunk);
+  const handleAdoptFinding = async (hunk: ParsedDiffHunk | null, input: AdoptFindingInput) => {
+    const snippet = hunk
+      ? (extractLineWindowSnippet(hunk, input.side, input.oldLine, input.newLine) ??
+        extractHunkSnippet(hunk))
+      : undefined;
     await onSaveComment({
       path: file.path,
       hunkIndex: input.hunkIndex,
-      side: "new",
+      side: input.side ?? "new",
+      ...(input.oldLine !== undefined ? { oldLine: input.oldLine } : {}),
+      ...(input.newLine !== undefined ? { newLine: input.newLine } : {}),
       ...(snippet ? { codeSnippet: snippet } : {}),
       body: input.body,
       sourceEngine: input.sourceEngine,
@@ -595,9 +844,778 @@ export function DiffViewer({
     return formatted ? `${label} (${formatted})` : label;
   };
 
+  const renderHunksContent = () => {
+    if (pureMove) {
+      return <div class="mr-diff-notice">{t("mrPureMoveNotice")}</div>;
+    }
+    if (hunks.length === 0) {
+      return <div class="mr-diff-notice">{t("mrEmptyPatchNotice")}</div>;
+    }
+
+    return paginated.slices.map((slice) => {
+      const hunk = slice.hunk;
+      const unifiedHl =
+        diffMode === "unified" ? computeUnifiedIntralineMap(slice.lines) : null;
+      const splitRows =
+        diffMode === "split" ? buildSplitDiffRows(slice.lines) : null;
+
+      const hunkAllComments = fileComments.filter(
+        (c) => c.hunkIndex === hunk.index && c.side !== "file",
+      );
+      const matchedLineCommentIds = new Set<string>();
+
+      const findUnifiedLineComments = (line: ParsedDiffLine): MrReviewComment[] => {
+        const matched: MrReviewComment[] = [];
+        for (const c of hunkAllComments) {
+          if (c.oldLine === undefined && c.newLine === undefined) continue;
+          const hits =
+            line.type === "del"
+              ? c.side === "old" && c.oldLine !== undefined && c.oldLine === line.oldLine
+              : line.type === "add"
+                ? c.side !== "old" && c.newLine !== undefined && c.newLine === line.newLine
+                : line.type === "context"
+                  ? (c.side === "old" &&
+                      c.oldLine !== undefined &&
+                      c.oldLine === line.oldLine) ||
+                    (c.side !== "old" &&
+                      c.newLine !== undefined &&
+                      c.newLine === line.newLine)
+                  : false;
+          if (hits) {
+            matchedLineCommentIds.add(c.id);
+            matched.push(c);
+          }
+        }
+        return matched;
+      };
+
+      const findSplitRowComments = (
+        left: ParsedDiffLine | null,
+        right: ParsedDiffLine | null,
+      ): MrReviewComment[] => {
+        const matched: MrReviewComment[] = [];
+        for (const c of hunkAllComments) {
+          if (c.oldLine === undefined && c.newLine === undefined) continue;
+          const hitLeft =
+            left &&
+            left.oldLine !== null &&
+            c.side === "old" &&
+            c.oldLine === left.oldLine;
+          const hitRight =
+            right &&
+            right.newLine !== null &&
+            c.side !== "old" &&
+            c.newLine === right.newLine;
+          if (hitLeft || hitRight) {
+            matchedLineCommentIds.add(c.id);
+            matched.push(c);
+          }
+        }
+        return matched;
+      };
+
+      // Partition AI findings in this hunk into line-anchored vs hunk-end fallback
+      const rawHunkSynthesisItems = (reviewState?.synthesis?.items ?? []).filter(
+        (it) => it.hunk === hunk.index && it.side !== "file",
+      );
+      const rawHunkEngineEntries = (reviewState?.engineStates ?? []).map((eng) => ({
+        eng,
+        items: (eng.result?.items ?? []).filter(
+          (it) => it.hunk === hunk.index && it.side !== "file",
+        ),
+      }));
+
+      const candidateLineFindings: InlineAiFindingEntry[] = [];
+      rawHunkSynthesisItems.forEach((item, idx) => {
+        if (!resolveFindingLineTarget(item)) return;
+        if (item.risk === "none" && !showNoneFindings) return;
+        candidateLineFindings.push({
+          key: `h${hunk.index}:syn:${getReviewFindingKey(item)}:${idx}`,
+          kind: "synthesis",
+          engineId: reviewState!.synthesis!.synthesizerEngineId,
+          engineName: reviewState!.synthesis!.synthesizerName,
+          model: reviewState!.synthesis!.model,
+          item,
+        });
+      });
+      for (const { eng, items } of rawHunkEngineEntries) {
+        items.forEach((item, idx) => {
+          if (!resolveFindingLineTarget(item)) return;
+          if (item.risk === "none" && !showNoneFindings) return;
+          candidateLineFindings.push({
+            key: `h${hunk.index}:eng:${eng.engineId}:${getReviewFindingKey(item)}:${idx}`,
+            kind: "engine",
+            engineId: eng.engineId,
+            engineName: eng.engineName,
+            preset: enginePresetsById?.get(eng.engineId),
+            model: eng.model ?? eng.result?.model,
+            item,
+          });
+        });
+      }
+
+      // Check against the full hunk.lines so paginated slices don't dump matched findings to hunk end
+      const fullHunkMatchedKeys = new Set<string>();
+      for (const entry of candidateLineFindings) {
+        if (hunk.lines.some((line) => doesFindingMatchUnifiedLine(entry.item, line))) {
+          fullHunkMatchedKeys.add(entry.key);
+        }
+      }
+
+      const sliceMatchedFindingKeys = new Set<string>();
+      const unifiedLineComments =
+        diffMode === "unified" ? slice.lines.map((line) => findUnifiedLineComments(line)) : null;
+      const unifiedLineFindings =
+        diffMode === "unified"
+          ? slice.lines.map((line) => {
+              const matched: InlineAiFindingEntry[] = [];
+              for (const entry of candidateLineFindings) {
+                if (sliceMatchedFindingKeys.has(entry.key)) continue;
+                if (doesFindingMatchUnifiedLine(entry.item, line)) {
+                  sliceMatchedFindingKeys.add(entry.key);
+                  matched.push(entry);
+                }
+              }
+              return matched;
+            })
+          : null;
+
+      const splitRowComments =
+        diffMode === "split"
+          ? splitRows!.map((row) => findSplitRowComments(row.left, row.right))
+          : null;
+      const splitRowFindings =
+        diffMode === "split"
+          ? splitRows!.map((row) => {
+              const matched: InlineAiFindingEntry[] = [];
+              for (const entry of candidateLineFindings) {
+                if (sliceMatchedFindingKeys.has(entry.key)) continue;
+                if (doesFindingMatchSplitRow(entry.item, row.left, row.right)) {
+                  sliceMatchedFindingKeys.add(entry.key);
+                  matched.push(entry);
+                }
+              }
+              return matched;
+            })
+          : null;
+
+      const fallbackSynthesisItems = rawHunkSynthesisItems.filter(
+        (item, idx) =>
+          !fullHunkMatchedKeys.has(`h${hunk.index}:syn:${getReviewFindingKey(item)}:${idx}`),
+      );
+      const hunkEngineStates: HunkEngineFindingState[] = rawHunkEngineEntries.map(
+        ({ eng, items }) => ({
+          engineId: eng.engineId,
+          engineName: eng.engineName,
+          preset: enginePresetsById?.get(eng.engineId),
+          model: eng.model ?? eng.result?.model,
+          status: eng.status,
+          batchDone: eng.batchDone,
+          batchTotal: eng.batchTotal,
+          items: items.filter(
+            (item, idx) =>
+              !fullHunkMatchedKeys.has(
+                `h${hunk.index}:eng:${eng.engineId}:${getReviewFindingKey(item)}:${idx}`,
+              ),
+          ),
+          error: eng.error ?? eng.result?.error,
+        }),
+      );
+
+      const hunkOnlyComments = slice.isHunkEnd
+        ? hunkAllComments.filter(
+            (c) =>
+              (c.oldLine === undefined && c.newLine === undefined) ||
+              !matchedLineCommentIds.has(c.id),
+          )
+        : [];
+
+      const showHunkComposer =
+        composer?.target.kind === "hunk" &&
+        composer.target.hunkIndex === hunk.index &&
+        !composer.editingId;
+
+      const renderSplitBandsForNowrap = () => {
+        const bands: SplitBand[] = [];
+        let currentRows: Array<{ row: SplitDiffRow; rowIndex: number }> = [];
+
+        splitRows!.forEach((row, idx) => {
+          const rowComments = splitRowComments![idx] ?? [];
+          const rowFindings = splitRowFindings![idx] ?? [];
+          const leftCanComment =
+            row.left !== null &&
+            row.left.oldLine !== null &&
+            (row.left.type === "del" || row.left.type === "context");
+          const rightCanComment =
+            row.right !== null &&
+            row.right.newLine !== null &&
+            (row.right.type === "add" || row.right.type === "context");
+          const hasLeftComposer = Boolean(
+            composer &&
+              !composer.editingId &&
+              leftCanComment &&
+              row.left?.oldLine != null &&
+              isSameLineTarget(composer.target, hunk.index, "old", row.left.oldLine),
+          );
+          const hasRightComposer = Boolean(
+            composer &&
+              !composer.editingId &&
+              rightCanComment &&
+              row.right?.newLine != null &&
+              isSameLineTarget(composer.target, hunk.index, "new", row.right.newLine),
+          );
+
+          currentRows.push({ row, rowIndex: idx });
+          const hasWidget =
+            rowComments.length > 0 ||
+            rowFindings.length > 0 ||
+            hasLeftComposer ||
+            hasRightComposer;
+          if (hasWidget) {
+            bands.push({
+              rows: currentRows,
+              widget: {
+                comments: rowComments,
+                findings: rowFindings,
+                showComposer: hasLeftComposer || hasRightComposer,
+              },
+            });
+            currentRows = [];
+          }
+        });
+
+        if (currentRows.length > 0) {
+          bands.push({ rows: currentRows, widget: null });
+        }
+
+        return (
+          <div class="mr-split-bands-wrap">
+            {bands.map((band, bandIdx) => (
+              <div key={`band-${hunk.index}-${bandIdx}`}>
+                <div class="mr-split-band">
+                  <div class="mr-split-half is-left" onScroll={handleSplitHalfScroll}>
+                    <table class="mr-diff-table mr-diff-split-half mono">
+                      <tbody>
+                        {band.rows.map(({ row, rowIndex }) => {
+                          const leftCanComment =
+                            row.left !== null &&
+                            row.left.oldLine !== null &&
+                            (row.left.type === "del" || row.left.type === "context");
+                          return (
+                            <tr key={`sl-${rowIndex}`} class="mr-split-row">
+                              <td
+                                class={`mr-ln mr-diff-ln mr-ln-old ${
+                                  row.left ? `mr-line-${row.left.type}` : "mr-line-empty"
+                                }`}
+                              >
+                                {leftCanComment && row.left?.oldLine != null && (
+                                  <button
+                                    type="button"
+                                    class="mr-line-add-comment-btn"
+                                    title={t("mrAddLineCommentTitle")}
+                                    aria-label={t("mrAddLineCommentTitle")}
+                                    onClick={() =>
+                                      openLineComposer(
+                                        hunk.index,
+                                        "old",
+                                        row.left!.oldLine ?? undefined,
+                                        undefined,
+                                        row.left!.content,
+                                      )
+                                    }
+                                  >
+                                    +
+                                  </button>
+                                )}
+                                <span>{row.left?.oldLine ?? ""}</span>
+                              </td>
+                              <td
+                                class={`mr-code mr-diff-code ${
+                                  row.left ? `mr-line-${row.left.type}` : "mr-line-empty"
+                                }`}
+                              >
+                                {row.left ? (
+                                  <span class="mr-split-line-content">
+                                    <span class="mr-inline-sign">
+                                      {row.left.type === "del"
+                                        ? "-"
+                                        : row.left.type === "context"
+                                          ? " "
+                                          : ""}
+                                    </span>
+                                    {renderHighlightedSegments(
+                                      row.leftSegments,
+                                      row.left.content,
+                                      row.left.type,
+                                    )}
+                                  </span>
+                                ) : (
+                                  " "
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div class="mr-split-half is-right" onScroll={handleSplitHalfScroll}>
+                    <table class="mr-diff-table mr-diff-split-half mono">
+                      <tbody>
+                        {band.rows.map(({ row, rowIndex }) => {
+                          const rightCanComment =
+                            row.right !== null &&
+                            row.right.newLine !== null &&
+                            (row.right.type === "add" || row.right.type === "context");
+                          return (
+                            <tr key={`sr-${rowIndex}`} class="mr-split-row">
+                              <td
+                                class={`mr-ln mr-diff-ln mr-ln-new ${
+                                  row.right ? `mr-line-${row.right.type}` : "mr-line-empty"
+                                }`}
+                              >
+                                {rightCanComment && row.right?.newLine != null && (
+                                  <button
+                                    type="button"
+                                    class="mr-line-add-comment-btn"
+                                    title={t("mrAddLineCommentTitle")}
+                                    aria-label={t("mrAddLineCommentTitle")}
+                                    onClick={() =>
+                                      openLineComposer(
+                                        hunk.index,
+                                        "new",
+                                        undefined,
+                                        row.right!.newLine ?? undefined,
+                                        row.right!.content,
+                                      )
+                                    }
+                                  >
+                                    +
+                                  </button>
+                                )}
+                                <span>{row.right?.newLine ?? ""}</span>
+                              </td>
+                              <td
+                                class={`mr-code mr-diff-code ${
+                                  row.right ? `mr-line-${row.right.type}` : "mr-line-empty"
+                                }`}
+                              >
+                                {row.right ? (
+                                  <span class="mr-split-line-content">
+                                    <span class="mr-inline-sign">
+                                      {row.right.type === "add"
+                                        ? "+"
+                                        : row.right.type === "context"
+                                          ? " "
+                                          : ""}
+                                    </span>
+                                    {renderHighlightedSegments(
+                                      row.rightSegments,
+                                      row.right.content,
+                                      row.right.type,
+                                    )}
+                                  </span>
+                                ) : (
+                                  " "
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                {band.widget && (
+                  <div class="mr-split-inline-widget">
+                    {(band.widget.comments.length > 0 || band.widget.showComposer) && (
+                      <div class="mr-inline-comment-wrap">
+                        {band.widget.comments.map(renderCommentCard)}
+                        {band.widget.showComposer && renderComposerBox()}
+                      </div>
+                    )}
+                    {band.widget.findings.length > 0 && (
+                      <div class="mr-inline-finding-wrap">
+                        <InlineAiFindingList
+                          entries={band.widget.findings}
+                          comments={fileComments}
+                          t={t}
+                          onAdoptFinding={(input) => handleAdoptFinding(hunk, input)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        );
+      };
+
+      return (
+        <section key={`${file.path}::${hunk.index}-${paginated.page}`} class="mr-hunk-block">
+          <div class="mr-hunk-header mono">
+            <div class="mr-hunk-header-left">
+              <span class="mr-hunk-index">{t("mrHunkLabel", { index: hunk.index })}</span>
+              <span class="mr-hunk-range" title={hunk.header}>
+                {hunk.header}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm mr-hunk-comment-btn"
+              onClick={() => openHunkComposer(hunk)}
+            >
+              {t("mrAddHunkComment")}
+            </button>
+          </div>
+
+          {diffMode === "unified" ? (
+            <div
+              key={`u-${file.path}::${hunk.index}-${paginated.page}`}
+              class="mr-diff-table-scroll mr-diff-scroll"
+            >
+              <table
+                class={`mr-diff-table mr-diff-unified mono ${
+                  wrapLines ? "mr-diff-wrap" : "mr-diff-nowrap"
+                }`}
+              >
+                <tbody>
+                  {slice.lines.map((line: ParsedDiffLine, idx: number) => {
+                    const prefix =
+                      line.type === "add"
+                        ? "+"
+                        : line.type === "del"
+                          ? "-"
+                          : line.type === "context"
+                            ? " "
+                            : "";
+                    const segs = unifiedHl?.get(line);
+                    const lineComments = unifiedLineComments![idx] ?? [];
+                    const lineFindings = unifiedLineFindings![idx] ?? [];
+                    const targetSide: "old" | "new" | null =
+                      line.type === "del" && line.oldLine !== null
+                        ? "old"
+                        : (line.type === "add" || line.type === "context") &&
+                            line.newLine !== null
+                          ? "new"
+                          : null;
+                    const targetLineNum =
+                      targetSide === "old"
+                        ? line.oldLine
+                        : targetSide === "new"
+                          ? line.newLine
+                          : null;
+                    const hasActiveComposer =
+                      composer &&
+                      !composer.editingId &&
+                      targetSide !== null &&
+                      targetLineNum !== null &&
+                      isSameLineTarget(
+                        composer.target,
+                        hunk.index,
+                        targetSide,
+                        targetLineNum,
+                      );
+
+                    return (
+                      <>
+                        <tr key={`line-${idx}`} class={`mr-line-row mr-line-${line.type}`}>
+                          <td class="mr-ln mr-diff-ln mr-ln-old">
+                            {targetSide && targetLineNum !== null && (
+                              <button
+                                type="button"
+                                class="mr-line-add-comment-btn"
+                                title={t("mrAddLineCommentTitle")}
+                                aria-label={t("mrAddLineCommentTitle")}
+                                onClick={() =>
+                                  openLineComposer(
+                                    hunk.index,
+                                    targetSide,
+                                    line.oldLine ?? undefined,
+                                    line.newLine ?? undefined,
+                                    line.content,
+                                  )
+                                }
+                              >
+                                +
+                              </button>
+                            )}
+                            <span>{line.oldLine ?? ""}</span>
+                          </td>
+                          <td class="mr-ln mr-diff-ln mr-ln-new">{line.newLine ?? ""}</td>
+                          <td class="mr-sign">{prefix}</td>
+                          <td class="mr-code mr-diff-code">
+                            {renderHighlightedSegments(segs, line.content, line.type)}
+                          </td>
+                        </tr>
+                        {(lineComments.length > 0 || lineFindings.length > 0 || hasActiveComposer) && (
+                          <tr key={`comment-${idx}`} class="mr-comment-row">
+                            <td colSpan={4}>
+                              {(lineComments.length > 0 || hasActiveComposer) && (
+                                <div class="mr-inline-comment-wrap">
+                                  {lineComments.map(renderCommentCard)}
+                                  {hasActiveComposer && renderComposerBox()}
+                                </div>
+                              )}
+                              {lineFindings.length > 0 && (
+                                <div class="mr-inline-finding-wrap">
+                                  <InlineAiFindingList
+                                    entries={lineFindings}
+                                    comments={fileComments}
+                                    t={t}
+                                    onAdoptFinding={(input) => handleAdoptFinding(hunk, input)}
+                                  />
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : !wrapLines ? (
+            renderSplitBandsForNowrap()
+          ) : (
+            <div
+              key={`s-${file.path}::${hunk.index}-${paginated.page}`}
+              class="mr-diff-table-scroll mr-diff-scroll"
+            >
+              <table class="mr-diff-table mr-diff-split mr-diff-wrap mono">
+                <colgroup>
+                  <col class="mr-col-ln" />
+                  <col class="mr-col-code" />
+                  <col class="mr-col-ln" />
+                  <col class="mr-col-code" />
+                </colgroup>
+                <tbody>
+                  {splitRows!.map((row, idx) => {
+                    const rowComments = splitRowComments![idx] ?? [];
+                    const rowFindings = splitRowFindings![idx] ?? [];
+                    const leftCanComment =
+                      row.left !== null &&
+                      row.left.oldLine !== null &&
+                      (row.left.type === "del" || row.left.type === "context");
+                    const rightCanComment =
+                      row.right !== null &&
+                      row.right.newLine !== null &&
+                      (row.right.type === "add" || row.right.type === "context");
+                    const hasLeftComposer =
+                      composer &&
+                      !composer.editingId &&
+                      leftCanComment &&
+                      row.left?.oldLine != null &&
+                      isSameLineTarget(
+                        composer.target,
+                        hunk.index,
+                        "old",
+                        row.left.oldLine,
+                      );
+                    const hasRightComposer =
+                      composer &&
+                      !composer.editingId &&
+                      rightCanComment &&
+                      row.right?.newLine != null &&
+                      isSameLineTarget(
+                        composer.target,
+                        hunk.index,
+                        "new",
+                        row.right.newLine,
+                      );
+
+                    return (
+                      <>
+                        <tr key={`sline-${idx}`} class="mr-split-row">
+                          <td
+                            class={`mr-ln mr-diff-ln mr-ln-old ${row.left ? `mr-line-${row.left.type}` : "mr-line-empty"}`}
+                          >
+                            {leftCanComment && row.left?.oldLine != null && (
+                              <button
+                                type="button"
+                                class="mr-line-add-comment-btn"
+                                title={t("mrAddLineCommentTitle")}
+                                aria-label={t("mrAddLineCommentTitle")}
+                                onClick={() =>
+                                  openLineComposer(
+                                    hunk.index,
+                                    "old",
+                                    row.left!.oldLine ?? undefined,
+                                    undefined,
+                                    row.left!.content,
+                                  )
+                                }
+                              >
+                                +
+                              </button>
+                            )}
+                            <span>{row.left?.oldLine ?? ""}</span>
+                          </td>
+                          <td
+                            class={`mr-code mr-diff-code ${row.left ? `mr-line-${row.left.type}` : "mr-line-empty"}`}
+                          >
+                            {row.left ? (
+                              <div class="mr-split-code-cell">
+                                <span class="mr-inline-sign">
+                                  {row.left.type === "del"
+                                    ? "-"
+                                    : row.left.type === "context"
+                                      ? " "
+                                      : ""}
+                                </span>
+                                {renderHighlightedSegments(
+                                  row.leftSegments,
+                                  row.left.content,
+                                  row.left.type,
+                                )}
+                              </div>
+                            ) : (
+                              ""
+                            )}
+                          </td>
+                          <td
+                            class={`mr-ln mr-diff-ln mr-ln-new ${row.right ? `mr-line-${row.right.type}` : "mr-line-empty"}`}
+                          >
+                            {rightCanComment && row.right?.newLine != null && (
+                              <button
+                                type="button"
+                                class="mr-line-add-comment-btn"
+                                title={t("mrAddLineCommentTitle")}
+                                aria-label={t("mrAddLineCommentTitle")}
+                                onClick={() =>
+                                  openLineComposer(
+                                    hunk.index,
+                                    "new",
+                                    undefined,
+                                    row.right!.newLine ?? undefined,
+                                    row.right!.content,
+                                  )
+                                }
+                              >
+                                +
+                              </button>
+                            )}
+                            <span>{row.right?.newLine ?? ""}</span>
+                          </td>
+                          <td
+                            class={`mr-code mr-diff-code ${row.right ? `mr-line-${row.right.type}` : "mr-line-empty"}`}
+                          >
+                            {row.right ? (
+                              <div class="mr-split-code-cell">
+                                <span class="mr-inline-sign">
+                                  {row.right.type === "add"
+                                    ? "+"
+                                    : row.right.type === "context"
+                                      ? " "
+                                      : ""}
+                                </span>
+                                {renderHighlightedSegments(
+                                  row.rightSegments,
+                                  row.right.content,
+                                  row.right.type,
+                                )}
+                              </div>
+                            ) : (
+                              ""
+                            )}
+                          </td>
+                        </tr>
+                        {(rowComments.length > 0 ||
+                          rowFindings.length > 0 ||
+                          hasLeftComposer ||
+                          hasRightComposer) && (
+                          <tr key={`scomment-${idx}`} class="mr-comment-row">
+                            <td colSpan={4}>
+                              {(rowComments.length > 0 || hasLeftComposer || hasRightComposer) && (
+                                <div class="mr-inline-comment-wrap">
+                                  {rowComments.map(renderCommentCard)}
+                                  {(hasLeftComposer || hasRightComposer) && renderComposerBox()}
+                                </div>
+                              )}
+                              {rowFindings.length > 0 && (
+                                <div class="mr-inline-finding-wrap">
+                                  <InlineAiFindingList
+                                    entries={rowFindings}
+                                    comments={fileComments}
+                                    t={t}
+                                    onAdoptFinding={(input) => handleAdoptFinding(hunk, input)}
+                                  />
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                      </>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {(hunkOnlyComments.length > 0 || showHunkComposer) && (
+            <div class="mr-hunk-comments-wrap">
+              {hunkOnlyComments.map(renderCommentCard)}
+              {showHunkComposer && renderComposerBox()}
+            </div>
+          )}
+
+          {slice.isHunkEnd && (
+            <HunkReviewCard
+              hunkIndex={hunk.index}
+              synthesis={reviewState?.synthesis ?? null}
+              synthesisItems={fallbackSynthesisItems}
+              synthesizing={reviewState?.synthesizing ?? null}
+              synthesisError={reviewState?.synthesisError ?? null}
+              engineStates={hunkEngineStates}
+              hunkComments={hunkAllComments}
+              showNoneFindings={showNoneFindings}
+              onShowNoneFindingsChange={onShowNoneFindingsChange}
+              t={t}
+              onAdoptFinding={(input) => handleAdoptFinding(hunk, input)}
+            />
+          )}
+        </section>
+      );
+    });
+  };
+
+  const innerSections = (
+    <>
+      {(fileLevelComments.length > 0 ||
+        fileLevelAiFindings.length > 0 ||
+        (composer?.target.kind === "file" && !composer.editingId)) && (
+        <div class="mr-file-comments-section">
+          {fileLevelComments.map(renderCommentCard)}
+          {composer?.target.kind === "file" && !composer.editingId && renderComposerBox()}
+          {fileLevelAiFindings.length > 0 && (
+            <InlineAiFindingList
+              title={t("mrInlineFindingFileTitle")}
+              entries={fileLevelAiFindings}
+              comments={fileComments}
+              t={t}
+              onAdoptFinding={(input) => handleAdoptFinding(null, input)}
+            />
+          )}
+        </div>
+      )}
+
+      {moveKind === "mechanical_move" && (
+        <div class="notice info mr-mech-move-banner">{t("mrMechMoveNotice")}</div>
+      )}
+
+      {renderHunksContent()}
+    </>
+  );
+
   return (
     <div
-      class={`mr-diff-viewer ${wrapLines ? "is-wrapped" : "is-nowrap"}`}
+      ref={viewerRef}
+      class={`mr-diff-viewer ${diffMode === "split" ? "is-split" : "is-unified"} ${
+        wrapLines ? "is-wrapped" : "is-nowrap"
+      }`}
       style={viewerStyle}
     >
       <div class="mr-diff-header">
@@ -605,9 +1623,14 @@ export function DiffViewer({
           <span class={`mr-status-badge mr-status-${file.status.toLowerCase()}`}>
             {file.status}
           </span>
-          <span class="mr-diff-file-path mono" title={file.path}>{file.path}</span>
+          <span class="mr-diff-file-path mono" title={file.path}>
+            {file.path}
+          </span>
           {file.oldPath && file.oldPath !== file.path && (
-            <span class="mr-diff-rename-info mono" title={t("mrRenamedFrom", { oldPath: file.oldPath })}>
+            <span
+              class="mr-diff-rename-info mono"
+              title={t("mrRenamedFrom", { oldPath: file.oldPath })}
+            >
               {t("mrRenamedFrom", { oldPath: file.oldPath })}
             </span>
           )}
@@ -635,7 +1658,11 @@ export function DiffViewer({
             </button>
           </div>
 
-          <div class="theme-segmented mr-diff-font-seg" role="group" aria-label={t("mrDiffFontSizeLabel")}>
+          <div
+            class="theme-segmented mr-diff-font-seg"
+            role="group"
+            aria-label={t("mrDiffFontSizeLabel")}
+          >
             <button
               type="button"
               class="theme-seg-btn"
@@ -676,11 +1703,7 @@ export function DiffViewer({
             {withShortcut(t("mrDiffWrap"), activeShortcuts.toggle_wrap)}
           </button>
 
-          <button
-            type="button"
-            class="btn btn-sm"
-            onClick={openFileComposer}
-          >
+          <button type="button" class="btn btn-sm" onClick={openFileComposer}>
             {withShortcut(t("mrAddFileComment"), activeShortcuts.file_comment)}
           </button>
 
@@ -689,7 +1712,10 @@ export function DiffViewer({
             class={`btn btn-sm ${isRead ? "mr-btn-read-active" : ""}`}
             onClick={() => onToggleRead(file.path)}
           >
-            {withShortcut(isRead ? `✓ ${t("mrMarkUnread")}` : t("mrMarkRead"), activeShortcuts.toggle_read)}
+            {withShortcut(
+              isRead ? `✓ ${t("mrMarkUnread")}` : t("mrMarkRead"),
+              activeShortcuts.toggle_read,
+            )}
           </button>
 
           {!pureMove && hunks.length > 0 && (
@@ -698,9 +1724,7 @@ export function DiffViewer({
                 type="button"
                 class="btn btn-sm btn-primary"
                 disabled={Boolean(reviewState?.reviewing) || !aiEnabled}
-                onClick={() =>
-                  onReviewFile(file.path, { force: hasAnyFindings })
-                }
+                onClick={() => onReviewFile(file.path, { force: hasAnyFindings })}
               >
                 {reviewState?.reviewing
                   ? t("mrReviewingBtn")
@@ -798,408 +1822,27 @@ export function DiffViewer({
         </div>
       )}
 
-      <div class="mr-diff-body" ref={diffBodyRef}>
-        {(fileLevelComments.length > 0 ||
-          (composer?.target.kind === "file" && !composer.editingId)) && (
-          <div class="mr-file-comments-section">
-            {fileLevelComments.map(renderCommentCard)}
-            {composer?.target.kind === "file" && !composer.editingId && renderComposerBox()}
-          </div>
-        )}
-
-        {moveKind === "mechanical_move" && (
-          <div class="notice info mr-mech-move-banner">{t("mrMechMoveNotice")}</div>
-        )}
-
-        {pureMove ? (
-          <div class="mr-diff-notice">{t("mrPureMoveNotice")}</div>
-        ) : hunks.length === 0 ? (
-          <div class="mr-diff-notice">{t("mrEmptyPatchNotice")}</div>
+      <div class="mr-diff-body" ref={diffBodyRef} onWheel={handleSplitWheel}>
+        {diffMode === "unified" && !wrapLines ? (
+          <div class="mr-unified-canvas">{innerSections}</div>
         ) : (
-          paginated.slices.map((slice) => {
-            const hunk = slice.hunk;
-            const unifiedHl =
-              diffMode === "unified" ? computeUnifiedIntralineMap(slice.lines) : null;
-            const splitRows =
-              diffMode === "split" ? buildSplitDiffRows(slice.lines) : null;
-            const hunkEngineStates = buildHunkEngineStates(hunk.index);
-
-            const hunkAllComments = fileComments.filter(
-              (c) => c.hunkIndex === hunk.index && c.side !== "file",
-            );
-            const matchedLineCommentIds = new Set<string>();
-
-            const findUnifiedLineComments = (line: ParsedDiffLine): MrReviewComment[] => {
-              const matched: MrReviewComment[] = [];
-              for (const c of hunkAllComments) {
-                if (c.oldLine === undefined && c.newLine === undefined) continue;
-                const hits =
-                  line.type === "del"
-                    ? c.side === "old" && c.oldLine !== undefined && c.oldLine === line.oldLine
-                    : line.type === "add"
-                      ? c.side !== "old" && c.newLine !== undefined && c.newLine === line.newLine
-                      : line.type === "context"
-                        ? (c.side === "old" &&
-                            c.oldLine !== undefined &&
-                            c.oldLine === line.oldLine) ||
-                          (c.side !== "old" &&
-                            c.newLine !== undefined &&
-                            c.newLine === line.newLine)
-                        : false;
-                if (hits) {
-                  matchedLineCommentIds.add(c.id);
-                  matched.push(c);
-                }
-              }
-              return matched;
-            };
-
-            const findSplitRowComments = (
-              left: ParsedDiffLine | null,
-              right: ParsedDiffLine | null,
-            ): MrReviewComment[] => {
-              const matched: MrReviewComment[] = [];
-              for (const c of hunkAllComments) {
-                if (c.oldLine === undefined && c.newLine === undefined) continue;
-                const hitLeft =
-                  left &&
-                  left.oldLine !== null &&
-                  c.side === "old" &&
-                  c.oldLine === left.oldLine;
-                const hitRight =
-                  right &&
-                  right.newLine !== null &&
-                  c.side !== "old" &&
-                  c.newLine === right.newLine;
-                if (hitLeft || hitRight) {
-                  matchedLineCommentIds.add(c.id);
-                  matched.push(c);
-                }
-              }
-              return matched;
-            };
-
-            // Pre-compute line matches so any unmatched line comments still appear at hunk level
-            const unifiedLineMatches =
-              diffMode === "unified"
-                ? slice.lines.map((line) => findUnifiedLineComments(line))
-                : null;
-            const splitRowMatches =
-              diffMode === "split"
-                ? splitRows!.map((row) => findSplitRowComments(row.left, row.right))
-                : null;
-
-            const hunkOnlyComments = slice.isHunkEnd
-              ? hunkAllComments.filter(
-                  (c) =>
-                    (c.oldLine === undefined && c.newLine === undefined) ||
-                    !matchedLineCommentIds.has(c.id),
-                )
-              : [];
-
-            const showHunkComposer =
-              composer?.target.kind === "hunk" &&
-              composer.target.hunkIndex === hunk.index &&
-              !composer.editingId;
-
-            return (
-              <section key={`${file.path}::${hunk.index}-${paginated.page}`} class="mr-hunk-block">
-                <div class="mr-hunk-header mono">
-                  <div class="mr-hunk-header-left">
-                    <span class="mr-hunk-index">{t("mrHunkLabel", { index: hunk.index })}</span>
-                    <span class="mr-hunk-range" title={hunk.header}>{hunk.header}</span>
-                  </div>
-                  <button
-                    type="button"
-                    class="btn btn-sm mr-hunk-comment-btn"
-                    onClick={() => openHunkComposer(hunk)}
-                  >
-                    {t("mrAddHunkComment")}
-                  </button>
-                </div>
-
-                {diffMode === "unified" ? (
-                  <div
-                    key={`u-${file.path}::${hunk.index}-${paginated.page}`}
-                    class="mr-diff-table-scroll mr-diff-scroll"
-                  >
-                    <table
-                      class={`mr-diff-table mr-diff-unified mono ${
-                        wrapLines ? "mr-diff-wrap" : "mr-diff-nowrap"
-                      }`}
-                    >
-                      <tbody>
-                        {slice.lines.map((line: ParsedDiffLine, idx: number) => {
-                          const prefix =
-                            line.type === "add"
-                              ? "+"
-                              : line.type === "del"
-                                ? "-"
-                                : line.type === "context"
-                                  ? " "
-                                  : "";
-                          const segs = unifiedHl?.get(line);
-                          const lineComments = unifiedLineMatches![idx] ?? [];
-                          const targetSide: "old" | "new" | null =
-                            line.type === "del" && line.oldLine !== null
-                              ? "old"
-                              : (line.type === "add" || line.type === "context") &&
-                                  line.newLine !== null
-                                ? "new"
-                                : null;
-                          const targetLineNum =
-                            targetSide === "old"
-                              ? line.oldLine
-                              : targetSide === "new"
-                                ? line.newLine
-                                : null;
-                          const hasActiveComposer =
-                            composer &&
-                            !composer.editingId &&
-                            targetSide !== null &&
-                            targetLineNum !== null &&
-                            isSameLineTarget(
-                              composer.target,
-                              hunk.index,
-                              targetSide,
-                              targetLineNum,
-                            );
-
-                          return (
-                            <>
-                              <tr key={`line-${idx}`} class={`mr-line-row mr-line-${line.type}`}>
-                                <td class="mr-ln mr-diff-ln">
-                                  {targetSide && targetLineNum !== null && (
-                                    <button
-                                      type="button"
-                                      class="mr-line-add-comment-btn"
-                                      title={t("mrAddLineCommentTitle")}
-                                      aria-label={t("mrAddLineCommentTitle")}
-                                      onClick={() =>
-                                        openLineComposer(
-                                          hunk.index,
-                                          targetSide,
-                                          line.oldLine ?? undefined,
-                                          line.newLine ?? undefined,
-                                          line.content,
-                                        )
-                                      }
-                                    >
-                                      +
-                                    </button>
-                                  )}
-                                  <span>{line.oldLine ?? ""}</span>
-                                </td>
-                                <td class="mr-ln mr-diff-ln">{line.newLine ?? ""}</td>
-                                <td class="mr-sign">{prefix}</td>
-                                <td class="mr-code mr-diff-code">
-                                  {renderHighlightedSegments(segs, line.content, line.type)}
-                                </td>
-                              </tr>
-                              {(lineComments.length > 0 || hasActiveComposer) && (
-                                <tr key={`comment-${idx}`} class="mr-comment-row">
-                                  <td colSpan={4}>
-                                    <div class="mr-inline-comment-wrap">
-                                      {lineComments.map(renderCommentCard)}
-                                      {hasActiveComposer && renderComposerBox()}
-                                    </div>
-                                  </td>
-                                </tr>
-                              )}
-                            </>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div
-                    key={`s-${file.path}::${hunk.index}-${paginated.page}`}
-                    class="mr-diff-table-scroll mr-diff-scroll"
-                  >
-                    <table
-                      class={`mr-diff-table mr-diff-split mono ${
-                        wrapLines ? "mr-diff-wrap" : "mr-diff-nowrap"
-                      }`}
-                    >
-                      <colgroup>
-                        <col class="mr-col-ln" />
-                        <col class="mr-col-code" />
-                        <col class="mr-col-ln" />
-                        <col class="mr-col-code" />
-                      </colgroup>
-                      <tbody>
-                        {splitRows!.map((row, idx) => {
-                          const rowComments = splitRowMatches![idx] ?? [];
-                          const leftCanComment =
-                            row.left !== null &&
-                            row.left.oldLine !== null &&
-                            (row.left.type === "del" || row.left.type === "context");
-                          const rightCanComment =
-                            row.right !== null &&
-                            row.right.newLine !== null &&
-                            (row.right.type === "add" || row.right.type === "context");
-                          const hasLeftComposer =
-                            composer &&
-                            !composer.editingId &&
-                            leftCanComment &&
-                            row.left?.oldLine != null &&
-                            isSameLineTarget(
-                              composer.target,
-                              hunk.index,
-                              "old",
-                              row.left.oldLine,
-                            );
-                          const hasRightComposer =
-                            composer &&
-                            !composer.editingId &&
-                            rightCanComment &&
-                            row.right?.newLine != null &&
-                            isSameLineTarget(
-                              composer.target,
-                              hunk.index,
-                              "new",
-                              row.right.newLine,
-                            );
-
-                          return (
-                            <>
-                              <tr key={`sline-${idx}`} class="mr-split-row">
-                                <td
-                                  class={`mr-ln mr-diff-ln ${row.left ? `mr-line-${row.left.type}` : "mr-line-empty"}`}
-                                >
-                                  {leftCanComment && row.left?.oldLine != null && (
-                                    <button
-                                      type="button"
-                                      class="mr-line-add-comment-btn"
-                                      title={t("mrAddLineCommentTitle")}
-                                      aria-label={t("mrAddLineCommentTitle")}
-                                      onClick={() =>
-                                        openLineComposer(
-                                          hunk.index,
-                                          "old",
-                                          row.left!.oldLine ?? undefined,
-                                          undefined,
-                                          row.left!.content,
-                                        )
-                                      }
-                                    >
-                                      +
-                                    </button>
-                                  )}
-                                  <span>{row.left?.oldLine ?? ""}</span>
-                                </td>
-                                <td
-                                  class={`mr-code mr-diff-code ${row.left ? `mr-line-${row.left.type}` : "mr-line-empty"}`}
-                                >
-                                  {row.left ? (
-                                    <div class="mr-split-code-cell">
-                                      <span class="mr-inline-sign">
-                                        {row.left.type === "del"
-                                          ? "-"
-                                          : row.left.type === "context"
-                                            ? " "
-                                            : ""}
-                                      </span>
-                                      {renderHighlightedSegments(
-                                        row.leftSegments,
-                                        row.left.content,
-                                        row.left.type,
-                                      )}
-                                    </div>
-                                  ) : (
-                                    ""
-                                  )}
-                                </td>
-                                <td
-                                  class={`mr-ln mr-diff-ln ${row.right ? `mr-line-${row.right.type}` : "mr-line-empty"}`}
-                                >
-                                  {rightCanComment && row.right?.newLine != null && (
-                                    <button
-                                      type="button"
-                                      class="mr-line-add-comment-btn"
-                                      title={t("mrAddLineCommentTitle")}
-                                      aria-label={t("mrAddLineCommentTitle")}
-                                      onClick={() =>
-                                        openLineComposer(
-                                          hunk.index,
-                                          "new",
-                                          undefined,
-                                          row.right!.newLine ?? undefined,
-                                          row.right!.content,
-                                        )
-                                      }
-                                    >
-                                      +
-                                    </button>
-                                  )}
-                                  <span>{row.right?.newLine ?? ""}</span>
-                                </td>
-                                <td
-                                  class={`mr-code mr-diff-code ${row.right ? `mr-line-${row.right.type}` : "mr-line-empty"}`}
-                                >
-                                  {row.right ? (
-                                    <div class="mr-split-code-cell">
-                                      <span class="mr-inline-sign">
-                                        {row.right.type === "add"
-                                          ? "+"
-                                          : row.right.type === "context"
-                                            ? " "
-                                            : ""}
-                                      </span>
-                                      {renderHighlightedSegments(
-                                        row.rightSegments,
-                                        row.right.content,
-                                        row.right.type,
-                                      )}
-                                    </div>
-                                  ) : (
-                                    ""
-                                  )}
-                                </td>
-                              </tr>
-                              {(rowComments.length > 0 || hasLeftComposer || hasRightComposer) && (
-                                <tr key={`scomment-${idx}`} class="mr-comment-row">
-                                  <td colSpan={4}>
-                                    <div class="mr-inline-comment-wrap">
-                                      {rowComments.map(renderCommentCard)}
-                                      {(hasLeftComposer || hasRightComposer) && renderComposerBox()}
-                                    </div>
-                                  </td>
-                                </tr>
-                              )}
-                            </>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                {(hunkOnlyComments.length > 0 || showHunkComposer) && (
-                  <div class="mr-hunk-comments-wrap">
-                    {hunkOnlyComments.map(renderCommentCard)}
-                    {showHunkComposer && renderComposerBox()}
-                  </div>
-                )}
-
-                {slice.isHunkEnd && (
-                  <HunkReviewCard
-                    hunkIndex={hunk.index}
-                    synthesis={reviewState?.synthesis ?? null}
-                    synthesizing={reviewState?.synthesizing ?? null}
-                    synthesisError={reviewState?.synthesisError ?? null}
-                    engineStates={hunkEngineStates}
-                    hunkComments={hunkAllComments}
-                    t={t}
-                    onAdoptFinding={(input) => handleAdoptFinding(hunk, input)}
-                  />
-                )}
-              </section>
-            );
-          })
+          innerSections
         )}
       </div>
+
+      {diffMode === "split" && !wrapLines && splitScrollMetrics.overflowing && (
+        <div
+          class="mr-split-docked-scrollbar"
+          ref={splitDockedScrollRef}
+          onScroll={handleDockedScrollbarScroll}
+          aria-label="Horizontal diff scrollbar"
+        >
+          <div
+            class="mr-split-docked-spacer"
+            style={{ width: `${splitScrollMetrics.trackWidth}px` }}
+          />
+        </div>
+      )}
 
       {paginated.totalPages > 1 && (
         <div class="mr-pagination-bar mr-pagination-bottom">

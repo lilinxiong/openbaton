@@ -12,10 +12,14 @@ import {
   type FileTreeNode,
 } from "./diffUtils";
 
-const SIDEBAR_WIDTH_STORAGE_KEY = "openbaton.mr.sidebarWidth";
-const DEFAULT_SIDEBAR_WIDTH = 284;
-const MIN_SIDEBAR_WIDTH = 200;
-const MAX_SIDEBAR_WIDTH = 520;
+import {
+  clampSidebarWidth,
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH,
+  readMrViewPrefs,
+  writeMrViewPrefs,
+} from "./viewPrefs";
 
 export type FileTreeViewMode = "tree" | "flat";
 
@@ -31,6 +35,7 @@ export interface FileTreeSidebarProps {
   hidePureMove: boolean;
   sortByChurn: boolean;
   viewMode: FileTreeViewMode;
+  sidebarWidth?: number;
   searchInputRef: RefObject<HTMLInputElement | null>;
   t: TranslateFn;
   onSelectFile: (filePath: string) => void;
@@ -40,29 +45,7 @@ export interface FileTreeSidebarProps {
   onHidePureMoveChange: (val: boolean) => void;
   onSortByChurnChange: (val: boolean) => void;
   onViewModeChange: (mode: FileTreeViewMode) => void;
-}
-
-function clampWidth(width: number): number {
-  if (!Number.isFinite(width)) return DEFAULT_SIDEBAR_WIDTH;
-  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(width)));
-}
-
-function readStoredSidebarWidth(): number {
-  try {
-    const raw = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
-    if (!raw) return DEFAULT_SIDEBAR_WIDTH;
-    return clampWidth(Number(raw));
-  } catch {
-    return DEFAULT_SIDEBAR_WIDTH;
-  }
-}
-
-function writeStoredSidebarWidth(width: number): void {
-  try {
-    window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clampWidth(width)));
-  } catch {
-    // ignore storage errors
-  }
+  onSidebarWidthChange?: (width: number) => void;
 }
 
 function churnComparator(a: MrFileDiff, b: MrFileDiff): number {
@@ -146,6 +129,7 @@ export function FileTreeSidebar({
   hidePureMove,
   sortByChurn,
   viewMode,
+  sidebarWidth,
   searchInputRef,
   t,
   onSelectFile,
@@ -155,10 +139,21 @@ export function FileTreeSidebar({
   onHidePureMoveChange,
   onSortByChurnChange,
   onViewModeChange,
+  onSidebarWidthChange,
 }: FileTreeSidebarProps) {
-  const [width, setWidth] = useState<number>(() => readStoredSidebarWidth());
+  const [width, setWidth] = useState<number>(() =>
+    sidebarWidth !== undefined ? clampSidebarWidth(sidebarWidth) : readMrViewPrefs().sidebarWidth,
+  );
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const onSidebarWidthChangeRef = useRef(onSidebarWidthChange);
+  onSidebarWidthChangeRef.current = onSidebarWidthChange;
+
+  useEffect(() => {
+    if (sidebarWidth === undefined || dragStateRef.current) return;
+    const clamped = clampSidebarWidth(sidebarWidth);
+    setWidth(clamped);
+  }, [sidebarWidth]);
 
   const { filtered, changedFiles, movedFiles } = useMemo(
     () =>
@@ -192,7 +187,7 @@ export function FileTreeSidebar({
     const onPointerMove = (e: PointerEvent) => {
       const drag = dragStateRef.current;
       if (!drag) return;
-      const next = clampWidth(drag.startWidth + (e.clientX - drag.startX));
+      const next = clampSidebarWidth(drag.startWidth + (e.clientX - drag.startX));
       setWidth(next);
     };
     const onPointerUp = () => {
@@ -201,7 +196,8 @@ export function FileTreeSidebar({
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       setWidth((current) => {
-        writeStoredSidebarWidth(current);
+        writeMrViewPrefs({ sidebarWidth: current });
+        onSidebarWidthChangeRef.current?.(current);
         return current;
       });
     };
@@ -224,15 +220,17 @@ export function FileTreeSidebar({
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       setWidth((prev) => {
-        const next = clampWidth(prev - 16);
-        writeStoredSidebarWidth(next);
+        const next = clampSidebarWidth(prev - 16);
+        writeMrViewPrefs({ sidebarWidth: next });
+        onSidebarWidthChangeRef.current?.(next);
         return next;
       });
     } else if (e.key === "ArrowRight") {
       e.preventDefault();
       setWidth((prev) => {
-        const next = clampWidth(prev + 16);
-        writeStoredSidebarWidth(next);
+        const next = clampSidebarWidth(prev + 16);
+        writeMrViewPrefs({ sidebarWidth: next });
+        onSidebarWidthChangeRef.current?.(next);
         return next;
       });
     }
@@ -240,7 +238,8 @@ export function FileTreeSidebar({
 
   const handleDividerDblClick = () => {
     setWidth(DEFAULT_SIDEBAR_WIDTH);
-    writeStoredSidebarWidth(DEFAULT_SIDEBAR_WIDTH);
+    writeMrViewPrefs({ sidebarWidth: DEFAULT_SIDEBAR_WIDTH });
+    onSidebarWidthChangeRef.current?.(DEFAULT_SIDEBAR_WIDTH);
   };
 
   const toggleDir = useCallback((dirPath: string) => {

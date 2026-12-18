@@ -122,6 +122,8 @@ export interface UpsertMrCommentInput {
   sourceEngine?: string;
   sourceModel?: string;
   risk?: ReviewRisk;
+  headSha?: string;
+  fileFingerprint?: string;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -302,6 +304,8 @@ CREATE TABLE IF NOT EXISTS mr_comments (
   source_engine TEXT,
   source_model TEXT,
   risk TEXT,
+  head_sha TEXT,
+  file_fingerprint TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -397,6 +401,12 @@ function mapCommentRow(row: Record<string, unknown>): MrReviewComment {
       ? { sourceModel: String(row.source_model) }
       : {}),
     ...(risk ? { risk } : {}),
+    ...(row.head_sha !== null && row.head_sha !== undefined
+      ? { headSha: String(row.head_sha) }
+      : {}),
+    ...(row.file_fingerprint !== null && row.file_fingerprint !== undefined
+      ? { fileFingerprint: String(row.file_fingerprint) }
+      : {}),
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
   };
@@ -851,6 +861,66 @@ export class MrStore {
     return rows.map(mapSynthesisRow);
   }
 
+  /**
+   * Retain engine reviews and syntheses whose path and diff fingerprint still match the current MR files.
+   */
+  retainReviewsByFingerprint(
+    canonicalUrl: string,
+    currentFiles: ReadonlyArray<{ path: string; fingerprint: string }>,
+  ): { retainedEngineReviews: number; retainedSyntheses: number } {
+    const currentByPath = new Map<string, string>();
+    for (const file of currentFiles) {
+      currentByPath.set(file.path, file.fingerprint);
+    }
+
+    const existingReviews = this.listEngineReviews({ canonicalUrl });
+    const existingSyntheses = this.listSyntheses({ canonicalUrl });
+    const delReviewStmt = this.db.prepare(
+      "DELETE FROM mr_engine_reviews WHERE canonical_url = ? AND path = ? AND fingerprint = ? AND is_lfs = ? AND engine_id = ?",
+    );
+    const delSynthStmt = this.db.prepare(
+      "DELETE FROM mr_syntheses WHERE canonical_url = ? AND path = ? AND fingerprint = ? AND is_lfs = ?",
+    );
+
+    let retainedEngineReviews = 0;
+    let retainedSyntheses = 0;
+
+    this.db.exec("BEGIN");
+    try {
+      for (const row of existingReviews) {
+        if (currentByPath.get(row.path) === row.fingerprint) {
+          retainedEngineReviews += 1;
+        } else {
+          delReviewStmt.run(
+            canonicalUrl,
+            row.path,
+            row.fingerprint,
+            row.isLfs ? 1 : 0,
+            row.engineId,
+          );
+        }
+      }
+      for (const row of existingSyntheses) {
+        if (currentByPath.get(row.path) === row.fingerprint) {
+          retainedSyntheses += 1;
+        } else {
+          delSynthStmt.run(
+            canonicalUrl,
+            row.path,
+            row.fingerprint,
+            row.isLfs ? 1 : 0,
+          );
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+
+    return { retainedEngineReviews, retainedSyntheses };
+  }
+
   deleteSyntheses(query: {
     canonicalUrl: string;
     path?: string;
@@ -886,7 +956,8 @@ export class MrStore {
     const rows = this.db
       .prepare(
         `SELECT id, canonical_url, path, hunk_index, side, old_line, new_line,
-                code_snippet, body, source_engine, source_model, risk, created_at, updated_at
+                code_snippet, body, source_engine, source_model, risk, head_sha, file_fingerprint,
+                created_at, updated_at
          FROM mr_comments
          WHERE ${clauses.join(" AND ")}
          ORDER BY path ASC, COALESCE(new_line, old_line, 0) ASC, COALESCE(hunk_index, 0) ASC, created_at ASC`,
@@ -899,7 +970,8 @@ export class MrStore {
     const row = this.db
       .prepare(
         `SELECT id, canonical_url, path, hunk_index, side, old_line, new_line,
-                code_snippet, body, source_engine, source_model, risk, created_at, updated_at
+                code_snippet, body, source_engine, source_model, risk, head_sha, file_fingerprint,
+                created_at, updated_at
          FROM mr_comments WHERE id = ?`,
       )
       .get(id) as Record<string, unknown> | undefined;
@@ -920,8 +992,9 @@ export class MrStore {
       .prepare(
         `INSERT INTO mr_comments (
           id, canonical_url, path, hunk_index, side, old_line, new_line,
-          code_snippet, body, source_engine, source_model, risk, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          code_snippet, body, source_engine, source_model, risk, head_sha, file_fingerprint,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           path = excluded.path,
           hunk_index = excluded.hunk_index,
@@ -933,6 +1006,8 @@ export class MrStore {
           source_engine = excluded.source_engine,
           source_model = excluded.source_model,
           risk = excluded.risk,
+          head_sha = excluded.head_sha,
+          file_fingerprint = excluded.file_fingerprint,
           updated_at = excluded.updated_at`,
       )
       .run(
@@ -948,6 +1023,8 @@ export class MrStore {
         input.sourceEngine ?? null,
         input.sourceModel ?? null,
         input.risk ?? null,
+        input.headSha ?? null,
+        input.fileFingerprint ?? null,
         createdAt,
         updatedAt,
       );
@@ -965,6 +1042,8 @@ export class MrStore {
       ...(input.sourceEngine ? { sourceEngine: input.sourceEngine } : {}),
       ...(input.sourceModel ? { sourceModel: input.sourceModel } : {}),
       ...(input.risk ? { risk: input.risk } : {}),
+      ...(input.headSha ? { headSha: input.headSha } : {}),
+      ...(input.fileFingerprint ? { fileFingerprint: input.fileFingerprint } : {}),
       createdAt,
       updatedAt,
     };
@@ -979,6 +1058,34 @@ export class MrStore {
       .prepare("DELETE FROM mr_comments WHERE id = ? AND canonical_url = ?")
       .run(id, canonicalUrl);
     return true;
+  }
+
+  deleteMrComments(canonicalUrl: string, ids: readonly string[]): number {
+    const cleanIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+    if (cleanIds.length === 0) return 0;
+
+    const existsStmt = this.db.prepare(
+      "SELECT id FROM mr_comments WHERE id = ? AND canonical_url = ?",
+    );
+    const delStmt = this.db.prepare(
+      "DELETE FROM mr_comments WHERE id = ? AND canonical_url = ?",
+    );
+
+    let deleted = 0;
+    this.db.exec("BEGIN");
+    try {
+      for (const id of cleanIds) {
+        if (existsStmt.get(id, canonicalUrl)) {
+          delStmt.run(id, canonicalUrl);
+          deleted += 1;
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return deleted;
   }
 
   getMrStateSnapshot(canonicalUrl: string): MrStateSnapshot {
@@ -1016,6 +1123,16 @@ export async function openMrStore(target?: MrStoreTarget): Promise<MrStore> {
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA busy_timeout = 5000;");
     db.exec(MR_SCHEMA_SQL);
+    const commentCols = db
+      .prepare("PRAGMA table_info(mr_comments)")
+      .all() as Array<{ name?: unknown }>;
+    const colNames = new Set(commentCols.map((c) => String(c.name ?? "")));
+    if (!colNames.has("head_sha")) {
+      db.exec("ALTER TABLE mr_comments ADD COLUMN head_sha TEXT;");
+    }
+    if (!colNames.has("file_fingerprint")) {
+      db.exec("ALTER TABLE mr_comments ADD COLUMN file_fingerprint TEXT;");
+    }
     return new MrStore(dbFile, db);
   } catch (error) {
     try {

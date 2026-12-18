@@ -23,8 +23,10 @@ import {
 import type {
   MrApiEnginePreset,
   MrApiEngineProtocol,
+  MrCommentSide,
   MrLocalCliPreset,
   MrReviewEngineConfig,
+  ReviewRisk,
 } from "./types.js";
 
 export const DEFAULT_ENGINE_TIMEOUT_MS = 90_000;
@@ -158,6 +160,10 @@ export interface CliRunRequest {
   stdin: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
+  idleTimeoutMs?: number;
+  totalTimeoutMs?: number;
+  cwd?: string;
+  onStdoutChunk?: (chunk: string) => void;
   signal?: AbortSignal;
   outputFile?: string;
   schemaFile?: string;
@@ -186,6 +192,12 @@ export interface InvokeReviewEngineOptions {
   userPrompt: string;
   jsonSchema: Record<string, unknown>;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
+  totalTimeoutMs?: number;
+  cwd?: string;
+  repoDir?: string;
+  outputMode?: "json" | "ndjson";
+  onTextChunk?: (chunk: string) => void;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   cliRunnerOverride?: CliRunnerOverride;
@@ -844,6 +856,26 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
+function resolveEffectiveIdleTimeoutMs(
+  timeoutMs: number,
+  explicitIdleMs?: number,
+): number {
+  if (explicitIdleMs !== undefined) return Math.max(1, explicitIdleMs);
+  return timeoutMs < 10_000 ? Math.max(1, timeoutMs) : Math.max(timeoutMs, 120_000);
+}
+
+function resolveEffectiveTotalTimeoutMs(
+  timeoutMs: number,
+  explicitTotalMs?: number,
+  explicitIdleMs?: number,
+): number {
+  if (explicitTotalMs !== undefined) return Math.max(1, explicitTotalMs);
+  if (timeoutMs < 10_000 && explicitIdleMs === undefined) {
+    return Math.max(1, timeoutMs);
+  }
+  return Math.max(timeoutMs * 4, 360_000);
+}
+
 function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
   if (req.signal?.aborted) {
     return Promise.reject(makeAbortError(req.signal.reason));
@@ -862,11 +894,15 @@ function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
       }
     };
 
+    const spawnCwd =
+      req.cwd && fs.existsSync(req.cwd)
+        ? req.cwd
+        : (tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-cli-")));
+
     let child: ReturnType<typeof spawn>;
     try {
-      tmpCwd = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-cli-"));
       child = spawn(req.command, req.args, {
-        cwd: tmpCwd,
+        cwd: spawnCwd,
         env: req.env,
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -882,11 +918,20 @@ function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
       return;
     }
 
+    const idleTimeoutMs = resolveEffectiveIdleTimeoutMs(req.timeoutMs, req.idleTimeoutMs);
+    const totalTimeoutMs = resolveEffectiveTotalTimeoutMs(
+      req.timeoutMs,
+      req.totalTimeoutMs,
+      req.idleTimeoutMs,
+    );
+
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let settled = false;
-    let timedOut = false;
+    let timedOutMessage: string | null = null;
     let aborted = false;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let totalTimer: ReturnType<typeof setTimeout> | undefined;
     let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
 
     const killChild = () => {
@@ -898,8 +943,19 @@ function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
       }
     };
 
+    const resetIdleTimer = () => {
+      if (settled) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (timedOutMessage) return;
+        timedOutMessage = `${req.cli} timed out after ${idleTimeoutMs}ms (idle)`;
+        killChild();
+      }, idleTimeoutMs);
+    };
+
     const cleanup = () => {
-      clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
+      if (totalTimer) clearTimeout(totalTimer);
       if (forceKillTimer) clearTimeout(forceKillTimer);
       if (req.signal) {
         req.signal.removeEventListener("abort", onAbort);
@@ -912,20 +968,32 @@ function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
       killChild();
     };
 
-    const timer = setTimeout(() => {
-      timedOut = true;
+    resetIdleTimer();
+    totalTimer = setTimeout(() => {
+      if (timedOutMessage) return;
+      timedOutMessage = `${req.cli} timed out after ${totalTimeoutMs}ms`;
       killChild();
-    }, req.timeoutMs);
+    }, totalTimeoutMs);
 
     if (req.signal) {
       req.signal.addEventListener("abort", onAbort, { once: true });
     }
 
     child.stdout?.on("data", (chunk: Buffer | string) => {
-      stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutChunks.push(buf);
+      resetIdleTimer();
+      if (req.onStdoutChunk) {
+        try {
+          req.onStdoutChunk(buf.toString("utf8"));
+        } catch {
+          // ignore streaming callback errors
+        }
+      }
     });
     child.stderr?.on("data", (chunk: Buffer | string) => {
       stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      resetIdleTimer();
     });
 
     child.once("error", (error) => {
@@ -948,8 +1016,8 @@ function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
         reject(makeAbortError(req.signal?.reason));
         return;
       }
-      if (timedOut) {
-        reject(new Error(`${req.cli} timed out after ${req.timeoutMs}ms`));
+      if (timedOutMessage) {
+        reject(new Error(timedOutMessage));
         return;
       }
 
@@ -1007,7 +1075,7 @@ export function parseJsonResponseText(rawText: string): unknown {
   );
 }
 
-function isRetryableModelOrCapacityError(message: string): boolean {
+export function isRetryableModelOrCapacityError(message: string): boolean {
   const lower = message.toLowerCase();
   return (
     /\b429\b/.test(lower) ||
@@ -1020,6 +1088,7 @@ function isRetryableModelOrCapacityError(message: string): boolean {
     lower.includes("no capacity") ||
     lower.includes("capacity") ||
     lower.includes("overloaded") ||
+    lower.includes("timed out after") ||
     lower.includes("iteration failed") ||
     lower.includes("model_not_found") ||
     lower.includes("model not found") ||
@@ -1028,6 +1097,285 @@ function isRetryableModelOrCapacityError(message: string): boolean {
     lower.includes("model is not supported") ||
     lower.includes("unavailable")
   );
+}
+
+export interface ParsedNdjsonFindingEvent {
+  type: "finding";
+  path?: string;
+  hunk?: number;
+  side?: MrCommentSide;
+  oldLine?: number;
+  newLine?: number;
+  endOldLine?: number;
+  endNewLine?: number;
+  codeSnippet?: string;
+  title?: string;
+  risk?: ReviewRisk | string;
+  reason?: string;
+  suggestion?: string;
+}
+
+export interface ParsedNdjsonFileReviewedEvent {
+  type: "file_reviewed";
+  path: string;
+  risk?: ReviewRisk | string;
+  summary?: string;
+}
+
+export interface ParsedNdjsonSummaryEvent {
+  type: "summary";
+  summary: string;
+  overallRisk?: ReviewRisk | string;
+}
+
+export type ParsedNdjsonStreamEvent =
+  | ParsedNdjsonFindingEvent
+  | ParsedNdjsonFileReviewedEvent
+  | ParsedNdjsonSummaryEvent;
+
+function parseOptionalInt(val: unknown): number | undefined {
+  return typeof val === "number" && Number.isSafeInteger(val) ? val : undefined;
+}
+
+function parseOptionalSide(val: unknown): MrCommentSide | undefined {
+  return val === "old" || val === "new" || val === "file" ? val : undefined;
+}
+
+function parseOptionalString(val: unknown): string | undefined {
+  return typeof val === "string" && val.trim() ? val.trim() : undefined;
+}
+
+function normalizeFindingObject(
+  raw: Record<string, unknown>,
+  fallbackPath?: string,
+): ParsedNdjsonFindingEvent {
+  const source = isRecord(raw.finding) ? raw.finding : raw;
+  const pathStr = parseOptionalString(source.path ?? raw.path) ?? fallbackPath;
+  const hunk = parseOptionalInt(source.hunk);
+  const side = parseOptionalSide(source.side);
+  const oldLine = parseOptionalInt(source.oldLine ?? source.old_line);
+  const newLine = parseOptionalInt(source.newLine ?? source.new_line);
+  const endOldLine = parseOptionalInt(source.endOldLine ?? source.end_old_line);
+  const endNewLine = parseOptionalInt(source.endNewLine ?? source.end_new_line);
+  const codeSnippet =
+    typeof (source.codeSnippet ?? source.code_snippet) === "string"
+      ? String(source.codeSnippet ?? source.code_snippet)
+      : undefined;
+  const title = parseOptionalString(source.title);
+  const risk = parseOptionalString(source.risk);
+  const reason = parseOptionalString(source.reason ?? source.message);
+  const suggestion = parseOptionalString(source.suggestion);
+
+  return {
+    type: "finding",
+    ...(pathStr ? { path: pathStr } : {}),
+    ...(hunk !== undefined ? { hunk } : {}),
+    ...(side ? { side } : {}),
+    ...(oldLine !== undefined ? { oldLine } : {}),
+    ...(newLine !== undefined ? { newLine } : {}),
+    ...(endOldLine !== undefined ? { endOldLine } : {}),
+    ...(endNewLine !== undefined ? { endNewLine } : {}),
+    ...(codeSnippet !== undefined ? { codeSnippet } : {}),
+    ...(title ? { title } : {}),
+    ...(risk ? { risk } : {}),
+    ...(reason ? { reason } : {}),
+    ...(suggestion ? { suggestion } : {}),
+  };
+}
+
+/**
+ * Incremental parser for NDJSON code review streams (`finding`, `file_reviewed`, `summary`)
+ * with end-of-stream full-JSON fallback when an engine emits a single JSON envelope instead of NDJSON.
+ */
+export class NdjsonFindingStreamParser {
+  private lineBuffer = "";
+  private rawText = "";
+  private emittedCount = 0;
+
+  push(chunk: string): ParsedNdjsonStreamEvent[] {
+    if (!chunk) return [];
+    this.rawText += chunk;
+    this.lineBuffer += chunk;
+    const events: ParsedNdjsonStreamEvent[] = [];
+
+    let idx = this.lineBuffer.indexOf("\n");
+    while (idx !== -1) {
+      const line = this.lineBuffer.slice(0, idx);
+      this.lineBuffer = this.lineBuffer.slice(idx + 1);
+      const parsed = this.parseLine(line);
+      if (parsed) {
+        this.emittedCount += 1;
+        events.push(parsed);
+      }
+      idx = this.lineBuffer.indexOf("\n");
+    }
+
+    return events;
+  }
+
+  flush(): ParsedNdjsonStreamEvent[] {
+    const events: ParsedNdjsonStreamEvent[] = [];
+    if (this.lineBuffer.trim()) {
+      const parsed = this.parseLine(this.lineBuffer);
+      this.lineBuffer = "";
+      if (parsed) {
+        this.emittedCount += 1;
+        events.push(parsed);
+      }
+    } else {
+      this.lineBuffer = "";
+    }
+
+    if (this.emittedCount === 0 && this.rawText.trim()) {
+      const fallback = this.parseFallbackJson(this.rawText);
+      for (const ev of fallback) {
+        this.emittedCount += 1;
+        events.push(ev);
+      }
+    }
+    return events;
+  }
+
+  private parseLine(rawLine: string): ParsedNdjsonStreamEvent | null {
+    const trimmed = rawLine.replace(/\r$/, "").trim();
+    if (!trimmed || trimmed.startsWith("```")) return null;
+
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      const first = trimmed.indexOf("{");
+      const last = trimmed.lastIndexOf("}");
+      if (first !== -1 && last > first) {
+        try {
+          parsed = JSON.parse(trimmed.slice(first, last + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+
+    if (!isRecord(parsed)) return null;
+    return this.interpretObject(parsed);
+  }
+
+  private interpretObject(obj: Record<string, unknown>): ParsedNdjsonStreamEvent | null {
+    const type = typeof obj.type === "string" ? obj.type.trim() : "";
+    if (type === "finding") {
+      return normalizeFindingObject(obj);
+    }
+    if (type === "file_reviewed" || type === "file_done") {
+      const filePath = parseOptionalString(obj.path);
+      if (!filePath) return null;
+      const risk = parseOptionalString(obj.risk);
+      const summary = parseOptionalString(obj.summary);
+      return {
+        type: "file_reviewed",
+        path: filePath,
+        ...(risk ? { risk } : {}),
+        ...(summary ? { summary } : {}),
+      };
+    }
+    if (type === "summary") {
+      const summary = parseOptionalString(obj.summary) ?? "";
+      const overallRisk = parseOptionalString(obj.overallRisk ?? obj.overall_risk ?? obj.risk);
+      return {
+        type: "summary",
+        summary,
+        ...(overallRisk ? { overallRisk } : {}),
+      };
+    }
+    return null;
+  }
+
+  private parseFallbackJson(raw: string): ParsedNdjsonStreamEvent[] {
+    let parsed: unknown;
+    try {
+      parsed = parseJsonResponseText(raw);
+    } catch {
+      return [];
+    }
+    if (!isRecord(parsed)) return [];
+
+    const direct = this.interpretObject(parsed);
+    if (direct) return [direct];
+
+    const out: ParsedNdjsonStreamEvent[] = [];
+
+    if (Array.isArray(parsed.findings)) {
+      for (const entry of parsed.findings) {
+        if (isRecord(entry)) {
+          out.push(normalizeFindingObject(entry));
+        }
+      }
+    }
+
+    if (Array.isArray(parsed.items)) {
+      for (const entry of parsed.items) {
+        if (isRecord(entry)) {
+          out.push(normalizeFindingObject(entry));
+        }
+      }
+    }
+
+    if (Array.isArray(parsed.files)) {
+      for (const fileEntry of parsed.files) {
+        if (!isRecord(fileEntry)) continue;
+        const filePath = parseOptionalString(fileEntry.path);
+        const list = Array.isArray(fileEntry.findings)
+          ? fileEntry.findings
+          : Array.isArray(fileEntry.items)
+            ? fileEntry.items
+            : [];
+        for (const item of list) {
+          if (isRecord(item)) {
+            out.push(normalizeFindingObject(item, filePath));
+          }
+        }
+        if (filePath) {
+          const risk = parseOptionalString(fileEntry.risk);
+          const summary = parseOptionalString(fileEntry.summary);
+          out.push({
+            type: "file_reviewed",
+            path: filePath,
+            ...(risk ? { risk } : {}),
+            ...(summary ? { summary } : {}),
+          });
+        }
+      }
+    }
+
+    if (Array.isArray(parsed.files_reviewed)) {
+      for (const entry of parsed.files_reviewed) {
+        if (typeof entry === "string" && entry.trim()) {
+          out.push({ type: "file_reviewed", path: entry.trim() });
+        } else if (isRecord(entry)) {
+          const filePath = parseOptionalString(entry.path);
+          if (filePath) {
+            const risk = parseOptionalString(entry.risk);
+            const summary = parseOptionalString(entry.summary);
+            out.push({
+              type: "file_reviewed",
+              path: filePath,
+              ...(risk ? { risk } : {}),
+              ...(summary ? { summary } : {}),
+            });
+          }
+        }
+      }
+    }
+
+    if (typeof parsed.summary === "string" && parsed.summary.trim()) {
+      const overallRisk = parseOptionalString(parsed.overallRisk ?? parsed.overall_risk);
+      out.push({
+        type: "summary",
+        summary: parsed.summary.trim(),
+        ...(overallRisk ? { overallRisk } : {}),
+      });
+    }
+
+    return out;
+  }
 }
 
 function extractCodexNdjsonOutput(stdout: string): {
@@ -1115,6 +1463,9 @@ function unwrapAgyOutput(stdout: string): string {
         if (Array.isArray(val.items)) {
           return JSON.stringify(val);
         }
+        if (typeof val.response === "string" && val.response.trim()) {
+          return val.response;
+        }
         if (typeof val.text === "string" && val.text.trim()) {
           return val.text;
         }
@@ -1137,6 +1488,108 @@ function unwrapAgyOutput(stdout: string): string {
     }
   }
   return trimmed;
+}
+
+function createLineBuffer(onLine: (line: string) => void): {
+  push: (chunk: string) => void;
+  flush: () => void;
+} {
+  let buf = "";
+  return {
+    push(chunk: string) {
+      if (!chunk) return;
+      buf += chunk;
+      let idx = buf.indexOf("\n");
+      while (idx !== -1) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        onLine(line);
+        idx = buf.indexOf("\n");
+      }
+    },
+    flush() {
+      if (buf) {
+        const rest = buf;
+        buf = "";
+        onLine(rest);
+      }
+    },
+  };
+}
+
+function unwrapStreamingEventText(
+  event: Record<string, unknown>,
+): { delta?: string; full?: string; directLine?: boolean } {
+  if (
+    event.event === "step_update" &&
+    isRecord(event.step_update) &&
+    event.step_update.step_type === "agent_response" &&
+    typeof event.step_update.text_delta === "string"
+  ) {
+    return { delta: event.step_update.text_delta };
+  }
+  if (
+    event.event === "result" &&
+    isRecord(event.result) &&
+    typeof event.result.response === "string"
+  ) {
+    return { full: event.result.response };
+  }
+  const type = typeof event.type === "string" ? event.type : "";
+  if (type === "finding" || type === "file_reviewed" || type === "file_done" || type === "summary") {
+    return { directLine: true };
+  }
+  if (type === "content_block_delta" && isRecord(event.delta) && typeof event.delta.text === "string") {
+    return { delta: event.delta.text };
+  }
+  if (
+    (type === "item.agent_message.delta" ||
+      type === "agent_message.delta" ||
+      type === "response.output_text.delta") &&
+    typeof event.delta === "string"
+  ) {
+    return { delta: event.delta };
+  }
+  if (isRecord(event.delta) && typeof event.delta.text === "string") {
+    return { delta: event.delta.text };
+  }
+  if (typeof event.delta === "string") {
+    return { delta: event.delta };
+  }
+  if (type === "assistant" && isRecord(event.message) && Array.isArray(event.message.content)) {
+    const joined = event.message.content
+      .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+      .join("");
+    if (joined) return { full: joined };
+  }
+  if (
+    (type === "item.completed" || type === "item.updated") &&
+    isRecord(event.item) &&
+    event.item.type === "agent_message" &&
+    typeof event.item.text === "string"
+  ) {
+    return { full: event.item.text };
+  }
+  if (type === "text" && typeof event.text === "string") {
+    return { delta: event.text };
+  }
+  if (typeof event.result === "string" && event.result) {
+    return { full: event.result };
+  }
+  if (Array.isArray(event.steps)) {
+    const parts: string[] = [];
+    for (const step of event.steps) {
+      if (!isRecord(step) || step.type !== "model_output") continue;
+      const content = Array.isArray(step.content) ? step.content : [];
+      for (const part of content) {
+        if (isRecord(part) && part.type === "text" && typeof part.text === "string") {
+          parts.push(part.text);
+        }
+      }
+    }
+    if (parts.length > 0) return { full: parts.join("") };
+  }
+  return {};
 }
 
 async function invokeCodexCli(
@@ -1165,6 +1618,7 @@ async function invokeCodexCli(
     (options.config.mr?.timeout_sec
       ? options.config.mr.timeout_sec * 1000
       : DEFAULT_ENGINE_TIMEOUT_MS);
+  const isNdjson = options.outputMode === "ndjson";
 
   let lastError: Error | null = null;
   for (let i = 0; i < candidates.length; i += 1) {
@@ -1173,7 +1627,7 @@ async function invokeCodexCli(
       throw makeAbortError(options.signal.reason);
     }
 
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-codex-"), );
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-codex-"));
     try {
       if (process.platform !== "win32") {
         fs.chmodSync(tmpDir, 0o700);
@@ -1185,6 +1639,7 @@ async function invokeCodexCli(
         mode: 0o600,
       });
 
+      const workDir = options.cwd && fs.existsSync(options.cwd) ? options.cwd : undefined;
       const args = [
         "exec",
         "--ephemeral",
@@ -1194,14 +1649,52 @@ async function invokeCodexCli(
         "read-only",
         "-c",
         'approval_policy="never"',
+        ...(workDir ? ["-C", workDir] : []),
+        ...(options.repoDir && fs.existsSync(options.repoDir) ? ["--add-dir", options.repoDir] : []),
         "-m",
         model,
-        "--output-schema",
-        schemaFile,
+        ...(!isNdjson ? ["--output-schema", schemaFile] : []),
         "-o",
         outputFile,
         "-",
       ];
+
+      let streamedText = "";
+      let lastFullText = "";
+      const emitDelta = (chunk: string) => {
+        if (!chunk) return;
+        streamedText += chunk;
+        options.onTextChunk?.(chunk);
+      };
+      const lineBuf = createLineBuffer((rawLine) => {
+        const trimmed = rawLine.replace(/\r$/, "").trim();
+        if (!trimmed) return;
+        try {
+          const parsed = JSON.parse(trimmed) as unknown;
+          if (!isRecord(parsed)) return;
+          const info = unwrapStreamingEventText(parsed);
+          if (info.directLine) {
+            emitDelta(`${trimmed}\n`);
+          } else if (info.delta) {
+            emitDelta(info.delta);
+          } else if (info.full) {
+            if (streamedText && info.full.trim() === streamedText.trim()) {
+              lastFullText = info.full;
+            } else if (info.full.startsWith(lastFullText)) {
+              const suffix = info.full.slice(lastFullText.length);
+              lastFullText = info.full;
+              if (suffix && !streamedText.endsWith(suffix)) {
+                emitDelta(suffix);
+              }
+            } else if (!streamedText) {
+              lastFullText = info.full;
+              emitDelta(info.full);
+            }
+          }
+        } catch {
+          // ignore non-JSON stdout lines during live streaming
+        }
+      });
 
       const runResult = await runCli({
         cli: "codex",
@@ -1210,11 +1703,16 @@ async function invokeCodexCli(
         stdin: combinedPrompt,
         env: childEnv,
         timeoutMs,
+        ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+        ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
+        ...(workDir ? { cwd: workDir } : {}),
+        ...(options.onTextChunk ? { onStdoutChunk: (chunk) => lineBuf.push(chunk) } : {}),
         signal: options.signal,
         outputFile,
-        schemaFile,
+        ...(!isNdjson ? { schemaFile } : {}),
         model,
       });
+      lineBuf.flush();
 
       const fileText =
         runResult.outputFileText?.trim() ||
@@ -1237,7 +1735,7 @@ async function invokeCodexCli(
         throw err;
       }
 
-      const rawText = fileText || agentText || runResult.stdout.trim();
+      const rawText = fileText || agentText || streamedText || runResult.stdout.trim();
       if (!rawText) {
         const detail = ndjsonError ? `: ${redactProxyCredentials(ndjsonError)}` : "";
         const err = new Error(`Codex CLI returned no review output${detail}`);
@@ -1250,6 +1748,13 @@ async function invokeCodexCli(
           continue;
         }
         throw err;
+      }
+
+      if (isNdjson) {
+        if (!streamedText && rawText) {
+          options.onTextChunk?.(rawText);
+        }
+        return { model, rawText, parsed: { rawText } };
       }
 
       const parsed = parseJsonResponseText(rawText);
@@ -1292,7 +1797,7 @@ async function invokeAgyCli(
 
   const agySystemPrompt =
     `${options.systemPrompt}\n\n` +
-    "IMPORTANT: Perform this review directly in-process. Do NOT call baton, baton spawn, or delegate to any Baton subagents.";
+    "IMPORTANT: Perform this review directly in-process in read-only mode. Do NOT call baton, baton spawn, modify files, or delegate to any Baton subagents.";
   const combinedPrompt = `${agySystemPrompt}\n\n---\n\n${options.userPrompt}`;
   const schemaJson = JSON.stringify(options.jsonSchema);
   const timeoutMs =
@@ -1300,6 +1805,7 @@ async function invokeAgyCli(
     (options.config.mr?.timeout_sec
       ? options.config.mr.timeout_sec * 1000
       : DEFAULT_ENGINE_TIMEOUT_MS);
+  const isNdjson = options.outputMode === "ndjson";
 
   let lastError: Error | null = null;
   for (let i = 0; i < candidates.length; i += 1) {
@@ -1308,11 +1814,13 @@ async function invokeAgyCli(
       throw makeAbortError(options.signal.reason);
     }
 
+    const workDir = options.cwd && fs.existsSync(options.cwd) ? options.cwd : undefined;
     const args = [
       "--output-format",
-      "json",
-      "--json-schema",
-      schemaJson,
+      isNdjson ? "stream-json" : "json",
+      ...(!isNdjson ? ["--json-schema", schemaJson] : []),
+      ...(workDir ? ["--add-dir", workDir] : []),
+      ...(options.repoDir && fs.existsSync(options.repoDir) ? ["--add-dir", options.repoDir] : []),
       "--model",
       model,
       "--disable-slash-commands",
@@ -1322,6 +1830,43 @@ async function invokeAgyCli(
     ];
 
     try {
+      let streamedText = "";
+      let lastFullText = "";
+      const emitDelta = (chunk: string) => {
+        if (!chunk) return;
+        streamedText += chunk;
+        options.onTextChunk?.(chunk);
+      };
+      const lineBuf = createLineBuffer((rawLine) => {
+        const trimmed = rawLine.replace(/\r$/, "").trim();
+        if (!trimmed) return;
+        try {
+          const parsed = JSON.parse(trimmed) as unknown;
+          if (!isRecord(parsed)) return;
+          const info = unwrapStreamingEventText(parsed);
+          if (info.directLine) {
+            emitDelta(`${trimmed}\n`);
+          } else if (info.delta) {
+            emitDelta(info.delta);
+          } else if (info.full) {
+            if (streamedText && info.full.trim() === streamedText.trim()) {
+              lastFullText = info.full;
+            } else if (info.full.startsWith(lastFullText)) {
+              const suffix = info.full.slice(lastFullText.length);
+              lastFullText = info.full;
+              if (suffix && !streamedText.endsWith(suffix)) {
+                emitDelta(suffix);
+              }
+            } else if (!streamedText) {
+              lastFullText = info.full;
+              emitDelta(info.full);
+            }
+          }
+        } catch {
+          // ignore non-JSON stdout lines during live streaming
+        }
+      });
+
       const runResult = await runCli({
         cli: "agy",
         command,
@@ -1329,9 +1874,14 @@ async function invokeAgyCli(
         stdin: "",
         env: childEnv,
         timeoutMs,
+        ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+        ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
+        ...(workDir ? { cwd: workDir } : {}),
+        ...(options.onTextChunk ? { onStdoutChunk: (chunk) => lineBuf.push(chunk) } : {}),
         signal: options.signal,
         model,
       });
+      lineBuf.flush();
 
       if (runResult.exitCode !== 0) {
         const detail = redactProxyCredentials(
@@ -1345,6 +1895,14 @@ async function invokeAgyCli(
           continue;
         }
         throw err;
+      }
+
+      if (isNdjson) {
+        const rawText = streamedText || unwrapAgyOutput(runResult.stdout);
+        if (!streamedText && rawText) {
+          options.onTextChunk?.(rawText);
+        }
+        return { model, rawText, parsed: { rawText } };
       }
 
       const rawText = unwrapAgyOutput(runResult.stdout);
@@ -1394,13 +1952,63 @@ function resolveCurlBinary(env: NodeJS.ProcessEnv): string | null {
   return null;
 }
 
+function extractSseDeltaText(
+  protocol: MrApiEngineProtocol,
+  dataLine: string,
+): string {
+  const trimmed = dataLine.trim();
+  if (!trimmed || trimmed === "[DONE]") return "";
+  let payload: unknown;
+  try {
+    payload = JSON.parse(trimmed);
+  } catch {
+    return "";
+  }
+  if (!isRecord(payload)) return "";
+
+  if (protocol === "openai-compatible") {
+    const choices = Array.isArray(payload.choices) ? payload.choices : [];
+    const first = isRecord(choices[0]) ? choices[0] : null;
+    const delta = first && isRecord(first.delta) ? first.delta : null;
+    if (typeof delta?.content === "string") {
+      return delta.content;
+    }
+    const message = first && isRecord(first.message) ? first.message : null;
+    if (typeof message?.content === "string") {
+      return message.content;
+    }
+    return "";
+  }
+
+  if (protocol === "gemini") {
+    const candidates = Array.isArray(payload.candidates) ? payload.candidates : [];
+    const first = isRecord(candidates[0]) ? candidates[0] : null;
+    const content = first && isRecord(first.content) ? first.content : null;
+    const parts = content && Array.isArray(content.parts) ? content.parts : [];
+    return parts
+      .map((part) => (isRecord(part) && typeof part.text === "string" ? part.text : ""))
+      .join("");
+  }
+
+  if (payload.type === "content_block_delta" && isRecord(payload.delta) && typeof payload.delta.text === "string") {
+    return payload.delta.text;
+  }
+  if (isRecord(payload.delta) && typeof payload.delta.text === "string") {
+    return payload.delta.text;
+  }
+  return "";
+}
+
 async function postJsonViaCurl(options: {
   url: string;
   headers: Record<string, string>;
   body: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
+  idleTimeoutMs?: number;
+  totalTimeoutMs?: number;
   signal?: AbortSignal;
+  onRawChunk?: (chunk: string) => void;
 }): Promise<{ status: number; text: string }> {
   const curlBin = resolveCurlBinary(options.env);
   if (!curlBin) {
@@ -1427,14 +2035,22 @@ async function postJsonViaCurl(options: {
     mode: 0o600,
   });
 
+  const idleTimeoutMs = resolveEffectiveIdleTimeoutMs(options.timeoutMs, options.idleTimeoutMs);
+  const totalTimeoutMs = resolveEffectiveTotalTimeoutMs(
+    options.timeoutMs,
+    options.totalTimeoutMs,
+    options.idleTimeoutMs,
+  );
+
   try {
     return await new Promise<{ status: number; text: string }>((resolve, reject) => {
       const child = spawn(
         curlBin,
         [
           "-sS",
+          ...(options.onRawChunk ? ["-N"] : []),
           "--max-time",
-          String(Math.max(1, Math.ceil(options.timeoutMs / 1000))),
+          String(Math.max(1, Math.ceil(totalTimeoutMs / 1000))),
           "--config",
           cfgFile,
           "--data-binary",
@@ -1452,12 +2068,28 @@ async function postJsonViaCurl(options: {
       const stderrChunks: Buffer[] = [];
       let settled = false;
       let aborted = false;
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      let totalTimer: ReturnType<typeof setTimeout> | undefined;
 
       const cleanup = () => {
-        clearTimeout(timer);
+        if (idleTimer) clearTimeout(idleTimer);
+        if (totalTimer) clearTimeout(totalTimer);
         if (options.signal) {
           options.signal.removeEventListener("abort", onAbort);
         }
+      };
+
+      const resetIdle = () => {
+        if (settled) return;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          if (!child.killed) child.kill("SIGTERM");
+          if (!settled) {
+            settled = true;
+            cleanup();
+            reject(new Error(`API request timed out after ${idleTimeoutMs}ms`));
+          }
+        }, idleTimeoutMs);
       };
 
       const onAbort = () => {
@@ -1465,24 +2097,29 @@ async function postJsonViaCurl(options: {
         if (!child.killed) child.kill("SIGTERM");
       };
 
-      const timer = setTimeout(() => {
+      resetIdle();
+      totalTimer = setTimeout(() => {
         if (!child.killed) child.kill("SIGTERM");
         if (!settled) {
           settled = true;
           cleanup();
-          reject(new Error(`API request timed out after ${options.timeoutMs}ms`));
+          reject(new Error(`API request timed out after ${totalTimeoutMs}ms`));
         }
-      }, options.timeoutMs);
+      }, totalTimeoutMs);
 
       if (options.signal) {
         options.signal.addEventListener("abort", onAbort, { once: true });
       }
 
       child.stdout?.on("data", (c: Buffer | string) => {
-        stdoutChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+        const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+        stdoutChunks.push(buf);
+        resetIdle();
+        options.onRawChunk?.(buf.toString("utf8"));
       });
       child.stderr?.on("data", (c: Buffer | string) => {
         stderrChunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+        resetIdle();
       });
 
       child.once("error", (err) => {
@@ -1534,9 +2171,12 @@ async function postJsonRequest(options: {
   effectiveProxy: EffectiveProxy | null;
   baseEnv: NodeJS.ProcessEnv;
   timeoutMs: number;
+  idleTimeoutMs?: number;
+  totalTimeoutMs?: number;
   signal?: AbortSignal;
   fetchOverride?: ReviewFetchLike;
-}): Promise<{ status: number; text: string }> {
+  onRawChunk?: (chunk: string) => void;
+}): Promise<{ status: number; text: string; contentType: string }> {
   if (
     !options.fetchOverride &&
     options.effectiveProxy &&
@@ -1547,30 +2187,52 @@ async function postJsonRequest(options: {
       stripMrAuthEnv(options.baseEnv),
       options.effectiveProxy,
     );
-    return postJsonViaCurl({
+    const res = await postJsonViaCurl({
       url: options.url,
       headers: options.headers,
       body: options.body,
       env: proxyEnv,
       timeoutMs: options.timeoutMs,
+      idleTimeoutMs: options.idleTimeoutMs,
+      totalTimeoutMs: options.totalTimeoutMs,
       signal: options.signal,
+      onRawChunk: options.onRawChunk,
     });
+    return { ...res, contentType: "" };
   }
 
   const doFetch = options.fetchOverride ?? fetch;
   const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error(`API request timed out after ${options.timeoutMs}ms`));
-  }, options.timeoutMs);
+  const idleTimeoutMs = resolveEffectiveIdleTimeoutMs(options.timeoutMs, options.idleTimeoutMs);
+  const totalTimeoutMs = resolveEffectiveTotalTimeoutMs(
+    options.timeoutMs,
+    options.totalTimeoutMs,
+    options.idleTimeoutMs,
+  );
+  let timedOutMessage: string | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const resetIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      timedOutMessage = `API request timed out after ${idleTimeoutMs}ms`;
+      controller.abort(new Error(timedOutMessage));
+    }, idleTimeoutMs);
+  };
+
+  resetIdle();
+  const totalTimer = setTimeout(() => {
+    timedOutMessage = `API request timed out after ${totalTimeoutMs}ms`;
+    controller.abort(new Error(timedOutMessage));
+  }, totalTimeoutMs);
 
   const onExternalAbort = () => {
     controller.abort(options.signal?.reason);
   };
   if (options.signal) {
     if (options.signal.aborted) {
-      clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
+      clearTimeout(totalTimer);
       throw makeAbortError(options.signal.reason);
     }
     options.signal.addEventListener("abort", onExternalAbort, { once: true });
@@ -1583,14 +2245,65 @@ async function postJsonRequest(options: {
       body: options.body,
       signal: controller.signal,
     });
+    resetIdle();
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+
+    if (options.onRawChunk && response.body && response.status >= 200 && response.status < 300) {
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let fullText = "";
+      const onStreamAbort = () => {
+        reader.cancel().catch(() => {});
+      };
+      controller.signal.addEventListener("abort", onStreamAbort, { once: true });
+      try {
+        while (true) {
+          if (controller.signal.aborted) {
+            if (options.signal?.aborted) {
+              throw makeAbortError(options.signal.reason);
+            }
+            throw new Error(timedOutMessage ?? `API request timed out after ${idleTimeoutMs}ms`);
+          }
+          const { value, done } = await reader.read();
+          if (done) {
+            if (controller.signal.aborted) {
+              if (options.signal?.aborted) {
+                throw makeAbortError(options.signal.reason);
+              }
+              throw new Error(timedOutMessage ?? `API request timed out after ${idleTimeoutMs}ms`);
+            }
+            break;
+          }
+          resetIdle();
+          const chunk = decoder.decode(value, { stream: true });
+          if (chunk) {
+            fullText += chunk;
+            if (contentType.includes("text/event-stream") || fullText.trimStart().startsWith("data:")) {
+              options.onRawChunk(chunk);
+            }
+          }
+        }
+      } finally {
+        controller.signal.removeEventListener("abort", onStreamAbort);
+      }
+      const tail = decoder.decode();
+      if (tail) {
+        fullText += tail;
+        if (contentType.includes("text/event-stream") || fullText.trimStart().startsWith("data:")) {
+          options.onRawChunk(tail);
+        }
+      }
+      return { status: response.status, text: fullText, contentType };
+    }
+
     const text = await response.text();
-    return { status: response.status, text };
+    return { status: response.status, text, contentType };
   } catch (error) {
     if (options.signal?.aborted) {
       throw makeAbortError(options.signal.reason);
     }
-    if (timedOut) {
-      throw new Error(`API request timed out after ${options.timeoutMs}ms`);
+    if (timedOutMessage) {
+      throw new Error(timedOutMessage);
     }
     throw new Error(
       redactProxyCredentials(
@@ -1598,7 +2311,8 @@ async function postJsonRequest(options: {
       ),
     );
   } finally {
-    clearTimeout(timer);
+    if (idleTimer) clearTimeout(idleTimer);
+    clearTimeout(totalTimer);
     if (options.signal) {
       options.signal.removeEventListener("abort", onExternalAbort);
     }
@@ -1691,6 +2405,9 @@ async function invokeApiKeyEngine(
       ? ({ source: "direct" } satisfies EffectiveProxy)
       : resolveEffectiveProxyFromParts(config.proxy, undefined);
 
+  const isNdjson = options.outputMode === "ndjson";
+  const wantsStream = isNdjson || Boolean(options.onTextChunk);
+
   let url: string;
   let headers: Record<string, string>;
   let bodyObj: Record<string, unknown>;
@@ -1707,11 +2424,14 @@ async function invokeApiKeyEngine(
         { role: "system", content: systemPrompt },
         { role: "user", content: userPrompt },
       ],
-      response_format: { type: "json_object" },
+      ...(!isNdjson ? { response_format: { type: "json_object" } } : {}),
+      ...(wantsStream ? { stream: true } : {}),
       temperature: 0.1,
     };
   } else if (protocol === "gemini") {
-    url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
+    url = wantsStream
+      ? `${baseUrl}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`
+      : `${baseUrl}/models/${encodeURIComponent(model)}:generateContent`;
     headers = {
       "Content-Type": "application/json",
       "x-goog-api-key": apiKey,
@@ -1727,8 +2447,12 @@ async function invokeApiKeyEngine(
         },
       ],
       generationConfig: {
-        responseMimeType: "application/json",
-        responseSchema: stripAdditionalPropertiesForGemini(jsonSchema),
+        ...(!isNdjson
+          ? {
+              responseMimeType: "application/json",
+              responseSchema: stripAdditionalPropertiesForGemini(jsonSchema),
+            }
+          : {}),
         temperature: 0.1,
       },
     };
@@ -1744,20 +2468,37 @@ async function invokeApiKeyEngine(
       max_tokens: 4096,
       system: systemPrompt,
       messages: [{ role: "user", content: userPrompt }],
+      ...(wantsStream ? { stream: true } : {}),
       temperature: 0.1,
     };
   }
 
-  const { status, text } = await postJsonRequest({
+  let sseAccumulated = "";
+  const sseLineBuf = createLineBuffer((rawLine) => {
+    const trimmed = rawLine.replace(/\r$/, "");
+    if (!trimmed.startsWith("data:")) return;
+    const dataPayload = trimmed.slice(5).trim();
+    const delta = extractSseDeltaText(protocol, dataPayload);
+    if (delta) {
+      sseAccumulated += delta;
+      options.onTextChunk?.(delta);
+    }
+  });
+
+  const { status, text, contentType } = await postJsonRequest({
     url,
     headers,
     body: JSON.stringify(bodyObj),
     effectiveProxy,
     baseEnv: options.env ?? process.env,
     timeoutMs,
+    idleTimeoutMs: options.idleTimeoutMs,
+    totalTimeoutMs: options.totalTimeoutMs,
     signal: options.signal,
     fetchOverride: options.fetchOverride,
+    ...(wantsStream ? { onRawChunk: (chunk) => sseLineBuf.push(chunk) } : {}),
   });
+  sseLineBuf.flush();
 
   if (status < 200 || status >= 300) {
     const snippet = redactSecret(text.trim().slice(0, 400), apiKey);
@@ -1766,7 +2507,41 @@ async function invokeApiKeyEngine(
     );
   }
 
-  const rawText = extractApiResponseText(protocol, text);
+  const looksLikeSse =
+    contentType.includes("text/event-stream") ||
+    text.trimStart().startsWith("data:");
+
+  let rawText: string;
+  if (sseAccumulated) {
+    rawText = sseAccumulated;
+  } else if (looksLikeSse) {
+    // Parse SSE lines if response was buffered without onRawChunk (e.g. proxy curl without streaming)
+    const fallbackBuf = createLineBuffer((rawLine) => {
+      const trimmed = rawLine.replace(/\r$/, "");
+      if (!trimmed.startsWith("data:")) return;
+      const delta = extractSseDeltaText(protocol, trimmed.slice(5).trim());
+      if (delta) {
+        sseAccumulated += delta;
+        options.onTextChunk?.(delta);
+      }
+    });
+    fallbackBuf.push(text);
+    fallbackBuf.flush();
+    rawText = sseAccumulated;
+    if (!rawText) {
+      throw new Error(`Engine "${engine.id}" (${protocol}) returned empty SSE stream`);
+    }
+  } else {
+    rawText = extractApiResponseText(protocol, text);
+    if (wantsStream && rawText) {
+      options.onTextChunk?.(rawText);
+    }
+  }
+
+  if (isNdjson) {
+    return { model, rawText, parsed: { rawText } };
+  }
+
   const parsed = parseJsonResponseText(rawText);
   return { model, rawText, parsed };
 }
@@ -1882,20 +2657,26 @@ async function invokeGeminiApiCli(
   const timeoutMs =
     options.timeoutMs ??
     (config.mr?.timeout_sec ? config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
+  const isNdjson = options.outputMode === "ndjson";
+  const wantsStream = isNdjson || Boolean(options.onTextChunk);
 
   const jsonBody = JSON.stringify({
     store: false,
-    response_format: {
-      type: "text",
-      mime_type: "application/json",
-      schema: stripAdditionalPropertiesForGemini(options.jsonSchema),
-    },
+    ...(!isNdjson
+      ? {
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: stripAdditionalPropertiesForGemini(options.jsonSchema),
+          },
+        }
+      : {}),
   });
 
   const args = [
     "generate",
     "--stdin",
-    "--stream=false",
+    wantsStream ? "--stream" : "--stream=false",
     "-o",
     "json",
     "--no-interactive",
@@ -1907,6 +2688,41 @@ async function invokeGeminiApiCli(
     jsonBody,
   ];
 
+  let streamedText = "";
+  let lastFullText = "";
+  const emitDelta = (chunk: string) => {
+    if (!chunk) return;
+    streamedText += chunk;
+    options.onTextChunk?.(chunk);
+  };
+  const lineBuf = createLineBuffer((rawLine) => {
+    const trimmed = rawLine.replace(/\r$/, "").trim();
+    if (!trimmed) return;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!isRecord(parsed)) return;
+      const info = unwrapStreamingEventText(parsed);
+      if (info.directLine) {
+        emitDelta(`${trimmed}\n`);
+      } else if (info.delta) {
+        emitDelta(info.delta);
+      } else if (info.full) {
+        if (info.full.startsWith(lastFullText)) {
+          const suffix = info.full.slice(lastFullText.length);
+          lastFullText = info.full;
+          if (suffix && !streamedText.endsWith(suffix)) {
+            emitDelta(suffix);
+          }
+        } else if (!streamedText) {
+          lastFullText = info.full;
+          emitDelta(info.full);
+        }
+      }
+    } catch {
+      // ignore non-JSON stdout lines during live streaming
+    }
+  });
+
   const runResult = await runCli({
     cli: engine.id,
     command,
@@ -1914,9 +2730,14 @@ async function invokeGeminiApiCli(
     stdin: options.userPrompt,
     env: childEnv,
     timeoutMs,
+    ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+    ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
+    ...(options.cwd && fs.existsSync(options.cwd) ? { cwd: options.cwd } : {}),
+    ...(wantsStream ? { onStdoutChunk: (chunk) => lineBuf.push(chunk) } : {}),
     signal: options.signal,
     model,
   });
+  lineBuf.flush();
 
   if (runResult.exitCode !== 0) {
     const detail = redactProxyCredentials(
@@ -1925,6 +2746,21 @@ async function invokeGeminiApiCli(
     throw new Error(
       `gemini-api CLI exited with code ${runResult.exitCode ?? "unknown"}${detail ? `: ${detail}` : ""}`,
     );
+  }
+
+  if (isNdjson) {
+    let rawText = streamedText;
+    if (!rawText) {
+      try {
+        rawText = extractGeminiApiCliOutput(runResult.stdout);
+      } catch {
+        rawText = runResult.stdout.trim();
+      }
+      if (rawText) {
+        options.onTextChunk?.(rawText);
+      }
+    }
+    return { model, rawText, parsed: { rawText } };
   }
 
   const rawText = extractGeminiApiCliOutput(runResult.stdout);
@@ -1962,6 +2798,8 @@ async function invokeCustomLocalCli(
     options.timeoutMs ??
     (config.mr?.timeout_sec ? config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
 
+  const isNdjson = options.outputMode === "ndjson";
+  let streamedText = "";
   const runResult = await runCli({
     cli: engine.id,
     command,
@@ -1969,6 +2807,17 @@ async function invokeCustomLocalCli(
     stdin: combinedPrompt,
     env: childEnv,
     timeoutMs,
+    ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+    ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
+    ...(options.cwd && fs.existsSync(options.cwd) ? { cwd: options.cwd } : {}),
+    ...(options.onTextChunk
+      ? {
+          onStdoutChunk: (chunk) => {
+            streamedText += chunk;
+            options.onTextChunk?.(chunk);
+          },
+        }
+      : {}),
     signal: options.signal,
     model,
   });
@@ -1983,6 +2832,12 @@ async function invokeCustomLocalCli(
   }
 
   const rawText = unwrapCustomCliOutput(runResult.stdout);
+  if (isNdjson) {
+    if (!streamedText && rawText) {
+      options.onTextChunk?.(rawText);
+    }
+    return { model, rawText, parsed: { rawText } };
+  }
   const parsed = parseJsonResponseText(rawText);
   return { model, rawText, parsed };
 }

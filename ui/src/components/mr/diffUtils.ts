@@ -1,6 +1,8 @@
 import type {
   EngineReviewResult,
+  MrCommentSide,
   MrFileDiff,
+  ReviewHunkItem,
   ReviewRisk,
   SynthesizedReviewResult,
   TranslateFn,
@@ -707,4 +709,94 @@ export function paginateDiffHunks(
     endLine,
     slices,
   };
+}
+
+export function getReviewFindingKey(item: ReviewHunkItem): string {
+  if (item.id && item.id.trim()) {
+    return item.id.trim();
+  }
+  return `${item.hunk}:${item.side ?? ""}:${item.newLine ?? item.oldLine ?? 0}:${item.reason.slice(0, 48)}`;
+}
+
+export function upsertReviewItems(
+  existing: readonly ReviewHunkItem[],
+  incoming: readonly ReviewHunkItem[],
+): ReviewHunkItem[] {
+  const map = new Map<string, ReviewHunkItem>();
+  for (const item of existing) {
+    map.set(getReviewFindingKey(item), item);
+  }
+  for (const item of incoming) {
+    map.set(getReviewFindingKey(item), item);
+  }
+  return Array.from(map.values());
+}
+
+export function formatFindingAdoptedBody(item: ReviewHunkItem, t: TranslateFn): string {
+  const title = item.title?.trim() ?? "";
+  const reason = item.reason.trim();
+  const suggestion = item.suggestion.trim();
+  const bodyCore = title && reason ? `**${title}**\n${reason}` : reason || title;
+  if (!suggestion || suggestion.toLowerCase() === "none") {
+    return bodyCore;
+  }
+  if (!bodyCore) {
+    return suggestion;
+  }
+  return `${bodyCore}\n\n${t("mrSuggestionLabel")} ${suggestion}`;
+}
+
+export function formatFindingAnchorTag(item: ReviewHunkItem, t: TranslateFn): string | null {
+  if (item.side === "file" || item.hunk === 0) {
+    return t("mrFileLevelCommentTag");
+  }
+  const targetSide: "old" | "new" | null =
+    item.side === "old"
+      ? "old"
+      : item.side === "new"
+        ? "new"
+        : item.newLine !== undefined
+          ? "new"
+          : item.oldLine !== undefined
+            ? "old"
+            : null;
+  if (targetSide === "old" && item.oldLine !== undefined) {
+    if (item.endOldLine !== undefined && item.endOldLine > item.oldLine) {
+      return `${t("mrLineCommentTagOld", { line: item.oldLine })}–${item.endOldLine}`;
+    }
+    return t("mrLineCommentTagOld", { line: item.oldLine });
+  }
+  if (targetSide === "new" && item.newLine !== undefined) {
+    if (item.endNewLine !== undefined && item.endNewLine > item.newLine) {
+      return `${t("mrLineCommentTagNew", { line: item.newLine })}–${item.endNewLine}`;
+    }
+    return t("mrLineCommentTagNew", { line: item.newLine });
+  }
+  return null;
+}
+
+export function extractLineWindowSnippet(
+  hunk: ParsedDiffHunk,
+  side?: MrCommentSide,
+  oldLine?: number,
+  newLine?: number,
+  radius = 2,
+): string | undefined {
+  if (oldLine === undefined && newLine === undefined) return undefined;
+  const idx = hunk.lines.findIndex((line) => {
+    if (side === "old") {
+      return oldLine !== undefined && line.oldLine === oldLine;
+    }
+    if (newLine !== undefined && line.newLine === newLine) return true;
+    if (oldLine !== undefined && line.oldLine === oldLine) return true;
+    return false;
+  });
+  if (idx < 0) return undefined;
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(hunk.lines.length, idx + radius + 1);
+  const formatted = hunk.lines.slice(start, end).map((line) => {
+    const prefix = line.type === "add" ? "+" : line.type === "del" ? "-" : " ";
+    return `${prefix}${line.content}`;
+  });
+  return formatted.length > 0 ? formatted.join("\n") : undefined;
 }

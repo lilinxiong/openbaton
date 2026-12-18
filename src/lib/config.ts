@@ -7,11 +7,14 @@ import {
   type MrApiEngineProtocol,
   type MrCollaborationMode,
   type MrConfig,
+  type MrDiffMode,
   type MrLocalCliPreset,
   type MrReviewEngineConfig,
   type MrReviewEngineKind,
   type MrShortcutAction,
   type MrShortcutsConfig,
+  type MrTreeViewMode,
+  type MrViewPrefs,
 } from "./mr/types.js";
 import { configPath } from "./paths.js";
 import {
@@ -34,11 +37,14 @@ export type {
   MrApiEngineProtocol,
   MrCollaborationMode,
   MrConfig,
+  MrDiffMode,
   MrLocalCliPreset,
   MrReviewEngineConfig,
   MrReviewEngineKind,
   MrShortcutAction,
   MrShortcutsConfig,
+  MrTreeViewMode,
+  MrViewPrefs,
   ProxySettings,
 };
 
@@ -162,6 +168,9 @@ export function normalizeMrShortcuts(raw: unknown): MrShortcutsConfig {
   return out;
 }
 
+export const MR_DIFF_MODES = ["split", "unified"] as const satisfies readonly MrDiffMode[];
+export const MR_TREE_VIEW_MODES = ["tree", "flat"] as const satisfies readonly MrTreeViewMode[];
+
 export function normalizeMrDiffFontSize(value: unknown): number {
   if (value === undefined || value === null) {
     return DEFAULT_MR_DIFF_FONT_SIZE;
@@ -170,6 +179,50 @@ export function normalizeMrDiffFontSize(value: unknown): number {
     throw new Error("mr.diff_font_size must be a finite number");
   }
   return Math.min(MAX_MR_DIFF_FONT_SIZE, Math.max(MIN_MR_DIFF_FONT_SIZE, Math.round(value)));
+}
+
+export function normalizeMrViewPrefs(raw: unknown): MrViewPrefs | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (!isRecord(raw)) {
+    throw new Error("Invalid mr.view_prefs: expected table");
+  }
+
+  const out: MrViewPrefs = {};
+  if (raw.diff_mode !== undefined && raw.diff_mode !== null) {
+    out.diff_mode = validateEnum(raw.diff_mode, MR_DIFF_MODES, "mr.view_prefs.diff_mode");
+  }
+  if (raw.view_mode !== undefined && raw.view_mode !== null) {
+    out.view_mode = validateEnum(raw.view_mode, MR_TREE_VIEW_MODES, "mr.view_prefs.view_mode");
+  }
+
+  const boolFields = [
+    "wrap_lines",
+    "unread_only",
+    "hide_pure_move",
+    "sort_by_churn",
+    "main_sidebar_collapsed",
+    "show_none_findings",
+  ] as const;
+  for (const field of boolFields) {
+    const val = raw[field];
+    if (val !== undefined && val !== null) {
+      if (typeof val !== "boolean") {
+        throw new Error(`mr.view_prefs.${field} must be a boolean`);
+      }
+      out[field] = val;
+    }
+  }
+
+  if (raw.sidebar_width !== undefined && raw.sidebar_width !== null) {
+    if (typeof raw.sidebar_width !== "number" || !Number.isFinite(raw.sidebar_width) || raw.sidebar_width <= 0) {
+      throw new Error("mr.view_prefs.sidebar_width must be a positive finite number");
+    }
+    out.sidebar_width = Math.min(800, Math.max(120, Math.round(raw.sidebar_width)));
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 export function defaultMrConfig(): MrConfig {
@@ -378,6 +431,7 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
       : validatePositiveInt(raw.timeout_sec, "mr.timeout_sec");
   const diff_font_size = normalizeMrDiffFontSize(raw.diff_font_size);
   const shortcuts = normalizeMrShortcuts(raw.shortcuts);
+  const view_prefs = normalizeMrViewPrefs(raw.view_prefs);
   const workspace_dirs = stringList(raw.workspace_dirs);
   if (raw.engines !== undefined && !Array.isArray(raw.engines)) {
     throw new Error("Invalid mr.engines: expected array");
@@ -404,6 +458,7 @@ export function normalizeMrConfig(raw: unknown): MrConfig {
     timeout_sec,
     diff_font_size,
     shortcuts,
+    ...(view_prefs ? { view_prefs } : {}),
     workspace_dirs,
     engines,
   };
@@ -460,6 +515,9 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
     timeout_sec: mr.timeout_sec,
     diff_font_size: normalizeMrDiffFontSize(mr.diff_font_size),
     shortcuts: { ...normalizeMrShortcuts(mr.shortcuts) },
+    ...(mr.view_prefs && Object.keys(mr.view_prefs).length > 0
+      ? { view_prefs: { ...mr.view_prefs } }
+      : {}),
     workspace_dirs: mr.workspace_dirs,
     engines: mr.engines.map((engine) => ({
       id: engine.id,

@@ -36,8 +36,19 @@ export interface MrSnapshot {
 
 export type ReviewRisk = "none" | "unknown" | "low" | "medium" | "high";
 
+export type MrCommentSide = "old" | "new" | "file";
+
 export interface ReviewHunkItem {
+  id?: string;
+  path?: string;
   hunk: number;
+  side?: MrCommentSide;
+  oldLine?: number;
+  newLine?: number;
+  endOldLine?: number;
+  endNewLine?: number;
+  codeSnippet?: string;
+  title?: string;
   risk: ReviewRisk;
   reason: string;
   suggestion: string;
@@ -122,6 +133,21 @@ export type MrShortcutAction =
 
 export type MrShortcutsConfig = Record<MrShortcutAction, string>;
 
+export type MrDiffMode = "split" | "unified";
+export type MrTreeViewMode = "tree" | "flat";
+
+export interface MrViewPrefs {
+  diff_mode?: MrDiffMode;
+  wrap_lines?: boolean;
+  view_mode?: MrTreeViewMode;
+  unread_only?: boolean;
+  hide_pure_move?: boolean;
+  sort_by_churn?: boolean;
+  sidebar_width?: number;
+  main_sidebar_collapsed?: boolean;
+  show_none_findings?: boolean;
+}
+
 export interface MrConfig {
   enabled: boolean;
   auto_review: boolean;
@@ -132,11 +158,10 @@ export interface MrConfig {
   timeout_sec: number;
   diff_font_size?: number;
   shortcuts?: MrShortcutsConfig;
+  view_prefs?: MrViewPrefs;
   workspace_dirs: string[];
   engines: MrReviewEngineConfig[];
 }
-
-export type MrCommentSide = "old" | "new" | "file";
 
 export interface MrReviewComment {
   id: string;
@@ -151,6 +176,8 @@ export interface MrReviewComment {
   sourceEngine?: string;
   sourceModel?: string;
   risk?: ReviewRisk;
+  headSha?: string;
+  fileFingerprint?: string;
   createdAt: number;
   updatedAt: number;
 }

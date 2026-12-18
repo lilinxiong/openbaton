@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { loadConfig } from "../config.js";
+import { loadConfig, type Config } from "../config.js";
 import {
   defaultLoginUrl,
   resolveHostAuth,
   type CliTokenRunner,
   type ResolvedHostAuth,
 } from "./auth.js";
+import type { CliRunnerOverride, ReviewFetchLike } from "./engines.js";
 import { computeFileFingerprint, diffFileFingerprints } from "./fingerprint.js";
 import { collectLocalGitDiff, findLocalRepo } from "./git-diff.js";
 import { expandLfsFile } from "./lfs.js";
@@ -19,6 +20,7 @@ import {
   fetchGitLabRawFile,
   fetchGitLabRemoteDiffs,
 } from "./providers/gitlab.js";
+import { reconcileMrCommentsOnRefresh } from "./reconcile.js";
 import type { MrSecretsTarget } from "./secrets.js";
 import {
   openMrStore,
@@ -42,7 +44,8 @@ export type MrLoadStage =
   | "fetching_refs"
   | "computing_diff"
   | "fetching_remote_diffs"
-  | "hydrating";
+  | "hydrating"
+  | "verifying_comments";
 
 export interface MrLoadProgressInfo {
   stage: MrLoadStage;
@@ -84,6 +87,9 @@ export interface MrRefreshStats {
   modifiedCount: number;
   addedCount: number;
   removedCount: number;
+  prunedCommentsCount?: number;
+  retainedCommentsCount?: number;
+  prunedCommentIds?: string[];
 }
 
 export interface LoadMrSnapshotOptions {
@@ -95,9 +101,12 @@ export interface LoadMrSnapshotOptions {
   secretsTarget?: MrSecretsTarget;
   storeTarget?: MrStoreTarget;
   store?: MrStore;
+  config?: Config;
   auth?: ResolvedHostAuth;
   fetchImpl?: typeof fetch;
   cliRunner?: CliTokenRunner;
+  cliRunnerOverride?: CliRunnerOverride;
+  reviewFetchOverride?: ReviewFetchLike;
   skipCliAuth?: boolean;
   persist?: boolean;
   nowMs?: number;
@@ -212,16 +221,20 @@ function resolveStoreTarget(options?: LoadMrSnapshotOptions): MrStoreTarget | un
   return undefined;
 }
 
+function resolveOptionalConfig(options?: LoadMrSnapshotOptions): Config | undefined {
+  if (options?.config) return options.config;
+  try {
+    return loadConfig(options?.cwd ?? process.cwd(), { env: options?.env });
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveConfiguredWorkspaceDirs(options?: LoadMrSnapshotOptions): string[] {
   if (options?.workspaceDirs !== undefined) {
     return options.workspaceDirs;
   }
-  try {
-    const cfg = loadConfig(options?.cwd ?? process.cwd(), { env: options?.env });
-    return cfg.mr?.workspace_dirs ?? [];
-  } catch {
-    return [];
-  }
+  return resolveOptionalConfig(options)?.mr?.workspace_dirs ?? [];
 }
 
 function buildGitFetchExtraHeaders(
@@ -546,6 +559,81 @@ export async function loadMrSnapshot(
         })),
       );
 
+      store.retainReviewsByFingerprint(
+        parsed.canonicalUrl,
+        indexedFiles.map((f) => ({
+          path: f.path,
+          fingerprint: f.fingerprint!,
+        })),
+      );
+
+      const fpDiff = prevIndex
+        ? diffFileFingerprints(prevIndex.files, indexedFiles, parsed.canonicalUrl)
+        : null;
+
+      let reconcileResult: Awaited<ReturnType<typeof reconcileMrCommentsOnRefresh>> | null = null;
+      const existingComments = store.listMrComments(parsed.canonicalUrl);
+      const anyFileChanged = fpDiff
+        ? fpDiff.modified.length > 0 || fpDiff.added.length > 0 || fpDiff.removed.length > 0
+        : false;
+      const shaChanged = prevIndex
+        ? prevIndex.headSha !== snapshot.head.sha || prevIndex.baseSha !== snapshot.base.sha
+        : false;
+
+      if (
+        prevIndex &&
+        existingComments.length > 0 &&
+        fpDiff &&
+        (shaChanged || anyFileChanged)
+      ) {
+        checkAborted(options?.signal);
+        options?.onProgress?.({
+          stage: "verifying_comments",
+          message: `Verifying ${existingComments.length} review comments against updated diff...`,
+        });
+        reconcileResult = await reconcileMrCommentsOnRefresh({
+          canonicalUrl: parsed.canonicalUrl,
+          prevHeadSha: prevIndex.headSha,
+          nextHeadSha: snapshot.head.sha,
+          prevFiles: prevIndex.files,
+          nextFiles: indexedFiles,
+          fpDiff,
+          comments: existingComments,
+          config: resolveOptionalConfig(options),
+          secrets: secretsTarget,
+          env: options?.env,
+          cliRunnerOverride: options?.cliRunnerOverride,
+          fetchOverride: options?.reviewFetchOverride,
+          signal: options?.signal,
+        });
+
+        if (reconcileResult.prunedIds.length > 0) {
+          store.deleteMrComments(parsed.canonicalUrl, reconcileResult.prunedIds);
+        }
+        const existingById = new Map(existingComments.map((c) => [c.id, c]));
+        for (const upd of reconcileResult.updatedComments) {
+          const orig = existingById.get(upd.id);
+          if (!orig) continue;
+          store.upsertMrComment({
+            id: orig.id,
+            canonicalUrl: orig.canonicalUrl,
+            path: orig.path,
+            hunkIndex: upd.hunkIndex,
+            side: upd.side,
+            oldLine: upd.oldLine,
+            newLine: upd.newLine,
+            codeSnippet: upd.codeSnippet ?? orig.codeSnippet,
+            body: orig.body,
+            sourceEngine: orig.sourceEngine,
+            sourceModel: orig.sourceModel,
+            risk: orig.risk,
+            headSha: upd.headSha,
+            fileFingerprint: upd.fileFingerprint,
+            createdAt: orig.createdAt,
+          });
+        }
+      }
+
       store.saveFileIndex({
         canonicalUrl: parsed.canonicalUrl,
         baseSha: snapshot.base.sha,
@@ -554,18 +642,20 @@ export async function loadMrSnapshot(
         updatedAt: nowMs,
       });
 
-      if (prevIndex) {
-        const fpDiff = diffFileFingerprints(
-          prevIndex.files,
-          indexedFiles,
-          parsed.canonicalUrl,
-        );
+      if (prevIndex && fpDiff) {
         refreshStats = {
           retainedRead: retained.length,
           unchangedCount: fpDiff.unchanged.length,
           modifiedCount: fpDiff.modified.length,
           addedCount: fpDiff.added.length,
           removedCount: fpDiff.removed.length,
+          ...(reconcileResult
+            ? {
+                prunedCommentsCount: reconcileResult.prunedIds.length,
+                retainedCommentsCount: reconcileResult.retainedCount,
+                prunedCommentIds: reconcileResult.prunedIds,
+              }
+            : {}),
         };
       }
     } finally {

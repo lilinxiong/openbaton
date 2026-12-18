@@ -381,7 +381,16 @@ export interface MrSnapshot {
 export type ReviewRisk = "none" | "unknown" | "low" | "medium" | "high";
 
 export interface ReviewHunkItem {
+  id?: string;
+  path?: string;
   hunk: number;
+  side?: MrCommentSide;
+  oldLine?: number;
+  newLine?: number;
+  endOldLine?: number;
+  endNewLine?: number;
+  codeSnippet?: string;
+  title?: string;
   risk: ReviewRisk;
   reason: string;
   suggestion: string;
@@ -460,6 +469,18 @@ export type MrShortcutAction =
 
 export type MrShortcutsConfig = Record<MrShortcutAction, string>;
 
+export interface MrViewPrefs {
+  diff_mode?: "split" | "unified";
+  wrap_lines?: boolean;
+  view_mode?: "tree" | "flat";
+  unread_only?: boolean;
+  hide_pure_move?: boolean;
+  sort_by_churn?: boolean;
+  sidebar_width?: number;
+  main_sidebar_collapsed?: boolean;
+  show_none_findings?: boolean;
+}
+
 export interface MrConfig {
   enabled: boolean;
   auto_review: boolean;
@@ -469,6 +490,7 @@ export interface MrConfig {
   max_concurrency: number;
   timeout_sec: number;
   diff_font_size?: number;
+  view_prefs?: MrViewPrefs;
   shortcuts?: MrShortcutsConfig;
   workspace_dirs: string[];
   engines: MrReviewEngineConfig[];
@@ -489,6 +511,8 @@ export interface MrReviewComment {
   sourceEngine?: string;
   sourceModel?: string;
   risk?: ReviewRisk;
+  headSha?: string;
+  fileFingerprint?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -601,6 +625,9 @@ export interface MrRefreshStats {
   modifiedCount: number;
   addedCount: number;
   removedCount: number;
+  prunedCommentsCount?: number;
+  retainedCommentsCount?: number;
+  prunedCommentIds?: string[];
 }
 
 export interface MrConfigResponse {
@@ -628,7 +655,8 @@ export type MrLoadStage =
   | "fetching_refs"
   | "computing_diff"
   | "fetching_remote_diffs"
-  | "hydrating";
+  | "hydrating"
+  | "verifying_comments";
 
 export interface MrLoadMeta {
   url: string;
@@ -737,31 +765,98 @@ export interface MrLfsResponse {
 
 export type ReviewStreamEvent =
   | { type: "ping" }
-  | { type: "engine_cached"; engineId: string; result: EngineReviewResult }
+  | {
+      type: "engine_start";
+      engineId: string;
+      engineName: string;
+      model: string;
+      totalFiles?: number;
+      fileCount?: number;
+    }
+  | {
+      type: "engine_progress";
+      engineId: string;
+      engineName?: string;
+      model?: string;
+      path?: string;
+      currentPath?: string;
+      done?: number;
+      total?: number;
+      findingsCount?: number;
+      message?: string;
+    }
+  | {
+      type: "engine_finding";
+      engineId: string;
+      engineName?: string;
+      model?: string;
+      path: string;
+      item: ReviewHunkItem;
+    }
+  | {
+      type: "engine_file_done";
+      engineId: string;
+      engineName?: string;
+      model?: string;
+      path: string;
+      result: EngineReviewResult;
+    }
+  | { type: "engine_cached"; engineId: string; path?: string; result: EngineReviewResult }
   | {
       type: "engine_batch";
       engineId: string;
       engineName: string;
       model: string;
+      path?: string;
       items: ReviewHunkItem[];
       done: number;
       total: number;
       context?: EngineReviewContextMeta;
     }
-  | { type: "engine_done"; engineId: string; result: EngineReviewResult }
-  | { type: "engine_error"; engineId: string; engineName: string; error: string }
-  | { type: "synthesis_cached"; result: SynthesizedReviewResult }
+  | {
+      type: "engine_done";
+      engineId: string;
+      engineName?: string;
+      model?: string;
+      path?: string;
+      result?: EngineReviewResult;
+      findingsCount?: number;
+    }
+  | { type: "engine_error"; engineId: string; engineName: string; path?: string; error: string }
+  | { type: "synthesis_cached"; path?: string; result: SynthesizedReviewResult }
   | {
       type: "synthesis_start";
       synthesizerEngineId: string;
       synthesizerName: string;
+      path?: string;
+      totalFiles?: number;
     }
-  | { type: "synthesis_done"; result: SynthesizedReviewResult }
-  | { type: "synthesis_error"; error: string }
+  | {
+      type: "synthesis_file_done";
+      path: string;
+      result: SynthesizedReviewResult;
+    }
+  | {
+      type: "synthesis_done";
+      path?: string;
+      result?: SynthesizedReviewResult;
+      summary?: string;
+    }
+  | { type: "synthesis_error"; path?: string; error: string }
   | {
       type: "done";
-      engines: EngineReviewResult[];
-      synthesis: SynthesizedReviewResult | null;
+      engines?: EngineReviewResult[];
+      synthesis?: SynthesizedReviewResult | null;
+      summary?: string;
+      reviewedFiles?: number;
+      totalFiles?: number;
+      byPath?: Record<
+        string,
+        {
+          engines?: EngineReviewResult[];
+          synthesis?: SynthesizedReviewResult | null;
+        }
+      >;
     }
   | { type: "error"; error: string };
 

@@ -1,13 +1,20 @@
 /** @jsxImportSource preact */
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type {
+  MrCommentSide,
   MrReviewComment,
   ReviewHunkItem,
   ReviewRisk,
   SynthesizedReviewResult,
   TranslateFn,
 } from "../../types";
-import { getRiskBadgeClass, riskLabel } from "./diffUtils";
+import {
+  formatFindingAdoptedBody,
+  formatFindingAnchorTag,
+  getReviewFindingKey,
+  getRiskBadgeClass,
+  riskLabel,
+} from "./diffUtils";
 
 export interface HunkEngineFindingState {
   engineId: string;
@@ -17,25 +24,41 @@ export interface HunkEngineFindingState {
   status: "pending" | "running" | "cached" | "done" | "error";
   batchDone?: number;
   batchTotal?: number;
-  item?: ReviewHunkItem;
+  items: ReviewHunkItem[];
   error?: string;
 }
 
 export interface AdoptFindingInput {
   hunkIndex: number;
+  side?: MrCommentSide;
+  oldLine?: number;
+  newLine?: number;
   body: string;
   sourceEngine: string;
   sourceModel?: string;
   risk: ReviewRisk;
 }
 
+export interface InlineAiFindingEntry {
+  key: string;
+  kind: "synthesis" | "engine";
+  engineId: string;
+  engineName: string;
+  preset?: string;
+  model?: string;
+  item: ReviewHunkItem;
+}
+
 export interface HunkReviewCardProps {
   hunkIndex: number;
   synthesis: SynthesizedReviewResult | null;
+  synthesisItems?: readonly ReviewHunkItem[];
   synthesizing: { engineId: string; engineName: string } | null;
   synthesisError: string | null;
   engineStates: readonly HunkEngineFindingState[];
   hunkComments?: readonly MrReviewComment[];
+  showNoneFindings?: boolean;
+  onShowNoneFindingsChange?: (show: boolean) => void;
   t: TranslateFn;
   onAdoptFinding?: (input: AdoptFindingInput) => Promise<void> | void;
 }
@@ -67,37 +90,213 @@ export function getEngineAccentClass(
   if (p === "anthropic" || id.includes("anthropic") || id.includes("claude") || name.includes("claude")) {
     return "mr-engine-accent-anthropic";
   }
-  if (p === "openai" || id.includes("openai") || name.includes("openai") || id.includes("gpt")) {
+  if (p === "openai" || id.includes("openai") || name.includes("openai") || name.includes("gpt")) {
     return "mr-engine-accent-openai";
   }
   return "mr-engine-accent-custom";
 }
 
-function formatAdoptedBody(item: ReviewHunkItem, t: TranslateFn): string {
-  const reason = item.reason.trim();
-  const suggestion = item.suggestion.trim();
-  if (!suggestion || suggestion.toLowerCase() === "none") {
-    return reason;
-  }
-  if (!reason) {
-    return suggestion;
-  }
-  return `${reason}\n\n${t("mrSuggestionLabel")} ${suggestion}`;
+export function isFindingItemAdopted(
+  comments: readonly MrReviewComment[],
+  sourceEngine: string,
+  body: string,
+  item: ReviewHunkItem,
+  hunkIndexFallback?: number,
+): boolean {
+  const normalized = body.trim();
+  const targetHunk = item.hunk ?? hunkIndexFallback;
+  return comments.some((c) => {
+    if (c.sourceEngine !== sourceEngine || c.body.trim() !== normalized) {
+      return false;
+    }
+    if (item.side === "file" || targetHunk === 0) {
+      return c.side === "file" || c.hunkIndex === 0 || c.hunkIndex === undefined;
+    }
+    if (c.hunkIndex !== undefined && targetHunk !== undefined && c.hunkIndex !== targetHunk) {
+      return false;
+    }
+    if (item.newLine !== undefined && c.newLine !== undefined && c.newLine !== item.newLine) {
+      return false;
+    }
+    if (item.oldLine !== undefined && c.oldLine !== undefined && c.oldLine !== item.oldLine) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export function buildAdoptFindingInput(
+  item: ReviewHunkItem,
+  hunkIndex: number,
+  sourceEngine: string,
+  sourceModel: string | undefined,
+  t: TranslateFn,
+): AdoptFindingInput {
+  const side: MrCommentSide =
+    item.side === "file" || hunkIndex === 0
+      ? "file"
+      : item.side === "old" || (item.oldLine !== undefined && item.newLine === undefined)
+        ? "old"
+        : "new";
+  return {
+    hunkIndex,
+    side,
+    ...(item.oldLine !== undefined ? { oldLine: item.oldLine } : {}),
+    ...(item.newLine !== undefined ? { newLine: item.newLine } : {}),
+    body: formatFindingAdoptedBody(item, t),
+    sourceEngine,
+    ...(sourceModel ? { sourceModel } : {}),
+    risk: item.risk,
+  };
+}
+
+export interface InlineAiFindingListProps {
+  entries: readonly InlineAiFindingEntry[];
+  comments: readonly MrReviewComment[];
+  t: TranslateFn;
+  onAdoptFinding?: (input: AdoptFindingInput) => Promise<void> | void;
+  title?: string;
+}
+
+export function InlineAiFindingList({
+  entries,
+  comments,
+  t,
+  onAdoptFinding,
+  title,
+}: InlineAiFindingListProps) {
+  const [adoptingKey, setAdoptingKey] = useState<string | null>(null);
+
+  if (entries.length === 0) return null;
+
+  const triggerAdopt = async (key: string, input: AdoptFindingInput) => {
+    if (!onAdoptFinding || adoptingKey === key) return;
+    setAdoptingKey(key);
+    try {
+      await onAdoptFinding(input);
+    } finally {
+      setAdoptingKey((prev) => (prev === key ? null : prev));
+    }
+  };
+
+  return (
+    <div class="mr-inline-finding-list">
+      {title && <div class="mr-inline-finding-section-title">{title}</div>}
+      {entries.map((entry) => {
+        const isSynth = entry.kind === "synthesis";
+        const sourceEngine = isSynth ? `${entry.engineName} (Synthesis)` : entry.engineName;
+        const adoptInput = buildAdoptFindingInput(
+          entry.item,
+          entry.item.hunk ?? 0,
+          sourceEngine,
+          entry.model,
+          t,
+        );
+        const adopted = isFindingItemAdopted(
+          comments,
+          sourceEngine,
+          adoptInput.body,
+          entry.item,
+          entry.item.hunk,
+        );
+        const anchorTag = formatFindingAnchorTag(entry.item, t);
+        const accentClass = isSynth
+          ? "is-synthesis"
+          : getEngineAccentClass(entry.engineId, entry.engineName, entry.preset);
+
+        return (
+          <div
+            key={entry.key}
+            class={`mr-inline-finding-card ${accentClass} risk-${entry.item.risk}`}
+          >
+            <div class="mr-inline-finding-header">
+              <div class="mr-inline-finding-meta">
+                {isSynth ? (
+                  <span class="mr-synthesis-solid-badge">{t("mrSynthesisSolidBadge")}</span>
+                ) : (
+                  <span class="mr-engine-pill">{entry.engineName}</span>
+                )}
+                {isSynth && (
+                  <span class="mr-synthesis-engine-pill">
+                    {t("mrSynthesisEnginePill", { name: entry.engineName })}
+                  </span>
+                )}
+                {entry.model && (
+                  <span class={isSynth ? "mr-synth-model-chip mono" : "mr-model-chip mono"}>
+                    {entry.model}
+                  </span>
+                )}
+                {anchorTag && <span class="mr-comment-loc-badge mono">{anchorTag}</span>}
+              </div>
+              <div class="mr-inline-finding-actions">
+                <span class={getRiskBadgeClass(entry.item.risk)}>
+                  {riskLabel(entry.item.risk, t)}
+                </span>
+                {onAdoptFinding && (
+                  <button
+                    type="button"
+                    class={`btn btn-sm mr-adopt-btn ${adopted ? "is-adopted" : ""}`}
+                    disabled={adoptingKey === entry.key}
+                    onClick={() => void triggerAdopt(entry.key, adoptInput)}
+                  >
+                    {adopted ? t("mrAdoptedCommentBtn") : t("mrAdoptCommentBtn")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div class="mr-finding-body">
+              {entry.item.title && (
+                <div class="mr-inline-finding-title">{entry.item.title}</div>
+              )}
+              {entry.item.reason && (
+                <div class="mr-finding-row">
+                  <span class="mr-finding-label">{t("mrReasonLabel")}</span>
+                  <span class="mr-finding-text">{entry.item.reason}</span>
+                </div>
+              )}
+              {entry.item.suggestion && entry.item.suggestion.toLowerCase() !== "none" && (
+                <div class="mr-finding-row">
+                  <span class="mr-finding-label">{t("mrSuggestionLabel")}</span>
+                  <span class="mr-finding-text">{entry.item.suggestion}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 export function HunkReviewCard({
   hunkIndex,
   synthesis,
+  synthesisItems: synthesisItemsProp,
   synthesizing,
   synthesisError,
   engineStates,
   hunkComments = [],
+  showNoneFindings: controlledShowNone,
+  onShowNoneFindingsChange,
   t,
   onAdoptFinding,
 }: HunkReviewCardProps) {
   const [selectedEngineFilter, setSelectedEngineFilter] = useState<string>("all");
-  const [showNoneFindings, setShowNoneFindings] = useState<boolean>(false);
+  const [localShowNoneFindings, setLocalShowNoneFindings] = useState<boolean>(false);
   const [adoptingKey, setAdoptingKey] = useState<string | null>(null);
+
+  const showNoneFindings =
+    controlledShowNone !== undefined ? controlledShowNone : localShowNoneFindings;
+
+  const toggleShowNoneFindings = () => {
+    const next = !showNoneFindings;
+    if (onShowNoneFindingsChange) {
+      onShowNoneFindingsChange(next);
+    } else {
+      setLocalShowNoneFindings(next);
+    }
+  };
 
   useEffect(() => {
     if (
@@ -114,18 +313,21 @@ export function HunkReviewCard({
       ? selectedEngineFilter
       : "all";
 
-  const synthesisItem = useMemo(
-    () => synthesis?.items.find((item) => item.hunk === hunkIndex) ?? null,
-    [synthesis, hunkIndex],
+  const synthesisItems = useMemo(
+    () =>
+      synthesisItemsProp
+        ? [...synthesisItemsProp]
+        : (synthesis?.items.filter((item) => item.hunk === hunkIndex) ?? []),
+    [synthesisItemsProp, synthesis, hunkIndex],
   );
 
   const hasAnyContent =
-    Boolean(synthesisItem) ||
+    synthesisItems.length > 0 ||
     Boolean(synthesizing) ||
     Boolean(synthesisError) ||
     engineStates.some(
       (e) =>
-        Boolean(e.item) ||
+        e.items.length > 0 ||
         e.status === "running" ||
         e.status === "error" ||
         e.status === "pending",
@@ -135,42 +337,41 @@ export function HunkReviewCard({
     return null;
   }
 
-  const noneCount = engineStates.filter(
-    (e) => e.item && e.item.risk === "none",
-  ).length;
-  const hasFindingsAboveNone = engineStates.some(
-    (e) => e.item && e.item.risk !== "none",
+  const noneCount = engineStates.reduce(
+    (sum, e) => sum + e.items.filter((it) => it.risk === "none").length,
+    0,
+  );
+  const hasFindingsAboveNone = engineStates.some((e) =>
+    e.items.some((it) => it.risk !== "none"),
   );
   // Collapse only "none" findings by default (keep "low" defects visible)
   const shouldCollapseNone =
     !showNoneFindings &&
     noneCount > 0 &&
-    (hasFindingsAboveNone || Boolean(synthesisItem) || noneCount >= 2);
+    (hasFindingsAboveNone || synthesisItems.length > 0 || noneCount >= 2);
 
-  const filteredEngines = engineStates.filter((entry) => {
-    if (effectiveEngineFilter !== "all" && entry.engineId !== effectiveEngineFilter) {
-      return false;
-    }
-    if (
-      effectiveEngineFilter === "all" &&
-      shouldCollapseNone &&
-      entry.item &&
-      entry.item.risk === "none"
-    ) {
-      return false;
-    }
-    return true;
-  });
-
-  const isFindingAdopted = (sourceEngine: string, body: string): boolean => {
-    const normalized = body.trim();
-    return hunkComments.some(
-      (c) =>
-        c.hunkIndex === hunkIndex &&
-        c.sourceEngine === sourceEngine &&
-        c.body.trim() === normalized,
+  const filteredEngines = engineStates
+    .filter((entry) => {
+      if (effectiveEngineFilter !== "all" && entry.engineId !== effectiveEngineFilter) {
+        return false;
+      }
+      return true;
+    })
+    .map((entry) => {
+      const visibleItems =
+        effectiveEngineFilter === "all" && shouldCollapseNone
+          ? entry.items.filter((it) => it.risk !== "none")
+          : entry.items;
+      return { ...entry, visibleItems };
+    })
+    .filter(
+      (entry) =>
+        entry.visibleItems.length > 0 ||
+        entry.status === "running" ||
+        entry.status === "pending" ||
+        entry.status === "error" ||
+        Boolean(entry.error),
     );
-  };
 
   const triggerAdopt = async (key: string, input: AdoptFindingInput) => {
     if (!onAdoptFinding || adoptingKey === key) return;
@@ -184,83 +385,109 @@ export function HunkReviewCard({
 
   const synthEngineLabel =
     synthesis?.synthesizerName || synthesizing?.engineName || "Codex";
-  const synthBody = synthesisItem ? formatAdoptedBody(synthesisItem, t) : "";
   const synthSourceName = `${synthEngineLabel} (Synthesis)`;
-  const synthAdopted = synthesisItem
-    ? isFindingAdopted(synthSourceName, synthBody)
-    : false;
 
   return (
     <div class="mr-hunk-review-wrap">
       <div class="mr-hunk-review-card" data-hunk={hunkIndex}>
-        {(synthesisItem || synthesizing || synthesisError) && (
-          <div
-            class={`mr-synthesis-box ${
-              synthesisItem ? `risk-${synthesisItem.risk}` : synthesizing ? "is-loading" : "is-error"
-            }`}
-          >
-            <div class="mr-synthesis-header">
-              <div class="mr-synthesis-title-row">
-                <span class="mr-synthesis-solid-badge">
-                  {t("mrSynthesisSolidBadge")}
-                </span>
-                <span class="mr-synthesis-engine-pill">
-                  {t("mrSynthesisEnginePill", { name: synthEngineLabel })}
-                </span>
-                {synthesis?.model && (
-                  <span class="mr-synth-model-chip mono">{synthesis.model}</span>
-                )}
-              </div>
-              <div class="mr-synthesis-header-actions">
-                {synthesisItem && (
-                  <span class={getRiskBadgeClass(synthesisItem.risk)}>
-                    {riskLabel(synthesisItem.risk, t)}
-                  </span>
-                )}
-                {synthesisItem && onAdoptFinding && (
-                  <button
-                    type="button"
-                    class={`btn btn-sm mr-adopt-btn ${synthAdopted ? "is-adopted" : ""}`}
-                    disabled={adoptingKey === "synthesis"}
-                    onClick={() =>
-                      void triggerAdopt("synthesis", {
-                        hunkIndex,
-                        body: synthBody,
-                        sourceEngine: synthSourceName,
-                        sourceModel: synthesis?.model,
-                        risk: synthesisItem.risk,
-                      })
-                    }
-                  >
-                    {synthAdopted ? t("mrAdoptedCommentBtn") : t("mrAdoptCommentBtn")}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {synthesizing && !synthesisItem && (
-              <div class="mr-synthesis-loading">
-                <span class="mr-mini-spinner" aria-hidden="true" />
-                <span>{t("mrSynthesizing", { name: synthesizing.engineName })}</span>
-              </div>
-            )}
-
-            {synthesisError && !synthesisItem && (
-              <div class="mr-synthesis-error">{t("mrSynthesisError", { err: synthesisError })}</div>
-            )}
-
-            {synthesisItem && (
-              <div class="mr-finding-body">
-                <div class="mr-finding-row">
-                  <span class="mr-finding-label">{t("mrReasonLabel")}</span>
-                  <span class="mr-finding-text">{synthesisItem.reason}</span>
+        {(synthesisItems.length > 0 || synthesizing || synthesisError) && (
+          <div class="mr-synthesis-group">
+            {synthesizing && synthesisItems.length === 0 && (
+              <div class="mr-synthesis-box is-loading">
+                <div class="mr-synthesis-header">
+                  <div class="mr-synthesis-title-row">
+                    <span class="mr-synthesis-solid-badge">{t("mrSynthesisSolidBadge")}</span>
+                    <span class="mr-synthesis-engine-pill">
+                      {t("mrSynthesisEnginePill", { name: synthEngineLabel })}
+                    </span>
+                  </div>
                 </div>
-                <div class="mr-finding-row">
-                  <span class="mr-finding-label">{t("mrSuggestionLabel")}</span>
-                  <span class="mr-finding-text">{synthesisItem.suggestion}</span>
+                <div class="mr-synthesis-loading">
+                  <span class="mr-mini-spinner" aria-hidden="true" />
+                  <span>{t("mrSynthesizing", { name: synthesizing.engineName })}</span>
                 </div>
               </div>
             )}
+
+            {synthesisError && synthesisItems.length === 0 && (
+              <div class="mr-synthesis-box is-error">
+                <div class="mr-synthesis-header">
+                  <div class="mr-synthesis-title-row">
+                    <span class="mr-synthesis-solid-badge">{t("mrSynthesisSolidBadge")}</span>
+                    <span class="mr-synthesis-engine-pill">
+                      {t("mrSynthesisEnginePill", { name: synthEngineLabel })}
+                    </span>
+                  </div>
+                </div>
+                <div class="mr-synthesis-error">{t("mrSynthesisError", { err: synthesisError })}</div>
+              </div>
+            )}
+
+            {synthesisItems.map((synItem, idx) => {
+              const synKey = `synthesis:${getReviewFindingKey(synItem)}:${idx}`;
+              const adoptInput = buildAdoptFindingInput(
+                synItem,
+                hunkIndex,
+                synthSourceName,
+                synthesis?.model,
+                t,
+              );
+              const synAdopted = isFindingItemAdopted(
+                hunkComments,
+                synthSourceName,
+                adoptInput.body,
+                synItem,
+                hunkIndex,
+              );
+              const anchorTag = formatFindingAnchorTag(synItem, t);
+
+              return (
+                <div key={synKey} class={`mr-synthesis-box risk-${synItem.risk}`}>
+                  <div class="mr-synthesis-header">
+                    <div class="mr-synthesis-title-row">
+                      <span class="mr-synthesis-solid-badge">{t("mrSynthesisSolidBadge")}</span>
+                      <span class="mr-synthesis-engine-pill">
+                        {t("mrSynthesisEnginePill", { name: synthEngineLabel })}
+                      </span>
+                      {synthesis?.model && (
+                        <span class="mr-synth-model-chip mono">{synthesis.model}</span>
+                      )}
+                      {anchorTag && <span class="mr-comment-loc-badge mono">{anchorTag}</span>}
+                    </div>
+                    <div class="mr-synthesis-header-actions">
+                      <span class={getRiskBadgeClass(synItem.risk)}>
+                        {riskLabel(synItem.risk, t)}
+                      </span>
+                      {onAdoptFinding && (
+                        <button
+                          type="button"
+                          class={`btn btn-sm mr-adopt-btn ${synAdopted ? "is-adopted" : ""}`}
+                          disabled={adoptingKey === synKey}
+                          onClick={() => void triggerAdopt(synKey, adoptInput)}
+                        >
+                          {synAdopted ? t("mrAdoptedCommentBtn") : t("mrAdoptCommentBtn")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div class="mr-finding-body">
+                    {synItem.title && (
+                      <div class="mr-inline-finding-title">{synItem.title}</div>
+                    )}
+                    <div class="mr-finding-row">
+                      <span class="mr-finding-label">{t("mrReasonLabel")}</span>
+                      <span class="mr-finding-text">{synItem.reason}</span>
+                    </div>
+                    {synItem.suggestion && synItem.suggestion.toLowerCase() !== "none" && (
+                      <div class="mr-finding-row">
+                        <span class="mr-finding-label">{t("mrSuggestionLabel")}</span>
+                        <span class="mr-finding-text">{synItem.suggestion}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -300,7 +527,7 @@ export function HunkReviewCard({
                   <button
                     type="button"
                     class="mr-chip"
-                    onClick={() => setShowNoneFindings((v) => !v)}
+                    onClick={toggleShowNoneFindings}
                   >
                     {shouldCollapseNone
                       ? t("mrShowLowNone", { count: noneCount })
@@ -318,88 +545,115 @@ export function HunkReviewCard({
                     entry.engineName,
                     entry.preset,
                   );
-                  const entryBody = entry.item ? formatAdoptedBody(entry.item, t) : "";
-                  const entryAdopted = entry.item
-                    ? isFindingAdopted(entry.engineName, entryBody)
-                    : false;
-                  const adoptKey = `engine:${entry.engineId}`;
-                  return (
-                    <div
-                      key={entry.engineId}
-                      class={`mr-model-finding-item ${accentClass} ${
-                        entry.item ? `risk-${entry.item.risk}` : `status-${entry.status}`
-                      }`}
-                    >
-                      <div class="mr-model-finding-header">
-                        <div class="mr-model-finding-identity">
-                          <span class="mr-engine-pill">{entry.engineName}</span>
-                          {entry.model && (
-                            <span class="mr-model-chip mono">{entry.model}</span>
-                          )}
+
+                  if (entry.visibleItems.length === 0) {
+                    return (
+                      <div
+                        key={entry.engineId}
+                        class={`mr-model-finding-item ${accentClass} status-${entry.status}`}
+                      >
+                        <div class="mr-model-finding-header">
+                          <div class="mr-model-finding-identity">
+                            <span class="mr-engine-pill">{entry.engineName}</span>
+                            {entry.model && (
+                              <span class="mr-model-chip mono">{entry.model}</span>
+                            )}
+                          </div>
+                          <div class="mr-model-finding-status">
+                            {entry.status === "running" ? (
+                              <span class="badge custom">
+                                <span class="mr-mini-spinner" aria-hidden="true" />{" "}
+                                {t("mrEngineStatusRunning", {
+                                  done: entry.batchDone ?? 0,
+                                  total: entry.batchTotal ?? 1,
+                                })}
+                              </span>
+                            ) : entry.status === "pending" ? (
+                              <span class="badge">{t("mrEngineStatusPending")}</span>
+                            ) : entry.status === "error" ? (
+                              <span class="mr-risk-pill mr-risk-high">{t("mrEngineStatusError")}</span>
+                            ) : null}
+                          </div>
                         </div>
-                        <div class="mr-model-finding-status">
-                          {entry.item ? (
-                            <span class={getRiskBadgeClass(entry.item.risk)}>
-                              {riskLabel(entry.item.risk, t)}
-                            </span>
-                          ) : entry.status === "running" ? (
-                            <span class="badge custom">
-                              <span class="mr-mini-spinner" aria-hidden="true" />{" "}
-                              {t("mrEngineStatusRunning", {
-                                done: entry.batchDone ?? 0,
-                                total: entry.batchTotal ?? 1,
-                              })}
-                            </span>
-                          ) : entry.status === "pending" ? (
-                            <span class="badge">{t("mrEngineStatusPending")}</span>
-                          ) : entry.status === "error" ? (
-                            <span class="mr-risk-pill mr-risk-high">{t("mrEngineStatusError")}</span>
-                          ) : null}
-                        </div>
+                        {entry.error && (
+                          <div class="mr-model-finding-error">{entry.error}</div>
+                        )}
                       </div>
+                    );
+                  }
 
-                      {entry.error && !entry.item && (
-                        <div class="mr-model-finding-error">{entry.error}</div>
-                      )}
+                  return entry.visibleItems.map((item, idx) => {
+                    const adoptKey = `engine:${entry.engineId}:${getReviewFindingKey(item)}:${idx}`;
+                    const adoptInput = buildAdoptFindingInput(
+                      item,
+                      hunkIndex,
+                      entry.engineName,
+                      entry.model,
+                      t,
+                    );
+                    const entryAdopted = isFindingItemAdopted(
+                      hunkComments,
+                      entry.engineName,
+                      adoptInput.body,
+                      item,
+                      hunkIndex,
+                    );
+                    const anchorTag = formatFindingAnchorTag(item, t);
 
-                      {entry.item && (
-                        <>
-                          <div class="mr-finding-body">
-                            <div class="mr-finding-row">
-                              <span class="mr-finding-label">{t("mrReasonLabel")}</span>
-                              <span class="mr-finding-text">{entry.item.reason}</span>
-                            </div>
+                    return (
+                      <div
+                        key={adoptKey}
+                        class={`mr-model-finding-item ${accentClass} risk-${item.risk}`}
+                      >
+                        <div class="mr-model-finding-header">
+                          <div class="mr-model-finding-identity">
+                            <span class="mr-engine-pill">{entry.engineName}</span>
+                            {entry.model && (
+                              <span class="mr-model-chip mono">{entry.model}</span>
+                            )}
+                            {anchorTag && (
+                              <span class="mr-comment-loc-badge mono">{anchorTag}</span>
+                            )}
+                          </div>
+                          <div class="mr-model-finding-status">
+                            <span class={getRiskBadgeClass(item.risk)}>
+                              {riskLabel(item.risk, t)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div class="mr-finding-body">
+                          {item.title && (
+                            <div class="mr-inline-finding-title">{item.title}</div>
+                          )}
+                          <div class="mr-finding-row">
+                            <span class="mr-finding-label">{t("mrReasonLabel")}</span>
+                            <span class="mr-finding-text">{item.reason}</span>
+                          </div>
+                          {item.suggestion && item.suggestion.toLowerCase() !== "none" && (
                             <div class="mr-finding-row">
                               <span class="mr-finding-label">{t("mrSuggestionLabel")}</span>
-                              <span class="mr-finding-text">{entry.item.suggestion}</span>
-                            </div>
-                          </div>
-                          {onAdoptFinding && (
-                            <div class="mr-model-finding-footer">
-                              <button
-                                type="button"
-                                class={`btn btn-sm mr-adopt-btn ${entryAdopted ? "is-adopted" : ""}`}
-                                disabled={adoptingKey === adoptKey}
-                                onClick={() =>
-                                  void triggerAdopt(adoptKey, {
-                                    hunkIndex,
-                                    body: entryBody,
-                                    sourceEngine: entry.engineName,
-                                    sourceModel: entry.model,
-                                    risk: entry.item!.risk,
-                                  })
-                                }
-                              >
-                                {entryAdopted
-                                  ? t("mrAdoptedCommentBtn")
-                                  : t("mrAdoptCommentBtn")}
-                              </button>
+                              <span class="mr-finding-text">{item.suggestion}</span>
                             </div>
                           )}
-                        </>
-                      )}
-                    </div>
-                  );
+                        </div>
+                        {onAdoptFinding && (
+                          <div class="mr-model-finding-footer">
+                            <button
+                              type="button"
+                              class={`btn btn-sm mr-adopt-btn ${entryAdopted ? "is-adopted" : ""}`}
+                              disabled={adoptingKey === adoptKey}
+                              onClick={() => void triggerAdopt(adoptKey, adoptInput)}
+                            >
+                              {entryAdopted
+                                ? t("mrAdoptedCommentBtn")
+                                : t("mrAdoptCommentBtn")}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  });
                 })}
               </div>
             )}
