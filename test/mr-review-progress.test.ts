@@ -700,20 +700,13 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
       const file: MrFileDiff = { path: "src/auth.ts", oldPath: "src/auth.ts", status: "M", plus: 2, minus: 0, patch: "@@ -1,1 +1,3 @@\n const a = 1;\n+const b = 2;\n+const c = 3;\n" };
       const fp = computeFileFingerprint(mrUrl, file);
       const config = normalizeConfig({
-        cli: {
-          codex: { enabled: true, review_models: ["gpt-5.4"] },
-          agy: { enabled: true, review_models: ["gemini-2.5-pro"] },
-        },
+        cli: { codex: { enabled: true, review_models: ["gpt-5.4"] }, agy: { enabled: true, review_models: ["gemini-2.5-pro"] } },
         mr: {
-          enabled: true,
-          mode: "cross_review",
+          enabled: true, mode: "cross_review", synthesizer_engine_id: "codex", synthesizer_enabled: true, custom_prompt: "Check security strictly.",
           engines: [
             { id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true },
             { id: "agy", name: "Agy", kind: "builtin-cli", cli: "agy", enabled: true },
           ],
-          synthesizer_engine_id: "codex",
-          synthesizer_enabled: true,
-          custom_prompt: "Check security strictly.",
           funnel: { l0_enabled: false, l1_enabled: false, filter_categories: [] },
         },
       });
@@ -737,18 +730,28 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
       })) { /* drain */ }
       assert.equal(synthCalls.length, 0);
 
-      // Save a valid review, then cancel during synthesisOnly: deep-review checkpoint must stay intact.
+      // Save a valid review + a funnel-excluded file (with stale valid cache), then verify exclusion & cancel preservation.
+      const excludedFile: MrFileDiff = { path: "src/skip.ts", oldPath: "src/skip.ts", status: "M", plus: 1, minus: 0, patch: "@@ -1,1 +1,2 @@\n const s = 1;\n+const t = 2;\n" };
+      const excludedFp = computeFileFingerprint(mrUrl, excludedFile);
+      store.saveEngineReview({
+        canonicalUrl: mrUrl, path: excludedFile.path, fingerprint: excludedFp,
+        result: { engineId: "codex", engineName: "Codex", engineKind: "local-cli", model: "gpt-5.4", items: [{ hunk: 1, risk: "high", reason: "excluded finding", suggestion: "fix" }], updatedAt: Date.now() },
+      });
+      store.saveFileTriages(mrUrl, [{ path: excludedFile.path, fingerprint: excludedFp, layer: "l1", category: "doc", priority: "low", reason: "skip", skipDeepCr: true, updatedAt: Date.now() }]);
       store.saveEngineReview({
         canonicalUrl: mrUrl, path: file.path, fingerprint: fp,
         result: { engineId: "codex", engineName: "Codex", engineKind: "local-cli", model: "gpt-5.4", items: [{ hunk: 1, risk: "high", reason: "valid finding", suggestion: "fix" }], updatedAt: Date.now() },
       });
       const ac = new AbortController();
+      const synthEvents: ReviewStreamEvent[] = [];
       await assert.rejects(async () => {
-        for await (const _ev of streamReviewMr({
-          canonicalUrl: mrUrl, baseSha: "base-888", headSha: "head-888", files: [file], config, store, synthesisOnly: true, signal: ac.signal,
+        for await (const ev of streamReviewMr({
+          canonicalUrl: mrUrl, baseSha: "base-888", headSha: "head-888", files: [file, excludedFile], config, store, synthesisOnly: true, signal: ac.signal,
           cliRunnerOverride: async () => { ac.abort(); const err = new Error("aborted"); err.name = "AbortError"; throw err; },
-        })) { /* drain */ }
+        })) { synthEvents.push(ev); }
       });
+      const sStart = synthEvents.find((e): e is Extract<ReviewStreamEvent, { type: "synthesis_start" }> => e.type === "synthesis_start");
+      assert.equal(sStart?.totalFiles, 1);
       const kept = store.getMrReviewProgress(mrUrl, "head-888");
       assert.equal(kept?.status, "completed");
       assert.deepEqual(kept?.reviewedPaths, [file.path]);
@@ -769,7 +772,8 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
         plugins: { coderabbit: { enabled: true, disclaimer_accepted_at: "2026-01-01T00:00:00.000Z", allowed_hosts: ["github.com"] } },
         mr: { enabled: true, mode: "cross_review", engines: [], synthesizer_enabled: false, funnel: { l0_enabled: false, l1_enabled: false, filter_categories: [] } },
       });
-      for await (const _ev of streamReviewMr({
+      const quotaEvents: ReviewStreamEvent[] = [];
+      for await (const ev of streamReviewMr({
         canonicalUrl: mrUrl, baseSha: "base-889", headSha: "head-889", files: [f1, f2], config, store,
         codeRabbitRunnerOverride: async (opts) => {
           const r1: EngineReviewResult = { engineId: "coderabbit", engineName: "CodeRabbit Review", engineKind: "plugin", items: [], updatedAt: Date.now() };
@@ -777,11 +781,14 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
           await opts.onEvent?.({ type: "engine_skipped", engineId: "coderabbit", engineName: "CodeRabbit Review", reason: "Quota exhausted", doneFiles: 1, totalFiles: 2 });
           return [r1];
         },
-      })) { /* drain */ }
+      })) { quotaEvents.push(ev); }
       const prog = store.getMrReviewProgress(mrUrl, "head-889");
+      const doneEv = quotaEvents.find((e): e is Extract<ReviewStreamEvent, { type: "done" }> => e.type === "done");
       assert.equal(prog?.status, "error");
       assert.deepEqual(prog?.reviewedPaths, [f1.path]);
       assert.equal(prog?.remainingCount, 1);
+      assert.equal(doneEv?.progress?.status, "error");
+      assert.equal(doneEv?.progress?.remainingCount, 1);
     } finally {
       store.close();
     }

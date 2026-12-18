@@ -606,6 +606,11 @@ export function loadPersistedReviewablesForSynthesis(params: {
     }
     const fingerprint = computeFileFingerprint(options.canonicalUrl, file);
     const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
+    const triage = triageByKey.get(`${file.path}\0${fingerprint}`);
+    if (triage?.skipDeepCr) {
+      skippedFiles.push(file.path);
+      continue;
+    }
     const matchingReviews: EngineReviewResult[] = [];
     if (options.store) {
       for (const engine of eligibleEngines) {
@@ -625,11 +630,6 @@ export function loadPersistedReviewablesForSynthesis(params: {
           matchingReviews.push(cached);
         }
       }
-    }
-    const triage = triageByKey.get(`${file.path}\0${fingerprint}`);
-    if (matchingReviews.length === 0 && triage?.skipDeepCr) {
-      skippedFiles.push(file.path);
-      continue;
     }
     const annotatedPatch = formatAnnotatedPatchForPrompt(file);
     reviewables.push({

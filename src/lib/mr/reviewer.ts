@@ -314,6 +314,7 @@ export async function* streamReviewMr(
     let l2Reviewables: ReviewableMrFile[] = [];
     const erroredEngineIds = new Set<string>();
     let hasUnfinishedEngineError = false;
+    let finalProgress: MrReviewProgress | undefined;
 
     const trackAndEmitSynthesisEvent = async (event: ReviewStreamEvent) => {
       if (
@@ -379,6 +380,7 @@ export async function* streamReviewMr(
       if (reviewables.length > 0 && synthesisEnabledForRun) {
         syntheses = yield* runSynthesis();
       }
+      finalProgress = options.store?.getMrReviewProgress(mrKey, headSha) ?? undefined;
     } else {
       const funnelOut = yield* runMrFunnelStage({
         options: stageOptions,
@@ -676,7 +678,7 @@ export async function* streamReviewMr(
         (erroredEngineIds.size > 0 || skippedEngineIds.size > 0) &&
         reviewedPathSet.size < totalL2Files;
       if (reviewables.length === 0 || targetEngines.length > 0) {
-        persistProgress(hasUnfinishedEngineError ? "error" : "completed");
+        finalProgress = persistProgress(hasUnfinishedEngineError ? "error" : "completed");
       }
     }
 
@@ -739,11 +741,9 @@ export async function* streamReviewMr(
       synthesis: null,
       syntheses,
       skippedFiles,
-      ...(syncedComments !== undefined ? { comments: syncedComments } : {}),
+      ...(syncedComments !== undefined ? { comments: syncedComments, prunedCommentIds: syncedPrunedCommentIds } : {}),
       ...(syncedMarkdownPath ? { markdownPath: syncedMarkdownPath } : {}),
-      ...(syncedComments !== undefined
-        ? { prunedCommentIds: syncedPrunedCommentIds }
-        : {}),
+      ...(finalProgress ? { progress: finalProgress } : {}),
       reviewConfigSnapshot,
     };
     await emitEvent(doneEvent);

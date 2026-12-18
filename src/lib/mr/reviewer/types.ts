@@ -208,6 +208,7 @@ export type ReviewStreamEvent =
       markdownPath?: string;
       prunedCommentIds?: string[];
       reviewConfigSnapshot?: MrReviewConfigSnapshot;
+      progress?: MrReviewProgress;
     };
 
 export interface ReviewMrFileOptions {
