@@ -241,7 +241,6 @@ export function MrSettingsPanel({
   const [mode, setMode] = useState<MrCollaborationMode>("cross_review");
   const [synthesizerEnabled, setSynthesizerEnabled] = useState<boolean>(true);
   const [synthesizerEngineId, setSynthesizerEngineId] = useState<string>("codex");
-  const [timeoutSec, setTimeoutSec] = useState<string>("90");
   const [diffFontSize, setDiffFontSize] = useState<number>(DEFAULT_DIFF_FONT_SIZE);
   const [shortcuts, setShortcuts] = useState<MrShortcutsConfig>(() => ({
     ...DEFAULT_MR_SHORTCUTS,
@@ -356,7 +355,6 @@ export function MrSettingsPanel({
     setMode(cfg.mode);
     setSynthesizerEnabled(cfg.synthesizer_enabled);
     setSynthesizerEngineId(cfg.synthesizer_engine_id || "codex");
-    setTimeoutSec(String(cfg.timeout_sec ?? 90));
     setDiffFontSize(clampDiffFontSize(cfg.diff_font_size));
     setShortcuts(resolveShortcuts(cfg.shortcuts));
     setRecordingAction(null);
@@ -800,12 +798,6 @@ export function MrSettingsPanel({
   };
 
   const handleSaveSettings = async () => {
-    const parsedTimeout = Number(timeoutSec);
-    if (!Number.isInteger(parsedTimeout) || parsedTimeout < 1) {
-      setSaveNotice({ type: "error", text: t("mrSettingsInvalidNumber") });
-      return;
-    }
-
     setSaving(true);
     setSaveNotice(null);
     try {
@@ -861,7 +853,7 @@ export function MrSettingsPanel({
         synthesizer_enabled: synthesizerEnabled,
         synthesizer_engine_id: safeSynthesizerId,
         max_concurrency: configData?.config.max_concurrency ?? 2,
-        timeout_sec: parsedTimeout,
+        timeout_sec: configData?.config.timeout_sec ?? 90,
         diff_font_size: clampDiffFontSize(diffFontSize),
         ...(configData?.config.view_prefs ? { view_prefs: configData.config.view_prefs } : {}),
         shortcuts: resolveShortcuts(shortcuts),
@@ -1811,23 +1803,12 @@ export function MrSettingsPanel({
           </div>
         </div>
 
-        {/* Timeout & Workspace Dirs (Max Concurrency Removed) */}
+        {/* Local Workspace Directories */}
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">{t("mrExecutionSection")}</h3>
           </div>
           <div class="form-grid">
-            <div class="field">
-              <label class="field-label">{t("mrTimeoutSecLabel")}</label>
-              <input
-                type="number"
-                min="5"
-                max="600"
-                class="input"
-                value={timeoutSec}
-                onInput={(e) => setTimeoutSec((e.currentTarget as HTMLInputElement).value)}
-              />
-            </div>
             <div class="field full">
               <label class="field-label">{t("mrWorkspaceDirsLabel")}</label>
               <div class="field-hint">{t("mrWorkspaceDirsHint")}</div>

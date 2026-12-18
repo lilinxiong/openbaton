@@ -714,11 +714,6 @@ export default function App() {
     setPendingTab(null);
   }, [saving]);
 
-  const openMrSettingsFromExternal = useCallback(() => {
-    setMrSettingsOpenSeq((n) => n + 1);
-    handleSelectTab("__mr__");
-  }, [handleSelectTab]);
-
   const handleThemeChange = (nextTheme: UiTheme) => {
     setThemeState(nextTheme);
     writeStorage(THEME_STORAGE_KEY, nextTheme);
@@ -1154,7 +1149,6 @@ export default function App() {
               pluginJobEvent={pluginJobEvent}
               onStatusChange={setCodeRabbitStatus}
               onOpenMr={() => handleSelectTab("__mr__")}
-              onOpenMrSettings={openMrSettingsFromExternal}
               onBanner={showBanner}
             />
           ) : activeTab === "__about__" ? (

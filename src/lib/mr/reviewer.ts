@@ -2027,9 +2027,9 @@ export async function* streamReviewMr(
   const mrConfig = options.config.mr ?? defaultMrConfig();
   const timeoutMs = mrConfig.timeout_sec * 1000 || DEFAULT_ENGINE_TIMEOUT_MS;
   const idleTimeoutMs =
-    timeoutMs < 10_000 ? timeoutMs : Math.max(timeoutMs, 120_000);
+    timeoutMs < 10_000 ? timeoutMs : Math.max(timeoutMs, 600_000);
   const totalTimeoutMs =
-    timeoutMs < 10_000 ? timeoutMs : Math.max(timeoutMs * 4, 360_000);
+    timeoutMs < 10_000 ? timeoutMs : Math.max(timeoutMs * 4, 1_200_000);
 
   const emitEvent = async (event: ReviewStreamEvent) => {
     if (options.onEvent) {
@@ -2357,6 +2357,9 @@ export async function* streamReviewMr(
                     ]),
                   ),
                   cliRunnerOverride: options.cliRunnerOverride,
+                  timeoutMs,
+                  idleTimeoutMs,
+                  totalTimeoutMs,
                   onEvent: (ev) => {
                     if (ev.type === "engine_file_done") {
                       resultsByPath.get(ev.path)?.set(engine.id, ev.result);
@@ -2540,6 +2543,9 @@ export async function* streamReviewMr(
                       ]),
                     ),
                     cliRunnerOverride: options.cliRunnerOverride,
+                    timeoutMs,
+                    idleTimeoutMs,
+                    totalTimeoutMs,
                     onEvent: (ev) => {
                       if (ev.type === "engine_file_done") {
                         resultsByPath.get(ev.path)?.set(engine.id, ev.result);

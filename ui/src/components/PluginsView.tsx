@@ -25,7 +25,6 @@ export interface PluginsViewProps {
   pluginJobEvent?: PluginJobSseEvent | null;
   onStatusChange?: (status: CodeRabbitPluginStatus) => void;
   onOpenMr?: () => void;
-  onOpenMrSettings?: () => void;
   onBanner?: (type: BannerType, text: string) => void;
 }
 
@@ -60,7 +59,6 @@ export function PluginsView({
   pluginJobEvent = null,
   onStatusChange,
   onOpenMr,
-  onOpenMrSettings,
   onBanner,
 }: PluginsViewProps) {
   const [status, setStatus] = useState<CodeRabbitPluginStatus | null>(initialStatus);
@@ -270,7 +268,6 @@ export function PluginsView({
   };
 
   const installSourceText = status ? installSourceLabel(status.installSource, t) : "";
-  const goToMrSettings = onOpenMrSettings ?? onOpenMr;
 
   return (
     <div class="content-container plugins-view" id="plugins-view">
@@ -280,27 +277,6 @@ export function PluginsView({
           <div>
             <h2 class="card-title">{t("pluginsTitle")}</h2>
             <div class="card-subtitle">{t("pluginsSlimSubtitle")}</div>
-          </div>
-          <div class="header-actions">
-            {goToMrSettings && (
-              <button
-                type="button"
-                class="btn btn-sm btn-primary"
-                id="btn-plugins-open-mr-settings"
-                onClick={goToMrSettings}
-              >
-                {t("pluginsGoToMrSettingsBtn")}
-              </button>
-            )}
-            <button
-              type="button"
-              class="btn btn-sm"
-              id="btn-plugins-refresh"
-              disabled={loading || refreshing}
-              onClick={() => void loadPluginsStatus(true)}
-            >
-              {refreshing || loading ? t("pluginsRefreshingBtn") : t("pluginsRefreshBtn")}
-            </button>
           </div>
         </div>
       </div>

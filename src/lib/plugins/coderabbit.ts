@@ -150,6 +150,8 @@ export interface RunCodeRabbitMrReviewOptions {
   onEvent?: (event: ReviewStreamEvent) => void | Promise<void>;
   cliRunnerOverride?: CliRunnerOverride;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
+  totalTimeoutMs?: number;
 }
 
 const STATUS_PROBE_TIMEOUT_MS = 5_000;
@@ -1637,6 +1639,8 @@ export async function runCodeRabbitMrReview(
         stdin: "",
         env: childEnv,
         timeoutMs,
+        ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+        ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
         cwd: tmpWorktreeDir,
         onStdoutChunk: (chunk) => {
           sawStreamChunks = true;
