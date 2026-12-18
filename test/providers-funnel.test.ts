@@ -17,7 +17,7 @@ import {
 } from "../src/lib/config.js";
 import { resolveAvailableEngines, type ReviewFetchLike } from "../src/lib/mr/engines.js";
 import { computeFileFingerprint } from "../src/lib/mr/fingerprint.js";
-import { runFunnelL1Triage } from "../src/lib/mr/funnel.js";
+import { resolveL1TriageEngine, runFunnelL1Triage } from "../src/lib/mr/funnel.js";
 import { classifyFileL0 } from "../src/lib/mr/move.js";
 import { streamReviewMr, streamReviewMrFile, type ReviewStreamEvent } from "../src/lib/mr/reviewer.js";
 import {
@@ -2365,13 +2365,21 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
     })) {
       if (ev.type === "funnel_stage") disabledEvents.push(ev);
     }
+    const disabledL0 = disabledEvents.find((e) => e.stage === "l0");
     const disabledL2 = disabledEvents.find((e) => e.stage === "l2_start");
+    assert.equal(disabledL0?.l1Status, "disabled");
     assert.equal(disabledL2?.l1Status, "disabled");
     assert.ok(disabledL2?.l1Reason?.includes("disabled"));
 
-    // 3. L1 skipped when l1_provider_id is missing
+    // 3. L1 skipped when l1_provider_id is missing AND no triage provider or local CLI qualifies
     const noProvCfg: Config = {
       ...enabledCfg,
+      providers: {
+        deepseek: {
+          ...baseProvider,
+          triage_models: [],
+        },
+      },
       mr: {
         ...enabledCfg.mr!,
         funnel: { ...enabledCfg.mr!.funnel!, l1_enabled: true, l1_provider_id: undefined },
@@ -2391,9 +2399,11 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
     })) {
       if (ev.type === "funnel_stage") skippedEvents.push(ev);
     }
+    const skippedL0 = skippedEvents.find((e) => e.stage === "l0");
     const skippedL2 = skippedEvents.find((e) => e.stage === "l2_start");
+    assert.equal(skippedL0?.l1Status, "skipped");
     assert.equal(skippedL2?.l1Status, "skipped");
-    assert.ok(skippedL2?.l1Reason?.includes("l1_provider_id"));
+    assert.ok(skippedL2?.l1Reason?.includes("No available triage provider or local CLI"));
 
     // 4. L1 error -> preserves l1Status: 'error', l1Reason, and message on l2_start
     const errFetch: ReviewFetchLike = async (_url, init) => {
@@ -2427,5 +2437,202 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
     assert.equal(errL2Start?.l1Status, "error");
     assert.equal(errL2Start?.l1Reason, errL1Done?.l1Reason);
     assert.equal(errL2Start?.message, errL1Done?.message);
+  });
+
+  it("auto-selects a valid triage provider or local/builtin CLI when l1_provider_id is empty and populates l1Status on l0", async () => {
+    const { env } = isolatedEnv();
+    setProviderApiKey("validtriage", "sk-valid-triage", { env });
+
+    const noTriageProvider: ApiProviderConfig = {
+      id: "notriage",
+      name: "No Triage Provider",
+      preset: "deepseek",
+      protocol: "openai-compatible",
+      base_url: "https://api.deepseek.com/v1",
+      models: ["deepseek-chat"],
+      execution_models: [],
+      implementation_models: [],
+      investigation_models: [],
+      review_models: ["deepseek-chat"],
+      triage_models: [],
+      disclaimer_accepted_at: "2026-12-18T00:00:00.000Z",
+      mr_enabled: true,
+      allowed_hosts: ["github.com"],
+    };
+    setProviderApiKey("notriage", "sk-notriage", { env });
+
+    const hostRestrictedProvider: ApiProviderConfig = {
+      ...noTriageProvider,
+      id: "blocked",
+      name: "Host Restricted Provider",
+      triage_models: ["deepseek-chat"],
+      allowed_hosts: ["gitlab.example.com"],
+    };
+    setProviderApiKey("blocked", "sk-blocked", { env });
+
+    const validProvider: ApiProviderConfig = {
+      id: "validtriage",
+      name: "Valid Triage",
+      preset: "deepseek",
+      protocol: "openai-compatible",
+      base_url: "https://api.deepseek.com/v1",
+      models: ["deepseek-chat"],
+      execution_models: [],
+      implementation_models: [],
+      investigation_models: [],
+      review_models: ["deepseek-chat"],
+      triage_models: ["deepseek-chat-fast"],
+      disclaimer_accepted_at: "2026-12-18T00:00:00.000Z",
+      mr_enabled: true,
+      allowed_hosts: ["github.com"],
+    };
+
+    const autoCfg: Config = {
+      schema_version: CONFIG_SCHEMA_VERSION,
+      cli: {},
+      providers: {
+        notriage: noTriageProvider,
+        validtriage: validProvider,
+      },
+      mr: {
+        ...normalizeMrConfig({
+          enabled: true,
+          synthesizer_enabled: false,
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            filter_categories: ["doc_only", "rename_or_move", "generated_or_noise"],
+          },
+        }),
+      },
+    };
+
+    // Priority (i): skips provider without triage_models and picks validtriage
+    const pickedProvider = resolveL1TriageEngine({
+      canonicalUrl: "https://github.com/org/repo/pull/401",
+      funnelConfig: autoCfg.mr!.funnel!,
+      config: autoCfg,
+      secrets: { env },
+    });
+    assert.ok(pickedProvider.engine);
+    assert.equal(pickedProvider.providerId, "validtriage");
+    assert.equal(pickedProvider.providerName, "Valid Triage");
+    assert.equal(pickedProvider.model, "deepseek-chat-fast");
+
+    // Priority (ii): skips host-disallowed provider non-throwingly and falls back to local-cli
+    const localCliCfg: Config = {
+      ...autoCfg,
+      providers: { blocked: hostRestrictedProvider },
+      mr: {
+        ...autoCfg.mr!,
+        engines: [
+          {
+            id: "gemini-api",
+            name: "Gemini API",
+            kind: "local-cli",
+            cliPreset: "gemini-api",
+            enabled: true,
+            model: "gemini-2.5-flash",
+          },
+        ],
+      },
+    };
+    const pickedLocalCli = resolveL1TriageEngine({
+      canonicalUrl: "https://github.com/org/repo/pull/401",
+      funnelConfig: localCliCfg.mr!.funnel!,
+      config: localCliCfg,
+      secrets: { env },
+    });
+    assert.ok(pickedLocalCli.engine);
+    assert.equal(pickedLocalCli.providerId, "gemini-api");
+
+    // Priority (iii): falls back to builtin-cli when no global provider or local-cli qualifies
+    const builtinCliCfg: Config = {
+      ...autoCfg,
+      providers: { blocked: hostRestrictedProvider },
+      cli: {
+        agy: {
+          enabled: true,
+          review_models: ["gemini-2.5-flash"],
+        },
+      },
+    };
+    const pickedBuiltin = resolveL1TriageEngine({
+      canonicalUrl: "https://github.com/org/repo/pull/401",
+      funnelConfig: builtinCliCfg.mr!.funnel!,
+      config: builtinCliCfg,
+      secrets: { env },
+    });
+    assert.ok(pickedBuiltin.engine);
+    assert.equal(pickedBuiltin.providerId, "agy");
+
+    // End-to-end streamReviewMr with empty l1_provider_id runs L1 & emits l1Status on l0
+    const codeFile: MrFileDiff = {
+      path: "src/main.ts",
+      oldPath: "src/main.ts",
+      status: "M",
+      plus: 1,
+      minus: 0,
+      patch: "@@ -1,1 +1,2 @@\n export const x = 1;\n+export const y = 2;",
+    };
+    const bannerFile: MrFileDiff = {
+      path: "src/banner.ts",
+      oldPath: "src/banner.ts",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch: "@@ -1,1 +1,1 @@\n-// old\n+// new",
+    };
+
+    let l1Triggered = false;
+    const autoEvents: Extract<ReviewStreamEvent, { type: "funnel_stage" }>[] = [];
+    for await (const ev of streamReviewMr({
+      canonicalUrl: "https://github.com/org/repo/pull/402",
+      baseSha: "1".repeat(40),
+      headSha: "2".repeat(40),
+      files: [bannerFile, codeFile],
+      config: autoCfg,
+      secrets: { env },
+      engineIds: ["provider:validtriage"],
+      fetchOverride: async (_url, init) => {
+        const bodyStr = String(init?.body ?? "");
+        if (bodyStr.includes("Fast Diff Triage Classifier")) {
+          l1Triggered = true;
+          return new Response(
+            JSON.stringify({
+              choices: [
+                {
+                  message: {
+                    content: JSON.stringify({
+                      files: [
+                        { path: "src/banner.ts", category: "doc_only", priority: "skip", reason: "注释修改" },
+                        { path: "src/main.ts", category: "real_code", priority: "high", reason: "逻辑修改" },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          `${JSON.stringify({ type: "file_done", path: "src/main.ts", items: [] })}\n`,
+          { status: 200, headers: { "Content-Type": "application/x-ndjson" } },
+        );
+      },
+      env,
+    })) {
+      if (ev.type === "funnel_stage") autoEvents.push(ev);
+    }
+
+    assert.equal(l1Triggered, true);
+    const l0Ev = autoEvents.find((e) => e.stage === "l0");
+    assert.equal(l0Ev?.l1Status, "running");
+    assert.equal(l0Ev?.l1ProviderName, "Valid Triage");
+    assert.equal(l0Ev?.l1Model, "deepseek-chat-fast");
+    const l1DoneEv = autoEvents.find((e) => e.stage === "l1_done");
+    assert.equal(l1DoneEv?.l1Status, "completed");
+    assert.equal(l1DoneEv?.l1Filtered, 1);
   });
 });

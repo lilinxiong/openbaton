@@ -2625,24 +2625,47 @@ export function MrWorkspace({
 
   const resolvedL1Diagnostics = useMemo(() => {
     const funnelCfg = configData?.config.funnel;
+    const hasL1Triages = Array.from(triageByPath.values()).some((e) => e.layer === "l1");
+    const firstL1Entry = hasL1Triages
+      ? Array.from(triageByPath.values()).find((e) => e.layer === "l1")
+      : undefined;
+    const isMrPreFilterStartup = Boolean(
+      mrReviewSession?.running &&
+        mrReviewSession.scope === "mr" &&
+        (!funnelProgress || funnelProgress.stage === "l0"),
+    );
     const status: MrFunnelL1Status | "idle" = funnelProgress?.l1Status
       ? funnelProgress.l1Status
-      : funnelProgress?.stage === "l1_start" || funnelProgress?.stage === "l1_progress"
-        ? "running"
-        : funnelInspection.l1Files.length > 0 ||
-            funnelProgress?.stage === "l1_done" ||
-            funnelProgress?.stage === "l2_start"
-          ? "completed"
-          : !funnelCfg?.l1_enabled
-            ? "disabled"
+      : !funnelCfg?.l1_enabled
+        ? "disabled"
+        : funnelProgress?.stage === "l1_start" ||
+            funnelProgress?.stage === "l1_progress" ||
+            isMrPreFilterStartup
+          ? "running"
+          : hasL1Triages ||
+              funnelInspection.l1Files.length > 0 ||
+              funnelProgress?.stage === "l1_done" ||
+              funnelProgress?.stage === "l2_start"
+            ? "completed"
             : "idle";
 
-    const providerId = funnelProgress?.providerId || funnelCfg?.l1_provider_id || "";
+    const providerId =
+      funnelProgress?.providerId ||
+      funnelCfg?.l1_provider_id ||
+      firstL1Entry?.providerId ||
+      "";
     const providerName =
       funnelProgress?.l1ProviderName ||
-      configData?.engines.find((e) => e.id === providerId)?.name ||
+      configData?.engines.find(
+        (e) => e.id === providerId || e.id === `provider:${providerId}`,
+      )?.name ||
       providerId;
-    const model = funnelProgress?.l1Model || funnelProgress?.model || funnelCfg?.l1_model || "";
+    const model =
+      funnelProgress?.l1Model ||
+      funnelProgress?.model ||
+      funnelCfg?.l1_model ||
+      firstL1Entry?.model ||
+      "";
     const reason =
       funnelProgress?.l1Reason ||
       (status === "disabled"
@@ -2662,7 +2685,14 @@ export function MrWorkspace({
       analyzedCount: funnelProgress?.l1AnalyzedCount,
       reason,
     };
-  }, [funnelProgress, funnelInspection.l1Files.length, configData, t]);
+  }, [
+    funnelProgress,
+    funnelInspection.l1Files.length,
+    triageByPath,
+    mrReviewSession,
+    configData,
+    t,
+  ]);
 
   const applySidebarStageFilter = useCallback(
     (stage: FunnelStageFilter) => {
@@ -2772,40 +2802,42 @@ export function MrWorkspace({
     return "";
   }, [activeSessionEngines]);
 
+  const activeMrSession = mrReviewSession?.scope === "mr" ? mrReviewSession : null;
   const isFunnelL1Running =
-    Boolean(mrReviewSession?.running) &&
-    (funnelProgress?.stage === "l0" ||
-      funnelProgress?.stage === "l1_start" ||
-      funnelProgress?.stage === "l1_progress");
+    Boolean(activeMrSession?.running) &&
+    (!funnelProgress ||
+      funnelProgress.stage === "l0" ||
+      funnelProgress.stage === "l1_start" ||
+      funnelProgress.stage === "l1_progress");
 
   const statusPillVariant =
-    isFunnelL1Running || mrReviewSession?.synthesizing || mrReviewSession?.running
+    isFunnelL1Running || activeMrSession?.synthesizing || activeMrSession?.running
       ? "is-running"
-      : mrReviewSession?.streamError
+      : activeMrSession?.streamError
         ? "is-error"
-        : mrReviewSession?.paused
+        : activeMrSession?.paused
           ? "is-warn"
-          : configData?.config.enabled && (reviewedCount > 0 || mrReviewSession)
+          : configData?.config.enabled && (reviewedCount > 0 || activeMrSession)
             ? "is-done"
             : "";
 
   const statusPillLabel = isFunnelL1Running
     ? t("mrTopbarStatusFunnelL1")
-    : mrReviewSession?.synthesizing
+    : activeMrSession?.synthesizing
       ? t("mrTopbarStatusSynth")
-      : mrReviewSession?.running
+      : activeMrSession?.running
         ? t("mrTopbarStatusDeepCr", {
             done: reviewedCount,
             total: reviewableCount,
             findings: sessionFindingsCount,
           })
-        : mrReviewSession?.paused
+        : activeMrSession?.paused
           ? `⏸ ${t("mrTopbarStatusPaused", { findings: sessionFindingsCount })}`
-          : mrReviewSession?.streamError
+          : activeMrSession?.streamError
             ? `⚠ ${t("mrTopbarStatusError")}`
             : !configData?.config.enabled
               ? t("mrTopbarStatusDisabled")
-              : (mrReviewSession && mrReviewSession.scope === "mr" && !mrReviewSession.running) ||
+              : (activeMrSession && !activeMrSession.running) ||
                   reviewedCount > 0
                 ? `✓ ${t("mrTopbarStatusDone", {
                     done: reviewedCount,
@@ -3126,8 +3158,8 @@ export function MrWorkspace({
                   }
                 >
                   {(isFunnelL1Running ||
-                    mrReviewSession?.synthesizing ||
-                    mrReviewSession?.running) && (
+                    activeMrSession?.synthesizing ||
+                    activeMrSession?.running) && (
                     <span class="mr-mini-spinner" aria-hidden="true" />
                   )}
                   <span>{statusPillLabel}</span>
@@ -3466,7 +3498,7 @@ export function MrWorkspace({
                                 </span>
                               )}
                               {eng.error && (
-                                <span class="field-error" title={eng.error}>
+                                <span class="field-error mr-engine-error-msg" title={eng.error}>
                                   {eng.error}
                                 </span>
                               )}
@@ -3485,7 +3517,10 @@ export function MrWorkspace({
                       </div>
                     )}
                     {(mrReviewSession?.synthesisError || mrReviewSession?.streamError) && (
-                      <div class="notice error" style={{ marginTop: "6px", padding: "6px 8px" }}>
+                      <div
+                        class="notice error mr-engine-error-msg"
+                        style={{ marginTop: "6px", padding: "6px 8px" }}
+                      >
                         {mrReviewSession.synthesisError || mrReviewSession.streamError}
                       </div>
                     )}

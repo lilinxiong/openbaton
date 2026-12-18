@@ -716,6 +716,16 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       const parsed = safeParseMrUrl(rawUrl);
       const cached = getCachedMrSnapshot(parsed.canonicalUrl);
       const savedConfig = loadSavedConfigOptional(cwd, env);
+      const sourceBranch =
+        cached?.snapshot.head.ref?.trim() ||
+        (typeof body.sourceBranch === "string" && body.sourceBranch.trim()
+          ? body.sourceBranch.trim()
+          : "");
+      const remoteHeadSha =
+        cached?.snapshot.head.sha?.trim() ||
+        (typeof body.remoteHeadSha === "string" && body.remoteHeadSha.trim()
+          ? body.remoteHeadSha.trim()
+          : undefined);
       const repoDir =
         cached?.repoDir ??
         findLocalRepo(
@@ -723,24 +733,18 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
           parsed.projectPath,
           savedConfig?.mr?.workspace_dirs ?? [],
           cwd,
-          { env },
+          {
+            env,
+            sourceBranch: sourceBranch || undefined,
+            headSha: remoteHeadSha,
+          },
         );
       if (!repoDir) {
         throw new HttpError(400, `Local repository not found for MR "${parsed.canonicalUrl}"`);
       }
-      const sourceBranch =
-        cached?.snapshot.head.ref?.trim() ||
-        (typeof body.sourceBranch === "string" && body.sourceBranch.trim()
-          ? body.sourceBranch.trim()
-          : "");
       if (!sourceBranch) {
         throw new HttpError(400, "MR source branch is unknown; reload the MR before syncing");
       }
-      const remoteHeadSha =
-        cached?.snapshot.head.sha?.trim() ||
-        (typeof body.remoteHeadSha === "string" && body.remoteHeadSha.trim()
-          ? body.remoteHeadSha.trim()
-          : undefined);
 
       const alignment = inspectLocalRepoAlignment({
         repoDir,
@@ -1431,12 +1435,21 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
         }
 
         if (!repoDir) {
+          const sourceBranchHint =
+            cached?.snapshot.head.ref?.trim() ||
+            (typeof body.sourceBranch === "string" && body.sourceBranch.trim()
+              ? body.sourceBranch.trim()
+              : undefined);
           repoDir = findLocalRepo(
             snapshotMeta.host,
             snapshotMeta.projectPath,
             effectiveConfig.mr?.workspace_dirs ?? [],
             cwd,
-            { env },
+            {
+              env,
+              sourceBranch: sourceBranchHint,
+              headSha: headSha || undefined,
+            },
           );
         }
       } catch (error) {

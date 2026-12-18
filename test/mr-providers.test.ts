@@ -383,6 +383,61 @@ describe("local git discovery, exact diff, bare-repo fallback, and LFS", () => {
     assert.equal(findLocalRepo("gitlab.example.com", "other/repo", [root], undefined, { env }), null);
   });
 
+  it("ranks multiple workspace_dirs matches to prefer checkout aligned with sourceBranch and headSha", () => {
+    const { root, env } = isolated();
+    const upstream = path.join(root, "upstream.git");
+    const ws1 = path.join(root, "ws-1");
+    const ws2 = path.join(root, "ws-2");
+    const repo1 = path.join(ws1, "app");
+    const repo2 = path.join(ws2, "app");
+    fs.mkdirSync(ws1, { recursive: true });
+    fs.mkdirSync(ws2, { recursive: true });
+
+    runGitChecked(["init", "--bare", upstream]);
+    runGitChecked(["clone", upstream, repo1]);
+    fs.writeFileSync(path.join(repo1, "file.txt"), "base\n", "utf8");
+    runGitChecked(["add", "."], repo1);
+    runGitChecked(["commit", "-m", "base"], repo1);
+    runGitChecked(["branch", "-M", "main"], repo1);
+    runGitChecked(["push", "-u", "origin", "main"], repo1);
+    runGitChecked(["remote", "set-url", "origin", "https://gitlab.example.com/team/app.git"], repo1);
+
+    runGitChecked(["clone", upstream, repo2]);
+    runGitChecked(["checkout", "-b", "feat/mr-target"], repo2);
+    fs.writeFileSync(path.join(repo2, "file.txt"), "feature\n", "utf8");
+    runGitChecked(["add", "."], repo2);
+    runGitChecked(["commit", "-m", "feat"], repo2);
+    const headSha = runGitChecked(["rev-parse", "HEAD"], repo2);
+    runGitChecked(["remote", "set-url", "origin", "https://gitlab.example.com/team/app.git"], repo2);
+
+    // Without branch/SHA hints, scan order returns ws-1
+    assert.equal(
+      findLocalRepo("gitlab.example.com", "team/app", [ws1, ws2], undefined, { env }),
+      repo1,
+    );
+
+    // With branch + headSha hints, prefers ws-2 checkout aligned with the MR
+    assert.equal(
+      findLocalRepo("gitlab.example.com", "team/app", [ws1, ws2], undefined, {
+        env,
+        sourceBranch: "feat/mr-target",
+        headSha,
+      }),
+      repo2,
+    );
+
+    // When neither is on sourceBranch, prefers checkout whose HEAD matches headSha
+    runGitChecked(["checkout", "--detach", headSha], repo2);
+    assert.equal(
+      findLocalRepo("gitlab.example.com", "team/app", [ws1, ws2], undefined, {
+        env,
+        sourceBranch: "other-branch",
+        headSha,
+      }),
+      repo2,
+    );
+  });
+
   it("collects exact diff including pure moves, typechange T->M, LFS pointers, and bare-repo fetch fallback", async () => {
     const { root } = isolated();
     const upstream = path.join(root, "upstream.git");

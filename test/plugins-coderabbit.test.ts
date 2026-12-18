@@ -753,6 +753,8 @@ describe("CodeRabbit Plugin & MR Integration", () => {
     const { repoDir, baseSha, headSha, fileDiff } = createTempGitRepo(
       "https://github.com/org/repo.git",
     );
+    // Check out baseSha so repoDir is NOT aligned at headSha, exercising ephemeral bare repo + sparse worktree
+    runGit(repoDir, ["checkout", baseSha]);
     const binPath = makeExecutable(path.join(home, ".local", "bin", "coderabbit"));
     delete env.BATON_CODERABBIT_PATH;
 
@@ -855,8 +857,8 @@ describe("CodeRabbit Plugin & MR Integration", () => {
       assert.equal(bareConfigDuringRun.includes("extraheader"), false);
       assert.equal(bareConfigDuringRun.includes("super-secret-token"), false);
 
-      // repoDir remains completely unmutated
-      assert.equal(runGit(repoDir, ["rev-parse", "HEAD"]), headSha);
+      // repoDir remains completely unmutated on baseSha
+      assert.equal(runGit(repoDir, ["rev-parse", "HEAD"]), baseSha);
       assert.equal(runGit(repoDir, ["worktree", "list", "--porcelain"]).split("worktree ").length - 1, 1);
 
       // Event stream & finding mapping
@@ -1114,5 +1116,149 @@ describe("CodeRabbit Plugin & MR Integration", () => {
       encoding: "utf8",
     });
     assert.notEqual(stillMissingLocally.status, 0);
+  });
+
+  it("uses direct clean-aligned fast path when repoDir is clean at headSha with no excludedPaths", async () => {
+    const { home, env } = isolatedEnv();
+    const { repoDir, baseSha, headSha, fileDiff } = createTempGitRepo(
+      "https://github.com/org/repo.git",
+    );
+    makeExecutable(path.join(home, ".local", "bin", "coderabbit"));
+
+    const config: Config = {
+      schema_version: 4,
+      cli: {},
+      plugins: {
+        coderabbit: {
+          enabled: true,
+          disclaimer_accepted_at: "2026-12-18T00:00:00.000Z",
+          allowed_hosts: ["github.com"],
+        },
+      },
+    };
+
+    let observedCwd = "";
+    let observedArgs: string[] = [];
+    const results = await runCodeRabbitMrReview({
+      canonicalUrl: "https://github.com/org/repo/pull/101",
+      baseSha,
+      headSha,
+      files: [fileDiff],
+      changedPaths: [fileDiff.path],
+      repoDir,
+      config,
+      env,
+      cliRunnerOverride: async (req) => {
+        observedCwd = req.cwd || "";
+        observedArgs = [...req.args];
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ type: "complete" }) + "\n",
+          stderr: "",
+        };
+      },
+    });
+
+    assert.equal(results.length, 1);
+    assert.equal(observedCwd, repoDir);
+    assert.deepEqual(observedArgs, ["review", "--agent", "--fresh", "--base-commit", baseSha]);
+    assert.equal(runGit(repoDir, ["status", "--porcelain"]), "");
+    assert.equal(runGit(repoDir, ["worktree", "list", "--porcelain"]).split("worktree ").length - 1, 1);
+  });
+
+  it("uses sparse-checkout detached worktree for changedPaths only while preserving .coderabbit.yaml path_filters", async () => {
+    const { home, env } = isolatedEnv();
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-cr-sparse-"));
+    tempDirs.push(repoDir);
+    makeExecutable(path.join(home, ".local", "bin", "coderabbit"));
+
+    runGit(repoDir, ["init", "-b", "main"]);
+    runGit(repoDir, ["remote", "add", "origin", "https://github.com/org/repo.git"]);
+
+    const originalYaml = "reviews:\n  profile: chill\n";
+    fs.writeFileSync(path.join(repoDir, ".coderabbit.yaml"), originalYaml, "utf8");
+    fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+    fs.mkdirSync(path.join(repoDir, "untouched/sub"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "src/changed.ts"), "export const a = 1;\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "src/untouched.ts"), "export const u = 1;\n", "utf8");
+    fs.writeFileSync(path.join(repoDir, "untouched/sub/big.ts"), "export const big = 1;\n", "utf8");
+    runGit(repoDir, ["add", "."]);
+    runGit(repoDir, ["commit", "-m", "base"]);
+    const baseSha = runGit(repoDir, ["rev-parse", "HEAD"]);
+
+    fs.writeFileSync(path.join(repoDir, "src/changed.ts"), "export const a = 2;\n", "utf8");
+    runGit(repoDir, ["add", "."]);
+    runGit(repoDir, ["commit", "-m", "head"]);
+    const headSha = runGit(repoDir, ["rev-parse", "HEAD"]);
+
+    // Checkout baseSha so worktree path is used even without excludedPaths, plus pass excludedPaths
+    runGit(repoDir, ["checkout", baseSha]);
+
+    const config: Config = {
+      schema_version: 4,
+      cli: {},
+      plugins: {
+        coderabbit: {
+          enabled: true,
+          disclaimer_accepted_at: "2026-12-18T00:00:00.000Z",
+          allowed_hosts: ["github.com"],
+        },
+      },
+    };
+
+    const changedFile: MrFileDiff = {
+      path: "src/changed.ts",
+      oldPath: "src/changed.ts",
+      status: "M",
+      plus: 1,
+      minus: 1,
+      patch: "@@ -1,1 +1,1 @@\n-export const a = 1;\n+export const a = 2;\n",
+    };
+
+    let observedCwd = "";
+    let hasChanged = false;
+    let hasUntouched = true;
+    let hasUntouchedNested = true;
+    let worktreeYaml = "";
+    let worktreeStatus = "dirty";
+
+    const results = await runCodeRabbitMrReview({
+      canonicalUrl: "https://github.com/org/repo/pull/102",
+      baseSha,
+      headSha,
+      files: [changedFile],
+      changedPaths: ["src/changed.ts"],
+      excludedPaths: ["docs/notes.md"],
+      repoDir,
+      config,
+      env,
+      cliRunnerOverride: async (req) => {
+        observedCwd = req.cwd || "";
+        hasChanged = fs.existsSync(path.join(observedCwd, "src/changed.ts"));
+        hasUntouched = fs.existsSync(path.join(observedCwd, "src/untouched.ts"));
+        hasUntouchedNested = fs.existsSync(path.join(observedCwd, "untouched/sub/big.ts"));
+        worktreeYaml = fs.readFileSync(path.join(observedCwd, ".coderabbit.yaml"), "utf8");
+        worktreeStatus = runGit(observedCwd, ["status", "--porcelain"]);
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({ type: "complete" }) + "\n",
+          stderr: "",
+        };
+      },
+    });
+
+    assert.equal(results.length, 1);
+    assert.notEqual(observedCwd, repoDir);
+    assert.equal(hasChanged, true);
+    assert.equal(hasUntouched, false);
+    assert.equal(hasUntouchedNested, false);
+    assert.ok(worktreeYaml.includes("profile: chill"));
+    assert.ok(worktreeYaml.includes('"!docs/notes.md"'));
+    assert.equal(worktreeStatus, "");
+    assert.equal(fs.existsSync(observedCwd), false);
+    // repoDir remains untouched
+    assert.equal(runGit(repoDir, ["rev-parse", "HEAD"]), baseSha);
+    assert.equal(fs.readFileSync(path.join(repoDir, ".coderabbit.yaml"), "utf8"), originalYaml);
+    assert.equal(runGit(repoDir, ["status", "--porcelain"]), "");
   });
 });

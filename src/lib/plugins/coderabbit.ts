@@ -143,6 +143,7 @@ export interface RunCodeRabbitMrReviewOptions {
   baseSha: string;
   headSha: string;
   files: readonly MrFileDiff[];
+  changedPaths?: readonly string[];
   excludedPaths?: readonly string[];
   repoDir?: string;
   config: Config;
@@ -162,6 +163,7 @@ export interface RunCodeRabbitMrReviewOptions {
 
 const STATUS_PROBE_TIMEOUT_MS = 5_000;
 const GIT_OP_TIMEOUT_MS = 15_000;
+const WORKTREE_CHECKOUT_TIMEOUT_MS = 60_000;
 const DEFAULT_PLUGIN_ACTION_TIMEOUT_MS = 120_000;
 const AUTH_LOGIN_TIMEOUT_MS = 180_000;
 const DEFAULT_REVIEW_TIMEOUT_MS = 180_000;
@@ -910,7 +912,7 @@ function isSafeGitShaOrRef(value: string): boolean {
 
 function runGitChecked(
   args: string[],
-  options: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number } = {},
 ): string {
   const res = spawnSync("git", args, {
     cwd: options.cwd,
@@ -919,7 +921,7 @@ function runGitChecked(
       GIT_TERMINAL_PROMPT: "0",
     },
     encoding: "utf8",
-    timeout: GIT_OP_TIMEOUT_MS,
+    timeout: options.timeoutMs ?? GIT_OP_TIMEOUT_MS,
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -934,7 +936,7 @@ function runGitChecked(
 
 function runGitOptional(
   args: string[],
-  options: { env?: NodeJS.ProcessEnv; cwd?: string } = {},
+  options: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number } = {},
 ): { ok: boolean; stdout: string; stderr: string } {
   const res = spawnSync("git", args, {
     cwd: options.cwd,
@@ -943,7 +945,7 @@ function runGitOptional(
       GIT_TERMINAL_PROMPT: "0",
     },
     encoding: "utf8",
-    timeout: GIT_OP_TIMEOUT_MS,
+    timeout: options.timeoutMs ?? GIT_OP_TIMEOUT_MS,
     maxBuffer: 16 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1332,7 +1334,14 @@ function injectCodeRabbitPathFilters(
 
   if (isTracked) {
     runGitChecked(
-      ["-C", tmpWorktreeDir, "update-index", "--skip-worktree", ".coderabbit.yaml"],
+      [
+        "-C",
+        tmpWorktreeDir,
+        "update-index",
+        "--skip-worktree",
+        "--assume-unchanged",
+        ".coderabbit.yaml",
+      ],
       { env },
     );
   } else {
@@ -1361,8 +1370,53 @@ function injectCodeRabbitPathFilters(
   }
 }
 
+function escapeSparseCheckoutPattern(repoRelativePath: string): string {
+  const normalized = repoRelativePath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  return `/${normalized.replace(/[\\[\]*?#!]/g, "\\$&")}`;
+}
+
+function tryDirectCleanAlignedPath(options: {
+  repoDir: string;
+  baseSha: string;
+  headSha: string;
+  hasExcludedPaths: boolean;
+  env: NodeJS.ProcessEnv;
+}): { cwd: string; safeBase: string } | null {
+  if (options.hasExcludedPaths) return null;
+  const repoHead = runGitOptional(["-C", options.repoDir, "rev-parse", "HEAD"], {
+    env: options.env,
+  });
+  const targetHead = runGitOptional(
+    ["-C", options.repoDir, "rev-parse", `${options.headSha}^{commit}`],
+    { env: options.env },
+  );
+  if (!repoHead.ok || !targetHead.ok || repoHead.stdout !== targetHead.stdout) {
+    return null;
+  }
+
+  const hasBase = runGitOptional(
+    ["-C", options.repoDir, "cat-file", "-e", `${options.baseSha}^{commit}`],
+    { env: options.env },
+  ).ok;
+  if (!hasBase) return null;
+
+  const mergeBase = runGitOptional(
+    ["-C", options.repoDir, "merge-base", options.baseSha, options.headSha],
+    { env: options.env },
+  );
+  if (!mergeBase.ok || !mergeBase.stdout) return null;
+
+  const statusRes = runGitOptional(["-C", options.repoDir, "status", "--porcelain"], {
+    env: options.env,
+  });
+  if (!statusRes.ok || statusRes.stdout !== "") return null;
+
+  return { cwd: options.repoDir, safeBase: mergeBase.stdout };
+}
+
 /**
- * Run a whole-MR CodeRabbit Review inside an isolated ephemeral bare repo + detached worktree.
+ * Run a whole-MR CodeRabbit Review inside `repoDir` directly when clean-aligned with no
+ * excluded paths, or inside an isolated ephemeral bare repo + sparse-checkout detached worktree.
  * Enforces the host-whitelist hard-gate before touching disk or spawning CodeRabbit.
  */
 export async function runCodeRabbitMrReview(
@@ -1407,130 +1461,205 @@ export async function runCodeRabbitMrReview(
     return [];
   }
 
-  const rawCommonDir = runGitChecked(["-C", options.repoDir, "rev-parse", "--git-common-dir"], {
+  const hasExcludedPaths = (options.excludedPaths ?? []).some(
+    (p) => p.trim().replace(/\\/g, "/").replace(/^\/+/, "").length > 0,
+  );
+  const directFastPath = tryDirectCleanAlignedPath({
+    repoDir: options.repoDir,
+    baseSha,
+    headSha,
+    hasExcludedPaths,
     env,
   });
-  const commonDir = path.resolve(options.repoDir, rawCommonDir);
-  const sourceObjectsDir = path.join(commonDir, "objects");
-  if (!fs.existsSync(sourceObjectsDir)) {
-    throw new Error(`Unable to locate git objects directory for ${options.repoDir}`);
-  }
 
   let tmpBareDir: string | null = null;
   let tmpWorktreeParent: string | null = null;
 
   try {
-    tmpBareDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-cr-bare-"));
-    tmpWorktreeParent = fs.mkdtempSync(path.join(os.tmpdir(), "baton-cr-wt-"));
-    if (process.platform !== "win32") {
-      fs.chmodSync(tmpBareDir, 0o700);
-      fs.chmodSync(tmpWorktreeParent, 0o700);
-    }
-    const tmpWorktreeDir = path.join(tmpWorktreeParent, "worktree");
+    let safeBase: string;
+    let reviewCwd: string;
 
-    runGitChecked(["init", "--bare", tmpBareDir], { env });
-    const altDir = path.join(tmpBareDir, "objects", "info");
-    fs.mkdirSync(altDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(altDir, "alternates"), `${sourceObjectsDir}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-
-    // Ensure both commits exist in the shared object store; fetch missing commits into tmpBareDir without mutating repoDir
-    const hasBaseInBare = runGitOptional(
-      ["--git-dir", tmpBareDir, "cat-file", "-e", `${baseSha}^{commit}`],
-      { env },
-    ).ok;
-    const hasHeadInBare = runGitOptional(
-      ["--git-dir", tmpBareDir, "cat-file", "-e", `${headSha}^{commit}`],
-      { env },
-    ).ok;
-    if (!hasBaseInBare || !hasHeadInBare) {
-      let parsedMr: ReturnType<typeof parseMrUrl> | null = null;
-      try {
-        parsedMr = parseMrUrl(options.canonicalUrl);
-      } catch {
-        // Non-standard test URL: fall back to origin fetch without MR ref hints
-      }
-      const effectiveAuth =
-        options.auth ??
-        (parsedMr
-          ? resolveHostAuth(parsedMr.host, parsedMr.platform, { env })
-          : undefined);
-      const fallbackRefs = parsedMr
-        ? parsedMr.platform === "gitlab"
-          ? [`refs/merge-requests/${parsedMr.iid}/head`]
-          : [`refs/pull/${parsedMr.iid}/head`]
-        : undefined;
-      try {
-        ensureCommitsInBareRepo({
-          bareDir: tmpBareDir,
-          sourceRepoDir: options.repoDir,
-          baseSha,
-          headSha,
-          platform: parsedMr?.platform,
-          auth: effectiveAuth,
-          fallbackRefs,
-          sourceBranch: options.sourceBranch,
-          targetBranch: options.targetBranch,
-          env,
-          timeoutMs: 60_000,
-        });
-      } finally {
-        scrubBareGitConfig(tmpBareDir);
-      }
-    }
-
-    runGitChecked(["--git-dir", tmpBareDir, "cat-file", "-e", `${baseSha}^{commit}`], {
-      env,
-    });
-    runGitChecked(["--git-dir", tmpBareDir, "cat-file", "-e", `${headSha}^{commit}`], {
-      env,
-    });
-
-    let safeBase = baseSha;
-    let checkoutSha = headSha;
-    const mergeBaseRes = runGitOptional(
-      ["--git-dir", tmpBareDir, "merge-base", baseSha, headSha],
-      { env },
-    );
-    if (mergeBaseRes.ok && mergeBaseRes.stdout) {
-      safeBase = mergeBaseRes.stdout;
+    if (directFastPath) {
+      safeBase = directFastPath.safeBase;
+      reviewCwd = directFastPath.cwd;
     } else {
-      const treeSha = runGitChecked(
-        ["--git-dir", tmpBareDir, "rev-parse", `${headSha}^{tree}`],
+      const rawCommonDir = runGitChecked(["-C", options.repoDir, "rev-parse", "--git-common-dir"], {
+        env,
+      });
+      const commonDir = path.resolve(options.repoDir, rawCommonDir);
+      const sourceObjectsDir = path.join(commonDir, "objects");
+      if (!fs.existsSync(sourceObjectsDir)) {
+        throw new Error(`Unable to locate git objects directory for ${options.repoDir}`);
+      }
+
+      tmpBareDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-cr-bare-"));
+      tmpWorktreeParent = fs.mkdtempSync(path.join(os.tmpdir(), "baton-cr-wt-"));
+      if (process.platform !== "win32") {
+        fs.chmodSync(tmpBareDir, 0o700);
+        fs.chmodSync(tmpWorktreeParent, 0o700);
+      }
+      const tmpWorktreeDir = path.join(tmpWorktreeParent, "worktree");
+
+      runGitChecked(["init", "--bare", tmpBareDir], { env });
+      const altDir = path.join(tmpBareDir, "objects", "info");
+      fs.mkdirSync(altDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(altDir, "alternates"), `${sourceObjectsDir}\n`, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+
+      // Ensure both commits exist in the shared object store; fetch missing commits into tmpBareDir without mutating repoDir
+      const hasBaseInBare = runGitOptional(
+        ["--git-dir", tmpBareDir, "cat-file", "-e", `${baseSha}^{commit}`],
+        { env },
+      ).ok;
+      const hasHeadInBare = runGitOptional(
+        ["--git-dir", tmpBareDir, "cat-file", "-e", `${headSha}^{commit}`],
+        { env },
+      ).ok;
+      if (!hasBaseInBare || !hasHeadInBare) {
+        let parsedMr: ReturnType<typeof parseMrUrl> | null = null;
+        try {
+          parsedMr = parseMrUrl(options.canonicalUrl);
+        } catch {
+          // Non-standard test URL: fall back to origin fetch without MR ref hints
+        }
+        const effectiveAuth =
+          options.auth ??
+          (parsedMr
+            ? resolveHostAuth(parsedMr.host, parsedMr.platform, { env })
+            : undefined);
+        const fallbackRefs = parsedMr
+          ? parsedMr.platform === "gitlab"
+            ? [`refs/merge-requests/${parsedMr.iid}/head`]
+            : [`refs/pull/${parsedMr.iid}/head`]
+          : undefined;
+        try {
+          ensureCommitsInBareRepo({
+            bareDir: tmpBareDir,
+            sourceRepoDir: options.repoDir,
+            baseSha,
+            headSha,
+            platform: parsedMr?.platform,
+            auth: effectiveAuth,
+            fallbackRefs,
+            sourceBranch: options.sourceBranch,
+            targetBranch: options.targetBranch,
+            env,
+            timeoutMs: 60_000,
+          });
+        } finally {
+          scrubBareGitConfig(tmpBareDir);
+        }
+      }
+
+      runGitChecked(["--git-dir", tmpBareDir, "cat-file", "-e", `${baseSha}^{commit}`], {
+        env,
+      });
+      runGitChecked(["--git-dir", tmpBareDir, "cat-file", "-e", `${headSha}^{commit}`], {
+        env,
+      });
+
+      safeBase = baseSha;
+      let checkoutSha = headSha;
+      const mergeBaseRes = runGitOptional(
+        ["--git-dir", tmpBareDir, "merge-base", baseSha, headSha],
         { env },
       );
-      checkoutSha = runGitChecked(
-        [
-          "--git-dir",
-          tmpBareDir,
-          "commit-tree",
-          treeSha,
-          "-p",
-          baseSha,
-          "-m",
-          "baton ephemeral code review snapshot",
-        ],
-        {
-          env: {
-            ...env,
-            GIT_AUTHOR_NAME: "OpenBaton",
-            GIT_AUTHOR_EMAIL: "baton@localhost",
-            GIT_COMMITTER_NAME: "OpenBaton",
-            GIT_COMMITTER_EMAIL: "baton@localhost",
+      if (mergeBaseRes.ok && mergeBaseRes.stdout) {
+        safeBase = mergeBaseRes.stdout;
+      } else {
+        const treeSha = runGitChecked(
+          ["--git-dir", tmpBareDir, "rev-parse", `${headSha}^{tree}`],
+          { env },
+        );
+        checkoutSha = runGitChecked(
+          [
+            "--git-dir",
+            tmpBareDir,
+            "commit-tree",
+            treeSha,
+            "-p",
+            baseSha,
+            "-m",
+            "baton ephemeral code review snapshot",
+          ],
+          {
+            env: {
+              ...env,
+              GIT_AUTHOR_NAME: "OpenBaton",
+              GIT_AUTHOR_EMAIL: "baton@localhost",
+              GIT_COMMITTER_NAME: "OpenBaton",
+              GIT_COMMITTER_EMAIL: "baton@localhost",
+            },
           },
-        },
-      );
-      safeBase = baseSha;
-    }
+        );
+        safeBase = baseSha;
+      }
 
-    scrubBareGitConfig(tmpBareDir);
-    runGitChecked(
-      ["--git-dir", tmpBareDir, "worktree", "add", "--detach", tmpWorktreeDir, checkoutSha],
-      { env },
-    );
-    injectCodeRabbitPathFilters(tmpWorktreeDir, options.excludedPaths, env);
+      scrubBareGitConfig(tmpBareDir);
+
+      const sparseTargets = [
+        ...new Set(
+          (options.changedPaths ?? [])
+            .map((p) => p.trim().replace(/\\/g, "/").replace(/^\/+/, ""))
+            .filter(Boolean),
+        ),
+      ];
+
+      if (sparseTargets.length > 0) {
+        runGitChecked(
+          [
+            "--git-dir",
+            tmpBareDir,
+            "worktree",
+            "add",
+            "-q",
+            "--no-checkout",
+            "--detach",
+            tmpWorktreeDir,
+            checkoutSha,
+          ],
+          { env, timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS },
+        );
+        runGitChecked(["-C", tmpWorktreeDir, "sparse-checkout", "init", "--no-cone"], {
+          env,
+          timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+        });
+        const hasTrackedCoderabbitYaml = runGitOptional(
+          ["--git-dir", tmpBareDir, "cat-file", "-e", `${checkoutSha}:.coderabbit.yaml`],
+          { env },
+        ).ok;
+        if (hasTrackedCoderabbitYaml && !sparseTargets.includes(".coderabbit.yaml")) {
+          sparseTargets.push(".coderabbit.yaml");
+        }
+        const rawSparsePath = runGitChecked(
+          ["-C", tmpWorktreeDir, "rev-parse", "--git-path", "info/sparse-checkout"],
+          { env },
+        );
+        const sparseFile = path.isAbsolute(rawSparsePath)
+          ? rawSparsePath
+          : path.resolve(tmpWorktreeDir, rawSparsePath);
+        fs.mkdirSync(path.dirname(sparseFile), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(
+          sparseFile,
+          `${sparseTargets.map(escapeSparseCheckoutPattern).join("\n")}\n`,
+          { encoding: "utf8", mode: 0o600 },
+        );
+        runGitChecked(["-C", tmpWorktreeDir, "checkout", "-q", checkoutSha], {
+          env,
+          timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
+        });
+      } else {
+        runGitChecked(
+          ["--git-dir", tmpBareDir, "worktree", "add", "-q", "--detach", tmpWorktreeDir, checkoutSha],
+          { env, timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS },
+        );
+      }
+
+      injectCodeRabbitPathFilters(tmpWorktreeDir, options.excludedPaths, env);
+      reviewCwd = tmpWorktreeDir;
+    }
 
     const reviewStartMs = Date.now();
     const model = "coderabbit-cli";
@@ -1697,7 +1826,7 @@ export async function runCodeRabbitMrReview(
         timeoutMs,
         ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
         ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
-        cwd: tmpWorktreeDir,
+        cwd: reviewCwd,
         onStdoutChunk: (chunk) => {
           sawStreamChunks = true;
           lineBuf.push(chunk);

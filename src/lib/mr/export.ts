@@ -414,7 +414,11 @@ export async function loadMrSnapshot(
     parsed.projectPath,
     workspaceDirs,
     options?.cwd,
-    { env: options?.env },
+    {
+      env: options?.env,
+      sourceBranch: meta.head.ref,
+      headSha: meta.head.sha,
+    },
   );
 
   checkAborted(options?.signal);

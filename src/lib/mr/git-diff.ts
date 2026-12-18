@@ -148,11 +148,52 @@ function collectCandidateGitDirs(rootDir: string, maxDepth: number): string[] {
 
 export interface FindLocalRepoOptions {
   env?: NodeJS.ProcessEnv;
+  sourceBranch?: string;
+  headSha?: string;
+}
+
+function rankLocalRepoCandidate(
+  repoDir: string,
+  targetBranch: string | undefined,
+  safeHeadSha: string | undefined,
+  env: NodeJS.ProcessEnv,
+): number {
+  let branchMatch = false;
+  if (targetBranch) {
+    const branchRes = runGit(["-C", repoDir, "symbolic-ref", "--short", "-q", "HEAD"], {
+      env,
+      timeoutMs: 3000,
+    });
+    branchMatch = branchRes.status === 0 && branchRes.stdout.trim() === targetBranch;
+  }
+
+  let headMatch = false;
+  let hasCommit = false;
+  if (safeHeadSha) {
+    const headRes = runGit(["-C", repoDir, "rev-parse", "HEAD"], {
+      env,
+      timeoutMs: 3000,
+    });
+    const localHeadSha = headRes.status === 0 ? headRes.stdout.trim() : "";
+    headMatch = Boolean(localHeadSha && localHeadSha.toLowerCase() === safeHeadSha.toLowerCase());
+    if (headMatch) {
+      hasCommit = true;
+    } else if (!branchMatch) {
+      hasCommit = gitObjectExists(repoDir, `${safeHeadSha}^{commit}`, env);
+    }
+  }
+
+  if (branchMatch && headMatch) return 0;
+  if (branchMatch) return 1;
+  if (headMatch) return 2;
+  if (hasCommit) return 3;
+  return 4;
 }
 
 /**
  * Scan configured workspace_dirs (expanding `~`) and optional cwd (up to 2 levels)
- * for a local git repository whose `origin` remote matches `(host, projectPath)`.
+ * for local git repositories whose `origin` remote matches `(host, projectPath)`.
+ * When multiple checkouts match, ranks them by alignment with `sourceBranch` and `headSha`.
  */
 export function findLocalRepo(
   host: string,
@@ -192,6 +233,7 @@ export function findLocalRepo(
     }
   }
 
+  const matchingRepos: string[] = [];
   for (const repoDir of candidates) {
     const res = runGit(["-C", repoDir, "remote", "get-url", "origin"], {
       env,
@@ -204,11 +246,35 @@ export function findLocalRepo(
       normalized.hostname === targetHostname &&
       normalized.projectPath.toLowerCase() === targetProject
     ) {
-      return repoDir;
+      matchingRepos.push(repoDir);
     }
   }
 
-  return null;
+  if (matchingRepos.length === 0) return null;
+  if (matchingRepos.length === 1) return matchingRepos[0];
+
+  const targetBranch = options?.sourceBranch?.trim() || undefined;
+  const rawHeadSha = options?.headSha?.trim() || undefined;
+  const safeHeadSha =
+    rawHeadSha && !rawHeadSha.startsWith("-") && !/[\s\0]/.test(rawHeadSha)
+      ? rawHeadSha
+      : undefined;
+
+  if (!targetBranch && !safeHeadSha) {
+    return matchingRepos[0];
+  }
+
+  let bestRepo = matchingRepos[0];
+  let bestRank = Number.POSITIVE_INFINITY;
+  for (const repoDir of matchingRepos) {
+    const rank = rankLocalRepoCandidate(repoDir, targetBranch, safeHeadSha, env);
+    if (rank < bestRank) {
+      bestRank = rank;
+      bestRepo = repoDir;
+      if (bestRank === 0) break;
+    }
+  }
+  return bestRepo;
 }
 
 export function isPureMoveFile(

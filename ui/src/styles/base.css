@@ -3841,6 +3841,15 @@
       gap: 6px;
       flex-wrap: wrap;
     }
+    .mr-engine-error-msg,
+    .mr-popover-engine-meta .field-error {
+      display: block;
+      width: 100%;
+      max-height: 96px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
     .mr-popover-actions,
     .mr-popover-doc-actions {
       display: flex;
