@@ -1,4 +1,9 @@
 import { isRecord } from "../../../types.js";
+import {
+  normalizeReviewRisk,
+  normalizeStringArray,
+  normalizeSynthesisVerdict,
+} from "../synthesis-meta.js";
 import type { MrCommentSide } from "../types.js";
 import type {
   ParsedNdjsonFindingEvent,
@@ -94,9 +99,29 @@ function normalizeFindingObject(
       ? String(source.codeSnippet ?? source.code_snippet)
       : undefined;
   const title = parseOptionalString(source.title);
-  const risk = parseOptionalString(source.risk);
+  const rawRisk = parseOptionalString(source.risk);
   const reason = parseOptionalString(source.reason ?? source.message);
   const suggestion = parseOptionalString(source.suggestion);
+  const verdict = normalizeSynthesisVerdict(source.verdict ?? raw.verdict);
+  const sourceEngines = normalizeStringArray(
+    source.sourceEngines ?? source.source_engines ?? raw.sourceEngines ?? raw.source_engines,
+  );
+  const sourceFindingIds = normalizeStringArray(
+    source.sourceFindingIds ??
+      source.source_finding_ids ??
+      raw.sourceFindingIds ??
+      raw.source_finding_ids,
+  );
+  const incomingOriginalRisk = normalizeReviewRisk(
+    source.originalRisk ?? source.original_risk ?? raw.originalRisk ?? raw.original_risk,
+  );
+  const parsedRawRisk = normalizeReviewRisk(rawRisk);
+  const originalRisk =
+    verdict === "rejected"
+      ? incomingOriginalRisk ??
+        (parsedRawRisk && parsedRawRisk !== "none" ? parsedRawRisk : undefined)
+      : incomingOriginalRisk;
+  const risk = verdict === "rejected" ? "none" : rawRisk;
 
   return {
     type: "finding",
@@ -112,6 +137,10 @@ function normalizeFindingObject(
     ...(risk ? { risk } : {}),
     ...(reason ? { reason } : {}),
     ...(suggestion ? { suggestion } : {}),
+    ...(verdict ? { verdict } : {}),
+    ...(sourceEngines ? { sourceEngines } : {}),
+    ...(originalRisk ? { originalRisk } : {}),
+    ...(sourceFindingIds ? { sourceFindingIds } : {}),
   };
 }
 

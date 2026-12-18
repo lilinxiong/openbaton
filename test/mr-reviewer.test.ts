@@ -771,4 +771,28 @@ describe("MR cross-review, synthesis, caching, load-balance, and abort", () => {
       assert.ok(events.some((e) => e.type === "synthesis_done"));
     } finally { store.close(); }
   });
+
+  it("single-file synthesis preserves multi-finding same-hunk and hunk-0 verdicts with source attribution", async () => {
+    const home = makeTempDir("baton-mr-single-verdicts-");
+    setEngineApiKey("ds", "sk-ds-sv", home);
+    const store = await openMrStore(home);
+    try {
+      const cfg = normalizeConfig({ cli: { codex: { enabled: true, review_models: ["gpt-5.3-codex"] } }, mr: { enabled: true, mode: "cross_review", synthesizer_enabled: true, synthesizer_engine_id: "ds", engines: [{ id: "codex", name: "Codex", kind: "builtin-cli", cli: "codex", enabled: true }, { id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", model: "deepseek-chat", enabled: true }] } });
+      const file: MrFileDiff = { path: "src/v.ts", oldPath: "src/v.ts", status: "M", plus: 2, minus: 0, patch: "@@ -1,1 +1,3 @@\n export const a = 1;\n+export const b = 2;\n+export const c = 3;" };
+      const url = "https://github.com/org/repo/pull/88";
+      const fp = computeFileFingerprint(url, file);
+      store.saveEngineReview({ canonicalUrl: url, path: file.path, fingerprint: fp, result: { engineId: "codex", engineName: "Codex", engineKind: "builtin-cli", model: "gpt-5.3-codex", items: [{ hunk: 1, side: "new", newLine: 2, risk: "high", reason: "bug b", suggestion: "fix b" }, { hunk: 0, side: "file", risk: "medium", reason: "file risk", suggestion: "fix file" }], updatedAt: Date.now() } });
+      store.saveEngineReview({ canonicalUrl: url, path: file.path, fingerprint: fp, result: { engineId: "ds", engineName: "DeepSeek", engineKind: "api-key", model: "deepseek-chat", items: [{ hunk: 1, side: "new", newLine: 3, risk: "low", reason: "noise c", suggestion: "drop" }], updatedAt: Date.now() } });
+      const out = await reviewMrFile({ canonicalUrl: url, baseSha: "b1", headSha: "h1", file, fingerprint: fp, config: cfg, secrets: home, store, fetchOverride: async (_u, init) => {
+        const user = (JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> }).messages[1].content;
+        assert.ok(user.includes('"hunk":0') && user.includes('"findingId":"F1"') && user.includes('"findingId":"F2"') && user.includes('"findingId":"F3"'));
+        return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items: [
+          { hunk: 1, side: "new", newLine: 2, verdict: "adopted", sourceFindingIds: ["F1"], risk: "high", reason: "confirmed b", suggestion: "fix b" },
+          { hunk: 1, side: "new", newLine: 3, verdict: "rejected", sourceFindingIds: ["F3"], risk: "low", reason: "false positive", suggestion: "无需修改" },
+          { hunk: 0, side: "file", verdict: "needs_verification", sourceFindingIds: ["F2"], risk: "unknown", reason: "verify file", suggestion: "check" },
+        ] }) } }] }), { status: 200 });
+      } });
+      assert.deepEqual((out.synthesis?.items ?? []).map((i) => [i.hunk, i.verdict, i.risk, i.originalRisk, i.sourceEngines]), [[1, "adopted", "high", "high", ["Codex"]], [1, "rejected", "none", "low", ["DeepSeek"]], [0, "needs_verification", "unknown", "medium", ["Codex"]]]);
+    } finally { store.close(); }
+  });
 });

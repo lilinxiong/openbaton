@@ -227,6 +227,7 @@ export interface ReviewMrFileOptions {
   fetchRemoteBlob?: FetchRemoteBlobFn;
   engineIds?: string[];
   forceRefresh?: boolean;
+  forceSynthesis?: boolean;
   roundRobinOffset?: number;
   signal?: AbortSignal;
   onEvent?: (event: ReviewStreamEvent) => void | Promise<void>;
@@ -299,12 +300,15 @@ export interface SynthesisHunkInput {
   header: string;
   diffSummary: string;
   findings: Array<{
+    findingId?: string;
     engineId: string;
     engineName: string;
     model: string;
     side?: MrCommentSide;
     oldLine?: number;
     newLine?: number;
+    endOldLine?: number;
+    endNewLine?: number;
     codeSnippet?: string;
     title?: string;
     risk: ReviewRisk;

@@ -390,7 +390,7 @@ export async function* streamReviewMrFile(
         { synthesizerModel, customPromptHash: promptHash },
       );
       const cachedSynthesis =
-        !options.forceRefresh && options.store
+        !options.forceRefresh && !options.forceSynthesis && options.store
           ? options.store.getSynthesis({
               canonicalUrl: options.canonicalUrl,
               path: options.file.path,

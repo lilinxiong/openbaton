@@ -654,6 +654,7 @@ export function registerMrReviewRoutes(
                 fetchRemoteBlob,
                 engineIds,
                 forceRefresh: body.force === true,
+                forceSynthesis: body.forceSynthesis === true,
                 roundRobinOffset,
                 signal: reviewController.signal,
                 cliRunnerOverride: options.cliRunnerOverride,

@@ -202,7 +202,7 @@ export function countNonNoneItems(items: readonly ReviewHunkItem[] | undefined):
   if (!items) return 0;
   let n = 0;
   for (const it of items) {
-    if (it.risk !== "none") n += 1;
+    if (it.risk !== "none" && it.verdict !== "rejected") n += 1;
   }
   return n;
 }

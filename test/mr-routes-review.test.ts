@@ -13,9 +13,10 @@ import {
   startUiServer,
   type PickDirectoryRequest,
 } from "../src/commands/ui.js";
-import { DEFAULT_MR_SHORTCUTS, loadConfig, saveConfig } from "../src/lib/config.js";
+import { DEFAULT_MR_SHORTCUTS, loadConfig, normalizeConfig, saveConfig } from "../src/lib/config.js";
 import { getCachedMrSnapshot, loadMrSnapshot } from "../src/lib/mr/export.js";
 import { inspectLocalRepoAlignment } from "../src/lib/mr/git-diff.js";
+import { reviewMrFile } from "../src/lib/mr/reviewer.js";
 import { openMrStore } from "../src/lib/mr/store.js";
 import { SWIFT_APP_SOURCE } from "../src/lib/macos-app.js";
 import { mrReviewsDir, mrSecretsPath } from "../src/lib/paths.js";
@@ -480,12 +481,21 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
       const isSynth = String(init?.body || "").includes("Final Review Synthesizer");
       const content = JSON.stringify({
         items: [
-          {
-            hunk: 1,
-            risk: isSynth ? "low" : "low",
-            reason: isSynth ? "综合结论：空值已拦截" : "空值边界检查",
-            suggestion: "可补充单元测试",
-          },
+          isSynth && reviewCalls >= 3
+            ? {
+                hunk: 1,
+                verdict: "rejected",
+                risk: "low",
+                sourceEngines: ["DeepSeek"],
+                reason: "重评后确认为误报",
+                suggestion: "无需修改",
+              }
+            : {
+                hunk: 1,
+                risk: "low",
+                reason: isSynth ? "综合结论：空值已拦截" : "空值边界检查",
+                suggestion: "可补充单元测试",
+              },
         ],
       });
       return new Response(
@@ -592,11 +602,19 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
       }),
     });
     assert.equal(synthOnlyRes.status, 200);
-    const synthOnlyTypes = parseNdjson(await synthOnlyRes.text()).map((e) => e.type);
+    const synthOnlyEvents = parseNdjson(await synthOnlyRes.text());
+    const synthOnlyTypes = synthOnlyEvents.map((e) => e.type);
     assert.ok(synthOnlyTypes.includes("engine_cached"));
     assert.ok(synthOnlyTypes.includes("synthesis_start"));
     assert.ok(synthOnlyTypes.includes("synthesis_done"));
     assert.equal(reviewCalls, 3);
+    const resynthDone = synthOnlyEvents.find((e) => e.type === "synthesis_done") as
+      | { result?: { items: Array<{ verdict?: string; risk: string; originalRisk?: string; sourceEngines?: string[] }> } }
+      | undefined;
+    assert.equal(resynthDone?.result?.items[0]?.verdict, "rejected");
+    assert.equal(resynthDone?.result?.items[0]?.risk, "none");
+    assert.equal(resynthDone?.result?.items[0]?.originalRisk, "low");
+    assert.deepEqual(resynthDone?.result?.items[0]?.sourceEngines, ["DeepSeek"]);
 
     // Test client disconnect aborts in-flight review cleanly
     holdMode = true;
@@ -678,4 +696,54 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
     await inflightPromise;
   });
 
+  it("reviewMrFile forwards forceSynthesis: true to bypass synthesis cache while reusing cached L2 reviews", async () => {
+    const { env } = isolatedEnv();
+    const store = await openMrStore({ env });
+    try {
+      const cfg = normalizeConfig({
+        mr: {
+          enabled: true,
+          mode: "cross_review",
+          synthesizer_enabled: true,
+          synthesizer_engine_id: "ds",
+          engines: [{ id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", model: "deepseek-chat", enabled: true }],
+        },
+      });
+      const file = { path: "src/fs.ts", oldPath: "src/fs.ts", status: "M", plus: 1, minus: 0, patch: "@@ -1,1 +1,2 @@\n a\n+b" };
+      let calls = 0;
+      const fetchOverride = async (_u: string, init?: RequestInit) => {
+        calls += 1;
+        const isSynth = String(init?.body ?? "").includes("Final Review Synthesizer");
+        const content = JSON.stringify({
+          items: [
+            isSynth
+              ? { hunk: 1, verdict: calls > 2 ? "rejected" : "adopted", risk: "medium", reason: `synth-${calls}`, suggestion: "s" }
+              : { hunk: 1, risk: "medium", reason: "l2", suggestion: "s" },
+          ],
+        });
+        return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+      };
+      const baseOpts = {
+        canonicalUrl: "https://github.com/octocat/hello/pull/90",
+        baseSha: "b1",
+        headSha: "h1",
+        file,
+        fingerprint: "fp-fs",
+        config: cfg,
+        secrets: { engineApiKeys: { ds: "sk-1" }, hostCookies: {}, hostTokens: {} },
+        store,
+        fetchOverride,
+      };
+      const first = await reviewMrFile(baseOpts);
+      assert.equal(calls, 2);
+      assert.equal(first.synthesis?.items[0]?.verdict, "adopted");
+      const second = await reviewMrFile({ ...baseOpts, forceSynthesis: true });
+      assert.equal(calls, 3);
+      assert.equal(second.synthesis?.items[0]?.verdict, "rejected");
+      assert.equal(second.synthesis?.items[0]?.risk, "none");
+      assert.equal(second.synthesis?.items[0]?.originalRisk, "medium");
+    } finally {
+      store.close();
+    }
+  });
 });

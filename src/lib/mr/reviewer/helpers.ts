@@ -1,6 +1,12 @@
 import { isRecord } from "../../../types.js";
 import { snapFindingToDiff, type ExtractedHunkContexts } from "../context.js";
 import type { ResolvedReviewEngine } from "../engines.js";
+import {
+  normalizeReviewRisk,
+  normalizeStringArray,
+  normalizeSynthesisVerdict,
+  resolveVerdictAndRisk,
+} from "../synthesis-meta.js";
 import type {
   EngineReviewContextMeta,
   MrFileDiff,
@@ -186,6 +192,152 @@ export function validateReviewItems(
     );
   }
   return byHunk;
+}
+
+export interface ValidatedSynthesisItem {
+  item: ReviewHunkItem;
+  sourceFindingIds: string[];
+}
+
+export function buildSynthesisResponseSchema(): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: {
+      items: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            hunk: { type: "integer" },
+            side: { type: "string", enum: ["old", "new", "file"] },
+            oldLine: { type: "integer" },
+            newLine: { type: "integer" },
+            endOldLine: { type: "integer" },
+            endNewLine: { type: "integer" },
+            codeSnippet: { type: "string" },
+            title: { type: "string" },
+            verdict: {
+              type: "string",
+              enum: ["adopted", "rejected", "needs_verification"],
+            },
+            risk: { type: "string", enum: [...RISK_ORDER] },
+            originalRisk: { type: "string", enum: [...RISK_ORDER] },
+            sourceEngines: { type: "array", items: { type: "string" } },
+            sourceFindingIds: { type: "array", items: { type: "string" } },
+            reason: { type: "string" },
+            suggestion: { type: "string" },
+          },
+          required: ["hunk", "risk", "reason", "suggestion"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["items"],
+    additionalProperties: false,
+  };
+}
+
+export function validateSynthesisItems(
+  parsed: unknown,
+  expectedHunks: ReadonlySet<number>,
+  file?: Pick<MrFileDiff, "path" | "patch">,
+): ValidatedSynthesisItem[] {
+  if (!isRecord(parsed) || !Array.isArray(parsed.items)) {
+    throw new Error("Synthesis response must be an object with an items array");
+  }
+
+  const out: ValidatedSynthesisItem[] = [];
+  for (const rawItem of parsed.items) {
+    if (!isRecord(rawItem)) {
+      throw new Error("Synthesis response item must be an object");
+    }
+    const hunk = rawItem.hunk;
+    if (
+      typeof hunk !== "number" ||
+      !Number.isSafeInteger(hunk) ||
+      (!expectedHunks.has(hunk) && hunk !== 0)
+    ) {
+      throw new Error(`Unexpected or invalid hunk number: ${String(hunk)}`);
+    }
+
+    const verdict = normalizeSynthesisVerdict(rawItem.verdict);
+    const rawRisk = rawItem.risk;
+    if (rawRisk !== undefined) {
+      if (typeof rawRisk !== "string" || !(RISK_ORDER as readonly string[]).includes(rawRisk)) {
+        throw new Error(`Invalid synthesis risk "${String(rawRisk)}" for hunk #${hunk}`);
+      }
+    } else if (verdict !== "rejected") {
+      throw new Error(`Missing synthesis risk for hunk #${hunk}`);
+    }
+
+    const reason = typeof rawItem.reason === "string" ? rawItem.reason.trim() : "";
+    const rawSuggestion =
+      typeof rawItem.suggestion === "string" ? rawItem.suggestion.trim() : "";
+    const suggestion = rawSuggestion || (verdict === "rejected" ? "无需修改" : "");
+    if (!reason || !suggestion) {
+      throw new Error(`Empty reason or suggestion for hunk #${hunk}`);
+    }
+
+    const incomingOriginalRisk = normalizeReviewRisk(
+      rawItem.originalRisk ?? rawItem.original_risk,
+    );
+    const resolved = resolveVerdictAndRisk({
+      risk: rawRisk ?? "none",
+      verdict,
+      originalRisk: incomingOriginalRisk,
+      defaultRisk: "unknown",
+    });
+    const sourceEngines = normalizeStringArray(
+      rawItem.sourceEngines ?? rawItem.source_engines,
+    );
+    const sourceFindingIds =
+      normalizeStringArray(rawItem.sourceFindingIds ?? rawItem.source_finding_ids) ?? [];
+
+    let item: ReviewHunkItem;
+    if (file && hasAnyAnchorFields(rawItem)) {
+      const snapped = snapFindingToDiff(file, {
+        hunk,
+        side:
+          rawItem.side === "old" || rawItem.side === "new" || rawItem.side === "file"
+            ? rawItem.side
+            : undefined,
+        oldLine: typeof rawItem.oldLine === "number" ? rawItem.oldLine : undefined,
+        newLine: typeof rawItem.newLine === "number" ? rawItem.newLine : undefined,
+        endOldLine: typeof rawItem.endOldLine === "number" ? rawItem.endOldLine : undefined,
+        endNewLine: typeof rawItem.endNewLine === "number" ? rawItem.endNewLine : undefined,
+        codeSnippet: typeof rawItem.codeSnippet === "string" ? rawItem.codeSnippet : undefined,
+        title: typeof rawItem.title === "string" ? rawItem.title : undefined,
+        risk: resolved.risk,
+        verdict: resolved.verdict,
+        originalRisk: resolved.originalRisk,
+        sourceEngines,
+        reason,
+        suggestion,
+      });
+      item = {
+        ...snapped,
+        hunk:
+          snapped.side === "file" && hunk !== 0 && rawItem.side !== "file"
+            ? hunk
+            : snapped.hunk,
+        path: undefined,
+      };
+    } else {
+      item = {
+        hunk,
+        risk: resolved.risk,
+        reason,
+        suggestion,
+        ...(resolved.verdict ? { verdict: resolved.verdict } : {}),
+        ...(resolved.originalRisk ? { originalRisk: resolved.originalRisk } : {}),
+        ...(sourceEngines ? { sourceEngines } : {}),
+      };
+    }
+
+    out.push({ item, sourceFindingIds });
+  }
+
+  return out;
 }
 
 export class AsyncEventQueue<T> implements AsyncIterable<T> {

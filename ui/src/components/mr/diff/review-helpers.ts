@@ -2,6 +2,7 @@ import type {
   EngineReviewResult,
   ReviewHunkItem,
   ReviewRisk,
+  SynthesisVerdict,
   SynthesizedReviewResult,
   TranslateFn,
 } from "../../../types";
@@ -48,12 +49,29 @@ export function getRiskBadgeClass(risk: ReviewRisk): string {
   return `mr-risk-pill mr-risk-${risk}`;
 }
 
+export function resolveSynthesisVerdict(item: ReviewHunkItem): SynthesisVerdict | null {
+  if (item.verdict !== undefined) {
+    return item.verdict;
+  }
+  return item.risk !== "none" ? "adopted" : null;
+}
+
+export function shouldShowOriginalRisk(item: ReviewHunkItem): boolean {
+  if (!item.originalRisk) return false;
+  const verdict = resolveSynthesisVerdict(item);
+  if (verdict === "rejected") {
+    return item.originalRisk !== "none";
+  }
+  return RISK_WEIGHT[item.originalRisk] > RISK_WEIGHT[item.risk];
+}
+
 export function getFileSummaryRisk(
   engineReviews: readonly EngineReviewResult[],
   synthesis: SynthesizedReviewResult | null,
 ): ReviewRisk | null {
   if (synthesis) {
     const nonNoneRisks = synthesis.items
+      .filter((item) => resolveSynthesisVerdict(item) !== "rejected")
       .map((item) => item.risk)
       .filter((risk) => risk !== "none");
     if (nonNoneRisks.length === 0) return "none";

@@ -1,8 +1,10 @@
+import { normalizeStringArray, resolveVerdictAndRisk } from "../synthesis-meta.js";
 import type {
   MrCommentSide,
   MrFileDiff,
   ReviewHunkItem,
   ReviewRisk,
+  SynthesisVerdict,
 } from "../types.js";
 import { parsePatchLines, type ParsedPatchLine } from "./patch-lines.js";
 
@@ -55,25 +57,23 @@ function compareCandidateMatches(
   return aChanged - bChanged;
 }
 
-const VALID_RISKS = new Set<ReviewRisk>(["none", "unknown", "low", "medium", "high"]);
-
-/**
- * Validate and snap a raw AI finding's hunk/side/line/range/snippet against actual patch lines,
- * allowing ±5 line snippet tolerance and falling back cleanly to side='file' when unanchorable.
- */
 export function snapFindingToDiff(
   file: Pick<MrFileDiff, "path" | "patch">,
-  rawFinding: Omit<Partial<ReviewHunkItem>, "risk"> & {
+  rawFinding: Omit<Partial<ReviewHunkItem>, "risk" | "verdict" | "originalRisk"> & {
     hunk?: number;
     risk?: ReviewRisk | string;
+    verdict?: SynthesisVerdict | string;
+    originalRisk?: ReviewRisk | string;
     reason?: string;
     suggestion?: string;
   },
 ): ReviewHunkItem {
-  const risk: ReviewRisk =
-    typeof rawFinding.risk === "string" && VALID_RISKS.has(rawFinding.risk as ReviewRisk)
-      ? (rawFinding.risk as ReviewRisk)
-      : "unknown";
+  const { risk, verdict, originalRisk } = resolveVerdictAndRisk({
+    risk: rawFinding.risk,
+    verdict: rawFinding.verdict,
+    originalRisk: rawFinding.originalRisk,
+  });
+  const sourceEngines = normalizeStringArray(rawFinding.sourceEngines);
   const reason = typeof rawFinding.reason === "string" ? rawFinding.reason.trim() : "";
   const suggestion = typeof rawFinding.suggestion === "string" ? rawFinding.suggestion.trim() : "";
   const id = typeof rawFinding.id === "string" && rawFinding.id.trim() ? rawFinding.id.trim() : undefined;
@@ -98,6 +98,9 @@ export function snapFindingToDiff(
     risk,
     reason,
     suggestion,
+    ...(verdict ? { verdict } : {}),
+    ...(sourceEngines ? { sourceEngines } : {}),
+    ...(originalRisk ? { originalRisk } : {}),
   });
 
   if (rawFinding.side === "file") {
@@ -241,5 +244,8 @@ export function snapFindingToDiff(
     risk,
     reason,
     suggestion,
+    ...(verdict ? { verdict } : {}),
+    ...(sourceEngines ? { sourceEngines } : {}),
+    ...(originalRisk ? { originalRisk } : {}),
   };
 }

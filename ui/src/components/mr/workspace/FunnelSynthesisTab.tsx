@@ -1,5 +1,18 @@
 /** @jsxImportSource preact */
-import type { TranslateFn } from "../../../types";
+import { useState } from "preact/hooks";
+import type { SynthesisVerdict, TranslateFn } from "../../../types";
+import {
+  formatFindingAnchorTag,
+  getReviewFindingKey,
+  getRiskBadgeClass,
+  riskLabel,
+  shouldShowOriginalRisk,
+} from "../diffUtils";
+import {
+  SynthesisOriginalRiskPill,
+  SynthesisSourcesChip,
+  SynthesisVerdictBadge,
+} from "../SynthesisMetaBadges";
 import type { MrReviewSessionState } from "./types";
 import type { SynthStats, SynthStatus } from "./useFunnelPopoverStats";
 
@@ -14,6 +27,7 @@ export interface FunnelSynthesisTabProps {
   synthPct: number;
   mrReviewSession: MrReviewSessionState | null;
   onStartSynthesisOnly?: () => void;
+  onSelectFile?: (filePath: string) => void;
 }
 
 export function FunnelSynthesisTab({
@@ -27,8 +41,14 @@ export function FunnelSynthesisTab({
   synthPct,
   mrReviewSession,
   onStartSynthesisOnly,
+  onSelectFile,
 }: FunnelSynthesisTabProps) {
   const pendingConfirm = mrReviewSession?.synthesisPendingConfirmation ?? null;
+  const [verdictFilter, setVerdictFilter] = useState<"all" | SynthesisVerdict>("all");
+  const filteredVerdictItems =
+    verdictFilter === "all"
+      ? synthStats.verdictItems
+      : synthStats.verdictItems.filter((entry) => entry.verdict === verdictFilter);
 
   return (
     <div class="mr-funnel-inspector" id="mr-funnel-inspector-synthesis">
@@ -175,6 +195,112 @@ export function FunnelSynthesisTab({
           </span>
         </div>
       </div>
+
+      {(synthStats.synthesizedCount > 0 || synthStats.totalVerdicts > 0) && (
+        <div class="mr-synth-verdicts-section">
+          <div class="mr-funnel-synth-breakdown-row">
+            <span class="mr-funnel-synth-breakdown-label">
+              {t("mrFunnelSynthVerdictsLabel")}
+            </span>
+          </div>
+          <div class="mr-funnel-subtabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={verdictFilter === "all"}
+              class={`mr-chip ${verdictFilter === "all" ? "active" : ""}`}
+              onClick={() => setVerdictFilter("all")}
+            >
+              {t("mrVerdictFilterAll", { count: synthStats.totalVerdicts })}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={verdictFilter === "adopted"}
+              class={`mr-chip ${verdictFilter === "adopted" ? "active" : ""}`}
+              onClick={() => setVerdictFilter("adopted")}
+            >
+              {t("mrVerdictFilterAdopted", { count: synthStats.adoptedCount })}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={verdictFilter === "rejected"}
+              class={`mr-chip ${verdictFilter === "rejected" ? "active" : ""}`}
+              onClick={() => setVerdictFilter("rejected")}
+            >
+              {t("mrVerdictFilterRejected", { count: synthStats.rejectedCount })}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={verdictFilter === "needs_verification"}
+              class={`mr-chip ${verdictFilter === "needs_verification" ? "active" : ""}`}
+              onClick={() => setVerdictFilter("needs_verification")}
+            >
+              {t("mrVerdictFilterNeedsVerification", {
+                count: synthStats.needsVerificationCount,
+              })}
+            </button>
+          </div>
+
+          {filteredVerdictItems.length === 0 ? (
+            <div class="mr-funnel-inspector-empty">{t("mrFunnelSynthVerdictsEmpty")}</div>
+          ) : (
+            <div class="mr-funnel-file-list mr-synth-verdict-list">
+              {filteredVerdictItems.map((entry, idx) => {
+                const anchorTag = formatFindingAnchorTag(entry.item, t);
+                const showOrig = shouldShowOriginalRisk(entry.item);
+                return (
+                  <button
+                    key={`${entry.path}:${getReviewFindingKey(entry.item)}:${idx}`}
+                    type="button"
+                    class={`mr-funnel-file-row mr-synth-verdict-row${
+                      entry.verdict === "rejected" ? " is-verdict-rejected" : ""
+                    }`}
+                    onClick={() => onSelectFile?.(entry.path)}
+                  >
+                    <div class="mr-funnel-file-row-top">
+                      <span class="mr-synth-verdict-loc">
+                        <span class="mr-funnel-file-path mono">{entry.path}</span>
+                        {anchorTag && (
+                          <span class="mr-comment-loc-badge mono">{anchorTag}</span>
+                        )}
+                      </span>
+                      <span class="mr-funnel-file-badges">
+                        <SynthesisVerdictBadge verdict={entry.verdict} t={t} />
+                        <SynthesisOriginalRiskPill item={entry.item} t={t} />
+                        {(entry.item.risk !== "none" || !showOrig) && (
+                          <span class={getRiskBadgeClass(entry.item.risk)}>
+                            {riskLabel(entry.item.risk, t)}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {entry.item.sourceEngines && entry.item.sourceEngines.length > 0 && (
+                      <div class="mr-synth-verdict-sources-row">
+                        <SynthesisSourcesChip sourceEngines={entry.item.sourceEngines} t={t} />
+                      </div>
+                    )}
+                    {(entry.item.title || entry.item.reason) && (
+                      <span
+                        class="mr-funnel-file-reason mr-synth-verdict-reason"
+                        title={entry.item.reason}
+                      >
+                        {entry.item.title && (
+                          <strong class="mr-synth-verdict-title">{entry.item.title}</strong>
+                        )}
+                        {entry.item.title && entry.item.reason ? " — " : ""}
+                        {entry.item.reason}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {mrReviewSession?.synthesisError && (
         <div class="notice error mr-funnel-l1-reason-box">

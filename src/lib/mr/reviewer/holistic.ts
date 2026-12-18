@@ -175,6 +175,9 @@ export function normalizeSnappedFinding(
     codeSnippet: ev.codeSnippet,
     title: ev.title,
     risk: ev.risk,
+    verdict: ev.verdict,
+    sourceEngines: ev.sourceEngines,
+    originalRisk: ev.originalRisk,
     reason,
     suggestion,
   });

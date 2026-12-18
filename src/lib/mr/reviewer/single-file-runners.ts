@@ -8,6 +8,10 @@ import {
   type ReviewFetchLike,
 } from "../engines.js";
 import type { MrSecretsData, MrSecretsTarget } from "../secrets.js";
+import {
+  reconcileSynthesisFindings,
+  type SynthesisInputFindingRef,
+} from "../synthesis-meta.js";
 import type {
   EngineReviewContextMeta,
   EngineReviewResult,
@@ -17,12 +21,14 @@ import type {
 } from "../types.js";
 import {
   buildReviewResponseSchema,
+  buildSynthesisResponseSchema,
   collectMrChangedPaths,
   isAbortError,
   isCodeRabbitPluginEngine,
   serializePromptRow,
   throwIfAborted,
   validateReviewItems,
+  validateSynthesisItems,
 } from "./helpers.js";
 import { buildSynthesisBatches, mergePartResults } from "./merge.js";
 import {
@@ -201,7 +207,7 @@ export async function runSynthesis(options: {
         config.mr?.custom_prompt,
       ),
       userPrompt,
-      jsonSchema: buildReviewResponseSchema(expectedHunks.size),
+      jsonSchema: buildSynthesisResponseSchema(),
       timeoutMs,
       canonicalUrl: options.canonicalUrl,
       repoDir: options.repoDir,
@@ -211,10 +217,37 @@ export async function runSynthesis(options: {
       fetchOverride,
     });
     lastModel = response.model;
-    const validated = validateReviewItems(response.parsed, expectedHunks, file);
+    const validated = validateSynthesisItems(response.parsed, expectedHunks, file);
+    const inputFindings: SynthesisInputFindingRef[] = [];
     for (const row of batch) {
-      allItems.push(validated.get(row.hunk)!);
+      for (const f of row.findings) {
+        if (f.findingId && f.risk !== "none") {
+          inputFindings.push({
+            findingId: f.findingId,
+            engineName: f.engineName,
+            item: {
+              hunk: row.hunk,
+              ...(f.side ? { side: f.side } : {}),
+              ...(f.oldLine !== undefined ? { oldLine: f.oldLine } : {}),
+              ...(f.newLine !== undefined ? { newLine: f.newLine } : {}),
+              ...(f.endOldLine !== undefined ? { endOldLine: f.endOldLine } : {}),
+              ...(f.endNewLine !== undefined ? { endNewLine: f.endNewLine } : {}),
+              ...(f.codeSnippet !== undefined ? { codeSnippet: f.codeSnippet } : {}),
+              ...(f.title ? { title: f.title } : {}),
+              risk: f.risk,
+              reason: f.reason,
+              suggestion: f.suggestion,
+            },
+          });
+        }
+      }
     }
+    allItems.push(
+      ...reconcileSynthesisFindings({
+        emitted: validated,
+        inputFindings,
+      }),
+    );
   }
 
   return {
