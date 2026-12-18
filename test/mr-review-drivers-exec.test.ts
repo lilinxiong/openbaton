@@ -512,4 +512,46 @@ describe("MR review drivers real binary execution & oversized batch merging", ()
     assert.equal(synthStageSeen, true);
     assert.equal(fileReview.synthesis?.synthesizerEngineId, "gem-cli");
   });
+
+  it("escalates from SIGTERM to SIGKILL in defaultCliRunner when child traps SIGTERM", async () => {
+    const ac = new AbortController();
+    let childPid: number | null = null;
+    let trappedSigterm = false;
+    let stdoutBuf = "";
+
+    const script = [
+      "process.on('SIGTERM', () => { process.stdout.write('TRAPPED_SIGTERM\\n'); });",
+      "process.stdout.write('READY:' + process.pid + '\\n');",
+      "setInterval(() => {}, 1000);",
+    ].join(" ");
+
+    const runPromise = defaultCliRunner({
+      cli: "codex",
+      command: process.execPath,
+      args: ["-e", script],
+      stdin: "",
+      env: process.env,
+      timeoutMs: 15_000,
+      signal: ac.signal,
+      onStdoutChunk: (chunk) => {
+        stdoutBuf += chunk;
+        const readyMatch = /READY:(\d+)/.exec(stdoutBuf);
+        if (readyMatch && childPid === null) {
+          childPid = Number.parseInt(readyMatch[1], 10);
+          ac.abort(new Error("test abort"));
+        }
+        if (stdoutBuf.includes("TRAPPED_SIGTERM")) {
+          trappedSigterm = true;
+        }
+      },
+    });
+
+    await assert.rejects(
+      () => runPromise,
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+    assert.ok(childPid !== null && childPid > 0);
+    assert.equal(trappedSigterm, true);
+    assert.throws(() => process.kill(childPid!, 0), { code: "ESRCH" });
+  });
 });

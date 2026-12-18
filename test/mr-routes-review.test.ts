@@ -599,6 +599,7 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
     // Test client disconnect aborts in-flight review cleanly
     holdMode = true;
     const disconnectController = new AbortController();
+    let disconnectReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     const disconnectPromise = fetch(`${ui.origin}/api/mr/review`, {
       method: "POST",
       headers: {
@@ -613,17 +614,33 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
         force: true,
       }),
       signal: disconnectController.signal,
-    }).catch(() => null);
+    })
+      .then(async (res) => {
+        const reader = res.body?.getReader();
+        if (!reader) return;
+        disconnectReader = reader;
+        try {
+          while (true) {
+            const { done } = await reader.read();
+            if (done) break;
+          }
+        } finally {
+          disconnectReader = null;
+          reader.releaseLock();
+        }
+      })
+      .catch(() => null);
 
-    for (let i = 0; i < 40 && !holdAbortSignal; i += 1) {
+    for (let i = 0; i < 200 && !holdAbortSignal; i += 1) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.ok(holdAbortSignal, "expected in-flight review fetch to start for disconnect test");
     assert.equal(holdAbortSignal.aborted, false);
     const firstHoldSignal = holdAbortSignal;
     disconnectController.abort();
+    await (disconnectReader as ReadableStreamDefaultReader<Uint8Array> | null)?.cancel().catch(() => null);
     await disconnectPromise;
-    for (let i = 0; i < 40 && !firstHoldSignal.aborted; i += 1) {
+    for (let i = 0; i < 200 && !firstHoldSignal.aborted; i += 1) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.equal(firstHoldSignal.aborted, true);
@@ -648,7 +665,7 @@ describe("MR HTTP API routes (/api/mr/*) review & load-balance", () => {
     }).catch(() => null);
 
     // Wait briefly until fakeReviewFetch receives the signal
-    for (let i = 0; i < 40 && !holdAbortSignal; i += 1) {
+    for (let i = 0; i < 200 && !holdAbortSignal; i += 1) {
       await new Promise((r) => setTimeout(r, 15));
     }
     assert.ok(holdAbortSignal, "expected in-flight review fetch to start");

@@ -12,7 +12,10 @@ import { reviewMr, streamReviewMr, streamReviewMrFile, type ReviewStreamEvent } 
 import { setHostToken } from "../src/lib/mr/secrets.js";
 import { openMrStore } from "../src/lib/mr/store.js";
 import type { MrFileDiff } from "../src/lib/mr/types.js";
-import { runCodeRabbitMrReview } from "../src/lib/plugins/coderabbit.js";
+import {
+  defaultPluginSubprocessRunner,
+  runCodeRabbitMrReview,
+} from "../src/lib/plugins/coderabbit.js";
 import {
   makeExecutable,
   registerCodeRabbitCleanup,
@@ -537,5 +540,46 @@ describe("CodeRabbit Plugin & MR Integration (MR Runner)", () => {
     assert.equal(runGit(repoDir, ["rev-parse", "HEAD"]), baseSha);
     assert.equal(fs.readFileSync(path.join(repoDir, ".coderabbit.yaml"), "utf8"), originalYaml);
     assert.equal(runGit(repoDir, ["status", "--porcelain"]), "");
+  });
+
+  it("escalates from SIGTERM to SIGKILL in defaultPluginSubprocessRunner when child traps SIGTERM", async () => {
+    const ac = new AbortController();
+    let childPid: number | null = null;
+    let trappedSigterm = false;
+    let stdoutBuf = "";
+
+    const script = [
+      "process.on('SIGTERM', () => { process.stdout.write('TRAPPED_SIGTERM\\n'); });",
+      "process.stdout.write('READY:' + process.pid + '\\n');",
+      "setInterval(() => {}, 1000);",
+    ].join(" ");
+
+    const runPromise = defaultPluginSubprocessRunner({
+      command: process.execPath,
+      args: ["-e", script],
+      cwd: os.tmpdir(),
+      env: process.env,
+      timeoutMs: 15_000,
+      signal: ac.signal,
+      onStdoutChunk: (chunk) => {
+        stdoutBuf += chunk;
+        const readyMatch = /READY:(\d+)/.exec(stdoutBuf);
+        if (readyMatch && childPid === null) {
+          childPid = Number.parseInt(readyMatch[1], 10);
+          ac.abort(new Error("plugin test abort"));
+        }
+        if (stdoutBuf.includes("TRAPPED_SIGTERM")) {
+          trappedSigterm = true;
+        }
+      },
+    });
+
+    await assert.rejects(
+      () => runPromise,
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+    );
+    assert.ok(childPid !== null && childPid > 0);
+    assert.equal(trappedSigterm, true);
+    assert.throws(() => process.kill(childPid!, 0), { code: "ESRCH" });
   });
 });

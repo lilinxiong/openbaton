@@ -66,6 +66,8 @@ export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let settled = false;
+    let exited = false;
+    let killRequested = false;
     let timedOutMessage: string | null = null;
     let aborted = false;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -73,17 +75,40 @@ export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
     let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
 
     const killChild = () => {
-      if (!child.killed) {
-        child.kill("SIGTERM");
-        forceKillTimer = setTimeout(() => {
-          if (!child.killed) child.kill("SIGKILL");
-        }, 1_000);
-        forceKillTimer.unref?.();
+      if (
+        killRequested ||
+        settled ||
+        exited ||
+        child.exitCode !== null ||
+        child.signalCode !== null
+      ) {
+        return;
       }
+      killRequested = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore if process already exited
+      }
+      forceKillTimer = setTimeout(() => {
+        if (
+          !settled &&
+          !exited &&
+          child.exitCode === null &&
+          child.signalCode === null
+        ) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore if process already exited
+          }
+        }
+      }, 1_000);
+      forceKillTimer.unref?.();
     };
 
     const resetIdleTimer = () => {
-      if (settled) return;
+      if (settled || killRequested) return;
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         if (timedOutMessage) return;
@@ -133,6 +158,10 @@ export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
     child.stderr?.on("data", (chunk: Buffer | string) => {
       stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       resetIdleTimer();
+    });
+
+    child.once("exit", () => {
+      exited = true;
     });
 
     child.once("error", (error) => {

@@ -106,6 +106,7 @@ export interface CollectLocalGitDiffOptions {
   sourceBranch?: string;
   targetBranch?: string;
   platform?: MrPlatform;
+  useMergeBase?: boolean;
   auth?: ResolvedHostAuth;
   env?: NodeJS.ProcessEnv;
 }
@@ -113,12 +114,116 @@ export interface CollectLocalGitDiffOptions {
 export interface CollectLocalGitDiffResult {
   files: MrFileDiff[];
   usedTempBareRepo: boolean;
+  resolvedBaseSha: string;
+}
+
+function normalizeBranchRef(branch?: string): string | null {
+  const trimmed = branch?.trim();
+  if (!trimmed || trimmed.startsWith("-") || /[\s\0]/.test(trimmed)) return null;
+  return trimmed.startsWith("refs/") ? trimmed : `refs/heads/${trimmed}`;
+}
+
+function tryResolveMergeBase(
+  repoDir: string,
+  baseSha: string,
+  headSha: string,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  const res = runGit(["-C", repoDir, "merge-base", baseSha, headSha], {
+    env,
+    timeoutMs: 10_000,
+  });
+  if (res.status !== 0) return null;
+  const sha = res.stdout.trim();
+  return sha ? validateGitRef(sha, "mergeBase") : null;
+}
+
+function resolveGitHubMergeBase(options: {
+  diffDir: string;
+  tmpBareDir: string | null;
+  remoteUrl?: string;
+  safeBase: string;
+  safeHead: string;
+  fallbackRefs?: string[];
+  sourceBranch?: string;
+  targetBranch?: string;
+  env: NodeJS.ProcessEnv;
+}): string {
+  const existing = tryResolveMergeBase(
+    options.diffDir,
+    options.safeBase,
+    options.safeHead,
+    options.env,
+  );
+  if (existing) return existing;
+
+  // Bare repos created by ensureCommitsInBareRepo fetch missing commits with --depth=1,
+  // which creates a shallow boundary that prevents `git merge-base` from walking to the fork point.
+  if (options.tmpBareDir && options.remoteUrl) {
+    const shaTargets =
+      options.safeBase === options.safeHead
+        ? [options.safeBase]
+        : [options.safeBase, options.safeHead];
+    const refSet = new Set<string>();
+    for (const ref of options.fallbackRefs ?? []) {
+      const trimmed = ref.trim();
+      if (trimmed && !trimmed.startsWith("-") && !/[\s\0]/.test(trimmed)) {
+        refSet.add(trimmed);
+      }
+    }
+    const sourceRef = normalizeBranchRef(options.sourceBranch);
+    const targetRef = normalizeBranchRef(options.targetBranch);
+    if (sourceRef) refSet.add(sourceRef);
+    if (targetRef) refSet.add(targetRef);
+    const refTargets = Array.from(refSet);
+
+    for (const depth of [50, 250]) {
+      const shaFetch = runGit(
+        [
+          "-C",
+          options.tmpBareDir,
+          "fetch",
+          "--no-tags",
+          `--deepen=${depth}`,
+          options.remoteUrl,
+          ...shaTargets,
+        ],
+        { env: options.env, timeoutMs: 60_000 },
+      );
+      if (shaFetch.status !== 0 && refTargets.length > 0) {
+        runGit(
+          [
+            "-C",
+            options.tmpBareDir,
+            "fetch",
+            "--no-tags",
+            `--deepen=${depth}`,
+            options.remoteUrl,
+            ...refTargets,
+          ],
+          { env: options.env, timeoutMs: 60_000 },
+        );
+      }
+      const deepened = tryResolveMergeBase(
+        options.tmpBareDir,
+        options.safeBase,
+        options.safeHead,
+        options.env,
+      );
+      if (deepened) return deepened;
+    }
+  }
+
+  throw new Error(
+    `Failed to resolve git merge-base between ${options.safeBase} and ${options.safeHead} in "${options.diffDir}"`,
+  );
 }
 
 /**
  * Collect exact diff between `baseSha` and `headSha` from a local git repo,
  * falling back to an ephemeral bare repo with `objects/info/alternates` and shallow fetch
- * if either commit SHA is missing locally.
+ * if either commit SHA is missing locally. For GitHub PRs (where `baseSha` is the target
+ * branch tip), resolves `git merge-base` and diffs `mergeBase..headSha`.
  */
 export function collectLocalGitDiff(
   repoDir: string,
@@ -137,20 +242,20 @@ export function collectLocalGitDiff(
 
   let diffDir = repoDir;
   let tmpBareDir: string | null = null;
+  let resolvedRemoteUrl = options?.remoteUrl?.trim();
 
   try {
     if (!hasBase || !hasHead) {
-      let remoteUrl = options?.remoteUrl?.trim();
-      if (!remoteUrl) {
+      if (!resolvedRemoteUrl) {
         const originRes = runGit(["-C", repoDir, "remote", "get-url", "origin"], {
           env,
           timeoutMs: 5000,
         });
         if (originRes.status === 0) {
-          remoteUrl = originRes.stdout.trim();
+          resolvedRemoteUrl = originRes.stdout.trim();
         }
       }
-      if (!remoteUrl) {
+      if (!resolvedRemoteUrl) {
         throw new Error(
           `Missing commits (${safeBase}, ${safeHead}) locally and no origin remote configured in "${repoDir}"`,
         );
@@ -183,7 +288,7 @@ export function collectLocalGitDiff(
         sourceRepoDir: repoDir,
         baseSha: safeBase,
         headSha: safeHead,
-        remoteUrl,
+        remoteUrl: resolvedRemoteUrl,
         platform: options?.platform,
         auth: options?.auth,
         extraHeaders: options?.extraHeaders,
@@ -196,6 +301,22 @@ export function collectLocalGitDiff(
 
       diffDir = tmpBareDir;
     }
+
+    const shouldResolveMergeBase =
+      options?.platform === "github" || options?.useMergeBase === true;
+    const diffBase = shouldResolveMergeBase
+      ? resolveGitHubMergeBase({
+          diffDir,
+          tmpBareDir,
+          remoteUrl: resolvedRemoteUrl,
+          safeBase,
+          safeHead,
+          fallbackRefs: options?.fallbackRefs,
+          sourceBranch: options?.sourceBranch,
+          targetBranch: options?.targetBranch,
+          env,
+        })
+      : safeBase;
 
     const baseDiffArgs = [
       "-C",
@@ -210,7 +331,7 @@ export function collectLocalGitDiff(
     ];
 
     const nameStatusRes = runGit(
-      [...baseDiffArgs, "--name-status", "-z", safeBase, safeHead],
+      [...baseDiffArgs, "--name-status", "-z", diffBase, safeHead],
       { env },
     );
     if (nameStatusRes.status !== 0) {
@@ -220,7 +341,7 @@ export function collectLocalGitDiff(
     }
 
     const numstatRes = runGit(
-      [...baseDiffArgs, "--numstat", "-z", safeBase, safeHead],
+      [...baseDiffArgs, "--numstat", "-z", diffBase, safeHead],
       { env },
     );
     if (numstatRes.status !== 0) {
@@ -228,7 +349,7 @@ export function collectLocalGitDiff(
     }
 
     const patchRes = runGit(
-      [...baseDiffArgs, "--patch", "--full-index", "--no-color", safeBase, safeHead],
+      [...baseDiffArgs, "--patch", "--full-index", "--no-color", diffBase, safeHead],
       { env },
     );
     if (patchRes.status !== 0) {
@@ -283,6 +404,7 @@ export function collectLocalGitDiff(
     return {
       files,
       usedTempBareRepo: tmpBareDir !== null,
+      resolvedBaseSha: diffBase,
     };
   } finally {
     if (tmpBareDir) {

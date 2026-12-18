@@ -534,4 +534,69 @@ describe("local git discovery, exact diff, bare-repo fallback, and LFS", () => {
       /not valid UTF-8/,
     );
   });
+
+  it("resolves git merge-base for divergent GitHub PRs locally and via temp bare repo deepening", () => {
+    const { root } = isolated();
+    const upstream = path.join(root, "gh-upstream.git");
+    const work = path.join(root, "gh-work");
+    const localClone = path.join(root, "gh-local-clone");
+
+    runGitChecked(["init", "--bare", upstream]);
+    runGitChecked(["clone", upstream, work]);
+
+    fs.writeFileSync(path.join(work, "shared.txt"), "base-v1\n");
+    fs.writeFileSync(path.join(work, "keep.txt"), "keep-v1\n");
+    runGitChecked(["add", "."], work);
+    runGitChecked(["commit", "-m", "fork point"], work);
+    const mergeBaseSha = runGitChecked(["rev-parse", "HEAD"], work);
+    runGitChecked(["branch", "-M", "main"], work);
+    runGitChecked(["push", "-u", "origin", "main"], work);
+
+    // Clone before main and PR diverge so localClone lacks both targetTipSha and headSha
+    runGitChecked(["clone", upstream, localClone]);
+
+    // Advance target branch (main) past fork point
+    fs.writeFileSync(path.join(work, "target-only.txt"), "added on main\n");
+    fs.writeFileSync(path.join(work, "shared.txt"), "main-v2\n");
+    runGitChecked(["add", "."], work);
+    runGitChecked(["commit", "-m", "target branch advance"], work);
+    const targetTipSha = runGitChecked(["rev-parse", "HEAD"], work);
+    runGitChecked(["push", "origin", "main"], work);
+
+    // Branch PR off fork point (mergeBaseSha) without merging targetTipSha
+    runGitChecked(["checkout", "-b", "feat/pr", mergeBaseSha], work);
+    fs.writeFileSync(path.join(work, "keep.txt"), "keep-pr\n");
+    fs.writeFileSync(path.join(work, "pr-only.txt"), "added in pr\n");
+    runGitChecked(["add", "."], work);
+    runGitChecked(["commit", "-m", "pr commit"], work);
+    const headSha = runGitChecked(["rev-parse", "HEAD"], work);
+    runGitChecked(["push", "origin", `${headSha}:refs/pull/42/head`], work);
+
+    // Direct local diff must compare mergeBase..headSha and never emit target-only reversions
+    const direct = collectLocalGitDiff(work, "github.com", "org/repo", targetTipSha, headSha, {
+      platform: "github",
+    });
+    assert.equal(direct.usedTempBareRepo, false);
+    assert.equal(direct.resolvedBaseSha, mergeBaseSha);
+    const directPaths = direct.files.map((f) => `${f.status}:${f.path}`).sort();
+    assert.deepEqual(directPaths, ["A:pr-only.txt", "M:keep.txt"]);
+
+    // Temp bare repo fallback must deepen beyond --depth=1 so merge-base resolves cleanly
+    const fetched = collectLocalGitDiff(
+      localClone,
+      "github.com",
+      "org/repo",
+      targetTipSha,
+      headSha,
+      {
+        platform: "github",
+        fallbackRefs: ["refs/pull/42/head"],
+        targetBranch: "main",
+      },
+    );
+    assert.equal(fetched.usedTempBareRepo, true);
+    assert.equal(fetched.resolvedBaseSha, mergeBaseSha);
+    const fetchedPaths = fetched.files.map((f) => `${f.status}:${f.path}`).sort();
+    assert.deepEqual(fetchedPaths, ["A:pr-only.txt", "M:keep.txt"]);
+  });
 });

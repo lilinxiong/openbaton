@@ -67,18 +67,43 @@ export function defaultPluginSubprocessRunner(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let settled = false;
+    let exited = false;
+    let killRequested = false;
     let aborted = false;
     let timedOutMessage: string | null = null;
     let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
 
     const killChild = () => {
-      if (!child.killed) {
-        child.kill("SIGTERM");
-        forceKillTimer = setTimeout(() => {
-          if (!child.killed) child.kill("SIGKILL");
-        }, 1_000);
-        forceKillTimer.unref?.();
+      if (
+        killRequested ||
+        settled ||
+        exited ||
+        child.exitCode !== null ||
+        child.signalCode !== null
+      ) {
+        return;
       }
+      killRequested = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore if process already exited
+      }
+      forceKillTimer = setTimeout(() => {
+        if (
+          !settled &&
+          !exited &&
+          child.exitCode === null &&
+          child.signalCode === null
+        ) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // ignore if process already exited
+          }
+        }
+      }, 1_000);
+      forceKillTimer.unref?.();
     };
 
     const timeoutMs = req.timeoutMs ?? DEFAULT_PLUGIN_ACTION_TIMEOUT_MS;
@@ -124,6 +149,10 @@ export function defaultPluginSubprocessRunner(
           // ignore streaming callback errors
         }
       }
+    });
+
+    child.once("exit", () => {
+      exited = true;
     });
 
     child.once("error", (error) => {

@@ -514,19 +514,64 @@ export function registerMrReviewRoutes(
       mrKey: parsed.canonicalUrl,
     });
 
+    const reqSignal = c.req.raw.signal;
+    const incoming = c.env?.incoming;
+    const outgoing = c.env?.outgoing;
+    const socket = outgoing?.socket ?? incoming?.socket;
+
     return createNdjsonStreamResponse(c, {
       activeAbortControllers,
       pingIntervalMs,
       run: async ({ write, signal: streamSignal }) => {
+        let clientDisconnected = false;
+        const abortOnDisconnect = (reason?: unknown) => {
+          clientDisconnected = true;
+          if (!reviewController.signal.aborted) {
+            reviewController.abort(
+              reason instanceof Error
+                ? reason
+                : new Error(typeof reason === "string" && reason ? reason : "Client disconnected"),
+            );
+          }
+        };
         const onStreamAbort = () => {
+          clientDisconnected = true;
           if (!reviewController.signal.aborted) {
             reviewController.abort(streamSignal.reason);
           }
         };
-        if (streamSignal.aborted) {
-          onStreamAbort();
-        } else {
-          streamSignal.addEventListener("abort", onStreamAbort, { once: true });
+        const onReqSignalAbort = () => {
+          abortOnDisconnect(reqSignal.reason ?? "Client disconnected");
+        };
+        const onOutgoingClose = () => {
+          if (!outgoing?.writableFinished) {
+            abortOnDisconnect("Client disconnected");
+          }
+        };
+        const onIncomingAborted = () => {
+          abortOnDisconnect("Client disconnected");
+        };
+        const onSocketClose = () => {
+          if (!outgoing?.writableFinished) {
+            abortOnDisconnect("Client disconnected");
+          }
+        };
+
+        streamSignal.addEventListener("abort", onStreamAbort, { once: true });
+        reqSignal.addEventListener("abort", onReqSignalAbort, { once: true });
+        outgoing?.on("close", onOutgoingClose);
+        incoming?.on("aborted", onIncomingAborted);
+        socket?.on("close", onSocketClose);
+
+        if (
+          streamSignal.aborted ||
+          reqSignal.aborted ||
+          outgoing?.destroyed ||
+          socket?.destroyed
+        ) {
+          abortOnDisconnect(
+            streamSignal.aborted ? streamSignal.reason : reqSignal.reason ?? "Client disconnected",
+          );
         }
         try {
           const fetchRemoteBlob = async (sha: string, sidePath: string) =>
@@ -608,7 +653,8 @@ export function registerMrReviewRoutes(
                 error instanceof Error &&
                 error.name === "AbortError" &&
                 reviewController.signal.aborted &&
-                !streamSignal.aborted
+                !streamSignal.aborted &&
+                !clientDisconnected
               ) {
                 write({
                   type: "cancelled",
@@ -623,6 +669,10 @@ export function registerMrReviewRoutes(
           }
         } finally {
           streamSignal.removeEventListener("abort", onStreamAbort);
+          reqSignal.removeEventListener("abort", onReqSignalAbort);
+          outgoing?.off("close", onOutgoingClose);
+          incoming?.off("aborted", onIncomingAborted);
+          socket?.off("close", onSocketClose);
         }
       },
       onFinally: () => {

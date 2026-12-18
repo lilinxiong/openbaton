@@ -656,4 +656,68 @@ process.exit(res.status ?? 1);
     assert.equal(getCachedMrSnapshot("https://github.com/org/a/pull/1", 1500), null);
     assert.ok(getCachedMrSnapshot("https://gitlab.example.com/org/b/-/merge_requests/2", 1500));
   });
+
+  it("uses resolved merge-base for hybrid GitHub PR snapshots when target branch has diverged", async () => {
+    const { root, home, env } = isolated();
+    const repoDir = path.join(root, "gh-proj");
+    fs.mkdirSync(repoDir, { recursive: true });
+    runGitChecked(["init"], repoDir);
+    runGitChecked(["remote", "add", "origin", "https://github.com/org/gh-proj.git"], repoDir);
+
+    fs.writeFileSync(path.join(repoDir, "base.ts"), "export const v = 1;\n");
+    runGitChecked(["add", "."], repoDir);
+    runGitChecked(["commit", "-m", "fork point"], repoDir);
+    const mergeBaseSha = runGitChecked(["rev-parse", "HEAD"], repoDir);
+    runGitChecked(["branch", "-M", "main"], repoDir);
+
+    // Advance main with target-only file & edit
+    fs.writeFileSync(path.join(repoDir, "target-new.ts"), "export const t = true;\n");
+    fs.writeFileSync(path.join(repoDir, "base.ts"), "export const v = 99;\n");
+    runGitChecked(["add", "."], repoDir);
+    runGitChecked(["commit", "-m", "target advance"], repoDir);
+    const targetTipSha = runGitChecked(["rev-parse", "HEAD"], repoDir);
+
+    // Divergent PR branch off fork point
+    runGitChecked(["checkout", "-b", "feat/divergent", mergeBaseSha], repoDir);
+    fs.writeFileSync(path.join(repoDir, "pr-file.ts"), "export const pr = 1;\n");
+    runGitChecked(["add", "."], repoDir);
+    runGitChecked(["commit", "-m", "pr change"], repoDir);
+    const headSha = runGitChecked(["rev-parse", "HEAD"], repoDir);
+
+    const prUrl = "https://github.com/org/gh-proj/pull/77";
+    const result = await loadMrSnapshot(prUrl, {
+      homeDir: home,
+      env,
+      workspaceDirs: [root],
+      skipCliAuth: true,
+      persist: false,
+      nowMs: 5000,
+      fetchImpl: async (url) => {
+        const s = String(url);
+        if (s === "https://api.github.com/repos/org/gh-proj/pulls/77") {
+          return jsonResponse({
+            title: "Divergent PR",
+            html_url: prUrl,
+            base: { sha: targetTipSha, ref: "main" },
+            head: { sha: headSha, ref: "feat/divergent" },
+          });
+        }
+        throw new Error(`Unexpected fetch: ${s}`);
+      },
+    });
+
+    assert.equal(result.snapshot.source, "hybrid");
+    assert.equal(result.snapshot.base.sha, mergeBaseSha);
+    assert.deepEqual(
+      result.snapshot.files.map((f) => `${f.status}:${f.path}`),
+      ["A:pr-file.ts"],
+    );
+
+    const oldBaseBlob = await fetchFileBlob(result.snapshot, result.snapshot.base.sha, "base.ts", {
+      homeDir: home,
+      env,
+      skipCliAuth: true,
+    });
+    assert.equal(oldBaseBlob.toString("utf8"), "export const v = 1;\n");
+  });
 });

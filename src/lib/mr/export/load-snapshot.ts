@@ -554,6 +554,7 @@ export async function loadMrSnapshot(
 
   let files: MrFileDiff[] | null = null;
   let source: MrSnapshot["source"] = "remote-api";
+  let effectiveBaseSha = meta.base.sha;
 
   if (repoDir && meta.base.sha && meta.head.sha) {
     checkAborted(options?.signal);
@@ -583,6 +584,7 @@ export async function loadMrSnapshot(
         },
       );
       files = localResult.files;
+      effectiveBaseSha = localResult.resolvedBaseSha;
       source = "hybrid";
       checkAborted(options?.signal);
       options?.onProgress?.({
@@ -603,6 +605,7 @@ export async function loadMrSnapshot(
   if (!files) {
     files = await fetchRemoteDiffFiles(parsed, auth, githubMeta?.usedWebCookies, options);
     source = "remote-api";
+    effectiveBaseSha = meta.base.sha;
   }
 
   checkAborted(options?.signal);
@@ -629,7 +632,10 @@ export async function loadMrSnapshot(
     iid: parsed.iid,
     title: meta.title,
     webUrl: meta.webUrl,
-    base: meta.base,
+    base: {
+      ...meta.base,
+      sha: effectiveBaseSha,
+    },
     head: meta.head,
     files,
     fetchedAt: nowMs,
