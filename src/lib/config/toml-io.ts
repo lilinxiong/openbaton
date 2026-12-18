@@ -23,6 +23,7 @@ import {
 import { nullableTrimmedStringSchema, parseWith, validateCliKey } from "./shared.js";
 import {
   CONFIG_SCHEMA_VERSION,
+  DEFAULT_CODERABBIT_BATCH_SIZE,
   DEFAULT_WATCHDOG_INTERVAL_SEC,
   type ApiProviderConfig,
   type CliProfiles,
@@ -175,6 +176,10 @@ function serializePluginsConfig(plugins: PluginsConfig): UnknownRecord | undefin
       enabled: cr.enabled,
       ...(cr.disclaimer_accepted_at ? { disclaimer_accepted_at: cr.disclaimer_accepted_at } : {}),
       allowed_hosts: cr.allowed_hosts,
+      ...(cr.batch_review === true ? { batch_review: true } : {}),
+      ...(cr.batch_size !== undefined && cr.batch_size !== DEFAULT_CODERABBIT_BATCH_SIZE
+        ? { batch_size: cr.batch_size }
+        : {}),
     },
   };
 }

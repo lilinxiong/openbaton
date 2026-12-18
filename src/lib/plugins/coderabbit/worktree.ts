@@ -7,11 +7,39 @@ import { ensureCommitsInBareRepo } from "../../mr/git-diff.js";
 import { parseMrUrl } from "../../mr/url.js";
 import { redactProxyCredentials } from "../../proxy.js";
 import { GIT_OP_TIMEOUT_MS, WORKTREE_CHECKOUT_TIMEOUT_MS } from "./types.js";
-import { mergeCodeRabbitYamlPathFilters } from "./yaml-filters.js";
+import {
+  escapeMinimatchPath,
+  mergeCodeRabbitYamlPathFilters,
+  normalizeRepoRelativePath,
+} from "./yaml-filters.js";
 
 export function isSafeGitShaOrRef(value: string): boolean {
   const trimmed = value.trim();
   return Boolean(trimmed) && !trimmed.startsWith("-") && !/[\s\0]/.test(trimmed);
+}
+
+/** Return the exact list of modified/added/deleted paths between `baseSha` and `HEAD`. */
+export function listGitDiffPaths(
+  cwd: string,
+  baseSha: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (!isSafeGitShaOrRef(baseSha)) {
+    return [];
+  }
+  const res = runGitOptional(
+    ["-C", cwd, "-c", "core.quotepath=false", "diff", "--name-only", baseSha, "HEAD"],
+    { env },
+  );
+  if (!res.ok || !res.stdout) return [];
+  return [
+    ...new Set(
+      res.stdout
+        .split(/\r?\n/)
+        .map((line) => normalizeRepoRelativePath(line))
+        .filter(Boolean),
+    ),
+  ];
 }
 
 function runGitChecked(
@@ -97,35 +125,44 @@ function scrubBareGitConfig(bareDir: string): void {
   });
 }
 
-function injectCodeRabbitPathFilters(
-  tmpWorktreeDir: string,
-  excludedPaths: readonly string[] | undefined,
-  env: NodeJS.ProcessEnv,
-): void {
-  if (!excludedPaths || excludedPaths.length === 0) return;
+function applyCodeRabbitPathFilters(params: {
+  worktreeDir: string;
+  originalYaml: string | null;
+  isTracked: boolean;
+  excludedPaths: readonly string[] | undefined;
+  env: NodeJS.ProcessEnv;
+  indexExcludedRef: { done: boolean };
+}): void {
+  const { worktreeDir, originalYaml, isTracked, excludedPaths, env, indexExcludedRef } = params;
   const excludeFilters = [
     ...new Set(
-      excludedPaths
-        .map((p) => p.trim().replace(/\\/g, "/").replace(/^\/+/, ""))
+      (excludedPaths ?? [])
+        .map((p) => escapeMinimatchPath(p))
         .filter(Boolean),
     ),
   ].map((p) => `!${p}`);
-  if (excludeFilters.length === 0) return;
 
-  const yamlFile = path.join(tmpWorktreeDir, ".coderabbit.yaml");
-  const isTracked = runGitOptional(
-    ["-C", tmpWorktreeDir, "ls-files", "--error-unmatch", ".coderabbit.yaml"],
-    { env },
-  ).ok;
-  const existingText = fs.existsSync(yamlFile) ? fs.readFileSync(yamlFile, "utf8") : null;
-  const nextText = mergeCodeRabbitYamlPathFilters(existingText, excludeFilters);
+  const yamlFile = path.join(worktreeDir, ".coderabbit.yaml");
+  if (excludeFilters.length === 0) {
+    if (originalYaml !== null) {
+      fs.writeFileSync(yamlFile, originalYaml, { encoding: "utf8", mode: 0o600 });
+    } else if (fs.existsSync(yamlFile)) {
+      fs.rmSync(yamlFile, { force: true });
+    }
+    return;
+  }
+
+  const nextText = mergeCodeRabbitYamlPathFilters(originalYaml, excludeFilters);
   fs.writeFileSync(yamlFile, nextText, { encoding: "utf8", mode: 0o600 });
+
+  if (indexExcludedRef.done) return;
+  indexExcludedRef.done = true;
 
   if (isTracked) {
     runGitChecked(
       [
         "-C",
-        tmpWorktreeDir,
+        worktreeDir,
         "update-index",
         "--skip-worktree",
         "--assume-unchanged",
@@ -135,12 +172,12 @@ function injectCodeRabbitPathFilters(
     );
   } else {
     const rawExcludePath = runGitChecked(
-      ["-C", tmpWorktreeDir, "rev-parse", "--git-path", "info/exclude"],
+      ["-C", worktreeDir, "rev-parse", "--git-path", "info/exclude"],
       { env },
     );
     const excludeFile = path.isAbsolute(rawExcludePath)
       ? rawExcludePath
-      : path.resolve(tmpWorktreeDir, rawExcludePath);
+      : path.resolve(worktreeDir, rawExcludePath);
     fs.mkdirSync(path.dirname(excludeFile), { recursive: true, mode: 0o700 });
     const prevExclude = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, "utf8") : "";
     const existingLines = new Set(
@@ -160,7 +197,7 @@ function injectCodeRabbitPathFilters(
 }
 
 function escapeSparseCheckoutPattern(repoRelativePath: string): string {
-  const normalized = repoRelativePath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  const normalized = normalizeRepoRelativePath(repoRelativePath);
   return `/${normalized.replace(/[\\[\]*?#!]/g, "\\$&")}`;
 }
 
@@ -169,9 +206,11 @@ function tryDirectCleanAlignedPath(options: {
   baseSha: string;
   headSha: string;
   hasExcludedPaths: boolean;
+  forceWorktree: boolean;
+  targetPaths?: readonly string[];
   env: NodeJS.ProcessEnv;
 }): { cwd: string; safeBase: string } | null {
-  if (options.hasExcludedPaths) return null;
+  if (options.hasExcludedPaths || options.forceWorktree) return null;
   const repoHead = runGitOptional(["-C", options.repoDir, "rev-parse", "HEAD"], {
     env: options.env,
   });
@@ -200,12 +239,23 @@ function tryDirectCleanAlignedPath(options: {
   });
   if (!statusRes.ok || statusRes.stdout !== "") return null;
 
+  if (options.targetPaths && options.targetPaths.length > 0) {
+    const keepSet = new Set(
+      options.targetPaths.map((p) => normalizeRepoRelativePath(p)).filter(Boolean),
+    );
+    const diffPaths = listGitDiffPaths(options.repoDir, mergeBase.stdout, options.env);
+    if (diffPaths.some((p) => !keepSet.has(p))) {
+      return null;
+    }
+  }
+
   return { cwd: options.repoDir, safeBase: mergeBase.stdout };
 }
 
 export interface PreparedCodeRabbitWorkspace {
   reviewCwd: string;
   safeBase: string;
+  setExcludedPaths: (excludedPaths: readonly string[]) => void;
   cleanup: () => void;
 }
 
@@ -216,6 +266,8 @@ export function prepareCodeRabbitReviewWorkspace(options: {
   headSha: string;
   changedPaths?: readonly string[];
   excludedPaths?: readonly string[];
+  targetPaths?: readonly string[];
+  forceWorktree?: boolean;
   auth?: ResolvedHostAuth;
   sourceBranch?: string;
   targetBranch?: string;
@@ -223,13 +275,15 @@ export function prepareCodeRabbitReviewWorkspace(options: {
 }): PreparedCodeRabbitWorkspace {
   const { repoDir, baseSha, headSha, env } = options;
   const hasExcludedPaths = (options.excludedPaths ?? []).some(
-    (p) => p.trim().replace(/\\/g, "/").replace(/^\/+/, "").length > 0,
+    (p) => normalizeRepoRelativePath(p).length > 0,
   );
   const directFastPath = tryDirectCleanAlignedPath({
     repoDir,
     baseSha,
     headSha,
     hasExcludedPaths,
+    forceWorktree: options.forceWorktree === true,
+    targetPaths: options.targetPaths,
     env,
   });
 
@@ -237,6 +291,11 @@ export function prepareCodeRabbitReviewWorkspace(options: {
     return {
       safeBase: directFastPath.safeBase,
       reviewCwd: directFastPath.cwd,
+      setExcludedPaths: (excludedPaths) => {
+        if (excludedPaths.some((p) => normalizeRepoRelativePath(p).length > 0)) {
+          throw new Error("Cannot inject path filters on direct clean repository fast path");
+        }
+      },
       cleanup: () => {},
     };
   }
@@ -441,10 +500,29 @@ export function prepareCodeRabbitReviewWorkspace(options: {
       );
     }
 
-    injectCodeRabbitPathFilters(tmpWorktreeDir, options.excludedPaths, env);
+    const yamlFile = path.join(tmpWorktreeDir, ".coderabbit.yaml");
+    const isTracked = runGitOptional(
+      ["-C", tmpWorktreeDir, "ls-files", "--error-unmatch", ".coderabbit.yaml"],
+      { env },
+    ).ok;
+    const originalYaml = fs.existsSync(yamlFile) ? fs.readFileSync(yamlFile, "utf8") : null;
+    const indexExcludedRef = { done: false };
+    const setExcludedPaths = (excludedPaths: readonly string[]) => {
+      applyCodeRabbitPathFilters({
+        worktreeDir: tmpWorktreeDir,
+        originalYaml,
+        isTracked,
+        excludedPaths,
+        env,
+        indexExcludedRef,
+      });
+    };
+
+    setExcludedPaths(options.excludedPaths ?? []);
     return {
       safeBase,
       reviewCwd: tmpWorktreeDir,
+      setExcludedPaths,
       cleanup,
     };
   } catch (error) {

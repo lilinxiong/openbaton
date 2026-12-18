@@ -22,6 +22,7 @@ export interface MrFunnelPopoverProps {
     incremental?: boolean;
     priorityPath?: string;
   }) => void;
+  onStartSynthesisOnly?: () => void;
   onNextRiskJump: () => void;
 }
 
@@ -33,6 +34,7 @@ export function MrFunnelPopover({
   onTogglePause: _onTogglePause,
   onCancelReview,
   onStartHolisticReview,
+  onStartSynthesisOnly,
   onNextRiskJump,
 }: MrFunnelPopoverProps) {
   const store = useMrStore();
@@ -185,7 +187,13 @@ export function MrFunnelPopover({
                 aria-selected={activeFunnelStageTab === "synthesis"}
                 class={`mr-funnel-stage-pill is-synthesis ${
                   activeFunnelStageTab === "synthesis" ? "active" : ""
-                } ${synthStatus === "error" ? "is-error" : ""}`}
+                } ${
+                  synthStatus === "error"
+                    ? "is-error"
+                    : synthStatus === "awaiting_confirmation"
+                      ? "is-warn"
+                      : ""
+                }`}
                 onClick={() => {
                   store.activeFunnelStageTab.value =
                     activeFunnelStageTab === "synthesis" ? null : "synthesis";
@@ -195,6 +203,8 @@ export function MrFunnelPopover({
                   <span class="mr-mini-spinner" aria-hidden="true" />
                 ) : synthStatus === "error" ? (
                   <span class="mr-funnel-status-dot is-error" aria-hidden="true" />
+                ) : synthStatus === "awaiting_confirmation" ? (
+                  <span class="mr-funnel-status-dot is-warn" aria-hidden="true" />
                 ) : null}
                 <span class="mono">{synthesisPillLabel}</span>
               </button>
@@ -283,6 +293,7 @@ export function MrFunnelPopover({
             synthRunningDone={synthRunningDone}
             synthPct={synthPct}
             mrReviewSession={mrReviewSession}
+            onStartSynthesisOnly={onStartSynthesisOnly}
           />
         )}
 
@@ -322,7 +333,9 @@ export function MrFunnelPopover({
                               ? "enabled"
                               : eng.status === "error"
                                 ? "danger"
-                                : ""
+                                : eng.status === "skipped"
+                                  ? "mr-engine-skipped-badge"
+                                  : ""
                         }`}
                       >
                         {eng.status === "running" && (
@@ -393,6 +406,11 @@ export function MrFunnelPopover({
                         class={`mr-progress-fill ${eng.status === "done" ? "is-done" : ""}`}
                         style={{ width: `${pct}%` }}
                       />
+                    </div>
+                  )}
+                  {eng.status === "skipped" && eng.message && (
+                    <div class="mr-engine-skipped-msg" title={eng.message}>
+                      {eng.message}
                     </div>
                   )}
                   {eng.error && (

@@ -37,6 +37,59 @@ export interface PluginJobState {
   error: string | null;
 }
 
+export interface CodeRabbitIncludedReviewsUsage {
+  state: "available" | "unavailable" | string;
+  repository?: string | null;
+  remaining?: number;
+  limit?: number;
+  rollingWindowMs?: number;
+  fullCapacityInMs?: number;
+  reason?: string | null;
+}
+
+export interface CodeRabbitBillingPeriodUsage {
+  state: "available" | "unavailable" | string;
+  scope?: string | null;
+  usageBillingStatus?: string | null;
+  user?: string | null;
+  reviewsCount?: number;
+  reviewSpendingCap?: number | null;
+  resetsAt?: string | null;
+  reason?: string | null;
+}
+
+export interface CodeRabbitReviewCreditsUsage {
+  prepaid?: {
+    state: string;
+    balanceCents?: number;
+    reason?: string | null;
+  };
+  legacyCli?: {
+    state: string;
+    scope?: string | null;
+    balanceCents?: number;
+    reason?: string | null;
+  };
+}
+
+export interface CodeRabbitUsageSummary {
+  available: boolean;
+  organization?: string | null;
+  includedReviews?: CodeRabbitIncludedReviewsUsage;
+  billingPeriod?: CodeRabbitBillingPeriodUsage;
+  reviewCredits?: CodeRabbitReviewCreditsUsage;
+  error?: string | null;
+}
+
+export type CodeRabbitEngineSkippedEvent = {
+  type: "engine_skipped";
+  engineId: string;
+  engineName: string;
+  reason: string;
+  doneFiles?: number;
+  totalFiles?: number;
+};
+
 export interface CodeRabbitPluginStatus {
   id: "coderabbit";
   name: "CodeRabbit Review";
@@ -118,12 +171,15 @@ export interface RunCodeRabbitMrReviewOptions {
   fingerprintsByPath?: ReadonlyMap<string, { fingerprint: string; isLfs: boolean }>;
   onEvent?: (event: ReviewStreamEvent) => void | Promise<void>;
   cliRunnerOverride?: CliRunnerOverride;
+  usageRunnerOverride?: PluginSubprocessRunner;
+  skipQuotaCheck?: boolean;
   timeoutMs?: number;
   idleTimeoutMs?: number;
   totalTimeoutMs?: number;
 }
 
 export const STATUS_PROBE_TIMEOUT_MS = 5_000;
+export const USAGE_PROBE_TIMEOUT_MS = 8_000;
 export const GIT_OP_TIMEOUT_MS = 15_000;
 export const WORKTREE_CHECKOUT_TIMEOUT_MS = 60_000;
 export const DEFAULT_PLUGIN_ACTION_TIMEOUT_MS = 120_000;

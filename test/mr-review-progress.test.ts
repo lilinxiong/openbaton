@@ -554,6 +554,91 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
       });
 
       const synthPromptPaths: string[][] = [];
+      const firstRunEvents: ReviewStreamEvent[] = [];
+      const runner: NonNullable<Parameters<typeof streamReviewMr>[0]["cliRunnerOverride"]> = async (req) => {
+        if (req.cli === "agy") {
+          return { exitCode: 1, stdout: "", stderr: "agy unavailable" };
+        }
+        const promptText = req.stdin ?? "";
+        if (promptText.includes("engineFindings")) {
+          const jsonStart = promptText.indexOf('{"canonicalUrl"');
+          assert.ok(jsonStart >= 0);
+          const payload = JSON.parse(promptText.slice(jsonStart)) as {
+            files: Array<{ path: string }>;
+          };
+          synthPromptPaths.push(payload.files.map((f) => f.path));
+          const lines = payload.files
+            .flatMap((f) => [
+              JSON.stringify({
+                type: "finding",
+                path: f.path,
+                hunk: 1,
+                risk: "high",
+                reason: `verified ${f.path}`,
+                suggestion: `patch ${f.path}`,
+              }),
+              JSON.stringify({
+                type: "file_reviewed",
+                path: f.path,
+                risk: "high",
+                summary: `synthesized ${f.path}`,
+              }),
+            ])
+            .join("\n") + "\n";
+          if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
+          return { exitCode: 0, stdout: lines, stderr: "" };
+        }
+
+        const lines = [
+          JSON.stringify({
+            type: "file_reviewed",
+            path: "src/clean.ts",
+            risk: "none",
+            summary: "clean",
+          }),
+          JSON.stringify({
+            type: "finding",
+            path: "src/single-risky.ts",
+            hunk: 1,
+            risk: "high",
+            reason: "single engine risky",
+            suggestion: "fix single risky",
+          }),
+          JSON.stringify({
+            type: "file_reviewed",
+            path: "src/single-risky.ts",
+            risk: "high",
+            summary: "risky",
+          }),
+        ].join("\n") + "\n";
+        if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
+        return { exitCode: 0, stdout: lines, stderr: "" };
+      };
+
+      for await (const ev of streamReviewMr({
+        canonicalUrl: mrUrl,
+        baseSha: "base-s1",
+        headSha: "head-s1",
+        files: [cleanFile, cachedRiskyFile, singleRiskyFile],
+        config,
+        store,
+        cliRunnerOverride: runner,
+      })) {
+        firstRunEvents.push(ev);
+      }
+
+      // Because agy failed, first run pauses before synthesis and emits confirmation event.
+      const awaitingEv = firstRunEvents.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "synthesis_awaiting_confirmation" }> =>
+          e.type === "synthesis_awaiting_confirmation",
+      );
+      assert.ok(awaitingEv);
+      assert.equal(awaitingEv.candidateFiles, 1);
+      assert.equal(awaitingEv.failedEngines.length, 1);
+      assert.equal(awaitingEv.failedEngines[0]?.engineId, "agy");
+      assert.equal(synthPromptPaths.length, 0);
+
+      // User confirms -> run synthesisOnly: true directly from persisted deep CR results.
       const events: ReviewStreamEvent[] = [];
       for await (const ev of streamReviewMr({
         canonicalUrl: mrUrl,
@@ -562,65 +647,8 @@ describe("MR L1 real-time progress and synthesis_start totalFiles", () => {
         files: [cleanFile, cachedRiskyFile, singleRiskyFile],
         config,
         store,
-        cliRunnerOverride: async (req) => {
-          if (req.cli === "agy") {
-            return { exitCode: 1, stdout: "", stderr: "agy unavailable" };
-          }
-          const promptText = req.stdin ?? "";
-          if (promptText.includes("engineFindings")) {
-            const jsonStart = promptText.indexOf('{"canonicalUrl"');
-            assert.ok(jsonStart >= 0);
-            const payload = JSON.parse(promptText.slice(jsonStart)) as {
-              files: Array<{ path: string }>;
-            };
-            synthPromptPaths.push(payload.files.map((f) => f.path));
-            const lines = payload.files
-              .flatMap((f) => [
-                JSON.stringify({
-                  type: "finding",
-                  path: f.path,
-                  hunk: 1,
-                  risk: "high",
-                  reason: `verified ${f.path}`,
-                  suggestion: `patch ${f.path}`,
-                }),
-                JSON.stringify({
-                  type: "file_reviewed",
-                  path: f.path,
-                  risk: "high",
-                  summary: `synthesized ${f.path}`,
-                }),
-              ])
-              .join("\n") + "\n";
-            if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
-            return { exitCode: 0, stdout: lines, stderr: "" };
-          }
-
-          const lines = [
-            JSON.stringify({
-              type: "file_reviewed",
-              path: "src/clean.ts",
-              risk: "none",
-              summary: "clean",
-            }),
-            JSON.stringify({
-              type: "finding",
-              path: "src/single-risky.ts",
-              hunk: 1,
-              risk: "high",
-              reason: "single engine risky",
-              suggestion: "fix single risky",
-            }),
-            JSON.stringify({
-              type: "file_reviewed",
-              path: "src/single-risky.ts",
-              risk: "high",
-              summary: "risky",
-            }),
-          ].join("\n") + "\n";
-          if (req.outputFile) fs.writeFileSync(req.outputFile, lines, "utf8");
-          return { exitCode: 0, stdout: lines, stderr: "" };
-        },
+        synthesisOnly: true,
+        cliRunnerOverride: runner,
       })) {
         events.push(ev);
       }

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "../../../types.js";
 import {
+  DEFAULT_CODERABBIT_BATCH_SIZE,
   defaultCodeRabbitPluginConfig,
   getGlobalThirdPartyDisclaimerAcceptedAt,
   getUnifiedCloudAllowedHosts,
@@ -26,9 +27,15 @@ import {
   AUTH_LOGIN_TIMEOUT_MS,
   DEFAULT_PLUGIN_ACTION_TIMEOUT_MS,
   STATUS_PROBE_TIMEOUT_MS,
+  USAGE_PROBE_TIMEOUT_MS,
   type CodeRabbitAuthStatus,
+  type CodeRabbitBillingPeriodUsage,
+  type CodeRabbitIncludedReviewsUsage,
   type CodeRabbitPluginStatus,
+  type CodeRabbitReviewCreditsUsage,
+  type CodeRabbitUsageSummary,
   type PluginSubprocessResult,
+  type PluginSubprocessRunner,
   type RunCodeRabbitPluginActionOptions,
   type RunCodeRabbitPluginActionResult,
 } from "./types.js";
@@ -65,7 +72,33 @@ function extractFirstJsonObject(raw: string): Record<string, unknown> | null {
   }
 }
 
-function parseAuthStatusOutput(
+function extractAuthUserLabel(obj: Record<string, unknown>): string | null {
+  const rawUser = obj.user;
+  const direct = nullableString(rawUser);
+  if (direct) return direct;
+  if (isRecord(rawUser)) {
+    return (
+      nullableString(rawUser.username) ??
+      nullableString(rawUser.name) ??
+      nullableString(rawUser.email) ??
+      nullableString(rawUser.login)
+    );
+  }
+  return nullableString(obj.username ?? obj.email);
+}
+
+function extractAuthOrgLabel(obj: Record<string, unknown>): string | null {
+  const rawOrg = obj.currentOrg ?? obj.current_org ?? obj.org;
+  const direct = nullableString(rawOrg);
+  if (direct) return direct;
+  if (isRecord(rawOrg)) {
+    return nullableString(rawOrg.name ?? rawOrg.slug ?? rawOrg.id);
+  }
+  return null;
+}
+
+/** Parse JSON or text output from `coderabbit auth status --agent`. */
+export function parseAuthStatusOutput(
   stdout: string,
   stderr: string,
   exitCode: number | null,
@@ -76,8 +109,8 @@ function parseAuthStatusOutput(
     const errorText = nullableString(obj.error ?? obj.message);
     return {
       authenticated,
-      user: nullableString(obj.user ?? obj.username ?? obj.email),
-      currentOrg: nullableString(obj.currentOrg ?? obj.current_org ?? obj.org),
+      user: extractAuthUserLabel(obj),
+      currentOrg: extractAuthOrgLabel(obj),
       region: nullableString(obj.region),
       provider: nullableString(obj.provider),
       ...(errorText ? { error: redactProxyCredentials(errorText) } : {}),
@@ -89,6 +122,158 @@ function parseAuthStatusOutput(
     authenticated: false,
     ...(exitCode !== 0 && rawErr ? { error: rawErr } : {}),
   };
+}
+
+function finiteNumberOrUndefined(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function parseIncludedReviews(raw: unknown): CodeRabbitIncludedReviewsUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const state = nullableString(raw.state) ?? "unavailable";
+  const repository = nullableString(raw.repository);
+  const remaining = finiteNumberOrUndefined(raw.remaining);
+  const limit = finiteNumberOrUndefined(raw.limit);
+  const rollingWindowMs = finiteNumberOrUndefined(raw.rollingWindowMs);
+  const fullCapacityInMs = finiteNumberOrUndefined(raw.fullCapacityInMs);
+  const reason = nullableString(raw.reason);
+  return {
+    state,
+    ...(repository ? { repository } : {}),
+    ...(remaining !== undefined ? { remaining } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+    ...(rollingWindowMs !== undefined ? { rollingWindowMs } : {}),
+    ...(fullCapacityInMs !== undefined ? { fullCapacityInMs } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+function parseBillingPeriod(raw: unknown): CodeRabbitBillingPeriodUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const state = nullableString(raw.state) ?? "unavailable";
+  const scope = nullableString(raw.scope);
+  const usageBillingStatus = nullableString(raw.usageBillingStatus);
+  const user = nullableString(raw.user);
+  const reviewsCount = finiteNumberOrUndefined(raw.reviewsCount);
+  const reviewSpendingCap =
+    raw.reviewSpendingCap === null
+      ? null
+      : finiteNumberOrUndefined(raw.reviewSpendingCap);
+  const resetsAt = nullableString(raw.resetsAt);
+  const reason = nullableString(raw.reason);
+  return {
+    state,
+    ...(scope ? { scope } : {}),
+    ...(usageBillingStatus ? { usageBillingStatus } : {}),
+    ...(user ? { user } : {}),
+    ...(reviewsCount !== undefined ? { reviewsCount } : {}),
+    ...(reviewSpendingCap !== undefined ? { reviewSpendingCap } : {}),
+    ...(resetsAt ? { resetsAt } : {}),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+function parseReviewCredits(raw: unknown): CodeRabbitReviewCreditsUsage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: CodeRabbitReviewCreditsUsage = {};
+  if (isRecord(raw.prepaid)) {
+    const balanceCents = finiteNumberOrUndefined(raw.prepaid.balanceCents);
+    const reason = nullableString(raw.prepaid.reason);
+    out.prepaid = {
+      state: nullableString(raw.prepaid.state) ?? "unavailable",
+      ...(balanceCents !== undefined ? { balanceCents } : {}),
+      ...(reason ? { reason } : {}),
+    };
+  }
+  if (isRecord(raw.legacyCli)) {
+    const scope = nullableString(raw.legacyCli.scope);
+    const balanceCents = finiteNumberOrUndefined(raw.legacyCli.balanceCents);
+    const reason = nullableString(raw.legacyCli.reason);
+    out.legacyCli = {
+      state: nullableString(raw.legacyCli.state) ?? "unavailable",
+      ...(scope ? { scope } : {}),
+      ...(balanceCents !== undefined ? { balanceCents } : {}),
+      ...(reason ? { reason } : {}),
+    };
+  }
+  return out.prepaid || out.legacyCli ? out : undefined;
+}
+
+/** Parse JSON or text output from `coderabbit usage --agent` with graceful fallback. */
+export function parseCodeRabbitUsageOutput(
+  stdout: string,
+  stderr: string,
+  exitCode: number | null,
+): CodeRabbitUsageSummary {
+  const obj = extractFirstJsonObject(stdout) ?? extractFirstJsonObject(stderr);
+  if (obj) {
+    const organization = nullableString(obj.organization ?? obj.org);
+    const includedReviews = parseIncludedReviews(obj.includedReviews);
+    const billingPeriod = parseBillingPeriod(obj.billingPeriod);
+    const reviewCredits = parseReviewCredits(obj.reviewCredits);
+    const errorText = nullableString(obj.error ?? obj.message);
+    const hasUsageSection =
+      includedReviews?.state === "available" ||
+      billingPeriod?.state === "available" ||
+      (includedReviews !== undefined && exitCode === 0);
+    const available = Boolean(hasUsageSection && !errorText);
+    return {
+      available,
+      ...(organization ? { organization } : {}),
+      ...(includedReviews ? { includedReviews } : {}),
+      ...(billingPeriod ? { billingPeriod } : {}),
+      ...(reviewCredits ? { reviewCredits } : {}),
+      ...(errorText ? { error: redactProxyCredentials(errorText) } : {}),
+    };
+  }
+
+  const rawErr = redactProxyCredentials((stderr || stdout).trim());
+  return {
+    available: false,
+    ...(rawErr
+      ? { error: rawErr }
+      : exitCode !== 0
+        ? { error: `CodeRabbit usage exited with code ${exitCode}` }
+        : { error: "Unable to parse CodeRabbit usage output" }),
+  };
+}
+
+/**
+ * Query CodeRabbit CLI quota & rolling window usage (`coderabbit usage --agent`)
+ * with an 8s timeout and graceful fallback on failure.
+ */
+export async function getCodeRabbitUsage(options: {
+  config?: Config;
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  subprocessRunner?: PluginSubprocessRunner;
+  timeoutMs?: number;
+} = {}): Promise<CodeRabbitUsageSummary> {
+  const env = options.env ?? process.env;
+  const runner = options.subprocessRunner ?? defaultPluginSubprocessRunner;
+  const binaryPath = resolveCodeRabbitBinary(env);
+  if (!binaryPath) {
+    return {
+      available: false,
+      error: "CodeRabbit CLI is not installed",
+    };
+  }
+
+  try {
+    const res = await runner({
+      command: binaryPath,
+      args: ["usage", "--agent"],
+      ...(options.cwd ? { cwd: options.cwd } : {}),
+      env: buildPluginProxyEnv(options.config, env),
+      timeoutMs: options.timeoutMs ?? USAGE_PROBE_TIMEOUT_MS,
+    });
+    return parseCodeRabbitUsageOutput(res.stdout, res.stderr, res.exitCode);
+  } catch (error) {
+    return {
+      available: false,
+      error: redactProxyCredentials(error instanceof Error ? error.message : String(error)),
+    };
+  }
 }
 
 /**
@@ -110,6 +295,13 @@ export async function getCodeRabbitStatus(options: {
           ? { disclaimer_accepted_at: options.config.plugins.coderabbit.disclaimer_accepted_at }
           : {}),
         allowed_hosts: [...options.config.plugins.coderabbit.allowed_hosts],
+        ...(options.config.plugins.coderabbit.batch_review === true
+          ? { batch_review: true }
+          : {}),
+        ...(options.config.plugins.coderabbit.batch_size !== undefined &&
+        options.config.plugins.coderabbit.batch_size !== DEFAULT_CODERABBIT_BATCH_SIZE
+          ? { batch_size: options.config.plugins.coderabbit.batch_size }
+          : {}),
       }
     : defaultCodeRabbitPluginConfig();
 

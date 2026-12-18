@@ -1,17 +1,26 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import os from "node:os";
 import {
+  DEFAULT_CODERABBIT_BATCH_SIZE,
   defaultCodeRabbitPluginConfig,
   getGlobalThirdPartyDisclaimerAcceptedAt,
   getUnifiedCloudAllowedHosts,
+  MAX_CODERABBIT_BATCH_SIZE,
+  MIN_CODERABBIT_BATCH_SIZE,
   normalizeAllowedGitHost,
   normalizeConfig,
   saveConfig,
   type CodeRabbitPluginConfig,
   type Config,
 } from "../lib/config.js";
+import { getCachedMrSnapshot } from "../lib/mr/export.js";
+import { findLocalRepo } from "../lib/mr/git-diff.js";
+import { parseMrUrl } from "../lib/mr/url.js";
 import {
   getCodeRabbitStatus,
+  getCodeRabbitUsage,
   resolveCodeRabbitBinary,
   runCodeRabbitPluginAction,
   type CodeRabbitPluginStatus,
@@ -138,6 +147,55 @@ export function createPluginsRouteHandler(
       return true;
     }
 
+    if (pathname === "/api/plugins/coderabbit/usage") {
+      assertMethod(method, "GET");
+      const saved = loadSavedConfigOptional(cwd, env) ?? normalizeConfig({});
+      const reqUrl = new URL(req.url || pathname, "http://127.0.0.1");
+      const rawCanonicalUrl = reqUrl.searchParams.get("canonicalUrl")?.trim() || "";
+
+      let usageCwd: string | undefined;
+      if (rawCanonicalUrl) {
+        let parsedMr;
+        try {
+          parsedMr = parseMrUrl(rawCanonicalUrl);
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : String(error));
+        }
+        const cached = getCachedMrSnapshot(parsedMr.canonicalUrl);
+        let resolvedRepoDir =
+          cached?.repoDir && fs.existsSync(cached.repoDir) ? cached.repoDir : null;
+        if (!resolvedRepoDir) {
+          resolvedRepoDir = findLocalRepo(
+            parsedMr.host,
+            parsedMr.projectPath,
+            saved.mr?.workspace_dirs ?? [],
+            cwd,
+            {
+              env,
+              sourceBranch: cached?.snapshot.head.ref?.trim() || undefined,
+              headSha: cached?.snapshot.head.sha?.trim() || undefined,
+            },
+          );
+        }
+        usageCwd =
+          resolvedRepoDir && fs.existsSync(resolvedRepoDir) ? resolvedRepoDir : os.tmpdir();
+      } else {
+        usageCwd = fs.existsSync(cwd) ? cwd : undefined;
+      }
+
+      const usage = await getCodeRabbitUsage({
+        config: saved,
+        env,
+        cwd: usageCwd,
+        subprocessRunner,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        ...usage,
+      });
+      return true;
+    }
+
     if (pathname === "/api/plugins/coderabbit/config") {
       assertMethod(method, "PUT");
       const body = await readOptionalJsonBody(req);
@@ -150,6 +208,22 @@ export function createPluginsRouteHandler(
       }
       if (body.acceptDisclaimer !== undefined && typeof body.acceptDisclaimer !== "boolean") {
         throw new HttpError(400, "acceptDisclaimer must be a boolean");
+      }
+      if (body.batchReview !== undefined && typeof body.batchReview !== "boolean") {
+        throw new HttpError(400, "batchReview must be a boolean");
+      }
+      if (body.batchSize !== undefined) {
+        if (
+          typeof body.batchSize !== "number" ||
+          !Number.isSafeInteger(body.batchSize) ||
+          body.batchSize < MIN_CODERABBIT_BATCH_SIZE ||
+          body.batchSize > MAX_CODERABBIT_BATCH_SIZE
+        ) {
+          throw new HttpError(
+            400,
+            `batchSize must be an integer from ${MIN_CODERABBIT_BATCH_SIZE} to ${MAX_CODERABBIT_BATCH_SIZE}`,
+          );
+        }
       }
       if (body.removeHost !== undefined && typeof body.removeHost !== "string") {
         throw new HttpError(400, "removeHost must be a string");
@@ -259,10 +333,19 @@ export function createPluginsRouteHandler(
         }
       }
 
+      const nextBatchReview =
+        typeof body.batchReview === "boolean" ? body.batchReview : currentCr.batch_review;
+      const nextBatchSize =
+        typeof body.batchSize === "number" ? body.batchSize : currentCr.batch_size;
+
       const nextCr: CodeRabbitPluginConfig = {
         enabled: typeof body.enabled === "boolean" ? body.enabled : currentCr.enabled,
         ...(disclaimerAcceptedAt ? { disclaimer_accepted_at: disclaimerAcceptedAt } : {}),
         allowed_hosts: nextHosts,
+        ...(nextBatchReview === true ? { batch_review: true } : {}),
+        ...(nextBatchSize !== undefined && nextBatchSize !== DEFAULT_CODERABBIT_BATCH_SIZE
+          ? { batch_size: nextBatchSize }
+          : {}),
       };
 
       const nextConfig: Config = {
