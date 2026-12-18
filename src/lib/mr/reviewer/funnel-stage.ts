@@ -202,13 +202,19 @@ export async function* runMrFunnelStage(params: {
         cliRunnerOverride: options.cliRunnerOverride,
         fetchOverride: options.fetchOverride,
         onProgress: (info) => {
+          const filteredCount = info.filteredCount ?? 0;
           l1Queue.push({
             type: "funnel_stage",
             stage: "l1_progress",
             totalFiles,
             l0Filtered,
-            l1Filtered: 0,
-            deepCrFiles: postL0Reviewables.length,
+            l1Filtered: filteredCount,
+            deepCrFiles: Math.max(0, postL0Reviewables.length - filteredCount),
+            l1Done: info.done,
+            l1Total: info.total,
+            l1BatchIndex: info.batchIndex,
+            l1TotalBatches: info.totalBatches,
+            ...(info.triages && info.triages.length > 0 ? { triages: info.triages } : {}),
             l1Status: "running",
             ...(info.providerName ?? l1ProviderName
               ? { l1ProviderName: info.providerName ?? l1ProviderName }

@@ -228,6 +228,7 @@ export function computeFunnelInspection(
   }> = [];
   const l2Files: MrFileDiff[] = [];
   const l0BucketCounts = new Map<string, number>();
+  const l1CategoryCounts = new Map<string, number>();
 
   for (const file of files) {
     const triage = triageByPath.get(file.path);
@@ -254,6 +255,8 @@ export function computeFunnelInspection(
         reason: triage?.reason || triage?.summary || t(`mrFunnelL0Bucket_${bucket}`),
       });
     } else if (stage === "l1") {
+      const cat = triage?.category || "generated_or_noise";
+      l1CategoryCounts.set(cat, (l1CategoryCounts.get(cat) ?? 0) + 1);
       l1Files.push({
         file,
         triage,
@@ -268,25 +271,41 @@ export function computeFunnelInspection(
     key,
     count,
   }));
+  const l1Breakdown = Array.from(l1CategoryCounts.entries()).map(([key, count]) => ({
+    key,
+    count,
+  }));
 
-  const prefilterFiles = [
-    ...l0Files.map((item) => ({
-      file: item.file,
-      source: "rule" as const,
-      categoryLabel: t(`mrFunnelL0Bucket_${item.bucket}`),
-      reason: item.reason,
-    })),
-    ...l1Files.map((item) => ({
-      file: item.file,
-      source: "ai" as const,
-      categoryLabel: item.triage?.category
-        ? t(`mrFunnelCat_${item.triage.category}`)
-        : undefined,
-      reason: item.reason,
-    })),
-  ];
+  const l1PreviewItems = l1Files.map((item) => ({
+    file: item.file,
+    layer: "l1" as const,
+    source: "ai" as const,
+    categoryLabel: item.triage?.category
+      ? t(`mrFunnelCat_${item.triage.category}`)
+      : undefined,
+    reason: item.reason,
+  }));
 
-  return { l0Files, l1Files, l2Files, l0Breakdown, prefilterFiles };
+  const l0PreviewItems = l0Files.map((item) => ({
+    file: item.file,
+    layer: "l0" as const,
+    source: "rule" as const,
+    categoryLabel: t(`mrFunnelL0Bucket_${item.bucket}`),
+    reason: item.reason,
+  }));
+
+  const prefilterFiles = [...l1PreviewItems, ...l0PreviewItems];
+
+  return {
+    l0Files,
+    l1Files,
+    l2Files,
+    l0Breakdown,
+    l1Breakdown,
+    l0PreviewItems,
+    l1PreviewItems,
+    prefilterFiles,
+  };
 }
 
 export function resolveL1Diagnostics(params: {
@@ -299,10 +318,9 @@ export function resolveL1Diagnostics(params: {
 }): MrResolvedL1Diagnostics {
   const { funnelProgress, l1FilteredCount, triageByPath, mrReviewSession, configData, t } = params;
   const funnelCfg = configData?.config.funnel;
-  const hasL1Triages = Array.from(triageByPath.values()).some((e) => e.layer === "l1");
-  const firstL1Entry = hasL1Triages
-    ? Array.from(triageByPath.values()).find((e) => e.layer === "l1")
-    : undefined;
+  const l1Entries = Array.from(triageByPath.values()).filter((e) => e.layer === "l1");
+  const hasL1Triages = l1Entries.length > 0;
+  const firstL1Entry = l1Entries.find((e) => e.providerId || e.model) ?? l1Entries[0];
   const isMrPreFilterStartup = Boolean(
     mrReviewSession?.running &&
       mrReviewSession.scope === "mr" &&
@@ -310,17 +328,17 @@ export function resolveL1Diagnostics(params: {
   );
   const status: MrFunnelL1Status | "idle" = funnelProgress?.l1Status
     ? funnelProgress.l1Status
-    : !funnelCfg?.l1_enabled
-      ? "disabled"
-      : funnelProgress?.stage === "l1_start" ||
-          funnelProgress?.stage === "l1_progress" ||
-          isMrPreFilterStartup
-        ? "running"
-        : hasL1Triages ||
-            l1FilteredCount > 0 ||
-            funnelProgress?.stage === "l1_done" ||
-            funnelProgress?.stage === "l2_start"
-          ? "completed"
+    : funnelProgress?.stage === "l1_start" ||
+        funnelProgress?.stage === "l1_progress" ||
+        (Boolean(funnelCfg?.l1_enabled) && isMrPreFilterStartup)
+      ? "running"
+      : hasL1Triages ||
+          l1FilteredCount > 0 ||
+          funnelProgress?.stage === "l1_done" ||
+          funnelProgress?.stage === "l2_start"
+        ? "completed"
+        : !funnelCfg?.l1_enabled
+          ? "disabled"
           : "idle";
 
   const providerId =
@@ -329,7 +347,7 @@ export function resolveL1Diagnostics(params: {
     funnelProgress?.l1ProviderName ||
     configData?.engines.find((e) => e.id === providerId || e.id === `provider:${providerId}`)
       ?.name ||
-    providerId;
+    (providerId ? providerId.replace(/^provider:/, "") : "");
   const model =
     funnelProgress?.l1Model ||
     funnelProgress?.model ||
@@ -350,9 +368,13 @@ export function resolveL1Diagnostics(params: {
     status,
     providerName,
     model,
-    inputCount: funnelProgress?.l1InputCount,
-    cachedCount: funnelProgress?.l1CachedCount,
-    analyzedCount: funnelProgress?.l1AnalyzedCount,
+    inputCount: funnelProgress?.l1InputCount ?? (hasL1Triages ? l1Entries.length : undefined),
+    cachedCount: funnelProgress?.l1CachedCount ?? (hasL1Triages ? l1Entries.length : undefined),
+    analyzedCount: funnelProgress?.l1AnalyzedCount ?? (hasL1Triages ? 0 : undefined),
+    done: funnelProgress?.l1Done,
+    total: funnelProgress?.l1Total,
+    batchIndex: funnelProgress?.l1BatchIndex,
+    totalBatches: funnelProgress?.l1TotalBatches,
     reason,
   };
 }

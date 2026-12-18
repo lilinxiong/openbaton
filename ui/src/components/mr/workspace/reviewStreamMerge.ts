@@ -22,6 +22,54 @@ export interface ReviewStreamReducerContext {
   engineNameById: Map<string, string>;
   engineKindById: Map<string, MrReviewEngineKind>;
   seenFindingKeysByEngine: Map<string, Set<string>>;
+  donePathsByEngine: Map<string, Set<string>>;
+  synthesizedPaths: Set<string>;
+}
+
+export function transitionActiveEnginesToError(
+  engines: Record<string, MrSessionEngineProgress>,
+): Record<string, MrSessionEngineProgress> {
+  const next: Record<string, MrSessionEngineProgress> = {};
+  for (const [id, eng] of Object.entries(engines)) {
+    next[id] =
+      eng.status === "running" || eng.status === "pending"
+        ? { ...eng, status: "error" }
+        : eng;
+  }
+  return next;
+}
+
+export function markEngineFileDone(
+  store: MrWorkspaceStore,
+  ctx: ReviewStreamReducerContext,
+  engineId: string,
+  filePath: string,
+  opts?: { currentPath?: string; engineName?: string; model?: string },
+) {
+  const doneSet = ctx.donePathsByEngine.get(engineId) ?? new Set<string>();
+  doneSet.add(filePath);
+  ctx.donePathsByEngine.set(engineId, doneSet);
+
+  const sess = store.mrReviewSession.peek();
+  if (!sess) return;
+  const existing = sess.engines[engineId] ?? {
+    engineId,
+    engineName: opts?.engineName || ctx.engineNameById.get(engineId) || engineId,
+    model: opts?.model,
+    status: "running" as const,
+    findingsCount: 0,
+  };
+  store.mrReviewSession.value = {
+    ...sess,
+    engines: {
+      ...sess.engines,
+      [engineId]: {
+        ...existing,
+        ...(opts?.currentPath ? { currentPath: opts.currentPath } : {}),
+        doneFiles: Math.max(existing.doneFiles ?? 0, doneSet.size),
+      },
+    },
+  };
 }
 
 export function markPathReviewedInProgress(store: MrWorkspaceStore, filePath: string) {
@@ -201,7 +249,7 @@ export function applyFinalEngineResultForPath(
       },
     };
 
-    if (!keepReviewing && !result.error) {
+    if (!result.error && (ctx.isLoadBalance || allEnginesFinished)) {
       markPathReviewedInProgress(store, filePath);
     }
 
@@ -255,6 +303,10 @@ export function applyFunnelStageEvent(
       l1InputCount: ev.l1InputCount ?? (preservePrev ? prev?.l1InputCount : undefined),
       l1CachedCount: ev.l1CachedCount ?? (preservePrev ? prev?.l1CachedCount : undefined),
       l1AnalyzedCount: ev.l1AnalyzedCount ?? (preservePrev ? prev?.l1AnalyzedCount : undefined),
+      l1Done: ev.l1Done ?? (preservePrev ? prev?.l1Done : undefined),
+      l1Total: ev.l1Total ?? (preservePrev ? prev?.l1Total : undefined),
+      l1BatchIndex: ev.l1BatchIndex ?? (preservePrev ? prev?.l1BatchIndex : undefined),
+      l1TotalBatches: ev.l1TotalBatches ?? (preservePrev ? prev?.l1TotalBatches : undefined),
       l1Reason: ev.l1Reason ?? (preservePrev ? prev?.l1Reason : undefined),
     };
 
@@ -289,7 +341,18 @@ export function applyFunnelStageEvent(
     if (ev.stage === "l1_done" || ev.stage === "l2_start") {
       const sess = store.mrReviewSession.peek();
       if (sess) {
-        store.mrReviewSession.value = { ...sess, totalFiles: ev.deepCrFiles };
+        const nextEngines: Record<string, MrSessionEngineProgress> = {};
+        for (const [id, eng] of Object.entries(sess.engines)) {
+          nextEngines[id] =
+            eng.status === "pending"
+              ? { ...eng, totalFiles: ev.deepCrFiles }
+              : eng;
+        }
+        store.mrReviewSession.value = {
+          ...sess,
+          totalFiles: ev.deepCrFiles,
+          engines: nextEngines,
+        };
       }
       const snap = store.snapshot.peek();
       if (sess?.scope === "mr" && snap) {
@@ -349,6 +412,11 @@ function mergeEngineStatesOnDone(
   return engineStates;
 }
 
+function resolveResultPath(res: { path?: string; items?: readonly { path?: string }[] }): string | undefined {
+  if (res.path) return res.path;
+  return res.items?.find((it) => Boolean(it.path))?.path;
+}
+
 export function applyDoneEvent(
   store: MrWorkspaceStore,
   ctx: ReviewStreamReducerContext,
@@ -356,6 +424,8 @@ export function applyDoneEvent(
 ) {
   batch(() => {
     const next = { ...store.reviewsByPath.peek() };
+    const resolvedMrPaths: string[] = [];
+
     if (ev.byPath) {
       for (const [p, entry] of Object.entries(ev.byPath)) {
         const curr = next[p] ?? defaultFileRuntimeState(false);
@@ -388,6 +458,50 @@ export function applyDoneEvent(
         synthesis: ev.synthesis ?? (curr.synthesisError ? null : curr.synthesis),
         engineStates,
       };
+    } else {
+      const enginesByPath = new Map<string, EngineReviewResult[]>();
+      for (const res of ev.engines ?? []) {
+        const p = resolveResultPath(res as EngineReviewResult & { path?: string });
+        if (!p) continue;
+        const list = enginesByPath.get(p) ?? [];
+        list.push(res);
+        enginesByPath.set(p, list);
+      }
+      for (const [p, results] of enginesByPath) {
+        resolvedMrPaths.push(p);
+        const curr = next[p] ?? defaultFileRuntimeState(false);
+        const engineStates = mergeEngineStatesOnDone(
+          curr.engineStates,
+          results,
+          ctx.isLoadBalance,
+          true,
+        );
+        next[p] = {
+          ...curr,
+          reviewing: false,
+          synthesizing: null,
+          engineStates,
+        };
+      }
+      for (const syn of ev.syntheses ?? []) {
+        const p = resolveResultPath(syn as typeof syn & { path?: string });
+        if (!p) continue;
+        resolvedMrPaths.push(p);
+        const curr = next[p] ?? defaultFileRuntimeState(false);
+        next[p] = {
+          ...curr,
+          reviewing: false,
+          synthesizing: null,
+          synthesis: syn,
+          synthesisError: null,
+        };
+      }
+      for (const skippedPath of ev.skippedFiles ?? []) {
+        const curr = next[skippedPath];
+        if (curr && (curr.reviewing || curr.synthesizing)) {
+          next[skippedPath] = { ...curr, reviewing: false, synthesizing: null };
+        }
+      }
     }
 
     for (const p of ctx.targetSet) {
@@ -428,6 +542,9 @@ export function applyDoneEvent(
             prevProg && prevProg.headSha === snap.head.sha ? prevProg.reviewedPaths : [],
           );
           for (const p of Object.keys(ev.byPath ?? {})) {
+            mergedSet.add(p);
+          }
+          for (const p of resolvedMrPaths) {
             mergedSet.add(p);
           }
           const reviewedPaths = Array.from(mergedSet);

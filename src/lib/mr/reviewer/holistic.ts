@@ -299,6 +299,7 @@ export async function runHolisticEngineClusters(options: {
       engineName: engine.name,
       clusterIndex: cIdx + 1,
       totalClusters: clusters.length,
+      totalFiles: dirtyFiles.length,
       paths: clusterPaths,
       message: `Reviewing cluster ${cIdx + 1}/${clusters.length} (${clusterPaths.length} files)`,
     });

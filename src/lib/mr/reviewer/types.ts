@@ -68,6 +68,7 @@ export type ReviewStreamEvent =
       engineName: string;
       clusterIndex: number;
       totalClusters: number;
+      totalFiles?: number;
       paths: string[];
       message: string;
     }
@@ -108,6 +109,7 @@ export type ReviewStreamEvent =
       type: "synthesis_start";
       synthesizerEngineId: string;
       synthesizerName: string;
+      totalFiles?: number;
     }
   | {
       type: "synthesis_file_done";
@@ -127,6 +129,10 @@ export type ReviewStreamEvent =
       l0Filtered: number;
       l1Filtered: number;
       deepCrFiles: number;
+      l1Done?: number;
+      l1Total?: number;
+      l1BatchIndex?: number;
+      l1TotalBatches?: number;
       triages?: FileTriageEntry[];
       entries?: FileTriageEntry[];
       l1Status?: MrFunnelL1Status;

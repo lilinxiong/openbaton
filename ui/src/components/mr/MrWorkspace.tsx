@@ -198,6 +198,7 @@ export function MrWorkspace({
   const readPaths = store.readPaths.value;
   const lfsStates = store.lfsStates.value;
   const reviewsByPath = store.reviewsByPath.value;
+  const triageByPath = store.triageByPath.value;
   const enabledEngines = store.enabledEngines.value;
 
   return (
@@ -280,6 +281,9 @@ export function MrWorkspace({
                         : { expanding: false, error: null }
                     }
                     reviewState={selectedFile ? (reviewsByPath[selectedFile.path] ?? null) : null}
+                    fileTriage={
+                      selectedFile ? (triageByPath.get(selectedFile.path) ?? null) : null
+                    }
                     enginePresetsById={store.enginePresetsById.value}
                     fileComments={store.selectedFileComments.value}
                     focusedCommentId={store.focusedCommentId.value}

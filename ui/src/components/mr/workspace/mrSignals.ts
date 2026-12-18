@@ -358,6 +358,11 @@ export function createMrWorkspaceStore(
     if (!snap) return 0;
     const reviews = reviewsByPath.value;
     const triages = triageByPath.value;
+    const sess = mrReviewSession.value;
+    const isLoadBalance = configData.value?.config.mode === "load_balance";
+    const waitForAllActiveEngines = Boolean(
+      sess?.running && sess.scope === "mr" && !isLoadBalance,
+    );
     let count = 0;
     for (const file of snap.files) {
       if (
@@ -368,13 +373,19 @@ export function createMrWorkspaceStore(
         continue;
       }
       const state = reviews[file.path];
+      if (!state) continue;
+      const hasAnyResult =
+        Boolean(state.synthesis) ||
+        state.engineStates.some((e) => e.result && !e.result.error);
+      if (!hasAnyResult) continue;
       if (
-        state &&
-        !state.reviewing &&
-        state.engineStates.some((e) => e.result && !e.result.error)
+        waitForAllActiveEngines &&
+        !state.synthesis &&
+        state.engineStates.some((e) => e.status === "pending" || e.status === "running")
       ) {
-        count += 1;
+        continue;
       }
+      count += 1;
     }
     return count;
   });
@@ -426,8 +437,8 @@ export function createMrWorkspaceStore(
     return (
       prog.headSha === snap.head.sha &&
       prog.status !== "completed" &&
-      prog.reviewedPaths.length > 0 &&
-      prog.remainingCount > 0
+      ((prog.reviewedPaths.length > 0 && prog.remainingCount > 0) ||
+        prog.status === "cancelled")
     );
   });
 

@@ -74,6 +74,8 @@ export interface RunFunnelL1TriageOptions {
     inputCount?: number;
     cachedCount?: number;
     analyzedCount?: number;
+    filteredCount?: number;
+    triages?: FileTriageEntry[];
     message: string;
   }) => void | Promise<void>;
 }
@@ -462,7 +464,9 @@ export async function runFunnelL1Triage(
 
   const filterSet = new Set(options.funnelConfig.filter_categories);
   const resultsByPath = new Map<string, FileTriageEntry>();
+  const cachedTriages: FileTriageEntry[] = [];
   const dirty: FunnelL1TriageItemInput[] = [];
+  let filteredCount = 0;
 
   for (const item of options.items) {
     if (!options.forceRefresh && options.store) {
@@ -474,11 +478,16 @@ export async function runFunnelL1Triage(
       if (cached && cached.layer === "l1") {
         const skipDeepCr = cached.category !== "real_code" && filterSet.has(cached.category);
         const priority = normalizeTriagePriority(cached.priority, cached.category, skipDeepCr);
-        resultsByPath.set(item.file.path, {
+        const entry: FileTriageEntry = {
           ...cached,
           skipDeepCr,
           priority,
-        });
+        };
+        resultsByPath.set(item.file.path, entry);
+        cachedTriages.push(entry);
+        if (skipDeepCr) {
+          filteredCount += 1;
+        }
         continue;
       }
     }
@@ -545,10 +554,28 @@ export async function runFunnelL1Triage(
   let doneCount = 0;
   let analyzedCount = 0;
 
+  throwIfFunnelAborted(options.signal);
+  await options.onProgress?.({
+    done: 0,
+    total: dirty.length,
+    batchIndex: 0,
+    totalBatches: batches.length,
+    ...(providerId ? { providerId } : {}),
+    ...(providerName ? { providerName } : {}),
+    ...(effectiveModel ? { model: effectiveModel } : {}),
+    inputCount,
+    cachedCount,
+    analyzedCount: 0,
+    filteredCount,
+    ...(cachedTriages.length > 0 ? { triages: cachedTriages } : {}),
+    message: `L1 triage starting (${cachedCount} cached, ${dirty.length} to analyze in ${batches.length} batches)`,
+  });
+
   for (let batchIdx = 0; batchIdx < batches.length; batchIdx += 1) {
     throwIfFunnelAborted(options.signal);
 
     const batch = batches[batchIdx];
+    const batchTriages: FileTriageEntry[] = [];
     const promptPayload = {
       canonicalUrl: options.canonicalUrl,
       files: batch.map((item) => ({
@@ -609,16 +636,15 @@ export async function runFunnelL1Triage(
       for (const item of batch) {
         const rawEntry = byPath.get(item.file.path);
         if (!rawEntry) {
-          resultsByPath.set(
-            item.file.path,
-            failOpenEntry(
-              options.canonicalUrl,
-              item,
-              "L1 omitted file from response; failing open to Deep CR",
-              providerId,
-              effectiveModel,
-            ),
+          const entry = failOpenEntry(
+            options.canonicalUrl,
+            item,
+            "L1 omitted file from response; failing open to Deep CR",
+            providerId,
+            effectiveModel,
           );
+          resultsByPath.set(item.file.path, entry);
+          batchTriages.push(entry);
           continue;
         }
         const category = normalizeTriageCategory(rawEntry.category);
@@ -648,6 +674,10 @@ export async function runFunnelL1Triage(
         };
         resultsByPath.set(item.file.path, entry);
         validToCache.push(entry);
+        batchTriages.push(entry);
+        if (entry.skipDeepCr) {
+          filteredCount += 1;
+        }
       }
 
       if (validToCache.length > 0) {
@@ -661,16 +691,15 @@ export async function runFunnelL1Triage(
       const msg = error instanceof Error ? error.message : String(error);
       errors.push(msg);
       for (const item of batch) {
-        resultsByPath.set(
-          item.file.path,
-          failOpenEntry(
-            options.canonicalUrl,
-            item,
-            `L1 triage error (${msg}); failing open to Deep CR`,
-            providerId,
-            effectiveModel,
-          ),
+        const entry = failOpenEntry(
+          options.canonicalUrl,
+          item,
+          `L1 triage error (${msg}); failing open to Deep CR`,
+          providerId,
+          effectiveModel,
         );
+        resultsByPath.set(item.file.path, entry);
+        batchTriages.push(entry);
       }
     }
 
@@ -686,6 +715,8 @@ export async function runFunnelL1Triage(
       inputCount,
       cachedCount,
       analyzedCount,
+      filteredCount,
+      ...(batchTriages.length > 0 ? { triages: batchTriages } : {}),
       message: `L1 triage batch ${batchIdx + 1}/${batches.length} (${doneCount}/${dirty.length} files)`,
     });
   }

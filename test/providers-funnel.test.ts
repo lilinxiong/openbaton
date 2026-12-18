@@ -948,12 +948,21 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
       );
       assert.deepEqual(
         funnelEvents.map((e) => e.stage),
-        ["l0", "l1_start", "l1_progress", "l1_done", "l2_start"],
+        ["l0", "l1_start", "l1_progress", "l1_progress", "l1_done", "l2_start"],
       );
       assert.equal(funnelEvents[0].totalFiles, 4);
       assert.equal(funnelEvents[0].l0Filtered, 2);
+      assert.equal(funnelEvents[2].l1Done, 0);
+      assert.equal(funnelEvents[2].l1Total, 2);
+      assert.equal(funnelEvents[2].l1BatchIndex, 0);
+      assert.equal(funnelEvents[2].l1TotalBatches, 1);
+      assert.equal(funnelEvents[3].l1Done, 2);
+      assert.equal(funnelEvents[3].l1Total, 2);
+      assert.equal(funnelEvents[3].l1BatchIndex, 1);
       assert.equal(funnelEvents[3].l1Filtered, 1);
-      assert.equal(funnelEvents[4].deepCrFiles, 1);
+      assert.equal(funnelEvents[3].deepCrFiles, 1);
+      assert.equal(funnelEvents[4].l1Filtered, 1);
+      assert.equal(funnelEvents[5].deepCrFiles, 1);
 
       // Only real_code file src/core.ts was sent to L2
       assert.deepEqual(l2PromptPaths, [["src/core.ts"]]);

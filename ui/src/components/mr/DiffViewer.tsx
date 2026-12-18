@@ -19,17 +19,23 @@ import { FileAnnotationsSection } from "./diff/InlineFindingCard";
 import { SplitDiffTable } from "./diff/SplitDiffTable";
 import { UnifiedDiffTable } from "./diff/UnifiedDiffTable";
 import { useDiffComments } from "./diff/use-diff-comments";
+import type { FileTriageEntry } from "../../types";
 import type {
   DiffViewMode,
-  DiffViewerProps,
+  DiffViewerProps as BaseDiffViewerProps,
   FileReviewRuntimeState,
 } from "./diff/viewer-types";
 
-export type { DiffViewMode, FileReviewRuntimeState, DiffViewerProps };
+export interface DiffViewerProps extends BaseDiffViewerProps {
+  fileTriage?: FileTriageEntry | null;
+}
+
+export type { DiffViewMode, FileReviewRuntimeState };
 
 export function DiffViewer({
   file,
   pointerFile,
+  fileTriage,
   isRead,
   lfsState,
   reviewState,
@@ -391,6 +397,44 @@ export function DiffViewer({
 
       {reviewState?.streamError && (
         <div class="notice error mr-diff-stream-error">{reviewState.streamError}</div>
+      )}
+
+      {fileTriage?.skipDeepCr && (
+        <div
+          class={`mr-triage-banner ${fileTriage.layer === "l1" ? "is-l1" : "is-l0"}`}
+          role="status"
+        >
+          <div class="mr-triage-banner-main">
+            <div class="mr-triage-banner-head">
+              <span class="mr-triage-banner-title">
+                {fileTriage.layer === "l1"
+                  ? t("mrTriageBannerTitleL1")
+                  : t("mrTriageBannerTitleL0")}
+              </span>
+              {fileTriage.category && fileTriage.category !== "real_code" && (
+                <span class="badge">{t(`mrFunnelCat_${fileTriage.category}`)}</span>
+              )}
+              {fileTriage.model && <span class="badge mono">{fileTriage.model}</span>}
+            </div>
+            {(fileTriage.reason || fileTriage.summary) && (
+              <div class="mr-triage-banner-reason">
+                {fileTriage.reason || fileTriage.summary}
+              </div>
+            )}
+          </div>
+          <div class="mr-triage-banner-actions">
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={
+                Boolean(reviewState?.reviewing) || !aiEnabled || pureMove || hunks.length === 0
+              }
+              onClick={() => onReviewFile(file.path, { force: true })}
+            >
+              {reviewState?.reviewing ? t("mrReviewingBtn") : t("mrTriageRunDeepCr")}
+            </button>
+          </div>
+        </div>
       )}
 
       <DiffPaginationBar

@@ -111,13 +111,35 @@ export function MrHeaderBar({
               : "";
 
   const statusPillLabel = isFunnelL1Running
-    ? t("mrTopbarStatusFunnelL1")
+    ? funnelProgress?.stage === "l1_progress" &&
+      funnelProgress.l1Total !== undefined &&
+      funnelProgress.l1Total > 0
+      ? t("mrTopbarStatusFunnelL1Progress", {
+          done: funnelProgress.l1Done ?? 0,
+          total: funnelProgress.l1Total,
+          filtered: funnelStats.l1Filtered,
+        })
+      : funnelProgress?.stage === "l1_start" &&
+          funnelProgress.l1InputCount !== undefined &&
+          funnelProgress.l1InputCount > 0
+        ? t("mrTopbarStatusFunnelL1Progress", {
+            done: 0,
+            total: funnelProgress.l1InputCount,
+            filtered: funnelStats.l1Filtered,
+          })
+        : t("mrTopbarStatusFunnelL1")
     : isSingleFileRunning
       ? t("mrTopbarStatusFileReview", {
           file: basenameOfPath(mrReviewSession?.currentFilePath || ""),
         })
       : activeMrSession?.synthesizing
-        ? t("mrTopbarStatusSynth")
+        ? activeMrSession.synthesizing.totalFiles !== undefined &&
+          activeMrSession.synthesizing.totalFiles > 0
+          ? t("mrSynthesisProgress", {
+              done: activeMrSession.synthesizing.doneFiles ?? 0,
+              total: activeMrSession.synthesizing.totalFiles,
+            })
+          : t("mrTopbarStatusSynth")
         : activeMrSession?.running
           ? t("mrTopbarStatusDeepCr", {
               done: reviewedCount,
@@ -135,13 +157,26 @@ export function MrHeaderBar({
                   : (activeMrSession && !activeMrSession.running) || reviewedCount > 0
                     ? `✓ ${t("mrTopbarStatusDone", {
                         done: reviewedCount,
-                        total: snapshot?.files.length ?? reviewableCount,
+                        total: reviewableCount,
                         findings: totalFindingsCount,
                       })}`
                     : t("mrTopbarStatusIdle", {
-                        done: reviewableCount,
-                        total: snapshot?.files.length ?? reviewableCount,
+                        done: reviewedCount,
+                        total: reviewableCount,
                       });
+
+  const showCancelledResume = Boolean(
+    !isAnyReviewRunning &&
+      ((canResumeReview && reviewProgress) ||
+        (activeMrSession?.cancelled &&
+          configData?.config.enabled &&
+          store.enabledEngines.value.length > 0)),
+  );
+  const hasReviewedFiles = (reviewProgress?.reviewedPaths.length ?? 0) > 0;
+  const resumeRemaining =
+    reviewProgress && reviewProgress.remainingCount > 0
+      ? reviewProgress.remainingCount
+      : reviewableCount;
 
   return (
     <header
@@ -309,7 +344,7 @@ export function MrHeaderBar({
               </button>
             )}
 
-            {!isAnyReviewRunning && canResumeReview && reviewProgress && (
+            {showCancelledResume && (
               <>
                 <button
                   type="button"
@@ -319,28 +354,30 @@ export function MrHeaderBar({
                     store.activePopover.value = null;
                     onStartHolisticReview({
                       force: false,
-                      resume: true,
+                      resume: hasReviewedFiles,
                       priorityPath: store.selectedPath.peek() ?? undefined,
                     });
                   }}
                 >
-                  {t("mrResumeReviewBtn", { remaining: reviewProgress.remainingCount })}
+                  {t("mrResumeReviewBtn", { remaining: resumeRemaining })}
                 </button>
-                <button
-                  type="button"
-                  id="btn-mr-full-rereview"
-                  class="btn btn-sm mr-full-rereview-btn"
-                  onClick={() => {
-                    store.activePopover.value = null;
-                    onStartHolisticReview({
-                      force: true,
-                      resume: false,
-                      priorityPath: store.selectedPath.peek() ?? undefined,
-                    });
-                  }}
-                >
-                  {t("mrFullRereviewBtn")}
-                </button>
+                {hasReviewedFiles && (
+                  <button
+                    type="button"
+                    id="btn-mr-full-rereview"
+                    class="btn btn-sm mr-full-rereview-btn"
+                    onClick={() => {
+                      store.activePopover.value = null;
+                      onStartHolisticReview({
+                        force: true,
+                        resume: false,
+                        priorityPath: store.selectedPath.peek() ?? undefined,
+                      });
+                    }}
+                  >
+                    {t("mrFullRereviewBtn")}
+                  </button>
+                )}
               </>
             )}
 

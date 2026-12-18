@@ -23,7 +23,7 @@ import {
 } from "./viewPrefs";
 
 export type FileTreeViewMode = "tree" | "flat";
-export type FunnelStageFilter = "all" | "prefilter" | "deep";
+export type FunnelStageFilter = "all" | "prefilter" | "l0" | "l1" | "deep";
 
 export function classifyFileFunnelStage(
   file: MrFileDiff,
@@ -86,6 +86,7 @@ export function filterAndSortMrFiles(params: {
   sortByChurn: boolean;
   viewMode: FileTreeViewMode;
 }): {
+  scopeFiles: MrFileDiff[];
   filtered: MrFileDiff[];
   orderedPaths: string[];
   changedFiles: MrFileDiff[];
@@ -93,17 +94,23 @@ export function filterAndSortMrFiles(params: {
 } {
   const q = params.searchQuery.trim().toLowerCase();
   const stageFilter = params.funnelStageFilter ?? "all";
-  const filtered = params.files.filter((file) => {
-    if (params.unreadOnly && params.readPaths.has(file.path)) return false;
+  // Stage 1: scope exclusions determine the active reviewable denominator and unread count.
+  const scopeFiles = params.files.filter((file) => {
     if (params.hidePureMove && isTrivialMoveFile(file)) return false;
-    if (params.hideFunnelFiltered && params.triageByPath?.get(file.path)?.skipDeepCr) {
-      return false;
-    }
+    const fileStage = classifyFileFunnelStage(file, params.triageByPath);
+    if (params.hideFunnelFiltered && fileStage !== "l2") return false;
     if (stageFilter !== "all") {
-      const fileStage = classifyFileFunnelStage(file, params.triageByPath);
       if (stageFilter === "prefilter" && fileStage === "l2") return false;
+      if (stageFilter === "l0" && fileStage !== "l0") return false;
+      if (stageFilter === "l1" && fileStage !== "l1") return false;
       if (stageFilter === "deep" && fileStage !== "l2") return false;
     }
+    return true;
+  });
+
+  // Stage 2: view-level narrowing (unread-only + search query) within the active scope.
+  const filtered = scopeFiles.filter((file) => {
+    if (params.unreadOnly && params.readPaths.has(file.path)) return false;
     if (
       q &&
       !file.path.toLowerCase().includes(q) &&
@@ -132,7 +139,7 @@ export function filterAndSortMrFiles(params: {
     orderedPaths = flattenTreePaths(tree);
   }
 
-  return { filtered, orderedPaths, changedFiles, movedFiles };
+  return { scopeFiles, filtered, orderedPaths, changedFiles, movedFiles };
 }
 
 function flattenTreePaths(nodes: readonly FileTreeNode[]): string[] {
@@ -193,7 +200,7 @@ export function FileTreeSidebar({
     setWidth(clamped);
   }, [sidebarWidth]);
 
-  const { filtered, changedFiles, movedFiles } = useMemo(
+  const { scopeFiles, filtered, changedFiles, movedFiles } = useMemo(
     () =>
       filterAndSortMrFiles({
         files,
@@ -226,17 +233,26 @@ export function FileTreeSidebar({
     [filtered, sortByChurn],
   );
   const allDirPaths = useMemo(() => collectAllDirPaths(treeNodes), [treeNodes]);
-  const unreadCount = useMemo(
-    () => files.filter((f) => !readPaths.has(f.path)).length,
-    [files, readPaths],
+  const scopeUnreadCount = useMemo(
+    () => scopeFiles.filter((f) => !readPaths.has(f.path)).length,
+    [scopeFiles, readPaths],
   );
   const trivialMoveCount = useMemo(
     () => files.filter((f) => isTrivialMoveFile(f)).length,
     [files],
   );
   const funnelFilteredCount = useMemo(
-    () => (triageByPath ? files.filter((f) => triageByPath.get(f.path)?.skipDeepCr).length : 0),
+    () => files.filter((f) => classifyFileFunnelStage(f, triageByPath) !== "l2").length,
     [files, triageByPath],
+  );
+  const pureMoveIncludedInFunnel = useMemo(
+    () =>
+      hideFunnelFiltered &&
+      trivialMoveCount > 0 &&
+      files.every(
+        (f) => !isTrivialMoveFile(f) || classifyFileFunnelStage(f, triageByPath) !== "l2",
+      ),
+    [hideFunnelFiltered, trivialMoveCount, files, triageByPath],
   );
 
   useEffect(() => {
@@ -319,18 +335,21 @@ export function FileTreeSidebar({
     const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
     const moveKind = classifyMoveFile(file);
     const triage = triageByPath?.get(file.path);
+    const isL1Triage = triage?.layer === "l1";
     const showTriageBadge =
       Boolean(triage?.skipDeepCr) &&
-      !(
-        triage?.category === "rename_or_move" &&
-        (moveKind === "pure_move" || moveKind === "mechanical_move")
-      );
-    const triageBadgeLabel =
+      (isL1Triage ||
+        !(
+          triage?.category === "rename_or_move" &&
+          (moveKind === "pure_move" || moveKind === "mechanical_move")
+        ));
+    const baseTriageLabel =
       triage?.category === "doc_only"
         ? t("mrBadgeTriageDoc")
         : triage?.category === "rename_or_move"
           ? t("mrBadgeTriageMove")
           : t("mrBadgeTriageNoise");
+    const triageBadgeLabel = isL1Triage ? `AI·${baseTriageLabel}` : baseTriageLabel;
     const triageBadgeClass =
       triage?.category === "doc_only"
         ? "triage-doc"
@@ -377,7 +396,7 @@ export function FileTreeSidebar({
             )}
             {showTriageBadge && triage && (
               <span
-                class={`mr-mini-badge ${triageBadgeClass}`}
+                class={`mr-mini-badge ${triageBadgeClass}${isL1Triage ? " triage-l1" : ""}`}
                 title={t("mrTriageTooltip", {
                   layer: triage.layer.toUpperCase(),
                   category: t(`mrFunnelCat_${triage.category}`),
@@ -438,6 +457,34 @@ export function FileTreeSidebar({
     });
   };
 
+  const hiddenCount = files.length - scopeFiles.length;
+  const baseSummary =
+    hiddenCount > 0
+      ? t("mrFilterSummaryScoped", {
+          unread: scopeUnreadCount,
+          scope: scopeFiles.length,
+          hidden: hiddenCount,
+          total: files.length,
+        })
+      : t("mrFilterSummaryAll", {
+          unread: scopeUnreadCount,
+          total: files.length,
+        });
+  const summaryText =
+    filtered.length !== scopeFiles.length
+      ? `${baseSummary} · ${t("mrFilterSummaryShowing", { shown: filtered.length })}`
+      : baseSummary;
+
+  const stagePillLabel = (() => {
+    if (funnelStageFilter === "all") return "";
+    const key = `mrFunnelFilterPill_${funnelStageFilter}`;
+    const translated = t(key);
+    if (translated !== key) return translated;
+    if (funnelStageFilter === "l1") return t("mrFunnelPrefilterAiTitle");
+    if (funnelStageFilter === "l0") return t("mrFunnelPrefilterRuleTitle");
+    return translated;
+  })();
+
   return (
     <div class="mr-file-sidebar-wrap" style={{ width: `${width}px` }}>
       <div class="mr-file-sidebar">
@@ -456,12 +503,22 @@ export function FileTreeSidebar({
               class={`mr-chip ${unreadOnly ? "active" : ""}`}
               onClick={() => onUnreadOnlyChange(!unreadOnly)}
             >
-              {t("mrFilterUnreadOnlyCount", { count: unreadCount })}
+              {t("mrFilterUnreadOnlyCount", { count: scopeUnreadCount })}
             </button>
             <button
               type="button"
-              class={`mr-chip ${hidePureMove ? "active" : ""}`}
-              onClick={() => onHidePureMoveChange(!hidePureMove)}
+              class={`mr-chip ${hidePureMove && !pureMoveIncludedInFunnel ? "active" : ""} ${
+                pureMoveIncludedInFunnel ? "is-included" : ""
+              }`}
+              style={pureMoveIncludedInFunnel ? { opacity: 0.55, cursor: "default" } : undefined}
+              disabled={pureMoveIncludedInFunnel}
+              aria-disabled={pureMoveIncludedInFunnel}
+              title={pureMoveIncludedInFunnel ? t("mrHidePureMoveIncluded") : undefined}
+              onClick={() => {
+                if (!pureMoveIncludedInFunnel) {
+                  onHidePureMoveChange(!hidePureMove);
+                }
+              }}
             >
               {t("mrFilterHidePureMoveCount", { count: trivialMoveCount })}
             </button>
@@ -490,14 +547,12 @@ export function FileTreeSidebar({
                 title={t("mrFunnelFilterClearTitle")}
                 onClick={() => onFunnelStageFilterChange("all")}
               >
-                <span>{t(`mrFunnelFilterPill_${funnelStageFilter}`)}</span>
+                <span>{stagePillLabel}</span>
                 <span class="mr-chip-close" aria-hidden="true">×</span>
               </button>
             )}
           </div>
-          <div class="mr-filter-summary mono">
-            {t("mrFilterSummary", { shown: filtered.length, total: files.length })}
-          </div>
+          <div class="mr-filter-summary mono">{summaryText}</div>
           <div class="mr-view-row">
             <div class="theme-segmented mr-view-seg" role="group">
               <button
@@ -533,8 +588,8 @@ export function FileTreeSidebar({
             {filtered.length === 0 ? (
               <div class="mr-file-empty">
                 {unreadOnly &&
-                files.length > 0 &&
-                files.every((f) => readPaths.has(f.path)) &&
+                scopeFiles.length > 0 &&
+                scopeUnreadCount === 0 &&
                 !searchQuery.trim()
                   ? t("mrAllFilesRead")
                   : t("mrFilesEmpty")}

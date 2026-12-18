@@ -1202,6 +1202,10 @@ export type ReviewStreamEvent =
       l1InputCount?: number;
       l1CachedCount?: number;
       l1AnalyzedCount?: number;
+      l1Done?: number;
+      l1Total?: number;
+      l1BatchIndex?: number;
+      l1TotalBatches?: number;
       l1Reason?: string;
     }
   | {
@@ -1219,6 +1223,9 @@ export type ReviewStreamEvent =
       model?: string;
       path?: string;
       currentPath?: string;
+      paths?: string[];
+      clusterIndex?: number;
+      totalClusters?: number;
       done?: number;
       total?: number;
       findingsCount?: number;
@@ -1230,7 +1237,8 @@ export type ReviewStreamEvent =
       engineName?: string;
       model?: string;
       path: string;
-      item: ReviewHunkItem;
+      finding?: ReviewHunkItem;
+      item?: ReviewHunkItem;
     }
   | {
       type: "engine_file_done";
@@ -1284,8 +1292,11 @@ export type ReviewStreamEvent =
   | { type: "synthesis_error"; path?: string; error: string }
   | {
       type: "done";
+      scope?: "file" | "mr";
       engines?: EngineReviewResult[];
       synthesis?: SynthesizedReviewResult | null;
+      syntheses?: SynthesizedReviewResult[];
+      skippedFiles?: string[];
       summary?: string;
       reviewedFiles?: number;
       totalFiles?: number;

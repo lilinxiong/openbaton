@@ -36,6 +36,10 @@ export interface MrFunnelProgress {
   l1InputCount?: number;
   l1CachedCount?: number;
   l1AnalyzedCount?: number;
+  l1Done?: number;
+  l1Total?: number;
+  l1BatchIndex?: number;
+  l1TotalBatches?: number;
   l1Reason?: string;
 }
 
@@ -48,11 +52,13 @@ export interface MrSessionEngineProgress {
   engineId: string;
   engineName: string;
   model?: string;
-  status: "pending" | "running" | "done" | "error";
+  status: "pending" | "running" | "done" | "error" | "cancelled" | "skipped";
   findingsCount: number;
   currentPath?: string;
   doneFiles?: number;
   totalFiles?: number;
+  clusterIndex?: number;
+  totalClusters?: number;
   message?: string;
   error?: string;
 }
@@ -65,7 +71,13 @@ export interface MrReviewSessionState {
   paused: boolean;
   cancelled?: boolean;
   engines: Record<string, MrSessionEngineProgress>;
-  synthesizing: { engineId: string; engineName: string; currentPath?: string } | null;
+  synthesizing: {
+    engineId: string;
+    engineName: string;
+    currentPath?: string;
+    doneFiles?: number;
+    totalFiles?: number;
+  } | null;
   synthesisError: string | null;
   summary?: string;
   reviewedFiles: number;
@@ -87,5 +99,9 @@ export interface MrResolvedL1Diagnostics {
   inputCount?: number;
   cachedCount?: number;
   analyzedCount?: number;
+  done?: number;
+  total?: number;
+  batchIndex?: number;
+  totalBatches?: number;
   reason: string;
 }

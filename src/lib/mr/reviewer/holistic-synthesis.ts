@@ -148,6 +148,7 @@ export async function* runHolisticSynthesisStage(params: {
     type: "synthesis_start",
     synthesizerEngineId: synthesizer.id,
     synthesizerName: synthesizer.name,
+    totalFiles: dirtySynthFiles.length,
   };
   await emitEvent(startEv);
   yield startEv;

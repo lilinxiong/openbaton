@@ -10,8 +10,10 @@ import {
   applyFinalEngineResultForPath,
   applyFunnelStageEvent,
   defaultFileRuntimeState,
+  markEngineFileDone,
   markPathReviewedInProgress,
   mergeEngineItemsForPath,
+  transitionActiveEnginesToError,
   type ReviewStreamReducerContext,
 } from "./reviewStreamMerge";
 
@@ -33,9 +35,15 @@ export function applyMrReviewStreamEvent(
       const sess = store.mrReviewSession.peek();
       if (!sess) return;
       const existing = sess.engines[ev.engineId];
+      const cachedSoFar = ctx.donePathsByEngine.get(ev.engineId)?.size ?? 0;
+      const reportedTotal = ev.totalFiles ?? ev.fileCount;
+      const totalFiles =
+        reportedTotal !== undefined
+          ? reportedTotal + cachedSoFar
+          : (existing?.totalFiles ?? sess.totalFiles);
       store.mrReviewSession.value = {
         ...sess,
-        totalFiles: ev.totalFiles ?? ev.fileCount ?? sess.totalFiles,
+        totalFiles: reportedTotal !== undefined && sess.totalFiles === 0 ? totalFiles : sess.totalFiles,
         engines: {
           ...sess.engines,
           [ev.engineId]: {
@@ -44,8 +52,8 @@ export function applyMrReviewStreamEvent(
             model: ev.model || existing?.model,
             status: "running",
             findingsCount: existing?.findingsCount ?? 0,
-            totalFiles: ev.totalFiles ?? ev.fileCount ?? existing?.totalFiles,
-            doneFiles: existing?.doneFiles ?? 0,
+            totalFiles,
+            doneFiles: Math.max(existing?.doneFiles ?? 0, cachedSoFar),
           },
         },
       };
@@ -62,6 +70,8 @@ export function applyMrReviewStreamEvent(
         status: "running" as const,
         findingsCount: 0,
       };
+      const firstClusterPath =
+        Array.isArray(ev.paths) && ev.paths.length > 0 ? ev.paths[0] : undefined;
       store.mrReviewSession.value = {
         ...sess,
         engines: {
@@ -71,7 +81,10 @@ export function applyMrReviewStreamEvent(
             engineName: ev.engineName || existing.engineName,
             model: ev.model || existing.model,
             status: "running",
-            currentPath: ev.path ?? ev.currentPath ?? existing.currentPath,
+            currentPath:
+              ev.path ?? ev.currentPath ?? firstClusterPath ?? existing.currentPath,
+            clusterIndex: ev.clusterIndex ?? existing.clusterIndex,
+            totalClusters: ev.totalClusters ?? existing.totalClusters,
             doneFiles: ev.done ?? existing.doneFiles,
             totalFiles: ev.total ?? existing.totalFiles,
             findingsCount: ev.findingsCount ?? existing.findingsCount,
@@ -83,7 +96,9 @@ export function applyMrReviewStreamEvent(
     }
 
     case "engine_finding": {
-      const targetPath = ev.path || ev.item.path || ctx.fallbackPath;
+      const finding = ev.finding ?? ev.item;
+      if (!finding) return;
+      const targetPath = ev.path || finding.path || ctx.fallbackPath;
       if (!targetPath) return;
       mergeEngineItemsForPath(
         store,
@@ -92,15 +107,17 @@ export function applyMrReviewStreamEvent(
         ev.engineId,
         ev.engineName,
         ev.model,
-        [ev.item],
+        [finding],
         "running",
       );
       return;
     }
 
     case "engine_batch": {
+      if (!Array.isArray(ev.items)) return;
       const grouped = new Map<string, ReviewHunkItem[]>();
       for (const item of ev.items) {
+        if (!item) continue;
         const p = item.path || ev.path || ctx.fallbackPath;
         if (!p) continue;
         const list = grouped.get(p) ?? [];
@@ -127,36 +144,43 @@ export function applyMrReviewStreamEvent(
     case "engine_cached": {
       const targetPath = ev.path || ctx.fallbackPath;
       if (!targetPath) return;
-      applyFinalEngineResultForPath(
-        store,
-        ctx,
-        targetPath,
-        ev.engineId,
-        ev.result,
-        ev.result.error ? "error" : "cached",
-      );
+      batch(() => {
+        applyFinalEngineResultForPath(
+          store,
+          ctx,
+          targetPath,
+          ev.engineId,
+          ev.result,
+          ev.result.error ? "error" : "cached",
+        );
+        if (!ev.result.error) {
+          markEngineFileDone(store, ctx, ev.engineId, targetPath, {
+            engineName: ev.result.engineName,
+            model: ev.result.model,
+          });
+        }
+      });
       return;
     }
 
     case "engine_file_done": {
       const targetPath = ev.path || ctx.fallbackPath;
       if (!targetPath) return;
-      applyFinalEngineResultForPath(
-        store,
-        ctx,
-        targetPath,
-        ev.engineId,
-        ev.result,
-        ev.result.error ? "error" : "done",
-      );
-      const sess = store.mrReviewSession.peek();
-      const existing = sess?.engines[ev.engineId];
-      if (sess && existing) {
-        store.mrReviewSession.value = {
-          ...sess,
-          engines: { ...sess.engines, [ev.engineId]: { ...existing, currentPath: targetPath } },
-        };
-      }
+      batch(() => {
+        applyFinalEngineResultForPath(
+          store,
+          ctx,
+          targetPath,
+          ev.engineId,
+          ev.result,
+          ev.result.error ? "error" : "done",
+        );
+        markEngineFileDone(store, ctx, ev.engineId, targetPath, {
+          currentPath: targetPath,
+          engineName: ev.engineName ?? ev.result.engineName,
+          model: ev.model ?? ev.result.model,
+        });
+      });
       return;
     }
 
@@ -193,8 +217,8 @@ export function applyMrReviewStreamEvent(
     case "engine_error": {
       batch(() => {
         const targetPath = ev.path || ctx.fallbackPath;
+        const prev = store.reviewsByPath.peek();
         if (targetPath) {
-          const prev = store.reviewsByPath.peek();
           const curr = prev[targetPath];
           if (curr) {
             const engineStates = curr.engineStates.map((e) =>
@@ -209,6 +233,35 @@ export function applyMrReviewStreamEvent(
             );
             store.reviewsByPath.value = { ...prev, [targetPath]: { ...curr, engineStates } };
           }
+        } else {
+          let changed = false;
+          const next = { ...prev };
+          for (const p of ctx.targetSet) {
+            const curr = next[p];
+            if (!curr) continue;
+            const hasPendingOrRunning = curr.engineStates.some(
+              (e) =>
+                e.engineId === ev.engineId &&
+                (e.status === "pending" || e.status === "running"),
+            );
+            if (!hasPendingOrRunning) continue;
+            changed = true;
+            next[p] = {
+              ...curr,
+              engineStates: curr.engineStates.map((e) =>
+                e.engineId === ev.engineId &&
+                (e.status === "pending" || e.status === "running")
+                  ? {
+                      ...e,
+                      engineName: ev.engineName || e.engineName,
+                      status: "error" as const,
+                      error: ev.error,
+                    }
+                  : e,
+              ),
+            };
+          }
+          if (changed) store.reviewsByPath.value = next;
         }
         const sess = store.mrReviewSession.peek();
         if (sess) {
@@ -236,6 +289,7 @@ export function applyMrReviewStreamEvent(
     }
 
     case "synthesis_start": {
+      ctx.synthesizedPaths.clear();
       batch(() => {
         const sess = store.mrReviewSession.peek();
         if (sess) {
@@ -245,6 +299,8 @@ export function applyMrReviewStreamEvent(
               engineId: ev.synthesizerEngineId,
               engineName: ev.synthesizerName,
               currentPath: ev.path,
+              doneFiles: 0,
+              totalFiles: ev.totalFiles ?? (ev.path ? 1 : sess.totalFiles),
             },
             synthesisError: null,
           };
@@ -290,6 +346,22 @@ export function applyMrReviewStreamEvent(
           },
         };
         markPathReviewedInProgress(store, targetPath);
+        if (ev.type === "synthesis_file_done") {
+          const sess = store.mrReviewSession.peek();
+          if (sess?.synthesizing) {
+            ctx.synthesizedPaths.add(targetPath);
+            const doneFiles = ctx.synthesizedPaths.size;
+            store.mrReviewSession.value = {
+              ...sess,
+              synthesizing: {
+                ...sess.synthesizing,
+                currentPath: targetPath,
+                doneFiles,
+                totalFiles: Math.max(sess.synthesizing.totalFiles ?? 0, doneFiles),
+              },
+            };
+          }
+        }
       });
       return;
     }
@@ -419,6 +491,9 @@ export function applyMrReviewStreamEvent(
     }
 
     case "error": {
+      if (!ctx.controller.signal.aborted) {
+        ctx.controller.abort();
+      }
       batch(() => {
         const sess = store.mrReviewSession.peek();
         if (sess) {
@@ -427,6 +502,7 @@ export function applyMrReviewStreamEvent(
             running: false,
             synthesizing: null,
             streamError: ev.error,
+            engines: transitionActiveEnginesToError(sess.engines),
           };
         }
         const snap = store.snapshot.peek();

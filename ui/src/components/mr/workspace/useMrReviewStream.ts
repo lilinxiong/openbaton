@@ -12,6 +12,7 @@ import type { FileReviewRuntimeState } from "../DiffViewer";
 import { isTrivialMoveFile, parseUnifiedDiffHunks } from "../diffUtils";
 import { isFileReviewCovered } from "./helpers";
 import type { MrWorkspaceStore } from "./mrSignals";
+import { transitionActiveEnginesToError } from "./reviewStreamMerge";
 import {
   applyMrReviewStreamEvent,
   type ReviewStreamReducerContext,
@@ -214,6 +215,8 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         engineNameById: new Map(enabledEngines.map((e) => [e.id, e.name])),
         engineKindById: new Map(enabledEngines.map((e) => [e.id, e.kind])),
         seenFindingKeysByEngine: new Map(),
+        donePathsByEngine: new Map(),
+        synthesizedPaths: new Set(),
       };
 
       const requestBody =
@@ -259,6 +262,9 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
           ) {
             return;
           }
+          if (!controller.signal.aborted) {
+            controller.abort();
+          }
           const msg = err instanceof Error ? err.message : String(err);
           batch(() => {
             const sess = store.mrReviewSession.peek();
@@ -268,6 +274,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
                 running: false,
                 synthesizing: null,
                 streamError: msg,
+                engines: transitionActiveEnginesToError(sess.engines),
               };
             }
             const currProg = store.reviewProgress.peek();
@@ -278,20 +285,24 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
                 updatedAt: new Date().toISOString(),
               };
             }
-            if (fallbackPath) {
-              const prev = store.reviewsByPath.peek();
-              const curr = prev[fallbackPath];
-              if (curr) {
-                store.reviewsByPath.value = {
-                  ...prev,
-                  [fallbackPath]: {
-                    ...curr,
-                    reviewing: false,
-                    synthesizing: null,
-                    streamError: msg,
-                  },
+            const prev = store.reviewsByPath.peek();
+            let changed = false;
+            const next = { ...prev };
+            const errorPaths = fallbackPath ? [fallbackPath] : Array.from(targetSet);
+            for (const p of errorPaths) {
+              const curr = next[p];
+              if (curr && (curr.reviewing || curr.synthesizing || p === fallbackPath)) {
+                changed = true;
+                next[p] = {
+                  ...curr,
+                  reviewing: false,
+                  synthesizing: null,
+                  streamError: msg,
                 };
               }
+            }
+            if (changed) {
+              store.reviewsByPath.value = next;
             }
           });
         })
