@@ -1,7 +1,9 @@
 /** @jsxImportSource preact */
-import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  acceptGlobalThirdPartyDisclaimer,
   deleteProvider,
+  fetchProviderBalance,
   fetchProviderModels,
   fetchProviders,
   saveProvider,
@@ -15,6 +17,7 @@ import type {
   ApiProviderStatus,
   ApiProviderWorkMode,
   BannerType,
+  ProviderBalanceResult,
   SaveProviderRequest,
   TranslateFn,
   UiLang,
@@ -24,7 +27,6 @@ export interface ProvidersViewProps {
   token: string;
   lang: UiLang;
   t: TranslateFn;
-  onOpenMrSettings?: () => void;
   onProvidersChanged?: (providers: ApiProviderStatus[]) => void;
   onBanner?: (type: BannerType, text: string) => void;
 }
@@ -66,6 +68,8 @@ interface NormalizedPreset {
   baseUrl: string;
   defaultModels: string[];
   defaultTriageModel?: string;
+  supportsBalance?: boolean;
+  consoleUrl?: string;
 }
 
 const FALLBACK_PRESETS: Record<ApiProviderPresetId, NormalizedPreset> = {
@@ -76,6 +80,8 @@ const FALLBACK_PRESETS: Record<ApiProviderPresetId, NormalizedPreset> = {
     baseUrl: "https://api.deepseek.com/v1",
     defaultModels: ["deepseek-chat", "deepseek-reasoner"],
     defaultTriageModel: "deepseek-chat",
+    supportsBalance: true,
+    consoleUrl: "https://platform.deepseek.com/usage",
   },
   kimi: {
     id: "kimi",
@@ -84,6 +90,8 @@ const FALLBACK_PRESETS: Record<ApiProviderPresetId, NormalizedPreset> = {
     baseUrl: "https://api.moonshot.cn/v1",
     defaultModels: ["moonshot-v1-auto"],
     defaultTriageModel: "moonshot-v1-auto",
+    supportsBalance: true,
+    consoleUrl: "https://platform.moonshot.cn/console/account",
   },
   mimo: {
     id: "mimo",
@@ -92,6 +100,8 @@ const FALLBACK_PRESETS: Record<ApiProviderPresetId, NormalizedPreset> = {
     baseUrl: "https://api.xiaomimimo.com/v1",
     defaultModels: ["mimo-v2-flash"],
     defaultTriageModel: "mimo-v2-flash",
+    supportsBalance: true,
+    consoleUrl: "https://platform.xiaomimimo.com/console/plan-manage",
   },
   openai: {
     id: "openai",
@@ -100,6 +110,8 @@ const FALLBACK_PRESETS: Record<ApiProviderPresetId, NormalizedPreset> = {
     baseUrl: "https://api.openai.com/v1",
     defaultModels: ["gpt-4.1-mini", "gpt-4.1"],
     defaultTriageModel: "gpt-4.1-mini",
+    supportsBalance: false,
+    consoleUrl: "https://platform.openai.com/settings/organization/billing/overview",
   },
   anthropic: {
     id: "anthropic",
@@ -108,6 +120,8 @@ const FALLBACK_PRESETS: Record<ApiProviderPresetId, NormalizedPreset> = {
     baseUrl: "https://api.anthropic.com/v1",
     defaultModels: ["claude-sonnet-4-5", "claude-haiku-4-5"],
     defaultTriageModel: "claude-haiku-4-5",
+    supportsBalance: false,
+    consoleUrl: "https://console.anthropic.com/settings/billing",
   },
   gemini: {
     id: "gemini",
@@ -116,6 +130,8 @@ const FALLBACK_PRESETS: Record<ApiProviderPresetId, NormalizedPreset> = {
     baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     defaultModels: ["gemini-2.5-flash", "gemini-2.5-pro"],
     defaultTriageModel: "gemini-2.5-flash",
+    supportsBalance: false,
+    consoleUrl: "https://aistudio.google.com/usage",
   },
   custom: {
     id: "custom",
@@ -123,8 +139,82 @@ const FALLBACK_PRESETS: Record<ApiProviderPresetId, NormalizedPreset> = {
     protocol: "openai-compatible",
     baseUrl: "",
     defaultModels: [],
+    supportsBalance: false,
   },
 };
+
+function extractUrlPartsUi(rawUrl?: string): { host: string; pathname: string } {
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!trimmed) return { host: "", pathname: "" };
+  try {
+    const parsed = new URL(trimmed);
+    return {
+      host: parsed.hostname.toLowerCase(),
+      pathname: parsed.pathname.toLowerCase(),
+    };
+  } catch {
+    return { host: "", pathname: "" };
+  }
+}
+
+function hostMatches(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+function providerSupportsBalanceUi(
+  provider: { preset: ApiProviderPresetId; base_url?: string; supportsBalance?: boolean },
+): boolean {
+  if (provider.supportsBalance === true) return true;
+  if (provider.preset === "deepseek" || provider.preset === "kimi" || provider.preset === "mimo") {
+    return true;
+  }
+  const { host, pathname } = extractUrlPartsUi(provider.base_url);
+  if (!host) return false;
+  if ((host === "api.kimi.com" || host === "api.kimi.ai") && pathname.includes("/coding")) {
+    return true;
+  }
+  return (
+    hostMatches(host, "deepseek.com") ||
+    hostMatches(host, "moonshot.cn") ||
+    hostMatches(host, "moonshot.ai") ||
+    hostMatches(host, "xiaomimimo.com")
+  );
+}
+
+function resolveConsoleUrlUi(
+  provider: { preset: ApiProviderPresetId; base_url?: string; consoleUrl?: string },
+  presets: Record<ApiProviderPresetId, NormalizedPreset>,
+): string | undefined {
+  const { host, pathname } = extractUrlPartsUi(provider.base_url);
+  if (pathname.includes("/coding") || host.includes("kimi.com")) {
+    return "https://www.kimi.com/code/console";
+  }
+  if (provider.preset === "kimi" || (host && (hostMatches(host, "moonshot.cn") || hostMatches(host, "moonshot.ai")))) {
+    return host && (hostMatches(host, "moonshot.ai") || host === "api.kimi.ai")
+      ? "https://platform.moonshot.ai/console/account"
+      : "https://platform.moonshot.cn/console/account";
+  }
+  if (provider.preset === "deepseek" || (host && hostMatches(host, "deepseek.com"))) {
+    return "https://platform.deepseek.com/usage";
+  }
+  if (provider.preset === "mimo" || (host && hostMatches(host, "xiaomimimo.com"))) {
+    return "https://platform.xiaomimimo.com/console/plan-manage";
+  }
+  return provider.consoleUrl || presets[provider.preset]?.consoleUrl || FALLBACK_PRESETS[provider.preset]?.consoleUrl;
+}
+
+function formatCurrencyAmount(currency: string, amount: string): string {
+  const upper = currency.trim().toUpperCase();
+  if (upper === "CNY" || upper === "RMB") return `¥${amount}`;
+  if (upper === "USD") return `$${amount}`;
+  return `${amount} ${upper}`;
+}
+
+function quotaSeverityClass(usedPercent: number): string {
+  if (usedPercent >= 95) return "is-danger";
+  if (usedPercent >= 75) return "is-warn";
+  return "is-ok";
+}
 
 interface ProviderDraft {
   isNew: boolean;
@@ -184,6 +274,8 @@ function normalizePresetsMap(
       defaultModels: defaultModels.length > 0 ? [...new Set(defaultModels)] : base.defaultModels,
       defaultTriageModel:
         item.default_triage_model ?? item.defaultTriageModel ?? base.defaultTriageModel,
+      supportsBalance: item.supportsBalance ?? base.supportsBalance,
+      consoleUrl: item.consoleUrl ?? base.consoleUrl,
     };
   }
   return result;
@@ -261,7 +353,6 @@ export function ProvidersView({
   token,
   lang,
   t,
-  onOpenMrSettings,
   onProvidersChanged,
   onBanner,
 }: ProvidersViewProps) {
@@ -281,11 +372,40 @@ export function ProvidersView({
   const [fetchingModels, setFetchingModels] = useState<boolean>(false);
   const [deleting, setDeleting] = useState<boolean>(false);
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
+  const [globalDisclaimerAcceptedAt, setGlobalDisclaimerAcceptedAt] = useState<string>("");
   const [disclaimerChecked, setDisclaimerChecked] = useState<boolean>(false);
+  const [disclaimerExpanded, setDisclaimerExpanded] = useState<boolean>(false);
   const [statusNotice, setStatusNotice] = useState<{
     type: "success" | "error" | "info";
     text: string;
   } | null>(null);
+  const [balanceByProviderId, setBalanceByProviderId] = useState<
+    Record<string, ProviderBalanceResult>
+  >({});
+  const [balanceLoadingId, setBalanceLoadingId] = useState<string | null>(null);
+  const autoFetchedBalanceIdsRef = useRef<Set<string>>(new Set());
+
+  const triggerBackgroundBalanceFetch = useCallback(
+    (list: readonly ApiProviderStatus[]) => {
+      const targets = list.filter(
+        (p) =>
+          p.hasApiKey &&
+          providerSupportsBalanceUi(p) &&
+          !autoFetchedBalanceIdsRef.current.has(p.id),
+      );
+      if (targets.length === 0) return;
+      for (const p of targets) {
+        autoFetchedBalanceIdsRef.current.add(p.id);
+      }
+      void Promise.allSettled(
+        targets.map(async (p) => {
+          const res = await fetchProviderBalance(token, p.id);
+          setBalanceByProviderId((prev) => ({ ...prev, [p.id]: res }));
+        }),
+      );
+    },
+    [token],
+  );
 
   const loadAll = useCallback(
     async (selectTargetId?: string | null) => {
@@ -293,10 +413,12 @@ export function ProvidersView({
       setLoadError(null);
       try {
         const res = await fetchProviders(token);
+        setGlobalDisclaimerAcceptedAt(res.thirdPartyDisclaimerAcceptedAt ?? "");
         const list = normalizeProvidersCollection(res.providers);
         setProviders(list);
         onProvidersChanged?.(list);
         setPresets(normalizePresetsMap(res.presets));
+        triggerBackgroundBalanceFetch(list);
         const target =
           (selectTargetId ? list.find((p) => p.id === selectTargetId) : undefined) ??
           (selectedId ? list.find((p) => p.id === selectedId) : undefined) ??
@@ -328,8 +450,12 @@ export function ProvidersView({
     setStatusNotice(null);
     setConfirmDelete(false);
     setDisclaimerChecked(false);
+    setDisclaimerExpanded(false);
     setPoolSearch("");
     setManualModelInput("");
+    if (!balanceByProviderId[provider.id]) {
+      triggerBackgroundBalanceFetch([provider]);
+    }
   };
 
   const handleQuickAddPreset = (presetId: ApiProviderPresetId) => {
@@ -340,6 +466,7 @@ export function ProvidersView({
     setStatusNotice(null);
     setConfirmDelete(false);
     setDisclaimerChecked(false);
+    setDisclaimerExpanded(false);
     setPoolSearch("");
     setManualModelInput("");
   };
@@ -392,11 +519,16 @@ export function ProvidersView({
     setSaving(true);
     setStatusNotice(null);
     try {
+      const hadNewKey = Boolean(draft.apiKeyInput.trim());
       const saved = await persistDraft(draft);
       setStatusNotice({
         type: "success",
         text: t("providerSavedMsg", { name: saved.name }),
       });
+      if (saved.hasApiKey && providerSupportsBalanceUi(saved) && (hadNewKey || !balanceByProviderId[saved.id])) {
+        autoFetchedBalanceIdsRef.current.delete(saved.id);
+        triggerBackgroundBalanceFetch([saved]);
+      }
     } catch (err) {
       setStatusNotice({
         type: "error",
@@ -420,6 +552,12 @@ export function ProvidersView({
         protocol: saved.protocol,
         model: saved.triage_models[0] || saved.review_models[0] || saved.models[0],
       });
+      if (res.balance) {
+        setBalanceByProviderId((prev) => ({ ...prev, [saved.id]: res.balance! }));
+      } else if (res.ok && saved.hasApiKey && providerSupportsBalanceUi(saved)) {
+        autoFetchedBalanceIdsRef.current.delete(saved.id);
+        triggerBackgroundBalanceFetch([saved]);
+      }
       if (res.ok) {
         setStatusNotice({
           type: "success",
@@ -443,6 +581,35 @@ export function ProvidersView({
       });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleRefreshBalance = async () => {
+    if (!draft || balanceLoadingId === draft.id) return;
+    const targetId = draft.id.trim();
+    if (!targetId) return;
+    setBalanceLoadingId(targetId);
+    try {
+      const res = await fetchProviderBalance(token, targetId, {
+        ...(draft.apiKeyInput.trim() ? { apiKey: draft.apiKeyInput.trim() } : {}),
+        base_url: draft.base_url.trim(),
+        protocol: draft.protocol,
+        preset: draft.preset,
+      });
+      setBalanceByProviderId((prev) => ({ ...prev, [targetId]: res }));
+    } catch (err) {
+      setBalanceByProviderId((prev) => ({
+        ...prev,
+        [targetId]: {
+          supported: providerSupportsBalanceUi(draft),
+          ok: false,
+          consoleUrl: resolveConsoleUrlUi(draft, presets),
+          fetchedAt: new Date().toISOString(),
+          error: err instanceof Error ? err.message : String(err),
+        },
+      }));
+    } finally {
+      setBalanceLoadingId((cur) => (cur === targetId ? null : cur));
     }
   };
 
@@ -518,12 +685,14 @@ export function ProvidersView({
   };
 
   const handleAcceptDisclaimer = async () => {
-    if (!draft || !disclaimerChecked || saving) return;
+    if (!disclaimerChecked || saving) return;
     setSaving(true);
     setStatusNotice(null);
     try {
-      await persistDraft(draft, { acceptDisclaimer: true });
+      const res = await acceptGlobalThirdPartyDisclaimer(token);
+      setGlobalDisclaimerAcceptedAt(res.thirdPartyDisclaimerAcceptedAt);
       setDisclaimerChecked(false);
+      await loadAll(selectedId);
     } catch (err) {
       setStatusNotice({
         type: "error",
@@ -590,7 +759,11 @@ export function ProvidersView({
     return draft.models.filter((m) => m.toLowerCase().includes(q));
   }, [draft, poolSearch]);
 
-  const disclaimerAcceptedAt = draft?.disclaimer_accepted_at || "";
+  const disclaimerAcceptedAt =
+    globalDisclaimerAcceptedAt ||
+    draft?.disclaimer_accepted_at ||
+    providers.find((p) => p.disclaimer_accepted_at)?.disclaimer_accepted_at ||
+    "";
   const hasAcceptedDisclaimer = Boolean(disclaimerAcceptedAt);
 
   return (
@@ -602,17 +775,83 @@ export function ProvidersView({
             <h2 class="card-title">{t("providersTitle")}</h2>
             <div class="card-subtitle">{t("providersSubtitle")}</div>
           </div>
-          {onOpenMrSettings && (
-            <button
-              type="button"
-              class="btn btn-sm"
-              id="btn-providers-goto-mr-settings"
-              onClick={onOpenMrSettings}
-            >
-              {t("providerGoToMrSettingsBtn")}
-            </button>
-          )}
         </div>
+      </div>
+
+      {/* Page-level One-Time Third-Party Disclaimer Strip */}
+      <div
+        class={`plugin-disclaimer-card${hasAcceptedDisclaimer ? " is-accepted" : ""}`}
+        id="provider-disclaimer-card"
+      >
+        {hasAcceptedDisclaimer ? (
+          <>
+            <div class="plugin-disclaimer-compact-row">
+              <span
+                class="plugin-disclaimer-compact-text"
+                id="provider-disclaimer-accepted-badge"
+              >
+                {t("providerDisclaimerAcceptedCompact", {
+                  time: formatFetchedAt(disclaimerAcceptedAt, lang) || disclaimerAcceptedAt,
+                })}
+              </span>
+              <button
+                type="button"
+                class="plugin-disclaimer-toggle-btn"
+                id="btn-provider-disclaimer-toggle"
+                aria-expanded={disclaimerExpanded}
+                onClick={() => setDisclaimerExpanded((v) => !v)}
+              >
+                [
+                {disclaimerExpanded
+                  ? t("disclaimerHideDetailsBtn")
+                  : t("disclaimerShowDetailsBtn")}{" "}
+                {disclaimerExpanded ? "▴" : "▾"}]
+              </button>
+            </div>
+            {disclaimerExpanded && (
+              <ul class="plugin-disclaimer-list">
+                <li>{t("providerDisclaimerP1")}</li>
+                <li>{t("providerDisclaimerP2")}</li>
+                <li>{t("providerDisclaimerP3")}</li>
+              </ul>
+            )}
+          </>
+        ) : (
+          <>
+            <div class="plugin-disclaimer-header">
+              <span class="dot warn" aria-hidden="true" />
+              <h4 class="plugin-section-title">{t("providerDisclaimerTitle")}</h4>
+            </div>
+            <ul class="plugin-disclaimer-list">
+              <li>{t("providerDisclaimerP1")}</li>
+              <li>{t("providerDisclaimerP2")}</li>
+              <li>{t("providerDisclaimerP3")}</li>
+            </ul>
+            <div class="plugin-disclaimer-ack-row">
+              <label class="plugin-confirm-checkbox-row" htmlFor="chk-provider-disclaimer">
+                <input
+                  id="chk-provider-disclaimer"
+                  type="checkbox"
+                  checked={disclaimerChecked}
+                  disabled={saving}
+                  onChange={(e) =>
+                    setDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
+                  }
+                />
+                <span>{t("providerDisclaimerCheckbox")}</span>
+              </label>
+              <button
+                type="button"
+                class="btn btn-sm btn-primary"
+                id="btn-provider-accept-disclaimer"
+                disabled={!disclaimerChecked || saving}
+                onClick={() => void handleAcceptDisclaimer()}
+              >
+                {t("providerDisclaimerAcceptBtn")}
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {loadError && (
@@ -639,6 +878,9 @@ export function ProvidersView({
               <div class="providers-list">
                 {providers.map((p) => {
                   const active = !draft?.isNew && selectedId === p.id;
+                  const bal = balanceByProviderId[p.id];
+                  const primaryBal = bal?.ok && bal.supported ? bal.balances?.[0] : undefined;
+                  const primaryQuota = bal?.ok && bal.supported ? bal.quotas?.[0] : undefined;
                   return (
                     <button
                       key={p.id}
@@ -649,14 +891,31 @@ export function ProvidersView({
                     >
                       <div class="provider-list-item-top">
                         <strong class="provider-list-name">{p.name}</strong>
-                        <span
-                          class={`dot ${p.hasApiKey ? "on" : "warn"}`}
-                          title={
-                            p.hasApiKey
-                              ? t("providerApiKeyConfiguredHint", { hint: p.apiKeyHint || "••••" })
-                              : t("providerApiKeyNotSet")
-                          }
-                        />
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                          {primaryQuota ? (
+                            <span
+                              class={`provider-balance-pill ${quotaSeverityClass(primaryQuota.usedPercent)}`}
+                            >
+                              {bal?.planCode
+                                ? `${bal.planCode.toLowerCase()} · ${primaryQuota.usedPercent}%`
+                                : t("providerQuotaUsedShort", { pct: primaryQuota.usedPercent })}
+                            </span>
+                          ) : primaryBal ? (
+                            <span
+                              class={`provider-balance-pill ${bal?.isAvailable === false ? "is-empty" : "is-ok"}`}
+                            >
+                              {formatCurrencyAmount(primaryBal.currency, primaryBal.totalBalance)}
+                            </span>
+                          ) : null}
+                          <span
+                            class={`dot ${p.hasApiKey ? "on" : "warn"}`}
+                            title={
+                              p.hasApiKey
+                                ? t("providerApiKeyConfiguredHint", { hint: p.apiKeyHint || "••••" })
+                                : t("providerApiKeyNotSet")
+                            }
+                          />
+                        </span>
                       </div>
                       <div class="provider-list-item-meta">
                         <span class="badge mono">{p.id}</span>
@@ -926,6 +1185,151 @@ export function ProvidersView({
                       </div>
                     )}
                   </div>
+                  {(() => {
+                    const supportsBal = providerSupportsBalanceUi(draft);
+                    const bal = balanceByProviderId[draft.id];
+                    const consoleUrl = bal?.consoleUrl || resolveConsoleUrlUi(draft, presets);
+                    const isBalLoading = balanceLoadingId === draft.id;
+                    const hasKeyAvailable =
+                      Boolean(draft.apiKeyInput.trim()) || (draft.hasApiKey && !draft.clearApiKey);
+                    return (
+                      <div class="field full">
+                        <div class="provider-balance-strip" id="provider-balance-strip">
+                          <div class="provider-balance-main">
+                            <span class="field-label" style={{ marginBottom: 0 }}>
+                              {t("providerBalanceLabel")}:
+                            </span>
+                            {supportsBal ? (
+                              bal?.ok && bal.supported && bal.quotas && bal.quotas.length > 0 ? (
+                                <div class="provider-quota-list">
+                                  {bal.quotas.map((q) => (
+                                    <div key={q.name} class="provider-quota-row">
+                                      <div class="provider-quota-row-head">
+                                        <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                                          {bal.planCode && (
+                                            <span class="badge mono">{bal.planCode.toUpperCase()}</span>
+                                          )}
+                                          <strong>{q.name}</strong>
+                                        </span>
+                                        <span class="provider-balance-breakdown">
+                                          {q.unit === "credits" && q.used !== undefined && q.limit !== undefined
+                                            ? `${q.used.toLocaleString()} / ${q.limit.toLocaleString()} ${t("providerQuotaCreditsUnit")} · ${t("providerQuotaUsedPct", { pct: q.usedPercent })}`
+                                            : t("providerQuotaUsedPct", { pct: q.usedPercent })}
+                                          {q.resetsAt
+                                            ? ` · ${t("providerQuotaResetsAt", { time: formatFetchedAt(q.resetsAt, lang) || q.resetsAt })}`
+                                            : ""}
+                                        </span>
+                                      </div>
+                                      <div class="provider-quota-bar">
+                                        <div
+                                          class={`provider-quota-fill ${quotaSeverityClass(q.usedPercent)}`}
+                                          style={{ width: `${Math.min(100, Math.max(0, q.usedPercent))}%` }}
+                                        />
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : bal?.ok && bal.supported && bal.balances && bal.balances.length > 0 ? (
+                                <>
+                                  {bal.balances.map((entry) => (
+                                    <span
+                                      key={entry.currency}
+                                      style={{
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "6px",
+                                        flexWrap: "wrap",
+                                      }}
+                                    >
+                                      <span class="provider-balance-amount">
+                                        {formatCurrencyAmount(entry.currency, entry.totalBalance)}
+                                      </span>
+                                      {(entry.toppedUpBalance !== undefined ||
+                                        entry.grantedBalance !== undefined) && (
+                                        <span class="provider-balance-breakdown">
+                                          (
+                                          {[
+                                            entry.toppedUpBalance !== undefined
+                                              ? t("providerBalanceToppedUp", {
+                                                  amount: formatCurrencyAmount(
+                                                    entry.currency,
+                                                    entry.toppedUpBalance,
+                                                  ),
+                                                })
+                                              : null,
+                                            entry.grantedBalance !== undefined
+                                              ? t("providerBalanceGranted", {
+                                                  amount: formatCurrencyAmount(
+                                                    entry.currency,
+                                                    entry.grantedBalance,
+                                                  ),
+                                                })
+                                              : null,
+                                          ]
+                                            .filter(Boolean)
+                                            .join(" · ")}
+                                          )
+                                        </span>
+                                      )}
+                                    </span>
+                                  ))}
+                                  {bal.isAvailable === false && (
+                                    <span class="badge warn">{t("providerBalanceUnavailable")}</span>
+                                  )}
+                                </>
+                              ) : bal && !bal.ok ? (
+                                <span class="field-hint" style={{ color: "var(--danger)", margin: 0 }}>
+                                  {bal.error}
+                                </span>
+                              ) : !hasKeyAvailable ? (
+                                <span class="field-hint" style={{ margin: 0 }}>
+                                  {t("providerBalanceNeedKey")}
+                                </span>
+                              ) : (
+                                <span class="field-hint" style={{ margin: 0 }}>
+                                  {isBalLoading
+                                    ? t("providerBalanceRefreshingBtn")
+                                    : t("providerBalanceNotFetched")}
+                                </span>
+                              )
+                            ) : (
+                              <span class="field-hint" style={{ margin: 0 }}>
+                                {t("providerBalanceUnsupportedNote")}
+                              </span>
+                            )}
+                          </div>
+                          <div class="provider-balance-actions">
+                            {supportsBal && (
+                              <button
+                                type="button"
+                                class="btn btn-sm"
+                                id="btn-provider-refresh-balance"
+                                disabled={isBalLoading || !hasKeyAvailable || !draft.base_url.trim()}
+                                onClick={() => void handleRefreshBalance()}
+                              >
+                                {isBalLoading
+                                  ? t("providerBalanceRefreshingBtn")
+                                  : t("providerBalanceRefreshBtn")}
+                              </button>
+                            )}
+                            {consoleUrl && (
+                              <a
+                                href={consoleUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                class="provider-console-link"
+                                id="link-provider-console"
+                              >
+                                {supportsBal
+                                  ? t("providerBalanceConsoleLink")
+                                  : t("providerBalanceOpenConsoleLink")}
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -1115,61 +1519,6 @@ export function ProvidersView({
                 </div>
               </div>
 
-              {/* (e) Prominent Bilingual Disclaimer Card */}
-              <div class="plugin-disclaimer-card" id="provider-disclaimer-card">
-                <div class="plugin-disclaimer-header">
-                  <span class="dot warn" aria-hidden="true" />
-                  <h4 class="plugin-section-title">{t("providerDisclaimerTitle")}</h4>
-                  {hasAcceptedDisclaimer && (
-                    <span class="badge enabled" id="provider-disclaimer-accepted-badge">
-                      {t("providerDisclaimerAcceptedAt", {
-                        time: formatFetchedAt(disclaimerAcceptedAt, lang) || disclaimerAcceptedAt,
-                      })}
-                    </span>
-                  )}
-                </div>
-                <ul class="plugin-disclaimer-list">
-                  <li>{t("providerDisclaimerP1")}</li>
-                  <li>{t("providerDisclaimerP2")}</li>
-                  <li>{t("providerDisclaimerP3")}</li>
-                </ul>
-                {!hasAcceptedDisclaimer && (
-                  <div class="plugin-disclaimer-ack-row">
-                    <label class="plugin-confirm-checkbox-row" htmlFor="chk-provider-disclaimer">
-                      <input
-                        id="chk-provider-disclaimer"
-                        type="checkbox"
-                        checked={disclaimerChecked}
-                        disabled={saving}
-                        onChange={(e) =>
-                          setDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
-                        }
-                      />
-                      <span>{t("providerDisclaimerCheckbox")}</span>
-                    </label>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-primary"
-                      id="btn-provider-accept-disclaimer"
-                      disabled={!disclaimerChecked || saving}
-                      onClick={() => void handleAcceptDisclaimer()}
-                    >
-                      {t("providerDisclaimerAcceptBtn")}
-                    </button>
-                  </div>
-                )}
-                {onOpenMrSettings && (
-                  <div style={{ paddingTop: "4px" }}>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onClick={onOpenMrSettings}
-                    >
-                      {t("providerGoToMrSettingsBtn")}
-                    </button>
-                  </div>
-                )}
-              </div>
             </>
           )}
         </div>

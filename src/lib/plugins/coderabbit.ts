@@ -6,6 +6,7 @@ import path from "node:path";
 import { isRecord } from "../../types.js";
 import {
   defaultCodeRabbitPluginConfig,
+  getGlobalThirdPartyDisclaimerAcceptedAt,
   loadConfig,
   saveConfig,
   type CodeRabbitPluginConfig,
@@ -829,12 +830,16 @@ export function assertCodeRabbitHostAllowed(options: {
   if (!cr || cr.enabled !== true) {
     throw new Error("CodeRabbit Review plugin is disabled");
   }
-  if (!cr.disclaimer_accepted_at || !cr.disclaimer_accepted_at.trim()) {
+  const effectiveDisclaimer =
+    cr.disclaimer_accepted_at?.trim() || getGlobalThirdPartyDisclaimerAcceptedAt(options.config);
+  if (!effectiveDisclaimer) {
     throw new Error("CodeRabbit Review disclaimer has not been accepted");
   }
 
   const allowed = new Set(
-    cr.allowed_hosts.map((h) => h.trim().toLowerCase()).filter(Boolean),
+    [...cr.allowed_hosts, ...(options.config?.cloud_allowed_hosts ?? [])]
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean),
   );
   if (allowed.size === 0) {
     throw new Error(

@@ -73,6 +73,7 @@ export function PluginsView({
 
   // Disclaimer acknowledgment checkbox (before persisted)
   const [disclaimerChecked, setDisclaimerChecked] = useState<boolean>(false);
+  const [globalDisclaimerAcceptedAt, setGlobalDisclaimerAcceptedAt] = useState<string>("");
 
   // API Key login collapsible form
   const [showApiKeyForm, setShowApiKeyForm] = useState<boolean>(false);
@@ -83,7 +84,18 @@ export function PluginsView({
   const [showUninstallConfirm, setShowUninstallConfirm] = useState<boolean>(false);
   const [purgeDataOnUninstall, setPurgeDataOnUninstall] = useState<boolean>(false);
 
+  // Switch-account dropdown, collapsible job logs, and collapsible accepted disclaimer
+  const [showAccountMenu, setShowAccountMenu] = useState<boolean>(false);
+  const [logsExpanded, setLogsExpanded] = useState<boolean>(
+    () =>
+      !initialStatus?.job ||
+      initialStatus.job.status === "running" ||
+      initialStatus.job.status === "failed",
+  );
+  const [disclaimerExpanded, setDisclaimerExpanded] = useState<boolean>(false);
+
   const logsPreRef = useRef<HTMLPreElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   const applyPluginStatus = useCallback(
     (next: CodeRabbitPluginStatus) => {
@@ -110,6 +122,7 @@ export function PluginsView({
       setLoadError(null);
       try {
         const res = await fetchPlugins(token);
+        setGlobalDisclaimerAcceptedAt(res.thirdPartyDisclaimerAcceptedAt ?? "");
         applyPluginStatus(res.plugins.coderabbit);
       } catch (err) {
         setLoadError(err instanceof Error ? err.message : String(err));
@@ -160,14 +173,45 @@ export function PluginsView({
   }, [pluginJobEvent, applyPluginStatus, loadPluginsStatus]);
 
   useEffect(() => {
+    if (!logsExpanded) return;
     const el = logsPreRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [jobState?.logs.length]);
+  }, [jobState?.logs.length, logsExpanded]);
+
+  useEffect(() => {
+    if (!jobState) return;
+    if (jobState.status === "running" || jobState.status === "failed") {
+      setLogsExpanded(true);
+    } else {
+      setLogsExpanded(false);
+    }
+  }, [jobState?.id, jobState?.status]);
+
+  useEffect(() => {
+    if (!showAccountMenu) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) {
+        setShowAccountMenu(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setShowAccountMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [showAccountMenu]);
 
   const isJobRunning = startingAction || jobState?.status === "running";
   const installed = Boolean(status?.installed);
-  const disclaimerAcceptedAt = status?.config.disclaimer_accepted_at || "";
+  const disclaimerAcceptedAt =
+    globalDisclaimerAcceptedAt || status?.config.disclaimer_accepted_at || "";
   const hasAcceptedDisclaimer = Boolean(disclaimerAcceptedAt);
   const authInfo = status?.auth ?? null;
 
@@ -185,6 +229,7 @@ export function PluginsView({
     setSavingConfig(true);
     try {
       const res = await updateCodeRabbitPluginConfig(token, { acceptDisclaimer: true });
+      setGlobalDisclaimerAcceptedAt(res.plugin.config.disclaimer_accepted_at ?? "");
       applyPluginStatus(res.plugin);
     } catch (err) {
       onBanner?.("error", err instanceof Error ? err.message : String(err));
@@ -346,34 +391,81 @@ export function PluginsView({
               >
                 {t("pluginDoctorBtn")}
               </button>
-              <button
-                type="button"
-                class="btn btn-sm btn-primary"
-                id="btn-coderabbit-login-oauth"
-                disabled={isJobRunning}
-                onClick={() => void triggerAction("auth_login")}
-              >
-                {t("pluginLoginOAuthBtn")}
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                id="btn-coderabbit-login-apikey-toggle"
-                disabled={isJobRunning}
-                onClick={() => setShowApiKeyForm((v) => !v)}
-              >
-                {t("pluginLoginApiKeyBtn")}
-              </button>
-              {authInfo?.authenticated && (
-                <button
-                  type="button"
-                  class="btn btn-sm"
-                  id="btn-coderabbit-logout"
-                  disabled={isJobRunning}
-                  onClick={() => void triggerAction("auth_logout")}
-                >
-                  {t("pluginLogoutBtn")}
-                </button>
+              {authInfo?.authenticated ? (
+                <div class="plugin-account-menu-wrap" ref={accountMenuRef}>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    id="btn-coderabbit-switch-account"
+                    aria-haspopup="menu"
+                    aria-expanded={showAccountMenu}
+                    disabled={isJobRunning}
+                    onClick={() => setShowAccountMenu((v) => !v)}
+                  >
+                    {t("pluginSwitchAccountBtn")} ▾
+                  </button>
+                  {showAccountMenu && !isJobRunning && (
+                    <div class="plugin-account-popover" role="menu" id="coderabbit-account-menu">
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="plugin-account-menu-item"
+                        id="btn-coderabbit-relogin-oauth"
+                        onClick={() => {
+                          setShowAccountMenu(false);
+                          void triggerAction("auth_login");
+                        }}
+                      >
+                        {t("pluginReloginOAuthBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="plugin-account-menu-item"
+                        id="btn-coderabbit-switch-apikey"
+                        onClick={() => {
+                          setShowAccountMenu(false);
+                          setShowApiKeyForm((v) => !v);
+                        }}
+                      >
+                        {t("pluginSwitchApiKeyBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="plugin-account-menu-item is-danger"
+                        id="btn-coderabbit-logout"
+                        onClick={() => {
+                          setShowAccountMenu(false);
+                          void triggerAction("auth_logout");
+                        }}
+                      >
+                        {t("pluginLogoutBtn")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-primary"
+                    id="btn-coderabbit-login-oauth"
+                    disabled={isJobRunning}
+                    onClick={() => void triggerAction("auth_login")}
+                  >
+                    {t("pluginLoginOAuthBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    id="btn-coderabbit-login-apikey-toggle"
+                    disabled={isJobRunning}
+                    onClick={() => setShowApiKeyForm((v) => !v)}
+                  >
+                    {t("pluginLoginApiKeyBtn")}
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -506,8 +598,17 @@ export function PluginsView({
 
         {/* Live SSE Terminal Log Panel */}
         {jobState && (
-          <div class="plugin-terminal-panel" id="coderabbit-job-logs-panel">
-            <div class="plugin-terminal-header">
+          <div
+            class={`plugin-terminal-panel${logsExpanded ? "" : " is-collapsed"}`}
+            id="coderabbit-job-logs-panel"
+          >
+            <button
+              type="button"
+              class="plugin-terminal-header"
+              id="btn-coderabbit-logs-toggle"
+              aria-expanded={logsExpanded}
+              onClick={() => setLogsExpanded((v) => !v)}
+            >
               <div class="plugin-terminal-title-group">
                 <span class="field-label">{t("pluginJobSectionTitle")}</span>
                 <span class="badge mono">{jobActionLabel(jobState.action, t)}</span>
@@ -528,63 +629,97 @@ export function PluginsView({
                       : t("pluginJobStatusSucceeded")}
                 </span>
               </div>
-              {(jobState.error || jobState.message) && (
-                <span
-                  class={`field-hint ${jobState.status === "failed" ? "is-error" : ""}`}
-                >
-                  {jobState.error || jobState.message}
+              <div class="plugin-terminal-header-right">
+                {(jobState.error || jobState.message) && (
+                  <span
+                    class={`field-hint ${jobState.status === "failed" ? "is-error" : ""}`}
+                  >
+                    {jobState.error || jobState.message}
+                  </span>
+                )}
+                <span class="plugin-terminal-toggle">
+                  [{logsExpanded ? t("pluginLogsCollapseBtn") : t("pluginLogsExpandBtn")}{" "}
+                  {logsExpanded ? "▴" : "▾"}]
                 </span>
-              )}
-            </div>
-            <pre class="plugin-terminal-logs mono" ref={logsPreRef}>
-              {jobState.logs.length > 0 ? jobState.logs.join("\n") : t("pluginJobNoOutput")}
-            </pre>
+              </div>
+            </button>
+            {logsExpanded && (
+              <pre class="plugin-terminal-logs mono" ref={logsPreRef}>
+                {jobState.logs.length > 0 ? jobState.logs.join("\n") : t("pluginJobNoOutput")}
+              </pre>
+            )}
           </div>
         )}
 
-        {/* Prominent Disclaimer Card */}
-        <div class="plugin-disclaimer-card" id="coderabbit-disclaimer-card">
-          <div class="plugin-disclaimer-header">
-            <span class="dot warn" aria-hidden="true" />
-            <h4 class="plugin-section-title">{t("pluginDisclaimerTitle")}</h4>
-            {hasAcceptedDisclaimer && (
-              <span class="badge enabled" id="coderabbit-disclaimer-accepted-badge">
-                {t("pluginDisclaimerAcceptedAt", {
-                  time: formatFetchedAt(disclaimerAcceptedAt, lang) || disclaimerAcceptedAt,
-                })}
-              </span>
-            )}
-          </div>
-          <ul class="plugin-disclaimer-list">
-            <li>{t("pluginDisclaimerP1")}</li>
-            <li>{t("pluginDisclaimerP2")}</li>
-            <li>{t("pluginDisclaimerP3")}</li>
-            <li>{t("pluginDisclaimerP4")}</li>
-          </ul>
-          {!hasAcceptedDisclaimer && (
-            <div class="plugin-disclaimer-ack-row">
-              <label class="plugin-confirm-checkbox-row" htmlFor="chk-coderabbit-disclaimer">
-                <input
-                  id="chk-coderabbit-disclaimer"
-                  type="checkbox"
-                  checked={disclaimerChecked}
-                  disabled={savingConfig}
-                  onChange={(e) =>
-                    setDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
-                  }
-                />
-                <span>{t("pluginDisclaimerCheckbox")}</span>
-              </label>
-              <button
-                type="button"
-                class="btn btn-sm btn-primary"
-                id="btn-coderabbit-accept-disclaimer"
-                disabled={!disclaimerChecked || savingConfig}
-                onClick={() => void handleAcceptDisclaimer()}
-              >
-                {t("pluginDisclaimerAcceptBtn")}
-              </button>
-            </div>
+        {/* Prominent Disclaimer Card (Compact 1-line strip when accepted) */}
+        <div
+          class={`plugin-disclaimer-card${hasAcceptedDisclaimer ? " is-accepted" : ""}`}
+          id="coderabbit-disclaimer-card"
+        >
+          {hasAcceptedDisclaimer ? (
+            <>
+              <div class="plugin-disclaimer-compact-row">
+                <span class="plugin-disclaimer-compact-text" id="coderabbit-disclaimer-accepted-badge">
+                  {t("pluginDisclaimerAcceptedCompact", {
+                    time: formatFetchedAt(disclaimerAcceptedAt, lang) || disclaimerAcceptedAt,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  class="plugin-disclaimer-toggle-btn"
+                  id="btn-coderabbit-disclaimer-toggle"
+                  aria-expanded={disclaimerExpanded}
+                  onClick={() => setDisclaimerExpanded((v) => !v)}
+                >
+                  [{disclaimerExpanded ? t("disclaimerHideDetailsBtn") : t("disclaimerShowDetailsBtn")}{" "}
+                  {disclaimerExpanded ? "▴" : "▾"}]
+                </button>
+              </div>
+              {disclaimerExpanded && (
+                <ul class="plugin-disclaimer-list">
+                  <li>{t("pluginDisclaimerP1")}</li>
+                  <li>{t("pluginDisclaimerP2")}</li>
+                  <li>{t("pluginDisclaimerP3")}</li>
+                  <li>{t("pluginDisclaimerP4")}</li>
+                </ul>
+              )}
+            </>
+          ) : (
+            <>
+              <div class="plugin-disclaimer-header">
+                <span class="dot warn" aria-hidden="true" />
+                <h4 class="plugin-section-title">{t("pluginDisclaimerTitle")}</h4>
+              </div>
+              <ul class="plugin-disclaimer-list">
+                <li>{t("pluginDisclaimerP1")}</li>
+                <li>{t("pluginDisclaimerP2")}</li>
+                <li>{t("pluginDisclaimerP3")}</li>
+                <li>{t("pluginDisclaimerP4")}</li>
+              </ul>
+              <div class="plugin-disclaimer-ack-row">
+                <label class="plugin-confirm-checkbox-row" htmlFor="chk-coderabbit-disclaimer">
+                  <input
+                    id="chk-coderabbit-disclaimer"
+                    type="checkbox"
+                    checked={disclaimerChecked}
+                    disabled={savingConfig}
+                    onChange={(e) =>
+                      setDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
+                    }
+                  />
+                  <span>{t("pluginDisclaimerCheckbox")}</span>
+                </label>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  id="btn-coderabbit-accept-disclaimer"
+                  disabled={!disclaimerChecked || savingConfig}
+                  onClick={() => void handleAcceptDisclaimer()}
+                >
+                  {t("pluginDisclaimerAcceptBtn")}
+                </button>
+              </div>
+            </>
           )}
         </div>
 

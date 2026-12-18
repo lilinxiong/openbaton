@@ -9,6 +9,7 @@ import type {
   DiscoverModelsRequest,
   DiscoverModelsResponse,
   ExportMrCommentsResponse,
+  FetchProviderBalanceRequest,
   FetchProviderModelsRequest,
   FetchProviderModelsResponse,
   HostAuthSessionSummary,
@@ -24,6 +25,8 @@ import type {
   OpenNativeHostLoginResult,
   PluginJobSseEvent,
   PluginsStatusResponse,
+  ProviderBalanceResult,
+  ProviderQuotaResponse,
   ProvidersListResponse,
   RestartServerResponse,
   ReviewStreamEvent,
@@ -46,6 +49,8 @@ import type {
   UpdateCheckResponse,
   UpdateCodeRabbitConfigRequest,
   UpdateCodeRabbitConfigResponse,
+  UpdateMrCloudWhitelistRequest,
+  UpdateMrCloudWhitelistResponse,
   UpdateProviderMrAccessRequest,
   UpdateProviderMrAccessResponse,
   UpdateSseEventPayload,
@@ -324,6 +329,39 @@ export function testProviderConnection(
   );
 }
 
+export function fetchProviderBalance(
+  token: string,
+  id: string,
+  body: FetchProviderBalanceRequest = {},
+): Promise<ProviderBalanceResult> {
+  return apiFetch<ProviderBalanceResult>(
+    token,
+    `/api/providers/${encodeURIComponent(id)}/balance`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export function fetchProviderQuota(
+  token: string,
+  id: string,
+  body?: FetchProviderBalanceRequest,
+): Promise<ProviderQuotaResponse> {
+  const hasBody = Boolean(body && Object.keys(body).length > 0);
+  return apiFetch<ProviderQuotaResponse>(
+    token,
+    `/api/providers/${encodeURIComponent(id)}/quota`,
+    hasBody
+      ? {
+          method: "POST",
+          body: JSON.stringify(body),
+        }
+      : { method: "GET" },
+  );
+}
+
 export function updateProviderMrAccess(
   token: string,
   id: string,
@@ -335,6 +373,19 @@ export function updateProviderMrAccess(
     {
       method: "PUT",
       body: JSON.stringify(body),
+    },
+  );
+}
+
+export function acceptGlobalThirdPartyDisclaimer(
+  token: string,
+): Promise<{ ok: boolean; thirdPartyDisclaimerAcceptedAt: string }> {
+  return apiFetch<{ ok: boolean; thirdPartyDisclaimerAcceptedAt: string }>(
+    token,
+    "/api/providers/accept-disclaimer",
+    {
+      method: "POST",
+      body: JSON.stringify({}),
     },
   );
 }
@@ -430,6 +481,16 @@ export function saveMrConfig(
   },
 ): Promise<MrConfigResponse> {
   return apiFetch<MrConfigResponse>(token, "/api/mr/config", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+}
+
+export function updateMrCloudWhitelist(
+  token: string,
+  body: UpdateMrCloudWhitelistRequest,
+): Promise<UpdateMrCloudWhitelistResponse> {
+  return apiFetch<UpdateMrCloudWhitelistResponse>(token, "/api/mr/cloud-whitelist", {
     method: "PUT",
     body: JSON.stringify(body),
   });

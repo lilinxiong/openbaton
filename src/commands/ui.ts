@@ -714,6 +714,13 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         ...(existing?.plugins !== undefined && body.config.plugins === undefined
           ? { plugins: existing.plugins }
           : {}),
+        ...(existing?.third_party_disclaimer_accepted_at !== undefined &&
+        body.config.third_party_disclaimer_accepted_at === undefined
+          ? { third_party_disclaimer_accepted_at: existing.third_party_disclaimer_accepted_at }
+          : {}),
+        ...(existing?.cloud_allowed_hosts !== undefined && body.config.cloud_allowed_hosts === undefined
+          ? { cloud_allowed_hosts: existing.cloud_allowed_hosts }
+          : {}),
       };
       let normalized: Config;
       try {

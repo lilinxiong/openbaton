@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  getGlobalThirdPartyDisclaimerAcceptedAt,
   normalizeAllowedGitHost,
   normalizeApiProviderConfig,
   normalizeConfig,
@@ -15,9 +16,14 @@ import {
 } from "../lib/mr/secrets.js";
 import {
   API_PROVIDER_PRESETS,
+  fetchProviderBalance,
   fetchProviderModels,
+  fetchProviderQuota,
+  providerSupportsBalance,
+  resolveProviderConsoleUrl,
   summarizeProvider,
   testProviderConnection,
+  type ProviderBalanceResult,
   type ProviderSummary,
 } from "../lib/providers/registry.js";
 import { redactProxyCredentials } from "../lib/proxy.js";
@@ -59,8 +65,14 @@ function buildProviderSummaries(
   env: NodeJS.ProcessEnv,
 ): ProviderSummary[] {
   const providers = config?.providers ?? {};
+  const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(config ?? undefined);
   return Object.values(providers).map((provider) =>
-    summarizeProvider(provider, getProviderApiKey(provider.id, { env })),
+    summarizeProvider(
+      globalDisclaimer && !provider.disclaimer_accepted_at
+        ? { ...provider, disclaimer_accepted_at: globalDisclaimer }
+        : provider,
+      getProviderApiKey(provider.id, { env }),
+    ),
   );
 }
 
@@ -120,6 +132,53 @@ export function createProvidersRouteHandler(
         ok: true,
         presets: API_PROVIDER_PRESETS,
         providers: buildProviderSummaries(savedConfig, env),
+        thirdPartyDisclaimerAcceptedAt:
+          getGlobalThirdPartyDisclaimerAcceptedAt(savedConfig ?? undefined) ?? null,
+      });
+      return true;
+    }
+
+    if (pathname === "/api/providers/accept-disclaimer") {
+      assertMethod(method, "POST");
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const baseConfig = savedConfig ?? normalizeConfig({});
+      const now = new Date().toISOString();
+
+      const nextProviders: Record<string, ApiProviderConfig> = {};
+      for (const [pid, prov] of Object.entries(baseConfig.providers ?? {})) {
+        if (!prov) continue;
+        nextProviders[pid] = {
+          ...prov,
+          disclaimer_accepted_at: now,
+        };
+      }
+
+      const nextConfig: Config = {
+        ...baseConfig,
+        third_party_disclaimer_accepted_at: now,
+        ...(Object.keys(nextProviders).length > 0 ? { providers: nextProviders } : {}),
+        ...(baseConfig.plugins?.coderabbit
+          ? {
+              plugins: {
+                ...baseConfig.plugins,
+                coderabbit: {
+                  ...baseConfig.plugins.coderabbit,
+                  disclaimer_accepted_at: now,
+                },
+              },
+            }
+          : {}),
+      };
+
+      try {
+        saveConfig(cwd, nextConfig, { env });
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+
+      sendJson(res, 200, {
+        ok: true,
+        thirdPartyDisclaimerAcceptedAt: now,
       });
       return true;
     }
@@ -150,8 +209,9 @@ export function createProvidersRouteHandler(
         const savedConfig = loadSavedConfigOptional(cwd, env);
         const baseConfig = savedConfig ?? normalizeConfig({});
         const current = baseConfig.providers?.[id];
+        const globalDisclaimer = baseConfig.third_party_disclaimer_accepted_at?.trim();
 
-        let disclaimerAcceptedAt = current?.disclaimer_accepted_at;
+        let disclaimerAcceptedAt = current?.disclaimer_accepted_at ?? globalDisclaimer;
         if (body.acceptDisclaimer === true && !disclaimerAcceptedAt) {
           disclaimerAcceptedAt = new Date().toISOString();
         } else if (body.acceptDisclaimer === false) {
@@ -163,6 +223,10 @@ export function createProvidersRouteHandler(
           }
           disclaimerAcceptedAt = undefined;
         }
+
+        const inheritedHosts = baseConfig.cloud_allowed_hosts?.length
+          ? [...baseConfig.cloud_allowed_hosts]
+          : [];
 
         const rawProvider = {
           ...(current ?? {}),
@@ -186,7 +250,7 @@ export function createProvidersRouteHandler(
           ...(body.triage_models !== undefined ? { triage_models: body.triage_models } : {}),
           disclaimer_accepted_at: disclaimerAcceptedAt ?? null,
           ...(current?.mr_enabled !== undefined ? { mr_enabled: current.mr_enabled } : {}),
-          allowed_hosts: current?.allowed_hosts ?? [],
+          allowed_hosts: current?.allowed_hosts ?? inheritedHosts,
         };
 
         let normalizedProvider: ApiProviderConfig;
@@ -198,6 +262,11 @@ export function createProvidersRouteHandler(
 
         const nextConfig: Config = {
           ...baseConfig,
+          ...(body.acceptDisclaimer === true &&
+          !baseConfig.third_party_disclaimer_accepted_at &&
+          disclaimerAcceptedAt
+            ? { third_party_disclaimer_accepted_at: disclaimerAcceptedAt }
+            : {}),
           providers: {
             ...(baseConfig.providers ?? {}),
             [id]: normalizedProvider,
@@ -347,7 +416,102 @@ export function createProvidersRouteHandler(
         env,
         fetchOverride,
       });
+      let balance: ProviderBalanceResult | undefined;
+      if (result.ok && providerSupportsBalance(effectiveProvider)) {
+        try {
+          balance = await fetchProviderBalance({
+            provider: effectiveProvider,
+            apiKey,
+            config: savedConfig ?? undefined,
+            env,
+            fetchOverride,
+          });
+        } catch {
+          // Best-effort balance lookup must never fail connection test
+        }
+      }
+      sendJson(res, 200, {
+        ...result,
+        ...(balance ? { balance } : {}),
+      });
+      return true;
+    }
+
+    if (segments.length === 2 && segments[1] === "balance") {
+      assertMethod(method, "POST");
+      const body = await readOptionalJsonBody(req);
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const savedProvider = savedConfig?.providers?.[id];
+      const effectiveProvider = buildDraftProviderForProbe(id, savedProvider, body);
+
+      if (body?.apiKey !== undefined && body.apiKey !== null && typeof body.apiKey !== "string") {
+        throw new HttpError(400, "apiKey must be a string");
+      }
+
+      const apiKey =
+        (typeof body?.apiKey === "string" && body.apiKey.trim()) ||
+        getProviderApiKey(id, { env }) ||
+        "";
+
+      const result = await fetchProviderBalance({
+        provider: effectiveProvider,
+        apiKey,
+        config: savedConfig ?? undefined,
+        env,
+        fetchOverride,
+      });
       sendJson(res, 200, result);
+      return true;
+    }
+
+    if (segments.length === 2 && segments[1] === "quota") {
+      if (method !== "GET" && method !== "POST") {
+        throw new HttpError(405, "Method not allowed");
+      }
+      const body = method === "POST" ? await readOptionalJsonBody(req) : null;
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const savedProvider = savedConfig?.providers?.[id];
+      if (method === "GET" && !savedProvider) {
+        throw new HttpError(404, `Provider "${id}" not found`);
+      }
+      const effectiveProvider = buildDraftProviderForProbe(id, savedProvider, body);
+
+      if (body?.apiKey !== undefined && body.apiKey !== null && typeof body.apiKey !== "string") {
+        throw new HttpError(400, "apiKey must be a string");
+      }
+
+      const apiKey =
+        (typeof body?.apiKey === "string" && body.apiKey.trim()) ||
+        getProviderApiKey(id, { env }) ||
+        "";
+
+      if (!apiKey) {
+        const consoleUrl = resolveProviderConsoleUrl(effectiveProvider);
+        sendJson(res, 200, {
+          ok: true,
+          providerId: id,
+          quota: {
+            supported: false,
+            ok: false,
+            kind: "unsupported",
+            summary: "No API key",
+            ...(consoleUrl ? { consoleUrl } : {}),
+            checkedAt: new Date().toISOString(),
+          },
+        });
+        return true;
+      }
+
+      const quota = await fetchProviderQuota(effectiveProvider, apiKey, {
+        config: savedConfig ?? undefined,
+        env,
+        fetchOverride,
+      });
+      sendJson(res, 200, {
+        ok: true,
+        providerId: id,
+        quota,
+      });
       return true;
     }
 
@@ -380,7 +544,8 @@ export function createProvidersRouteHandler(
         throw new HttpError(404, `Provider "${id}" not found`);
       }
 
-      let disclaimerAcceptedAt = current.disclaimer_accepted_at;
+      const globalDisclaimer = savedConfig?.third_party_disclaimer_accepted_at?.trim();
+      let disclaimerAcceptedAt = current.disclaimer_accepted_at ?? globalDisclaimer;
       if (body.acceptDisclaimer === true && !disclaimerAcceptedAt) {
         disclaimerAcceptedAt = new Date().toISOString();
       }
@@ -530,6 +695,11 @@ export function createProvidersRouteHandler(
 
       const nextConfig: Config = {
         ...savedConfig!,
+        ...(body.acceptDisclaimer === true &&
+        !savedConfig?.third_party_disclaimer_accepted_at &&
+        disclaimerAcceptedAt
+          ? { third_party_disclaimer_accepted_at: disclaimerAcceptedAt }
+          : {}),
         providers: {
           ...(savedConfig?.providers ?? {}),
           [id]: nextProvider,

@@ -1142,7 +1142,6 @@ export default function App() {
               token={token}
               lang={lang}
               t={t}
-              onOpenMrSettings={openMrSettingsFromExternal}
               onProvidersChanged={setProvidersList}
               onBanner={showBanner}
             />

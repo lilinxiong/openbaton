@@ -33,6 +33,9 @@ import { runCodeRabbitMrReview } from "../src/lib/plugins/coderabbit.js";
 import {
   API_PROVIDER_PRESETS,
   assertProviderHostAllowed,
+  fetchProviderBalance,
+  providerSupportsBalance,
+  resolveProviderConsoleUrl,
   resolveProviderModelForMode,
 } from "../src/lib/providers/registry.js";
 import { fixtureAdapterEnv } from "./home.js";
@@ -1115,5 +1118,968 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
     assert.ok(seenYaml2.includes('"!README.md"'));
     assert.equal(fs.readFileSync(path.join(repo2, ".coderabbit.yaml"), "utf8"), originalYaml);
     assert.equal(runGit(repo2, ["status", "--porcelain"]), "");
+  });
+
+  it("(g) unifies global one-time disclaimer and PUT /api/mr/cloud-whitelist sync & removal across CodeRabbit and providers", async () => {
+    const { cwd, env } = isolatedEnv();
+
+    saveConfig(
+      cwd,
+      {
+        schema_version: CONFIG_SCHEMA_VERSION,
+        cli: {},
+        plugins: {
+          coderabbit: {
+            enabled: false,
+            allowed_hosts: [],
+          },
+        },
+        providers: {
+          mimo: {
+            id: "mimo",
+            name: "Xiaomi MiMo",
+            preset: "mimo",
+            protocol: "openai-compatible",
+            base_url: "https://api.xiaomimimo.com/v1",
+            models: ["mimo-v2-flash"],
+            execution_models: [],
+            implementation_models: [],
+            investigation_models: [],
+            review_models: ["mimo-v2-flash"],
+            triage_models: ["mimo-v2-flash"],
+            allowed_hosts: [],
+          },
+        },
+      },
+      { env },
+    );
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+    });
+    openServers.push(ui);
+
+    // Reject addHost before disclaimer is accepted
+    const preDiscRes = await fetch(`${ui.origin}/api/mr/cloud-whitelist`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        addHost: {
+          host: "github.com",
+          confirmRiskAccepted: true,
+          confirmHostMatch: "github.com",
+        },
+      }),
+    });
+    assert.equal(preDiscRes.status, 400);
+
+    // Accept global disclaimer once via POST /api/providers/accept-disclaimer
+    const acceptRes = await fetch(`${ui.origin}/api/providers/accept-disclaimer`, {
+      method: "POST",
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(acceptRes.status, 200);
+    const acceptJson = (await acceptRes.json()) as {
+      ok: boolean;
+      thirdPartyDisclaimerAcceptedAt: string;
+    };
+    assert.equal(acceptJson.ok, true);
+    assert.ok(acceptJson.thirdPartyDisclaimerAcceptedAt);
+
+    // Both GET /api/providers and GET /api/plugins expose thirdPartyDisclaimerAcceptedAt
+    const providersRes = await fetch(`${ui.origin}/api/providers`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    const providersJson = (await providersRes.json()) as {
+      thirdPartyDisclaimerAcceptedAt: string | null;
+      providers: Array<{ id: string; disclaimer_accepted_at?: string }>;
+    };
+    assert.equal(
+      providersJson.thirdPartyDisclaimerAcceptedAt,
+      acceptJson.thirdPartyDisclaimerAcceptedAt,
+    );
+    assert.equal(
+      providersJson.providers[0]?.disclaimer_accepted_at,
+      acceptJson.thirdPartyDisclaimerAcceptedAt,
+    );
+
+    const pluginsRes = await fetch(`${ui.origin}/api/plugins`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    const pluginsJson = (await pluginsRes.json()) as {
+      thirdPartyDisclaimerAcceptedAt: string | null;
+      plugins: { coderabbit: { config: { disclaimer_accepted_at?: string } } };
+    };
+    assert.equal(
+      pluginsJson.thirdPartyDisclaimerAcceptedAt,
+      acceptJson.thirdPartyDisclaimerAcceptedAt,
+    );
+    assert.equal(
+      pluginsJson.plugins.coderabbit.config.disclaimer_accepted_at,
+      acceptJson.thirdPartyDisclaimerAcceptedAt,
+    );
+
+    // Strict double-confirm & non-wildcard validation on PUT /api/mr/cloud-whitelist
+    const wildcardRes = await fetch(`${ui.origin}/api/mr/cloud-whitelist`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        addHost: {
+          host: "*.github.com",
+          confirmRiskAccepted: true,
+          confirmHostMatch: "*.github.com",
+        },
+      }),
+    });
+    assert.equal(wildcardRes.status, 400);
+
+    const mismatchRes = await fetch(`${ui.origin}/api/mr/cloud-whitelist`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        addHost: {
+          host: "github.com",
+          confirmRiskAccepted: true,
+          confirmHostMatch: "gitlab.com",
+        },
+      }),
+    });
+    assert.equal(mismatchRes.status, 400);
+
+    // Valid addHost syncs into cloud_allowed_hosts, plugins.coderabbit, and all providers
+    const addRes = await fetch(`${ui.origin}/api/mr/cloud-whitelist`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        addHost: {
+          host: "github.com",
+          confirmRiskAccepted: true,
+          confirmHostMatch: "github.com",
+        },
+      }),
+    });
+    assert.equal(addRes.status, 200);
+    const addJson = (await addRes.json()) as {
+      ok: boolean;
+      cloudAllowedHosts: string[];
+      thirdPartyDisclaimerAcceptedAt: string | null;
+    };
+    assert.deepEqual(addJson.cloudAllowedHosts, ["github.com"]);
+    assert.equal(
+      addJson.thirdPartyDisclaimerAcceptedAt,
+      acceptJson.thirdPartyDisclaimerAcceptedAt,
+    );
+
+    const afterAddCfg = loadConfig(cwd, { env });
+    assert.deepEqual(afterAddCfg.cloud_allowed_hosts, ["github.com"]);
+    assert.deepEqual(afterAddCfg.plugins?.coderabbit?.allowed_hosts, ["github.com"]);
+    assert.deepEqual(afterAddCfg.providers?.mimo?.allowed_hosts, ["github.com"]);
+
+    // Creating a new provider automatically inherits global disclaimer & cloud_allowed_hosts
+    const createDeepseekRes = await fetch(`${ui.origin}/api/providers/deepseek`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        name: "DeepSeek",
+        preset: "deepseek",
+        protocol: "openai-compatible",
+        base_url: "https://api.deepseek.com/v1",
+        models: ["deepseek-chat"],
+        review_models: ["deepseek-chat"],
+      }),
+    });
+    assert.equal(createDeepseekRes.status, 200);
+    const createdDeepseek = (await createDeepseekRes.json()) as {
+      provider: { disclaimer_accepted_at?: string; allowed_hosts: string[] };
+    };
+    assert.equal(
+      createdDeepseek.provider.disclaimer_accepted_at,
+      acceptJson.thirdPartyDisclaimerAcceptedAt,
+    );
+    assert.deepEqual(createdDeepseek.provider.allowed_hosts, ["github.com"]);
+
+    // removeHost revokes immediately everywhere
+    const removeRes = await fetch(`${ui.origin}/api/mr/cloud-whitelist`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ removeHost: "github.com" }),
+    });
+    assert.equal(removeRes.status, 200);
+    const removeJson = (await removeRes.json()) as { cloudAllowedHosts: string[] };
+    assert.deepEqual(removeJson.cloudAllowedHosts, []);
+
+    const afterRemoveCfg = loadConfig(cwd, { env });
+    assert.deepEqual(afterRemoveCfg.cloud_allowed_hosts ?? [], []);
+    assert.deepEqual(afterRemoveCfg.plugins?.coderabbit?.allowed_hosts, []);
+    assert.deepEqual(afterRemoveCfg.providers?.mimo?.allowed_hosts, []);
+    assert.deepEqual(afterRemoveCfg.providers?.deepseek?.allowed_hosts, []);
+  });
+
+  it("queries DeepSeek and Kimi live balances, redacts secrets on error, and skips HTTP for unsupported presets", async () => {
+    const { env } = isolatedEnv();
+
+    // 1. DeepSeek /user/balance parsing
+    let requestedUrl = "";
+    let requestedAuth = "";
+    const deepseekFetch: ReviewFetchLike = async (input, init) => {
+      requestedUrl = String(input);
+      const headers = new Headers(init?.headers);
+      requestedAuth = headers.get("Authorization") ?? "";
+      return new Response(
+        JSON.stringify({
+          is_available: true,
+          balance_infos: [
+            {
+              currency: "CNY",
+              total_balance: "110.00",
+              granted_balance: "10.00",
+              topped_up_balance: "100.00",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const dsProvider: ApiProviderConfig = {
+      id: "deepseek",
+      name: "DeepSeek",
+      preset: "deepseek",
+      protocol: "openai-compatible",
+      base_url: "https://api.deepseek.com/v1",
+      models: ["deepseek-chat"],
+      execution_models: [],
+      implementation_models: [],
+      investigation_models: [],
+      review_models: [],
+      triage_models: [],
+      allowed_hosts: [],
+    };
+    assert.equal(providerSupportsBalance(dsProvider), true);
+    assert.equal(resolveProviderConsoleUrl(dsProvider), "https://platform.deepseek.com/usage");
+
+    const dsRes = await fetchProviderBalance({
+      provider: dsProvider,
+      apiKey: "sk-ds-secret-123",
+      env,
+      fetchOverride: deepseekFetch,
+    });
+    assert.equal(requestedUrl, "https://api.deepseek.com/user/balance");
+    assert.equal(requestedAuth, "Bearer sk-ds-secret-123");
+    assert.equal(dsRes.ok, true);
+    assert.equal(dsRes.supported, true);
+    assert.equal(dsRes.isAvailable, true);
+    assert.equal(dsRes.consoleUrl, "https://platform.deepseek.com/usage");
+    assert.deepEqual(dsRes.balances, [
+      {
+        currency: "CNY",
+        totalBalance: "110.00",
+        grantedBalance: "10.00",
+        toppedUpBalance: "100.00",
+      },
+    ]);
+
+    // DeepSeek error redaction
+    const dsErrorFetch: ReviewFetchLike = async () =>
+      new Response("Unauthorized for key sk-ds-secret-123", { status: 401 });
+    const dsErrRes = await fetchProviderBalance({
+      provider: dsProvider,
+      apiKey: "sk-ds-secret-123",
+      env,
+      fetchOverride: dsErrorFetch,
+    });
+    assert.equal(dsErrRes.ok, false);
+    assert.equal(dsErrRes.supported, true);
+    assert.ok(dsErrRes.error?.includes("***"));
+    assert.ok(!dsErrRes.error?.includes("sk-ds-secret-123"));
+
+    // 2. Kimi .cn (CNY) and .ai (USD)
+    const kimiUrls: string[] = [];
+    const kimiFetch: ReviewFetchLike = async (input) => {
+      kimiUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            available_balance: 49.59,
+            voucher_balance: 5,
+            cash_balance: 44.59,
+          },
+          status: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const kimiCn: ApiProviderConfig = {
+      ...dsProvider,
+      id: "kimi-cn",
+      name: "Kimi CN",
+      preset: "kimi",
+      base_url: "https://api.moonshot.cn/v1",
+    };
+    const kimiCnRes = await fetchProviderBalance({
+      provider: kimiCn,
+      apiKey: "sk-kimi-cn",
+      env,
+      fetchOverride: kimiFetch,
+    });
+    assert.equal(kimiUrls[0], "https://api.moonshot.cn/v1/users/me/balance");
+    assert.equal(kimiCnRes.ok, true);
+    assert.equal(kimiCnRes.supported, true);
+    assert.equal(kimiCnRes.isAvailable, true);
+    assert.equal(kimiCnRes.consoleUrl, "https://platform.moonshot.cn/console/account");
+    assert.deepEqual(kimiCnRes.balances, [
+      {
+        currency: "CNY",
+        totalBalance: "49.59",
+        grantedBalance: "5.00",
+        toppedUpBalance: "44.59",
+      },
+    ]);
+
+    const kimiAi: ApiProviderConfig = {
+      ...dsProvider,
+      id: "kimi-ai",
+      name: "Kimi AI",
+      preset: "kimi",
+      base_url: "https://api.moonshot.ai",
+    };
+    const kimiAiRes = await fetchProviderBalance({
+      provider: kimiAi,
+      apiKey: "sk-kimi-ai",
+      env,
+      fetchOverride: kimiFetch,
+    });
+    assert.equal(kimiUrls[1], "https://api.moonshot.ai/v1/users/me/balance");
+    assert.equal(kimiAiRes.ok, true);
+    assert.equal(kimiAiRes.consoleUrl, "https://platform.moonshot.ai/console/account");
+    assert.equal(kimiAiRes.balances?.[0]?.currency, "USD");
+
+    // 3. Xiaomi MiMo Pay-as-you-go (/v1/platform/balance) & Token Plan (/v1/platform/token_plan)
+    const mimoUrls: string[] = [];
+    const mimoPaygFetch: ReviewFetchLike = async (input) => {
+      mimoUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          balance_infos: [{ currency: "CNY", total_available: 66.5 }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const mimoProvider: ApiProviderConfig = {
+      ...dsProvider,
+      id: "mimo",
+      name: "Xiaomi MiMo",
+      preset: "mimo",
+      base_url: "https://api.xiaomimimo.com/v1",
+    };
+    assert.equal(providerSupportsBalance(mimoProvider), true);
+    const mimoRes = await fetchProviderBalance({
+      provider: mimoProvider,
+      apiKey: "sk-mimo",
+      env,
+      fetchOverride: mimoPaygFetch,
+    });
+    assert.equal(mimoUrls[0], "https://api.xiaomimimo.com/v1/platform/balance");
+    assert.equal(mimoRes.ok, true);
+    assert.equal(mimoRes.supported, true);
+    assert.equal(mimoRes.isAvailable, true);
+    assert.deepEqual(mimoRes.balances, [{ currency: "CNY", totalBalance: "66.50" }]);
+
+    const mimoTokenPlanFetch: ReviewFetchLike = async (input) => {
+      mimoUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          plan_code: "pro",
+          period: { start_at: "2026-12-01 00:00:00", end_at: "2027-01-01 00:00:00" },
+          quota: {
+            total_credits: 456000000000,
+            used_credits: 26340750440,
+            remaining_credits: 429659249560,
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const mimoPlanProvider: ApiProviderConfig = {
+      ...dsProvider,
+      id: "mimo-plan",
+      name: "Xiaomi MiMo Token Plan",
+      preset: "mimo",
+      base_url: "https://token-plan-cn.xiaomimimo.com/v1",
+    };
+    const mimoPlanRes = await fetchProviderBalance({
+      provider: mimoPlanProvider,
+      apiKey: "sk-mimo-plan",
+      env,
+      fetchOverride: mimoTokenPlanFetch,
+    });
+    assert.equal(mimoUrls[1], "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan");
+    assert.equal(mimoPlanRes.ok, true);
+    assert.equal(mimoPlanRes.supported, true);
+    assert.equal(mimoPlanRes.isAvailable, true);
+    assert.equal(mimoPlanRes.planCode, "pro");
+    assert.deepEqual(mimoPlanRes.quotas, [
+      {
+        name: "Credits",
+        usedPercent: 5.8,
+        used: 26340750440,
+        limit: 456000000000,
+        remaining: 429659249560,
+        unit: "credits",
+        resetsAt: "2027-01-01T00:00:00Z",
+      },
+    ]);
+
+    // 4. Kimi Code Subscription (api.kimi.com/coding/v1/usages)
+    let kimiCodeUrl = "";
+    const kimiCodeFetch: ReviewFetchLike = async (input) => {
+      kimiCodeUrl = String(input);
+      return new Response(
+        JSON.stringify({
+          usage: { limit: 1000, used: 120, remaining: 880, resetTime: "2026-12-25T00:00:00Z" },
+          limits: [
+            {
+              window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+              detail: { limit: 200, used: 50, remaining: 150, resetTime: "2026-12-18T12:00:00Z" },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const kimiCodeProvider: ApiProviderConfig = {
+      ...dsProvider,
+      id: "kimi-code",
+      name: "Kimi Code",
+      preset: "kimi",
+      base_url: "https://api.kimi.com/coding",
+    };
+    assert.equal(providerSupportsBalance(kimiCodeProvider), true);
+    const kimiCodeRes = await fetchProviderBalance({
+      provider: kimiCodeProvider,
+      apiKey: "sk-kimi-code",
+      env,
+      fetchOverride: kimiCodeFetch,
+    });
+    assert.equal(kimiCodeUrl, "https://api.kimi.com/coding/v1/usages");
+    assert.equal(kimiCodeRes.ok, true);
+    assert.equal(kimiCodeRes.supported, true);
+    assert.equal(kimiCodeRes.isAvailable, true);
+    assert.equal(kimiCodeRes.quotas?.length, 2);
+    assert.equal(kimiCodeRes.quotas?.[0]?.name, "7 days");
+    assert.equal(kimiCodeRes.quotas?.[0]?.usedPercent, 12);
+    assert.equal(kimiCodeRes.quotas?.[1]?.name, "5 hours");
+    assert.equal(kimiCodeRes.quotas?.[1]?.usedPercent, 25);
+
+    // 5. Unsupported preset (OpenAI) makes ZERO outbound HTTP requests
+    let openaiCalls = 0;
+    const openaiFetch: ReviewFetchLike = async () => {
+      openaiCalls += 1;
+      return new Response("should not be called", { status: 500 });
+    };
+    const openaiProvider: ApiProviderConfig = {
+      ...dsProvider,
+      id: "openai",
+      name: "OpenAI",
+      preset: "openai",
+      base_url: "https://api.openai.com/v1",
+    };
+    assert.equal(providerSupportsBalance(openaiProvider), false);
+    const openaiRes = await fetchProviderBalance({
+      provider: openaiProvider,
+      apiKey: "sk-openai",
+      env,
+      fetchOverride: openaiFetch,
+    });
+    assert.equal(openaiCalls, 0);
+    assert.equal(openaiRes.ok, true);
+    assert.equal(openaiRes.supported, false);
+    assert.equal(
+      openaiRes.consoleUrl,
+      "https://platform.openai.com/settings/organization/billing/overview",
+    );
+  });
+
+  it("exposes POST /api/providers/:id/balance and attaches balance on /test for supported providers", async () => {
+    const { cwd, env } = isolatedEnv();
+    saveConfig(
+      cwd,
+      {
+        schema_version: CONFIG_SCHEMA_VERSION,
+        cli: {},
+        providers: {
+          deepseek: {
+            id: "deepseek",
+            name: "DeepSeek",
+            preset: "deepseek",
+            protocol: "openai-compatible",
+            base_url: "https://api.deepseek.com/v1",
+            models: ["deepseek-chat"],
+            execution_models: [],
+            implementation_models: [],
+            investigation_models: [],
+            review_models: [],
+            triage_models: [],
+            allowed_hosts: [],
+          },
+          "deepseek-nokey": {
+            id: "deepseek-nokey",
+            name: "DeepSeek NoKey",
+            preset: "deepseek",
+            protocol: "openai-compatible",
+            base_url: "https://api.deepseek.com/v1",
+            models: ["deepseek-chat"],
+            execution_models: [],
+            implementation_models: [],
+            investigation_models: [],
+            review_models: [],
+            triage_models: [],
+            allowed_hosts: [],
+          },
+          mimo: {
+            id: "mimo",
+            name: "Xiaomi MiMo",
+            preset: "mimo",
+            protocol: "openai-compatible",
+            base_url: "https://api.xiaomimimo.com/v1",
+            models: ["mimo-v2-flash"],
+            execution_models: [],
+            implementation_models: [],
+            investigation_models: [],
+            review_models: [],
+            triage_models: [],
+            allowed_hosts: [],
+          },
+          "mimo-plan": {
+            id: "mimo-plan",
+            name: "Xiaomi MiMo Token Plan",
+            preset: "mimo",
+            protocol: "openai-compatible",
+            base_url: "https://token-plan-cn.xiaomimimo.com/v1",
+            models: ["mimo-v2-flash"],
+            execution_models: [],
+            implementation_models: [],
+            investigation_models: [],
+            review_models: [],
+            triage_models: [],
+            allowed_hosts: [],
+          },
+          openai: {
+            id: "openai",
+            name: "OpenAI",
+            preset: "openai",
+            protocol: "openai-compatible",
+            base_url: "https://api.openai.com/v1",
+            models: ["gpt-4.1-mini"],
+            execution_models: [],
+            implementation_models: [],
+            investigation_models: [],
+            review_models: [],
+            triage_models: [],
+            allowed_hosts: [],
+          },
+        },
+      },
+      { env },
+    );
+    setProviderApiKey("deepseek", "sk-ds-route-key", { env });
+    setProviderApiKey("mimo", "sk-mimo-route-key", { env });
+    setProviderApiKey("mimo-plan", "sk-mimo-plan-route-key", { env });
+
+    const mockFetch: ReviewFetchLike = async (input) => {
+      const url = String(input);
+      if (url === "https://api.deepseek.com/v1/models") {
+        return new Response(JSON.stringify({ data: [{ id: "deepseek-chat" }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "https://api.deepseek.com/user/balance") {
+        return new Response(
+          JSON.stringify({
+            is_available: true,
+            balance_infos: [
+              {
+                currency: "CNY",
+                total_balance: "88.50",
+                granted_balance: "8.50",
+                topped_up_balance: "80.00",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.xiaomimimo.com/v1/platform/balance") {
+        return new Response(
+          JSON.stringify({
+            balance_infos: [{ currency: "CNY", total_available: 42.25 }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan") {
+        return new Response(
+          JSON.stringify({
+            plan_code: "pro",
+            period: { start_at: "2026-12-01 00:00:00", end_at: "2027-01-01 00:00:00" },
+            quota: {
+              total_credits: 1000,
+              used_credits: 58,
+              remaining_credits: 942,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("unexpected url", { status: 500 });
+    };
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      heartbeatIntervalMs: 0,
+      autoShutdown: false,
+      providerFetchOverride: mockFetch,
+    });
+    openServers.push(ui);
+
+    // 1. POST /api/providers/deepseek/balance
+    const dsBalRes = await fetch(`${ui.origin}/api/providers/deepseek/balance`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({}),
+    });
+    assert.equal(dsBalRes.status, 200);
+    const dsBalJson = (await dsBalRes.json()) as {
+      ok: boolean;
+      supported: boolean;
+      balances?: Array<{ currency: string; totalBalance: string }>;
+    };
+    assert.equal(dsBalJson.ok, true);
+    assert.equal(dsBalJson.supported, true);
+    assert.equal(dsBalJson.balances?.[0]?.totalBalance, "88.50");
+
+    // 2. POST /api/providers/deepseek-nokey/balance -> 200 with missing key error
+    const noKeyRes = await fetch(`${ui.origin}/api/providers/deepseek-nokey/balance`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({}),
+    });
+    assert.equal(noKeyRes.status, 200);
+    const noKeyJson = (await noKeyRes.json()) as {
+      ok: boolean;
+      supported: boolean;
+      error?: string;
+    };
+    assert.equal(noKeyJson.ok, false);
+    assert.equal(noKeyJson.supported, true);
+    assert.equal(noKeyJson.error, "API key is not configured");
+
+    // 3. POST /api/providers/mimo/balance -> 200 supported: true with MiMo PAYG balance
+    const mimoBalRes = await fetch(`${ui.origin}/api/providers/mimo/balance`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({}),
+    });
+    assert.equal(mimoBalRes.status, 200);
+    const mimoBalJson = (await mimoBalRes.json()) as {
+      ok: boolean;
+      supported: boolean;
+      balances?: Array<{ currency: string; totalBalance: string }>;
+    };
+    assert.equal(mimoBalJson.ok, true);
+    assert.equal(mimoBalJson.supported, true);
+    assert.equal(mimoBalJson.balances?.[0]?.totalBalance, "42.25");
+
+    // 4. POST /api/providers/mimo-plan/balance -> 200 supported: true with Token Plan quotas
+    const mimoPlanRes = await fetch(`${ui.origin}/api/providers/mimo-plan/balance`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({}),
+    });
+    assert.equal(mimoPlanRes.status, 200);
+    const mimoPlanJson = (await mimoPlanRes.json()) as {
+      ok: boolean;
+      supported: boolean;
+      planCode?: string;
+      quotas?: Array<{ name: string; usedPercent: number }>;
+    };
+    assert.equal(mimoPlanJson.ok, true);
+    assert.equal(mimoPlanJson.supported, true);
+    assert.equal(mimoPlanJson.planCode, "pro");
+    assert.equal(mimoPlanJson.quotas?.[0]?.usedPercent, 5.8);
+
+    // 5. POST /api/providers/openai/balance -> 200 supported: false with consoleUrl
+    const openaiBalRes = await fetch(`${ui.origin}/api/providers/openai/balance`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({}),
+    });
+    assert.equal(openaiBalRes.status, 200);
+    const openaiBalJson = (await openaiBalRes.json()) as {
+      ok: boolean;
+      supported: boolean;
+      consoleUrl?: string;
+    };
+    assert.equal(openaiBalJson.ok, true);
+    assert.equal(openaiBalJson.supported, false);
+    assert.equal(
+      openaiBalJson.consoleUrl,
+      "https://platform.openai.com/settings/organization/billing/overview",
+    );
+
+    // 6. POST /api/providers/deepseek/test attaches balance
+    const testRes = await fetch(`${ui.origin}/api/providers/deepseek/test`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({}),
+    });
+    assert.equal(testRes.status, 200);
+    const testJson = (await testRes.json()) as {
+      ok: boolean;
+      balance?: { ok: boolean; balances?: Array<{ totalBalance: string }> };
+    };
+    assert.equal(testJson.ok, true);
+    assert.equal(testJson.balance?.ok, true);
+    assert.equal(testJson.balance?.balances?.[0]?.totalBalance, "88.50");
+  });
+
+  it("exposes GET /api/providers/:id/quota for DeepSeek, Kimi Coding, Moonshot Standard, and Xiaomi MiMo fallback", async () => {
+    const { cwd, env } = isolatedEnv();
+
+    const cfg = normalizeConfig({
+      providers: {
+        deepseek: {
+          id: "deepseek",
+          name: "DeepSeek",
+          preset: "deepseek",
+          protocol: "openai-compatible",
+          base_url: "https://api.deepseek.com/v1",
+          models: ["deepseek-chat"],
+        },
+        "kimi-coding": {
+          id: "kimi-coding",
+          name: "Kimi Coding",
+          preset: "kimi",
+          protocol: "openai-compatible",
+          base_url: "https://api.kimi.com/coding/v1",
+          models: ["kimi-for-coding"],
+        },
+        "kimi-std": {
+          id: "kimi-std",
+          name: "Moonshot Standard",
+          preset: "kimi",
+          protocol: "openai-compatible",
+          base_url: "https://api.moonshot.cn/v1",
+          models: ["moonshot-v1-auto"],
+        },
+        mimo: {
+          id: "mimo",
+          name: "Xiaomi MiMo",
+          preset: "mimo",
+          protocol: "openai-compatible",
+          base_url: "https://api.xiaomimimo.com/v1",
+          models: ["mimo-v2-flash"],
+        },
+        "deepseek-nokey": {
+          id: "deepseek-nokey",
+          name: "DeepSeek No Key",
+          preset: "deepseek",
+          protocol: "openai-compatible",
+          base_url: "https://api.deepseek.com/v1",
+          models: ["deepseek-chat"],
+        },
+      },
+    });
+    saveConfig(cwd, cfg, { env });
+    setProviderApiKey("deepseek", "sk-ds-quota-secret", { env });
+    setProviderApiKey("kimi-coding", "sk-kimi-coding-secret", { env });
+    setProviderApiKey("kimi-std", "sk-moonshot-std-secret", { env });
+    setProviderApiKey("mimo", "sk-mimo-secret", { env });
+
+    const seenUrls: string[] = [];
+    const mockFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      if (url === "https://api.deepseek.com/user/balance") {
+        return new Response(
+          JSON.stringify({
+            is_available: true,
+            balance_infos: [
+              {
+                currency: "CNY",
+                total_balance: "110.00",
+                granted_balance: "10.00",
+                topped_up_balance: "100.00",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.kimi.com/coding/v1/usages") {
+        return new Response(
+          JSON.stringify({
+            user: { membership: { level: "LEVEL_INTERMEDIATE" } },
+            usage: {
+              limit: 1000,
+              used: 150,
+              remaining: 850,
+              resetTime: "2026-12-25T00:00:00Z",
+            },
+            limits: [
+              {
+                window: { duration: 300, timeUnit: "TIME_UNIT_MINUTE" },
+                detail: {
+                  limit: 100,
+                  used: 28,
+                  remaining: 72,
+                  resetTime: "2026-12-18T12:00:00Z",
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.moonshot.cn/v1/users/me/balance") {
+        return new Response(
+          JSON.stringify({
+            data: {
+              available_balance: 49.59,
+              cash_balance: 44.59,
+              voucher_balance: 5,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url === "https://api.xiaomimimo.com/v1/platform/token_plan") {
+        return new Response("Not Found", { status: 404 });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as unknown as ReviewFetchLike;
+
+    const ui = await startUiServer({
+      cwd,
+      env,
+      port: 0,
+      open: false,
+      autoShutdown: false,
+      providerFetchOverride: mockFetch,
+    });
+    openServers.push(ui);
+
+    // 1. DeepSeek /user/balance
+    const dsRes = await fetch(`${ui.origin}/api/providers/deepseek/quota`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(dsRes.status, 200);
+    const dsJson = (await dsRes.json()) as {
+      ok: boolean;
+      providerId: string;
+      quota: {
+        supported: boolean;
+        ok: boolean;
+        kind: string;
+        summary: string;
+        currency?: string;
+        availableBalance?: number;
+      };
+    };
+    assert.equal(dsJson.ok, true);
+    assert.equal(dsJson.providerId, "deepseek");
+    assert.equal(dsJson.quota.supported, true);
+    assert.equal(dsJson.quota.error, undefined);
+    assert.equal(dsJson.quota.ok, true);
+    assert.equal(dsJson.quota.kind, "balance");
+    assert.equal(dsJson.quota.summary, "¥110.00");
+    assert.equal(dsJson.quota.currency, "CNY");
+    assert.equal(dsJson.quota.availableBalance, 110);
+
+    // 2. Kimi Coding /coding/v1/usages
+    const kcRes = await fetch(`${ui.origin}/api/providers/kimi-coding/quota`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(kcRes.status, 200);
+    const kcJson = (await kcRes.json()) as {
+      ok: boolean;
+      quota: {
+        supported: boolean;
+        ok: boolean;
+        kind: string;
+        summary: string;
+        detail?: string;
+        windows?: Array<{ label: string; percentRemaining?: number; remaining?: number; limit?: number }>;
+      };
+    };
+    assert.equal(kcJson.ok, true);
+    assert.equal(kcJson.quota.supported, true);
+    assert.equal(kcJson.quota.ok, true);
+    assert.equal(kcJson.quota.kind, "usage");
+    assert.equal(kcJson.quota.summary, "85% · 5h 72%");
+    assert.ok(kcJson.quota.detail?.includes("LEVEL_INTERMEDIATE"));
+    assert.equal(kcJson.quota.windows?.length, 2);
+    assert.equal(kcJson.quota.windows?.[0]?.percentRemaining, 85);
+    assert.equal(kcJson.quota.windows?.[1]?.label, "5h");
+    assert.equal(kcJson.quota.windows?.[1]?.percentRemaining, 72);
+
+    // 3. Moonshot Standard /v1/users/me/balance
+    const ksRes = await fetch(`${ui.origin}/api/providers/kimi-std/quota`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(ksRes.status, 200);
+    const ksJson = (await ksRes.json()) as {
+      ok: boolean;
+      quota: { supported: boolean; ok: boolean; kind: string; summary: string; currency?: string };
+    };
+    assert.equal(ksJson.ok, true);
+    assert.equal(ksJson.quota.supported, true);
+    assert.equal(ksJson.quota.ok, true);
+    assert.equal(ksJson.quota.kind, "balance");
+    assert.equal(ksJson.quota.summary, "¥49.59");
+    assert.equal(ksJson.quota.currency, "CNY");
+
+    // 4. Xiaomi MiMo graceful unsupported fallback (404 is NOT an error)
+    const mimoRes = await fetch(`${ui.origin}/api/providers/mimo/quota`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(mimoRes.status, 200);
+    const mimoJson = (await mimoRes.json()) as {
+      ok: boolean;
+      quota: { supported: boolean; ok: boolean; kind: string; summary: string; consoleUrl?: string; error?: string };
+    };
+    assert.equal(mimoJson.ok, true);
+    assert.equal(mimoJson.quota.supported, false);
+    assert.equal(mimoJson.quota.ok, true);
+    assert.equal(mimoJson.quota.kind, "unsupported");
+    assert.equal(mimoJson.quota.summary, "Console only");
+    assert.equal(mimoJson.quota.consoleUrl, "https://platform.xiaomimimo.com/console/plan-manage");
+    assert.equal(mimoJson.quota.error, undefined);
+
+    // 5. Missing API key returns cleanly without 500
+    const noKeyRes = await fetch(`${ui.origin}/api/providers/deepseek-nokey/quota`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(noKeyRes.status, 200);
+    const noKeyJson = (await noKeyRes.json()) as {
+      ok: boolean;
+      quota: { supported: boolean; ok: boolean; kind: string; summary: string };
+    };
+    assert.equal(noKeyJson.ok, true);
+    assert.equal(noKeyJson.quota.supported, false);
+    assert.equal(noKeyJson.quota.ok, false);
+    assert.equal(noKeyJson.quota.summary, "No API key");
+
+    assert.ok(seenUrls.includes("https://api.deepseek.com/user/balance"));
+    assert.ok(seenUrls.includes("https://api.kimi.com/coding/v1/usages"));
+    assert.ok(seenUrls.includes("https://api.moonshot.cn/v1/users/me/balance"));
+    assert.ok(seenUrls.includes("https://api.xiaomimimo.com/v1/platform/token_plan"));
   });
 });

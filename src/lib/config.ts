@@ -140,6 +140,8 @@ export interface Config {
   providers?: Record<string, ApiProviderConfig>;
   mr?: MrConfig;
   plugins?: PluginsConfig;
+  third_party_disclaimer_accepted_at?: string;
+  cloud_allowed_hosts?: string[];
 }
 export interface ConfigEnvOptions {
   env?: NodeJS.ProcessEnv;
@@ -845,6 +847,48 @@ export function normalizePluginsConfig(raw: unknown): PluginsConfig | undefined 
   return { coderabbit };
 }
 
+export function getGlobalThirdPartyDisclaimerAcceptedAt(
+  config?: Config,
+): string | undefined {
+  if (!config) return undefined;
+  const globalTs = config.third_party_disclaimer_accepted_at?.trim();
+  if (globalTs) return globalTs;
+  const crTs = config.plugins?.coderabbit?.disclaimer_accepted_at?.trim();
+  if (crTs) return crTs;
+  for (const provider of Object.values(config.providers ?? {})) {
+    const pTs = provider?.disclaimer_accepted_at?.trim();
+    if (pTs) return pTs;
+  }
+  return undefined;
+}
+
+export function getUnifiedCloudAllowedHosts(config?: Config): string[] {
+  if (!config) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const addRaw = (rawHost: unknown) => {
+    if (typeof rawHost !== "string") return;
+    const trimmed = rawHost.trim().toLowerCase();
+    if (!trimmed) return;
+    let normalized = trimmed;
+    try {
+      normalized = normalizeAllowedGitHost(trimmed);
+    } catch {
+      // Keep trimmed host if already persisted
+    }
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      out.push(normalized);
+    }
+  };
+  for (const h of config.cloud_allowed_hosts ?? []) addRaw(h);
+  for (const h of config.plugins?.coderabbit?.allowed_hosts ?? []) addRaw(h);
+  for (const provider of Object.values(config.providers ?? {})) {
+    for (const h of provider?.allowed_hosts ?? []) addRaw(h);
+  }
+  return out;
+}
+
 export function normalizeConfig(raw: unknown): Config {
   const source = isRecord(raw) ? raw : {};
   const rawProxy = isRecord(source.proxy)
@@ -872,6 +916,33 @@ export function normalizeConfig(raw: unknown): Config {
     source.plugins !== undefined && source.plugins !== null
       ? normalizePluginsConfig(source.plugins)
       : undefined;
+  let third_party_disclaimer_accepted_at: string | undefined;
+  if (
+    source.third_party_disclaimer_accepted_at !== undefined &&
+    source.third_party_disclaimer_accepted_at !== null
+  ) {
+    if (typeof source.third_party_disclaimer_accepted_at !== "string") {
+      throw new Error("third_party_disclaimer_accepted_at must be a string");
+    }
+    const trimmed = source.third_party_disclaimer_accepted_at.trim();
+    if (trimmed) third_party_disclaimer_accepted_at = trimmed;
+  }
+  if (
+    source.cloud_allowed_hosts !== undefined &&
+    source.cloud_allowed_hosts !== null &&
+    !Array.isArray(source.cloud_allowed_hosts)
+  ) {
+    throw new Error("Invalid cloud_allowed_hosts: expected array");
+  }
+  const cloud_allowed_hosts: string[] = [];
+  const seenCloudHosts = new Set<string>();
+  for (const entry of Array.isArray(source.cloud_allowed_hosts) ? source.cloud_allowed_hosts : []) {
+    const normalized = normalizeAllowedGitHost(entry);
+    if (!seenCloudHosts.has(normalized)) {
+      seenCloudHosts.add(normalized);
+      cloud_allowed_hosts.push(normalized);
+    }
+  }
   return {
     schema_version: CONFIG_SCHEMA_VERSION,
     ...(proxy ? { proxy } : {}),
@@ -879,6 +950,8 @@ export function normalizeConfig(raw: unknown): Config {
     ...(providers ? { providers } : {}),
     ...(mr ? { mr } : {}),
     ...(plugins ? { plugins } : {}),
+    ...(third_party_disclaimer_accepted_at ? { third_party_disclaimer_accepted_at } : {}),
+    ...(cloud_allowed_hosts.length > 0 ? { cloud_allowed_hosts } : {}),
   };
 }
 export function cliProfileForHost(
@@ -1034,6 +1107,12 @@ function serializeConfig(config: Config): UnknownRecord {
     ...(providers ? { providers } : {}),
     ...(config.mr ? { mr: serializeMrConfig(config.mr) } : {}),
     ...(plugins ? { plugins } : {}),
+    ...(config.third_party_disclaimer_accepted_at
+      ? { third_party_disclaimer_accepted_at: config.third_party_disclaimer_accepted_at }
+      : {}),
+    ...(config.cloud_allowed_hosts?.length
+      ? { cloud_allowed_hosts: [...config.cloud_allowed_hosts] }
+      : {}),
   };
 }
 export function loadConfig(

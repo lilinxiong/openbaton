@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   defaultCodeRabbitPluginConfig,
+  getGlobalThirdPartyDisclaimerAcceptedAt,
   normalizeAllowedGitHost,
   normalizeConfig,
   saveConfig,
@@ -92,9 +93,15 @@ export function createPluginsRouteHandler(
       env,
       subprocessRunner,
     });
+    const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(saved);
+    const effectiveConfig =
+      globalDisclaimer && !base.config.disclaimer_accepted_at
+        ? { ...base.config, disclaimer_accepted_at: globalDisclaimer }
+        : base.config;
     const currentJob = snapshotPluginJob(activeJob ?? lastJob);
     return {
       ...base,
+      config: effectiveConfig,
       activeJob: snapshotPluginJob(activeJob),
       lastJob: snapshotPluginJob(lastJob),
       job: currentJob,
@@ -114,9 +121,11 @@ export function createPluginsRouteHandler(
 
     if (pathname === "/api/plugins") {
       assertMethod(method, "GET");
-      const coderabbit = await buildCodeRabbitStatus();
+      const saved = loadSavedConfigOptional(cwd, env) ?? normalizeConfig({});
+      const coderabbit = await buildCodeRabbitStatus(saved);
       sendJson(res, 200, {
         ok: true,
+        thirdPartyDisclaimerAcceptedAt: getGlobalThirdPartyDisclaimerAcceptedAt(saved) ?? null,
         plugins: { coderabbit },
       });
       return true;
@@ -151,7 +160,8 @@ export function createPluginsRouteHandler(
           }
         : defaultCodeRabbitPluginConfig();
 
-      let disclaimerAcceptedAt = currentCr.disclaimer_accepted_at;
+      const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(baseConfig);
+      let disclaimerAcceptedAt = currentCr.disclaimer_accepted_at ?? globalDisclaimer;
       if (body.acceptDisclaimer === true && !disclaimerAcceptedAt) {
         disclaimerAcceptedAt = new Date().toISOString();
       }
@@ -239,6 +249,11 @@ export function createPluginsRouteHandler(
 
       const nextConfig: Config = {
         ...baseConfig,
+        ...(body.acceptDisclaimer === true &&
+        !baseConfig.third_party_disclaimer_accepted_at &&
+        disclaimerAcceptedAt
+          ? { third_party_disclaimer_accepted_at: disclaimerAcceptedAt }
+          : {}),
         plugins: {
           ...(baseConfig.plugins ?? {}),
           coderabbit: nextCr,

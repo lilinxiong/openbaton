@@ -152,6 +152,7 @@ export interface CodeRabbitPluginStatus {
 
 export interface PluginsStatusResponse {
   ok?: boolean;
+  thirdPartyDisclaimerAcceptedAt?: string | null;
   plugins: {
     coderabbit: CodeRabbitPluginStatus;
   };
@@ -246,16 +247,87 @@ export interface ApiProviderPreset {
   default_models?: string[];
   defaultTriageModel?: string;
   default_triage_model?: string;
+  supportsBalance?: boolean;
+  consoleUrl?: string;
 }
 
 export interface ApiProviderStatus extends ApiProviderConfig {
   hasApiKey: boolean;
   apiKeyHint: string;
   maskedApiKey?: string;
+  supportsBalance?: boolean;
+  consoleUrl?: string;
+}
+
+export interface ProviderBalanceEntry {
+  currency: string;
+  totalBalance: string;
+  grantedBalance?: string;
+  toppedUpBalance?: string;
+}
+
+export interface ProviderQuotaWindow {
+  name: string;
+  usedPercent: number;
+  used?: number;
+  limit?: number;
+  remaining?: number;
+  unit?: string;
+  resetsAt?: string;
+}
+
+export interface ProviderBalanceResult {
+  ok: boolean;
+  supported: boolean;
+  isAvailable?: boolean;
+  balances?: ProviderBalanceEntry[];
+  planCode?: string;
+  quotas?: ProviderQuotaWindow[];
+  consoleUrl?: string;
+  fetchedAt: string;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface FetchProviderBalanceRequest {
+  apiKey?: string;
+  base_url?: string;
+  protocol?: ApiProviderProtocol;
+  preset?: ApiProviderPresetId;
+}
+
+export interface ProviderQuotaWindow {
+  label: string;
+  used?: number;
+  remaining?: number;
+  limit?: number;
+  percentRemaining?: number;
+  resetAt?: string;
+}
+
+export interface ProviderQuotaInfo {
+  supported: boolean;
+  ok: boolean;
+  kind: "balance" | "usage" | "unsupported";
+  summary: string;
+  detail?: string;
+  currency?: string;
+  availableBalance?: number;
+  windows?: ProviderQuotaWindow[];
+  consoleUrl?: string;
+  checkedAt: string;
+  error?: string;
+}
+
+export interface ProviderQuotaResponse {
+  ok: boolean;
+  providerId: string;
+  quota: ProviderQuotaInfo;
 }
 
 export interface ProvidersListResponse {
   ok?: boolean;
+  thirdPartyDisclaimerAcceptedAt?: string | null;
   presets: ApiProviderPreset[] | Record<string, ApiProviderPreset>;
   providers: ApiProviderStatus[] | Record<string, ApiProviderStatus>;
 }
@@ -308,6 +380,7 @@ export interface TestProviderConnectionResponse {
   latencyMs?: number;
   modelsCount?: number;
   models?: string[];
+  balance?: ProviderBalanceResult;
   error?: string;
 }
 
@@ -333,6 +406,8 @@ export interface BatonConfig {
   cli: Record<string, CliProfileSettings>;
   plugins?: PluginsConfig;
   providers?: Record<string, ApiProviderConfig>;
+  third_party_disclaimer_accepted_at?: string;
+  cloud_allowed_hosts?: string[];
 }
 
 export type Config = BatonConfig;
@@ -907,6 +982,18 @@ export interface MrConfigResponse {
   localCliPresets?: Record<MrLocalCliPreset, LocalCliPresetMeta>;
   authSessions: HostAuthSessionSummary[];
   history: MrHistoryEntry[];
+  cloudAllowedHosts?: string[];
+  thirdPartyDisclaimerAcceptedAt?: string | null;
+}
+
+export interface UpdateMrCloudWhitelistRequest {
+  acceptDisclaimer?: boolean;
+  addHost?: UpdateCodeRabbitAddHostRequest;
+  removeHost?: string;
+}
+
+export interface UpdateMrCloudWhitelistResponse extends MrConfigResponse {
+  ok: boolean;
 }
 
 export interface MrAuthRequiredErrorPayload {

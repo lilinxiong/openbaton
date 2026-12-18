@@ -3,9 +3,13 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   CONFIG_SCHEMA_VERSION,
   defaultMrConfig,
+  getGlobalThirdPartyDisclaimerAcceptedAt,
+  getUnifiedCloudAllowedHosts,
+  normalizeAllowedGitHost,
   normalizeConfig,
   normalizeMrConfig,
   saveConfig,
+  type ApiProviderConfig,
   type Config,
   type MrConfig,
 } from "../lib/config.js";
@@ -113,6 +117,8 @@ export interface MrConfigResponse {
   localCliPresets: Record<MrLocalCliPreset, LocalCliPresetMeta>;
   authSessions: HostAuthSessionSummary[];
   history: MrHistoryEntry[];
+  cloudAllowedHosts: string[];
+  thirdPartyDisclaimerAcceptedAt: string | null;
 }
 
 export interface CreateMrRouteHandlerOptions {
@@ -311,6 +317,9 @@ async function buildMrConfigPayload(
     localCliPresets: resolveLocalCliPresets(env),
     authSessions: listHostAuthSummaries({ env }),
     history: await listHistoryOptional(env),
+    cloudAllowedHosts: getUnifiedCloudAllowedHosts(effectiveConfig),
+    thirdPartyDisclaimerAcceptedAt:
+      getGlobalThirdPartyDisclaimerAcceptedAt(effectiveConfig) ?? null,
   };
 }
 
@@ -475,6 +484,138 @@ export function createMrRouteHandler(options: CreateMrRouteHandlerOptions) {
       }
 
       sendJson(res, 200, await buildMrConfigPayload(cwd, env));
+      return true;
+    }
+
+    if (pathname === "/api/mr/cloud-whitelist") {
+      assertMethod(method, "PUT");
+      const body = await readOptionalJsonBody(req);
+      if (!body) {
+        throw new HttpError(400, "Invalid request body: expected JSON object");
+      }
+      if (body.acceptDisclaimer !== undefined && typeof body.acceptDisclaimer !== "boolean") {
+        throw new HttpError(400, "acceptDisclaimer must be a boolean");
+      }
+      if (body.removeHost !== undefined && typeof body.removeHost !== "string") {
+        throw new HttpError(400, "removeHost must be a string");
+      }
+      if (body.addHost !== undefined && !isRecord(body.addHost)) {
+        throw new HttpError(400, "addHost must be an object");
+      }
+
+      const savedConfig = loadSavedConfigOptional(cwd, env);
+      const baseConfig = savedConfig ?? normalizeConfig({});
+      let disclaimerAcceptedAt = getGlobalThirdPartyDisclaimerAcceptedAt(baseConfig);
+      if (body.acceptDisclaimer === true && !disclaimerAcceptedAt) {
+        disclaimerAcceptedAt = new Date().toISOString();
+      }
+      if (body.acceptDisclaimer === false && body.addHost !== undefined) {
+        throw new HttpError(
+          400,
+          "Disclaimer must be accepted before adding allowed hosts",
+        );
+      }
+      if (body.addHost !== undefined && !disclaimerAcceptedAt) {
+        throw new HttpError(
+          400,
+          "Disclaimer must be accepted before adding allowed hosts",
+        );
+      }
+
+      let nextHosts = getUnifiedCloudAllowedHosts(baseConfig);
+
+      if (isRecord(body.addHost)) {
+        if (body.addHost.confirmRiskAccepted !== true) {
+          throw new HttpError(
+            400,
+            "confirmRiskAccepted must be true before adding a Git host to the cloud whitelist",
+          );
+        }
+        let normalizedHost: string;
+        let normalizedConfirm: string;
+        try {
+          normalizedHost = normalizeAllowedGitHost(body.addHost.host);
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : String(error));
+        }
+        try {
+          normalizedConfirm = normalizeAllowedGitHost(body.addHost.confirmHostMatch);
+        } catch (error) {
+          throw new HttpError(
+            400,
+            `Host confirmation mismatch: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+        if (normalizedConfirm !== normalizedHost) {
+          throw new HttpError(
+            400,
+            `Host confirmation mismatch: expected "${normalizedHost}"`,
+          );
+        }
+        if (!nextHosts.includes(normalizedHost)) {
+          nextHosts.push(normalizedHost);
+        }
+      }
+
+      if (typeof body.removeHost === "string") {
+        const rawRemove = body.removeHost.trim().toLowerCase();
+        if (!rawRemove) {
+          throw new HttpError(400, "removeHost must not be empty");
+        }
+        let normalizedRemove = rawRemove;
+        try {
+          normalizedRemove = normalizeAllowedGitHost(rawRemove);
+        } catch {
+          // Allow removing a raw host string even if it was hand-edited
+        }
+        nextHosts = nextHosts.filter(
+          (h) => h.toLowerCase() !== normalizedRemove && h.toLowerCase() !== rawRemove,
+        );
+      }
+
+      const nextProviders: Record<string, ApiProviderConfig> = {};
+      for (const [pid, prov] of Object.entries(baseConfig.providers ?? {})) {
+        if (!prov) continue;
+        nextProviders[pid] = {
+          ...prov,
+          ...(disclaimerAcceptedAt && !prov.disclaimer_accepted_at
+            ? { disclaimer_accepted_at: disclaimerAcceptedAt }
+            : {}),
+          allowed_hosts: [...nextHosts],
+        };
+      }
+
+      const nextConfig: Config = {
+        ...baseConfig,
+        ...(disclaimerAcceptedAt
+          ? { third_party_disclaimer_accepted_at: disclaimerAcceptedAt }
+          : {}),
+        cloud_allowed_hosts: [...nextHosts],
+        ...(baseConfig.plugins?.coderabbit
+          ? {
+              plugins: {
+                ...baseConfig.plugins,
+                coderabbit: {
+                  ...baseConfig.plugins.coderabbit,
+                  ...(disclaimerAcceptedAt && !baseConfig.plugins.coderabbit.disclaimer_accepted_at
+                    ? { disclaimer_accepted_at: disclaimerAcceptedAt }
+                    : {}),
+                  allowed_hosts: [...nextHosts],
+                },
+              },
+            }
+          : {}),
+        ...(Object.keys(nextProviders).length > 0 ? { providers: nextProviders } : {}),
+      };
+
+      try {
+        saveConfig(cwd, nextConfig, { env });
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+
+      const payload = await buildMrConfigPayload(cwd, env);
+      sendJson(res, 200, { ok: true, ...payload });
       return true;
     }
 

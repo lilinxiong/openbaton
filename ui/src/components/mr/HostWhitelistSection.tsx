@@ -514,7 +514,7 @@ export function HostWhitelistSection({
     <div class="plugin-whitelist-section" id={`${idPrefix}-whitelist-section`}>
       <div class="plugin-section-header">
         <h4 class="plugin-section-title">
-          {title ?? t("pluginWhitelistTitle")}
+          {title ?? t("mrUnifiedWhitelistTitle")}
         </h4>
         {hasReusableHosts && (
           <button

@@ -1,6 +1,7 @@
 /** @jsxImportSource preact */
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  acceptGlobalThirdPartyDisclaimer,
   clearMrAuth,
   clearNativeHostCookies,
   fetchMrConfig,
@@ -12,6 +13,7 @@ import {
   saveMrAuthToken,
   saveMrConfig,
   updateCodeRabbitPluginConfig,
+  updateMrCloudWhitelist,
   updateProviderMrAccess,
 } from "../../api";
 import { formatFetchedAt } from "../../i18n";
@@ -258,15 +260,20 @@ export function MrSettingsPanel({
     DEFAULT_FUNNEL_CATEGORIES,
   );
 
-  // CodeRabbit Plugin + Global API Providers live access state
+  // CodeRabbit Plugin + Global API Providers + Unified Cloud Guardrails state
   const [codeRabbit, setCodeRabbit] = useState<CodeRabbitPluginStatus | null>(null);
   const [crBusy, setCrBusy] = useState<boolean>(false);
-  const [crDisclaimerChecked, setCrDisclaimerChecked] = useState<boolean>(false);
   const [providers, setProviders] = useState<ApiProviderStatus[]>([]);
   const [providerBusyIds, setProviderBusyIds] = useState<Record<string, boolean>>({});
-  const [providerDisclaimerChecked, setProviderDisclaimerChecked] = useState<
-    Record<string, boolean>
-  >({});
+  const [globalDisclaimerAcceptedAt, setGlobalDisclaimerAcceptedAt] = useState<string>(
+    () => configData?.thirdPartyDisclaimerAcceptedAt ?? "",
+  );
+  const [globalDisclaimerChecked, setGlobalDisclaimerChecked] = useState<boolean>(false);
+  const [globalDisclaimerBusy, setGlobalDisclaimerBusy] = useState<boolean>(false);
+  const [cloudAllowedHosts, setCloudAllowedHosts] = useState<string[]>(
+    () => [...(configData?.cloudAllowedHosts ?? [])],
+  );
+  const [cloudWhitelistBusy, setCloudWhitelistBusy] = useState<boolean>(false);
   const [cloudNotice, setCloudNotice] = useState<{ type: "success" | "error"; text: string } | null>(
     null,
   );
@@ -307,6 +314,14 @@ export function MrSettingsPanel({
       }
       if (providersRes) {
         setProviders(normalizeProvidersCollection(providersRes.providers));
+      }
+      const resolvedDisclaimer =
+        pluginsRes?.thirdPartyDisclaimerAcceptedAt ||
+        providersRes?.thirdPartyDisclaimerAcceptedAt ||
+        pluginsRes?.plugins?.coderabbit?.config?.disclaimer_accepted_at ||
+        "";
+      if (resolvedDisclaimer) {
+        setGlobalDisclaimerAcceptedAt(resolvedDisclaimer);
       }
     } catch {
       // ignore background load errors
@@ -380,6 +395,10 @@ export function MrSettingsPanel({
       })),
     );
     setSessions([...(configData.authSessions ?? [])]);
+    setCloudAllowedHosts([...(configData.cloudAllowedHosts ?? [])]);
+    if (configData.thirdPartyDisclaimerAcceptedAt) {
+      setGlobalDisclaimerAcceptedAt(configData.thirdPartyDisclaimerAcceptedAt);
+    }
   }, [configData]);
 
   const builtinEngines = useMemo(
@@ -630,7 +649,86 @@ export function MrSettingsPanel({
     setLocalCliFormError(null);
   };
 
-  /* ---------- CodeRabbit & Global Provider MR Access / Whitelist Handlers ---------- */
+  /* ---------- Unified Cloud Guardrails & CodeRabbit / Global Provider Toggles ---------- */
+
+  const handleAcceptGlobalDisclaimer = async () => {
+    if (globalDisclaimerBusy || !globalDisclaimerChecked) return;
+    setGlobalDisclaimerBusy(true);
+    setCloudNotice(null);
+    try {
+      const res = await acceptGlobalThirdPartyDisclaimer(token);
+      const ts = res.thirdPartyDisclaimerAcceptedAt;
+      setGlobalDisclaimerAcceptedAt(ts);
+      setGlobalDisclaimerChecked(false);
+      setCodeRabbit((prev) =>
+        prev
+          ? {
+              ...prev,
+              config: {
+                ...prev.config,
+                disclaimer_accepted_at: prev.config.disclaimer_accepted_at || ts,
+              },
+            }
+          : prev,
+      );
+      setProviders((prev) =>
+        prev.map((p) => ({
+          ...p,
+          disclaimer_accepted_at: p.disclaimer_accepted_at || ts,
+        })),
+      );
+      await syncMrConfigFromServer();
+    } catch (err) {
+      setCloudNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setGlobalDisclaimerBusy(false);
+    }
+  };
+
+  const handleCloudWhitelistAddHost = async (payload: UpdateCodeRabbitAddHostRequest) => {
+    setCloudWhitelistBusy(true);
+    setCloudNotice(null);
+    try {
+      const res = await updateMrCloudWhitelist(token, {
+        acceptDisclaimer: true,
+        addHost: payload,
+      });
+      const nextHosts = [...(res.cloudAllowedHosts ?? [])];
+      setCloudAllowedHosts(nextHosts);
+      if (res.thirdPartyDisclaimerAcceptedAt) {
+        setGlobalDisclaimerAcceptedAt(res.thirdPartyDisclaimerAcceptedAt);
+      }
+      skipNextConfigHydrateRef.current = true;
+      onConfigUpdated(res);
+      await refreshCloudAccessState();
+    } finally {
+      setCloudWhitelistBusy(false);
+    }
+  };
+
+  const handleCloudWhitelistRemoveHost = async (host: string) => {
+    if (cloudWhitelistBusy) return;
+    setCloudWhitelistBusy(true);
+    setCloudNotice(null);
+    try {
+      const res = await updateMrCloudWhitelist(token, { removeHost: host });
+      const nextHosts = [...(res.cloudAllowedHosts ?? [])];
+      setCloudAllowedHosts(nextHosts);
+      skipNextConfigHydrateRef.current = true;
+      onConfigUpdated(res);
+      await refreshCloudAccessState();
+    } catch (err) {
+      setCloudNotice({
+        type: "error",
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setCloudWhitelistBusy(false);
+    }
+  };
 
   const handleCodeRabbitToggle = async (nextEnabled: boolean) => {
     if (crBusy) return;
@@ -639,57 +737,16 @@ export function MrSettingsPanel({
     try {
       const res = await updateCodeRabbitPluginConfig(token, {
         enabled: nextEnabled,
-        ...(nextEnabled && !codeRabbit?.config.disclaimer_accepted_at && crDisclaimerChecked
+        ...(nextEnabled &&
+        !codeRabbit?.config.disclaimer_accepted_at &&
+        (hasGlobalDisclaimer || globalDisclaimerChecked)
           ? { acceptDisclaimer: true }
           : {}),
       });
       setCodeRabbit(res.plugin);
-      await syncMrConfigFromServer();
-    } catch (err) {
-      setCloudNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setCrBusy(false);
-    }
-  };
-
-  const handleCodeRabbitAcceptDisclaimer = async () => {
-    if (crBusy || !crDisclaimerChecked) return;
-    setCrBusy(true);
-    setCloudNotice(null);
-    try {
-      const res = await updateCodeRabbitPluginConfig(token, { acceptDisclaimer: true });
-      setCodeRabbit(res.plugin);
-      setCrDisclaimerChecked(false);
-      await syncMrConfigFromServer();
-    } catch (err) {
-      setCloudNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setCrBusy(false);
-    }
-  };
-
-  const handleCodeRabbitAddHost = async (payload: UpdateCodeRabbitAddHostRequest) => {
-    const res = await updateCodeRabbitPluginConfig(token, {
-      acceptDisclaimer: true,
-      addHost: payload,
-    });
-    setCodeRabbit(res.plugin);
-    await syncMrConfigFromServer();
-  };
-
-  const handleCodeRabbitRemoveHost = async (host: string) => {
-    if (crBusy) return;
-    setCrBusy(true);
-    setCloudNotice(null);
-    try {
-      const res = await updateCodeRabbitPluginConfig(token, { removeHost: host });
-      setCodeRabbit(res.plugin);
+      if (res.plugin.config.disclaimer_accepted_at) {
+        setGlobalDisclaimerAcceptedAt((prev) => prev || res.plugin.config.disclaimer_accepted_at || "");
+      }
       await syncMrConfigFromServer();
     } catch (err) {
       setCloudNotice({
@@ -712,11 +769,16 @@ export function MrSettingsPanel({
     try {
       const res = await updateProviderMrAccess(token, provider.id, {
         mrEnabled: nextEnabled,
-        ...(nextEnabled && !provider.disclaimer_accepted_at && providerDisclaimerChecked[provider.id]
+        ...(nextEnabled &&
+        !provider.disclaimer_accepted_at &&
+        (hasGlobalDisclaimer || globalDisclaimerChecked)
           ? { acceptDisclaimer: true }
           : {}),
       });
       updateProviderLocal(res.provider);
+      if (res.provider.disclaimer_accepted_at) {
+        setGlobalDisclaimerAcceptedAt((prev) => prev || res.provider.disclaimer_accepted_at || "");
+      }
       await syncMrConfigFromServer();
     } catch (err) {
       setCloudNotice({
@@ -726,70 +788,6 @@ export function MrSettingsPanel({
     } finally {
       setProviderBusyIds((prev) => ({ ...prev, [provider.id]: false }));
     }
-  };
-
-  const handleProviderAcceptDisclaimer = async (provider: ApiProviderStatus) => {
-    if (providerBusyIds[provider.id] || !providerDisclaimerChecked[provider.id]) return;
-    setProviderBusyIds((prev) => ({ ...prev, [provider.id]: true }));
-    setCloudNotice(null);
-    try {
-      const res = await updateProviderMrAccess(token, provider.id, { acceptDisclaimer: true });
-      updateProviderLocal(res.provider);
-      setProviderDisclaimerChecked((prev) => ({ ...prev, [provider.id]: false }));
-      await syncMrConfigFromServer();
-    } catch (err) {
-      setCloudNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setProviderBusyIds((prev) => ({ ...prev, [provider.id]: false }));
-    }
-  };
-
-  const handleProviderAddHost = async (
-    providerId: string,
-    payload: UpdateCodeRabbitAddHostRequest,
-  ) => {
-    const res = await updateProviderMrAccess(token, providerId, {
-      acceptDisclaimer: true,
-      addHost: payload,
-    });
-    updateProviderLocal(res.provider);
-    await syncMrConfigFromServer();
-  };
-
-  const handleProviderRemoveHost = async (providerId: string, host: string) => {
-    if (providerBusyIds[providerId]) return;
-    setProviderBusyIds((prev) => ({ ...prev, [providerId]: true }));
-    setCloudNotice(null);
-    try {
-      const res = await updateProviderMrAccess(token, providerId, { removeHost: host });
-      updateProviderLocal(res.provider);
-      await syncMrConfigFromServer();
-    } catch (err) {
-      setCloudNotice({
-        type: "error",
-        text: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      setProviderBusyIds((prev) => ({ ...prev, [providerId]: false }));
-    }
-  };
-
-  const handleProviderReuseCodeRabbitHosts = async (
-    providerId: string,
-    hosts: readonly string[],
-  ) => {
-    const res = await updateProviderMrAccess(token, providerId, {
-      acceptDisclaimer: true,
-      importFromCodeRabbit: {
-        confirmRiskAccepted: true,
-        hosts: [...hosts],
-      },
-    });
-    updateProviderLocal(res.provider);
-    await syncMrConfigFromServer();
   };
 
   const handleAddWorkspaceDir = () => {
@@ -982,10 +980,15 @@ export function MrSettingsPanel({
   };
 
   const codeRabbitInstalled = Boolean(codeRabbit?.installed);
-  const codeRabbitHosts = codeRabbit?.config.allowed_hosts ?? [];
-  const codeRabbitDisclaimerAccepted = Boolean(codeRabbit?.config.disclaimer_accepted_at);
+  const effectiveDisclaimerAcceptedAt =
+    globalDisclaimerAcceptedAt ||
+    configData?.thirdPartyDisclaimerAcceptedAt ||
+    codeRabbit?.config.disclaimer_accepted_at ||
+    providers.find((p) => p.disclaimer_accepted_at)?.disclaimer_accepted_at ||
+    "";
+  const hasGlobalDisclaimer = Boolean(effectiveDisclaimerAcceptedAt);
   const canToggleCodeRabbit =
-    codeRabbitInstalled && (codeRabbitDisclaimerAccepted || crDisclaimerChecked);
+    codeRabbitInstalled && (hasGlobalDisclaimer || globalDisclaimerChecked);
 
   return (
     <div class="mr-settings-scroll">
@@ -1047,23 +1050,6 @@ export function MrSettingsPanel({
                 <span class="toggle-track"><span class="toggle-thumb" /></span>
                 <span>{autoReview ? t("enabled") : t("disabled")}</span>
               </label>
-            </div>
-
-            <div class="pref-row">
-              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-                <div class="pref-row-label">{t("mrModeLabel")}</div>
-                <div class="field-hint">{t("mrModeHint")}</div>
-              </div>
-              <select
-                class="select mr-settings-select"
-                value={mode}
-                onChange={(e) =>
-                  setMode((e.currentTarget as HTMLSelectElement).value as MrCollaborationMode)
-                }
-              >
-                <option value="cross_review">{t("mrModeCrossReview")}</option>
-                <option value="load_balance">{t("mrModeLoadBalance")}</option>
-              </select>
             </div>
           </div>
         </div>
@@ -1205,6 +1191,25 @@ export function MrSettingsPanel({
             </div>
           </div>
 
+          <div class="pref-rows" style={{ marginBottom: "14px" }}>
+            <div class="pref-row">
+              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                <div class="pref-row-label">{t("mrModeLabel")}</div>
+                <div class="field-hint">{t("mrModeHint")}</div>
+              </div>
+              <select
+                class="select mr-settings-select"
+                value={mode}
+                onChange={(e) =>
+                  setMode((e.currentTarget as HTMLSelectElement).value as MrCollaborationMode)
+                }
+              >
+                <option value="cross_review">{t("mrModeCrossReview")}</option>
+                <option value="load_balance">{t("mrModeLoadBalance")}</option>
+              </select>
+            </div>
+          </div>
+
           {cloudNotice && (
             <div class={`notice ${cloudNotice.type}`} style={{ marginBottom: "12px" }}>
               <span>{cloudNotice.text}</span>
@@ -1220,41 +1225,132 @@ export function MrSettingsPanel({
             {t("mrL2CloudSectionHint")}
           </div>
 
-          {/* CodeRabbit Review Card */}
-          <div class="mr-engine-card mr-cloud-engine-card" id="mr-coderabbit-access-card">
-            <div class="mr-engine-card-top">
-              <div class="mr-engine-card-info">
-                <strong>{t("mrCodeRabbitCardTitle")}</strong>
-                <span class="badge mono">coderabbit</span>
-                <span class={`badge ${codeRabbitInstalled ? "enabled" : "warn"}`}>
-                  {codeRabbitInstalled
-                    ? t("pluginInstalledBadge")
-                    : t("pluginNotInstalledBadge")}
+          {/* Global One-Time Third-Party Cloud Disclaimer */}
+          <div
+            class={`plugin-disclaimer-card${hasGlobalDisclaimer ? " is-accepted" : ""}`}
+            id="mr-global-disclaimer-card"
+            style={{ marginBottom: "12px" }}
+          >
+            {hasGlobalDisclaimer ? (
+              <div class="plugin-disclaimer-compact-row">
+                <span class="plugin-disclaimer-compact-text" id="mr-global-disclaimer-accepted-badge">
+                  {t("mrUnifiedDisclaimerAccepted", {
+                    time:
+                      formatFetchedAt(effectiveDisclaimerAcceptedAt, "zh-CN") ||
+                      effectiveDisclaimerAcceptedAt,
+                  })}
                 </span>
-                {codeRabbitInstalled && (
-                  <span
-                    class={`badge ${codeRabbit?.auth?.authenticated ? "enabled" : "warn"}`}
-                  >
-                    {codeRabbit?.auth?.authenticated
-                      ? t("pluginAuthAuthenticated")
-                      : t("pluginAuthNotLoggedIn")}
-                  </span>
-                )}
               </div>
-              <div class="mr-engine-card-actions">
-                {onOpenPlugins && (
+            ) : (
+              <>
+                <div class="plugin-disclaimer-header">
+                  <span class="dot warn" aria-hidden="true" />
+                  <h4 class="plugin-section-title">{t("mrUnifiedDisclaimerLabel")}</h4>
+                </div>
+                <div class="field-hint">{t("mrUnifiedDisclaimerRequired")}</div>
+                <div class="plugin-disclaimer-ack-row">
+                  <label class="plugin-confirm-checkbox-row" htmlFor="chk-mr-global-disclaimer">
+                    <input
+                      id="chk-mr-global-disclaimer"
+                      type="checkbox"
+                      checked={globalDisclaimerChecked}
+                      disabled={globalDisclaimerBusy}
+                      onChange={(e) =>
+                        setGlobalDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
+                      }
+                    />
+                    <span>{t("mrProviderDisclaimerQuickAccept")}</span>
+                  </label>
                   <button
                     type="button"
-                    class="btn btn-sm"
-                    id="btn-mr-open-plugins"
-                    onClick={onOpenPlugins}
+                    class="btn btn-sm btn-primary"
+                    id="btn-mr-accept-global-disclaimer"
+                    disabled={!globalDisclaimerChecked || globalDisclaimerBusy}
+                    onClick={() => void handleAcceptGlobalDisclaimer()}
                   >
-                    {t("mrCodeRabbitManageBtn")}
+                    {t("mrUnifiedDisclaimerAcceptBtn")}
                   </button>
-                )}
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* ONE Unified Cloud Git Host Whitelist */}
+          <HostWhitelistSection
+            idPrefix="mr-cloud"
+            serviceName={t("mrUnifiedDisclaimerLabel")}
+            title={t("mrUnifiedWhitelistTitle")}
+            allowedHosts={cloudAllowedHosts}
+            disclaimerPoints={[
+              t("providerDisclaimerP1"),
+              t("providerDisclaimerP2"),
+              t("providerDisclaimerP3"),
+              t("pluginDisclaimerP4"),
+            ]}
+            saving={cloudWhitelistBusy}
+            t={t}
+            onAddHost={handleCloudWhitelistAddHost}
+            onRemoveHost={handleCloudWhitelistRemoveHost}
+          />
+
+          {/* L2 Cloud Engines: Single-Row Toggle Cards */}
+          <div class="mr-engine-group-header" style={{ marginTop: "14px" }}>
+            <div class="mr-engine-group-title">{t("mrL2EnginesSectionTitle")}</div>
+            <div class="mr-engine-card-actions">
+              {onOpenPlugins && (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  id="btn-mr-open-plugins"
+                  onClick={onOpenPlugins}
+                >
+                  {t("mrCodeRabbitManageBtn")}
+                </button>
+              )}
+              {onOpenProviders && (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  id="btn-mr-open-providers"
+                  onClick={onOpenProviders}
+                >
+                  {t("mrGlobalProvidersManageBtn")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div class="mr-engine-cards">
+            {/* CodeRabbit Review Single-Row Toggle Card */}
+            <div class="mr-engine-card" id="mr-coderabbit-access-card">
+              <div class="mr-engine-card-top">
+                <div class="mr-engine-card-info">
+                  <strong>{t("mrCodeRabbitCardTitle")}</strong>
+                  <span class="badge mono">coderabbit</span>
+                  <span class={`badge ${codeRabbitInstalled ? "enabled" : "warn"}`}>
+                    {codeRabbitInstalled
+                      ? t("pluginInstalledBadge")
+                      : t("pluginNotInstalledBadge")}
+                  </span>
+                  {codeRabbitInstalled && (
+                    <span
+                      class={`badge ${codeRabbit?.auth?.authenticated ? "enabled" : "warn"}`}
+                    >
+                      {codeRabbit?.auth?.authenticated
+                        ? t("pluginAuthAuthenticated")
+                        : t("pluginAuthNotLoggedIn")}
+                    </span>
+                  )}
+                </div>
                 <label
                   class={`toggle ${!canToggleCodeRabbit ? "is-disabled" : ""}`}
-                  title={!codeRabbitInstalled ? t("mrCodeRabbitNeedInstallHint") : undefined}
+                  title={
+                    !codeRabbitInstalled
+                      ? t("mrCodeRabbitNeedInstallHint")
+                      : !hasGlobalDisclaimer
+                        ? t("mrCodeRabbitNeedDisclaimer")
+                        : undefined
+                  }
                 >
                   <input
                     id="toggle-mr-coderabbit-enabled"
@@ -1266,103 +1362,27 @@ export function MrSettingsPanel({
                     }
                   />
                   <span class="toggle-track"><span class="toggle-thumb" /></span>
-                  <span>{t("pluginEnableToggleLabel")}</span>
                 </label>
               </div>
             </div>
 
-            {!codeRabbitInstalled && (
-              <div class="field-hint" style={{ marginTop: "6px" }}>
-                {t("mrCodeRabbitNeedInstallHint")}
-              </div>
-            )}
-
-            {codeRabbitDisclaimerAccepted ? (
-              <div class="field-hint" style={{ marginTop: "6px" }}>
-                <span class="badge enabled">
-                  {t("pluginDisclaimerAcceptedAt", {
-                    time:
-                      formatFetchedAt(codeRabbit?.config.disclaimer_accepted_at, "zh-CN") ||
-                      codeRabbit?.config.disclaimer_accepted_at ||
-                      "",
-                  })}
-                </span>
+            {/* Global API Providers Single-Row Toggle Cards */}
+            {providers.length === 0 ? (
+              <div class="field-hint" style={{ padding: "6px 0" }}>
+                {t("mrGlobalProvidersEmpty")}
               </div>
             ) : (
-              <div class="plugin-disclaimer-ack-row" style={{ marginTop: "8px" }}>
-                <label class="plugin-confirm-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={crDisclaimerChecked}
-                    disabled={crBusy}
-                    onChange={(e) =>
-                      setCrDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
-                    }
-                  />
-                  <span>{t("mrProviderDisclaimerQuickAccept")}</span>
-                </label>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-primary"
-                  disabled={!crDisclaimerChecked || crBusy}
-                  onClick={() => void handleCodeRabbitAcceptDisclaimer()}
-                >
-                  {t("pluginDisclaimerAcceptBtn")}
-                </button>
-              </div>
-            )}
-
-            <HostWhitelistSection
-              idPrefix="mr-coderabbit"
-              serviceName="CodeRabbit"
-              allowedHosts={codeRabbitHosts}
-              disclaimerPoints={[
-                t("pluginDisclaimerP1"),
-                t("pluginDisclaimerP2"),
-                t("pluginDisclaimerP3"),
-                t("pluginDisclaimerP4"),
-              ]}
-              saving={crBusy}
-              t={t}
-              onAddHost={handleCodeRabbitAddHost}
-              onRemoveHost={handleCodeRabbitRemoveHost}
-            />
-          </div>
-
-          {/* Global API Providers List */}
-          <div class="mr-engine-group-header" style={{ marginTop: "14px" }}>
-            <div class="mr-engine-group-title">{t("mrGlobalProvidersTitle")}</div>
-            {onOpenProviders && (
-              <button
-                type="button"
-                class="btn btn-sm"
-                id="btn-mr-open-providers"
-                onClick={onOpenProviders}
-              >
-                {t("mrGlobalProvidersManageBtn")}
-              </button>
-            )}
-          </div>
-
-          {providers.length === 0 ? (
-            <div class="field-hint" style={{ padding: "6px 0" }}>
-              {t("mrGlobalProvidersEmpty")}
-            </div>
-          ) : (
-            <div class="mr-engine-cards">
-              {providers.map((provider) => {
+              providers.map((provider) => {
                 const busy = Boolean(providerBusyIds[provider.id]);
-                const disclaimerAccepted = Boolean(provider.disclaimer_accepted_at);
                 const reviewModel = provider.review_models?.[0] || provider.models?.[0];
                 const triageModel = provider.triage_models?.[0];
                 const canToggle =
-                  provider.hasApiKey &&
-                  (disclaimerAccepted || Boolean(providerDisclaimerChecked[provider.id]));
+                  provider.hasApiKey && (hasGlobalDisclaimer || globalDisclaimerChecked);
 
                 return (
                   <div
                     key={provider.id}
-                    class="mr-engine-card mr-cloud-engine-card"
+                    class="mr-engine-card"
                     id={`mr-provider-card-${provider.id}`}
                   >
                     <div class="mr-engine-card-top">
@@ -1388,96 +1408,36 @@ export function MrSettingsPanel({
                             : t("providerApiKeyNotSet")}
                         </span>
                       </div>
-                      <div class="mr-engine-card-actions">
-                        <label
-                          class={`toggle ${!canToggle ? "is-disabled" : ""}`}
-                          title={
-                            !provider.hasApiKey
-                              ? t("mrProviderNeedKeyHint")
-                              : !disclaimerAccepted
-                                ? t("mrProviderNeedDisclaimer")
-                                : undefined
+                      <label
+                        class={`toggle ${!canToggle ? "is-disabled" : ""}`}
+                        title={
+                          !provider.hasApiKey
+                            ? t("mrProviderNeedKeyHint")
+                            : !hasGlobalDisclaimer
+                              ? t("mrProviderNeedDisclaimer")
+                              : undefined
+                        }
+                      >
+                        <input
+                          id={`toggle-mr-provider-${provider.id}`}
+                          type="checkbox"
+                          checked={Boolean(provider.mr_enabled)}
+                          disabled={!canToggle || busy}
+                          onChange={(e) =>
+                            void handleProviderToggleMr(
+                              provider,
+                              (e.currentTarget as HTMLInputElement).checked,
+                            )
                           }
-                        >
-                          <input
-                            id={`toggle-mr-provider-${provider.id}`}
-                            type="checkbox"
-                            checked={Boolean(provider.mr_enabled)}
-                            disabled={!canToggle || busy}
-                            onChange={(e) =>
-                              void handleProviderToggleMr(
-                                provider,
-                                (e.currentTarget as HTMLInputElement).checked,
-                              )
-                            }
-                          />
-                          <span class="toggle-track"><span class="toggle-thumb" /></span>
-                          <span>{t("mrProviderParticipateToggle")}</span>
-                        </label>
-                      </div>
+                        />
+                        <span class="toggle-track"><span class="toggle-thumb" /></span>
+                      </label>
                     </div>
-
-                    {!provider.hasApiKey && (
-                      <div class="field-hint" style={{ marginTop: "6px" }}>
-                        {t("mrProviderNeedKeyHint")}
-                      </div>
-                    )}
-
-                    {!disclaimerAccepted && (
-                      <div class="plugin-disclaimer-ack-row" style={{ marginTop: "8px" }}>
-                        <label class="plugin-confirm-checkbox-row">
-                          <input
-                            type="checkbox"
-                            checked={Boolean(providerDisclaimerChecked[provider.id])}
-                            disabled={busy}
-                            onChange={(e) =>
-                              setProviderDisclaimerChecked((prev) => ({
-                                ...prev,
-                                [provider.id]: (e.currentTarget as HTMLInputElement).checked,
-                              }))
-                            }
-                          />
-                          <span>{t("mrProviderDisclaimerQuickAccept")}</span>
-                        </label>
-                        <button
-                          type="button"
-                          class="btn btn-sm btn-primary"
-                          disabled={!providerDisclaimerChecked[provider.id] || busy}
-                          onClick={() => void handleProviderAcceptDisclaimer(provider)}
-                        >
-                          {t("providerDisclaimerAcceptBtn")}
-                        </button>
-                      </div>
-                    )}
-
-                    <HostWhitelistSection
-                      idPrefix={`mr-provider-${provider.id}`}
-                      serviceName={provider.name}
-                      allowedHosts={provider.allowed_hosts ?? []}
-                      disclaimerPoints={[
-                        t("providerDisclaimerP1"),
-                        t("providerDisclaimerP2"),
-                        t("providerDisclaimerP3"),
-                      ]}
-                      saving={busy}
-                      t={t}
-                      onAddHost={(payload) => handleProviderAddHost(provider.id, payload)}
-                      onRemoveHost={(host) => handleProviderRemoveHost(provider.id, host)}
-                      reuseWhitelist={
-                        codeRabbitHosts.length > 0
-                          ? {
-                              hosts: codeRabbitHosts,
-                              onReuseHosts: (hosts) =>
-                                handleProviderReuseCodeRabbitHosts(provider.id, hosts),
-                            }
-                          : undefined
-                      }
-                    />
                   </div>
                 );
-              })}
-            </div>
-          )}
+              })
+            )}
+          </div>
 
           {/* Built-in Local Agents */}
           <div class="mr-engine-group-title" style={{ marginTop: "16px" }}>
