@@ -680,7 +680,7 @@ export function FileTreeSidebar({
                 </button>
                 <button
                   type="button"
-                  class={`mr-chip mr-risk-pill-clean ${effectiveRiskCategory === "clean" ? "active" : ""}`}
+                  class={`mr-chip ${effectiveRiskCategory === "clean" ? "active" : ""}`}
                   aria-pressed={effectiveRiskCategory === "clean"}
                   onClick={() => handleSelectRiskCategory("clean")}
                 >
