@@ -44,14 +44,22 @@ export function MrSettingsPanel({
               <h2 class="card-title">{t("mrSettingsTitle")}</h2>
               <div class="card-subtitle">{t("mrSettingsSubtitle")}</div>
             </div>
-            <button
-              type="button"
-              class="btn btn-primary"
-              disabled={s.saving || !configData}
-              onClick={() => void s.handleSaveSettings()}
-            >
-              {s.saving ? t("mrSavingSettingsBtn") : t("mrSaveSettingsBtn")}
-            </button>
+            <div class="mr-settings-save-group">
+              {s.isDirty && (
+                <span class="mr-settings-dirty-badge">
+                  <span class="dot warn" />
+                  <span>{t("dirtyWarning")}</span>
+                </span>
+              )}
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={s.saving || !configData}
+                onClick={() => void s.handleSaveSettings()}
+              >
+                {s.saving ? t("mrSavingSettingsBtn") : t("mrSaveSettingsBtn")}
+              </button>
+            </div>
           </div>
 
           {s.saveNotice && (
@@ -120,6 +128,7 @@ export function MrSettingsPanel({
           funnelL1Enabled={s.funnelL1Enabled}
           funnelL1ProviderId={s.funnelL1ProviderId}
           funnelL1Model={s.funnelL1Model}
+          funnelCustomPrompt={s.funnelCustomPrompt}
           funnelCategories={s.funnelCategories}
           l1TriageOptions={s.l1TriageOptions}
           selectedL1Option={s.selectedL1Option}
@@ -127,6 +136,7 @@ export function MrSettingsPanel({
           onL1EnabledChange={s.setFunnelL1Enabled}
           onL1ProviderChange={s.setFunnelL1ProviderId}
           onL1ModelChange={s.setFunnelL1Model}
+          onFunnelCustomPromptChange={s.setFunnelCustomPrompt}
           onToggleCategory={s.toggleFunnelCategory}
           onOpenProviders={onOpenProviders}
         />
@@ -241,6 +251,12 @@ export function MrSettingsPanel({
         />
 
         <div class="mr-settings-bottom-save">
+          {s.isDirty && (
+            <span class="mr-settings-dirty-badge">
+              <span class="dot warn" />
+              <span>{t("dirtyWarning")}</span>
+            </span>
+          )}
           <button
             type="button"
             class="btn btn-primary"

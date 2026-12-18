@@ -11,6 +11,7 @@ import type {
   MrReviewEngineKind,
   MrShortcutsConfig,
   MrTriageCategory,
+  ResolvedEngineSummary,
 } from "../../../types";
 import { resolveShortcuts } from "../shortcuts";
 
@@ -205,6 +206,108 @@ export function deriveLoginInfo(
   }
 }
 
+function serializeComparableEngines(
+  engines: ReadonlyArray<Pick<
+    ResolvedEngineSummary,
+    "id" | "name" | "kind" | "enabled" | "cli" | "cliPreset" | "command" | "args" | "model" | "useProxy"
+  >>,
+  providers: readonly ApiProviderStatus[],
+): MrReviewEngineConfig[] {
+  const providerIdSet = new Set(providers.map((p) => p.id));
+  return engines
+    .filter(
+      (e) =>
+        e.kind !== "plugin" &&
+        !e.id.startsWith("provider:") &&
+        !(e.kind === "api-key" && providerIdSet.has(e.id)),
+    )
+    .map((e) =>
+      e.kind === "builtin-cli"
+        ? {
+            id: e.id,
+            name: e.name,
+            kind: "builtin-cli",
+            enabled: e.enabled,
+            ...(e.cli ? { cli: e.cli } : {}),
+            ...(e.model ? { model: e.model } : {}),
+          }
+        : {
+            id: e.id,
+            name: e.name,
+            kind: "local-cli",
+            enabled: e.enabled,
+            ...(e.cliPreset ? { cliPreset: e.cliPreset } : {}),
+            ...(e.command ? { command: e.command } : {}),
+            ...(e.args?.length ? { args: e.args } : {}),
+            ...(e.model ? { model: e.model } : {}),
+            useProxy: e.useProxy !== false,
+          },
+    );
+}
+
+export function isMrSettingsDirty(params: {
+  enabled: boolean;
+  autoReview: boolean;
+  mode: MrCollaborationMode;
+  synthesizerEnabled: boolean;
+  synthesizerEngineId: string;
+  diffFontSize: number;
+  shortcuts: MrShortcutsConfig;
+  workspaceDirs: string[];
+  engines: DraftEngineRow[];
+  providers: ApiProviderStatus[];
+  funnelL0Enabled: boolean;
+  funnelL1Enabled: boolean;
+  funnelL1ProviderId: string;
+  funnelL1Model: string;
+  funnelCustomPrompt: string;
+  funnelCategories: FunnelNoiseCategory[];
+  customPrompt: string;
+  customPromptDraft: string;
+  customPromptEditing: boolean;
+  configData: MrConfigResponse | null;
+}): boolean {
+  if (!params.configData) return false;
+  const cfg = params.configData.config;
+  const funnel = cfg.funnel;
+  const savedCategories =
+    funnel?.filter_categories && funnel.filter_categories.length > 0
+      ? funnel.filter_categories
+      : DEFAULT_FUNNEL_CATEGORIES;
+
+  if (params.enabled !== cfg.enabled) return true;
+  if (params.autoReview !== cfg.auto_review) return true;
+  if (params.mode !== cfg.mode) return true;
+  if (params.synthesizerEnabled !== cfg.synthesizer_enabled) return true;
+  if (params.synthesizerEngineId !== (cfg.synthesizer_engine_id || "codex")) return true;
+  if (clampDiffFontSize(params.diffFontSize) !== clampDiffFontSize(cfg.diff_font_size)) return true;
+  if (
+    JSON.stringify(resolveShortcuts(params.shortcuts)) !==
+    JSON.stringify(resolveShortcuts(cfg.shortcuts))
+  ) {
+    return true;
+  }
+  if (JSON.stringify(params.workspaceDirs) !== JSON.stringify(cfg.workspace_dirs ?? [])) {
+    return true;
+  }
+  if (params.funnelL0Enabled !== (funnel?.l0_enabled !== false)) return true;
+  if (params.funnelL1Enabled !== Boolean(funnel?.l1_enabled)) return true;
+  if (params.funnelL1ProviderId !== (funnel?.l1_provider_id ?? "")) return true;
+  if (params.funnelL1Model.trim() !== (funnel?.l1_model ?? "").trim()) return true;
+  if (params.funnelCustomPrompt.trim() !== (funnel?.custom_prompt ?? "").trim()) return true;
+  if (JSON.stringify(params.funnelCategories) !== JSON.stringify(savedCategories)) return true;
+  if (params.customPromptEditing && params.customPromptDraft !== params.customPrompt) return true;
+
+  if (
+    JSON.stringify(serializeComparableEngines(params.engines, params.providers)) !==
+    JSON.stringify(serializeComparableEngines(params.configData.engines, params.providers))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function buildMrSettingsPayload(params: {
   enabled: boolean;
   autoReview: boolean;
@@ -221,6 +324,7 @@ export function buildMrSettingsPayload(params: {
   funnelL1Enabled: boolean;
   funnelL1ProviderId: string;
   funnelL1Model: string;
+  funnelCustomPrompt: string;
   funnelCategories: FunnelNoiseCategory[];
   customPrompt: string;
   configData: MrConfigResponse | null;
@@ -267,6 +371,9 @@ export function buildMrSettingsPayload(params: {
     l1_enabled: params.funnelL1Enabled,
     ...(params.funnelL1ProviderId ? { l1_provider_id: params.funnelL1ProviderId } : {}),
     ...(params.funnelL1Model.trim() ? { l1_model: params.funnelL1Model.trim() } : {}),
+    ...(params.funnelCustomPrompt.trim()
+      ? { custom_prompt: params.funnelCustomPrompt.trim() }
+      : {}),
     filter_categories: params.funnelCategories,
   };
 

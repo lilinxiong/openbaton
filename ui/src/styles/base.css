@@ -2999,9 +2999,26 @@
     .mr-auth-connect-box {
       margin-top: 10px;
     }
+    .mr-settings-save-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .mr-settings-dirty-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--warning);
+    }
     .mr-settings-bottom-save {
       display: flex;
+      align-items: center;
       justify-content: flex-end;
+      gap: 10px;
+      flex-wrap: wrap;
     }
 
     /* Keyboard Shortcuts Settings */
@@ -3754,6 +3771,31 @@
     }
     .mr-funnel-l1-subsettings .pref-row:first-child {
       padding-top: 4px;
+    }
+    .mr-funnel-custom-prompt-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+    .mr-funnel-custom-prompt-textarea {
+      width: 100%;
+      min-height: 82px;
+      max-height: 220px;
+      resize: vertical;
+      padding: 8px 10px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+      line-height: 1.55;
+      outline: none;
+      transition: border-color 0.12s ease, box-shadow 0.12s ease;
+    }
+    .mr-funnel-custom-prompt-textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--info-bg);
     }
     .mr-funnel-category-chips {
       display: flex;

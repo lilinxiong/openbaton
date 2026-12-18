@@ -332,6 +332,7 @@ CREATE TABLE IF NOT EXISTS mr_file_triage (
   summary TEXT,
   provider_id TEXT,
   model TEXT,
+  prompt_version TEXT,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (canonical_url, path, fingerprint)
 );
@@ -414,6 +415,9 @@ function mapFileTriageRow(row: Record<string, unknown>): FileTriageEntry {
       : {}),
     ...(row.model !== null && row.model !== undefined && String(row.model)
       ? { model: String(row.model) }
+      : {}),
+    ...(row.prompt_version !== null && row.prompt_version !== undefined && String(row.prompt_version)
+      ? { promptVersion: String(row.prompt_version) }
       : {}),
     updatedAt: Number(row.updated_at),
   };
@@ -1031,8 +1035,8 @@ export class MrStore {
     const stmt = this.db.prepare(
       `INSERT INTO mr_file_triage (
         canonical_url, path, fingerprint, layer, category, priority,
-        skip_deep_cr, reason, summary, provider_id, model, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        skip_deep_cr, reason, summary, provider_id, model, prompt_version, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(canonical_url, path, fingerprint) DO UPDATE SET
         layer = excluded.layer,
         category = excluded.category,
@@ -1042,6 +1046,7 @@ export class MrStore {
         summary = excluded.summary,
         provider_id = excluded.provider_id,
         model = excluded.model,
+        prompt_version = excluded.prompt_version,
         updated_at = excluded.updated_at`,
     );
 
@@ -1060,6 +1065,7 @@ export class MrStore {
           entry.summary ?? null,
           entry.providerId ?? null,
           entry.model ?? null,
+          entry.promptVersion ?? null,
           entry.updatedAt ?? Date.now(),
         );
       }
@@ -1074,23 +1080,36 @@ export class MrStore {
     canonicalUrl: string,
     filePath: string,
     fingerprint: string,
+    promptVersion?: string,
+    options?: { matchUnversioned?: boolean },
   ): FileTriageEntry | null {
     const row = this.db
       .prepare(
         `SELECT canonical_url, path, fingerprint, layer, category, priority,
-                skip_deep_cr, reason, summary, provider_id, model, updated_at
+                skip_deep_cr, reason, summary, provider_id, model, prompt_version, updated_at
          FROM mr_file_triage
          WHERE canonical_url = ? AND path = ? AND fingerprint = ?`,
       )
       .get(canonicalUrl, filePath, fingerprint) as Record<string, unknown> | undefined;
-    return row ? mapFileTriageRow(row) : null;
+    if (!row) return null;
+    const entry = mapFileTriageRow(row);
+    if (promptVersion !== undefined) {
+      if (entry.promptVersion) {
+        if (entry.promptVersion !== promptVersion) {
+          return null;
+        }
+      } else if (!options?.matchUnversioned) {
+        return null;
+      }
+    }
+    return entry;
   }
 
   listFileTriages(canonicalUrl: string): FileTriageEntry[] {
     const rows = this.db
       .prepare(
         `SELECT canonical_url, path, fingerprint, layer, category, priority,
-                skip_deep_cr, reason, summary, provider_id, model, updated_at
+                skip_deep_cr, reason, summary, provider_id, model, prompt_version, updated_at
          FROM mr_file_triage
          WHERE canonical_url = ?
          ORDER BY path ASC`,
@@ -1408,6 +1427,13 @@ export async function openMrStore(target?: MrStoreTarget): Promise<MrStore> {
     }
     if (!colNames.has("file_fingerprint")) {
       db.exec("ALTER TABLE mr_comments ADD COLUMN file_fingerprint TEXT;");
+    }
+    const triageCols = db
+      .prepare("PRAGMA table_info(mr_file_triage)")
+      .all() as Array<{ name?: unknown }>;
+    const triageColNames = new Set(triageCols.map((c) => String(c.name ?? "")));
+    if (!triageColNames.has("prompt_version")) {
+      db.exec("ALTER TABLE mr_file_triage ADD COLUMN prompt_version TEXT;");
     }
     return new MrStore(dbFile, db);
   } catch (error) {

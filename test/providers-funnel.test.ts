@@ -22,7 +22,14 @@ import {
   type ReviewFetchLike,
 } from "../src/lib/mr/engines.js";
 import { computeFileFingerprint } from "../src/lib/mr/fingerprint.js";
-import { resolveL1TriageEngine, runFunnelL1Triage } from "../src/lib/mr/funnel.js";
+import {
+  L1_TRIAGE_PROMPT_VERSION,
+  L1_TRIAGE_SYSTEM_PROMPT,
+  buildL1TriageSystemPrompt,
+  resolveL1PromptVersion,
+  resolveL1TriageEngine,
+  runFunnelL1Triage,
+} from "../src/lib/mr/funnel.js";
 import { classifyFileL0 } from "../src/lib/mr/move.js";
 import { streamReviewMr, streamReviewMrFile, type ReviewStreamEvent } from "../src/lib/mr/reviewer.js";
 import {
@@ -2969,5 +2976,338 @@ describe("OpenAI-compatible HTTP 400 temperature fallback & L1 error deduplicati
       res.error,
       'Engine "provider:kimi" (openai-compatible) HTTP 500: upstream down (×2); Engine "provider:kimi" (openai-compatible) HTTP 501: not implemented',
     );
+  });
+});
+
+describe("MR Funnel custom_prompt config, prompt injection, and cache invalidation", () => {
+  it("round-trips mr.funnel.custom_prompt in TOML and /api/mr/config while preserving byte-identical TOML when unset", async () => {
+    const { cwd, env } = isolatedEnv();
+
+    // Unset custom_prompt remains omitted and preserves byte-identical TOML
+    saveConfig(
+      cwd,
+      {
+        schema_version: CONFIG_SCHEMA_VERSION,
+        cli: {},
+        mr: normalizeMrConfig({
+          enabled: true,
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            filter_categories: ["doc_only", "generated_or_noise"],
+            custom_prompt: "   \n  ",
+          },
+        }),
+      },
+      { env },
+    );
+    const beforeRaw = fs.readFileSync(configPath(cwd, { env }), "utf8");
+    assert.equal(beforeRaw.includes("custom_prompt"), false);
+    const loadedEmpty = loadConfig(cwd, { env });
+    assert.equal("custom_prompt" in (loadedEmpty.mr?.funnel ?? {}), false);
+    saveConfig(cwd, loadedEmpty, { env });
+    assert.equal(fs.readFileSync(configPath(cwd, { env }), "utf8"), beforeRaw);
+
+    // Non-empty custom_prompt (multiline) round-trips in TOML cleanly
+    const customRule = "Exclude **/testdata/**\nExclude **/mocks/**";
+    saveConfig(
+      cwd,
+      {
+        ...loadedEmpty,
+        mr: normalizeMrConfig({
+          ...loadedEmpty.mr,
+          funnel: {
+            ...loadedEmpty.mr!.funnel!,
+            custom_prompt: `  ${customRule}  `,
+          },
+        }),
+      },
+      { env },
+    );
+    const loadedWithPrompt = loadConfig(cwd, { env });
+    assert.equal(loadedWithPrompt.mr?.funnel?.custom_prompt, customRule);
+
+    assert.throws(
+      () =>
+        normalizeMrConfig({
+          funnel: { custom_prompt: 42 },
+        }),
+      /mr\.funnel\.custom_prompt must be a string/,
+    );
+
+    // PUT / GET /api/mr/config round-trip, partial preserve, clear, and 400 validation
+    const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0, autoShutdown: false });
+    openServers.push(ui);
+
+    const getInitial = await fetch(`${ui.origin}/api/mr/config`, {
+      headers: { "X-Baton-Token": ui.token },
+    });
+    assert.equal(getInitial.status, 200);
+    const initialBody = (await getInitial.json()) as {
+      config: { funnel?: { custom_prompt?: string } };
+    };
+    assert.equal(initialBody.config.funnel?.custom_prompt, customRule);
+
+    const nextRule = "Exclude **/generated/** and *.pb.go";
+    const putUpdate = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        mr: {
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            filter_categories: ["doc_only", "generated_or_noise"],
+            custom_prompt: `  ${nextRule}  `,
+          },
+        },
+      }),
+    });
+    assert.equal(putUpdate.status, 200);
+    const updatedBody = (await putUpdate.json()) as {
+      config: { funnel?: { custom_prompt?: string } };
+    };
+    assert.equal(updatedBody.config.funnel?.custom_prompt, nextRule);
+
+    // Partial PUT /api/mr/config without funnel preserves funnel.custom_prompt
+    const putPartial = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        mr: { diff_font_size: 15 },
+      }),
+    });
+    assert.equal(putPartial.status, 200);
+    const partialBody = (await putPartial.json()) as {
+      config: { diff_font_size?: number; funnel?: { custom_prompt?: string } };
+    };
+    assert.equal(partialBody.config.diff_font_size, 15);
+    assert.equal(partialBody.config.funnel?.custom_prompt, nextRule);
+
+    // Clearing with empty string removes funnel.custom_prompt
+    const putClear = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        mr: {
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            filter_categories: ["doc_only", "generated_or_noise"],
+            custom_prompt: "",
+          },
+        },
+      }),
+    });
+    assert.equal(putClear.status, 200);
+    const clearedBody = (await putClear.json()) as {
+      config: { funnel?: { custom_prompt?: string } };
+    };
+    assert.equal("custom_prompt" in (clearedBody.config.funnel ?? {}), false);
+    assert.equal("custom_prompt" in (loadConfig(cwd, { env }).mr?.funnel ?? {}), false);
+
+    // Invalid non-string funnel.custom_prompt returns 400
+    const putInvalid = await fetch(`${ui.origin}/api/mr/config`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({
+        mr: {
+          funnel: {
+            l0_enabled: true,
+            l1_enabled: true,
+            custom_prompt: 123,
+          },
+        },
+      }),
+    });
+    assert.equal(putInvalid.status, 400);
+  });
+
+  it("injects custom_prompt into L1 system prompt and invalidates SQLite cache by prompt hash", async () => {
+    clearOpenAiTemperatureCompatCache();
+    const { env } = isolatedEnv();
+    const url = "https://github.com/org/repo/pull/950";
+    const store = await openMrStore({ env });
+    try {
+      const provider: ApiProviderConfig = {
+        id: "mimo",
+        name: "Xiaomi MiMo",
+        preset: "mimo",
+        protocol: "openai-compatible",
+        base_url: "https://api.xiaomimimo.com/v1",
+        models: ["mimo-v2-flash"],
+        execution_models: [],
+        implementation_models: [],
+        investigation_models: [],
+        review_models: [],
+        triage_models: ["mimo-v2-flash"],
+        disclaimer_accepted_at: "2026-12-18T00:00:00.000Z",
+        mr_enabled: true,
+        allowed_hosts: ["github.com"],
+      };
+      setProviderApiKey("mimo", "sk-mimo-custom-prompt", { env });
+      const config: Config = {
+        schema_version: CONFIG_SCHEMA_VERSION,
+        cli: {},
+        providers: { mimo: provider },
+      };
+
+      const targetFile: MrFileDiff = {
+        path: "src/testdata/fixture_helper.ts",
+        oldPath: "src/testdata/fixture_helper.ts",
+        status: "M",
+        plus: 3,
+        minus: 0,
+        patch: "@@ -1,1 +1,4 @@\n export const a = 1;\n+export const b = 2;",
+      };
+      const targetFp = computeFileFingerprint(url, targetFile);
+
+      // Baseline prompt version & system prompt remain unchanged when custom_prompt is unset/empty
+      assert.equal(resolveL1PromptVersion(undefined), L1_TRIAGE_PROMPT_VERSION);
+      assert.equal(resolveL1PromptVersion("   \n "), L1_TRIAGE_PROMPT_VERSION);
+      assert.equal(
+        buildL1TriageSystemPrompt({
+          l0_enabled: true,
+          l1_enabled: true,
+          filter_categories: ["doc_only", "generated_or_noise"],
+        }),
+        L1_TRIAGE_SYSTEM_PROMPT,
+      );
+
+      // Legacy unversioned cache entry (prompt_version = NULL) stays warm when custom_prompt is unset
+      store.saveFileTriages(url, [
+        {
+          canonicalUrl: url,
+          path: targetFile.path,
+          fingerprint: targetFp,
+          layer: "l1",
+          category: "real_code",
+          priority: "medium",
+          skipDeepCr: false,
+          reason: "Legacy cached real_code",
+          providerId: "mimo",
+          model: "mimo-v2-flash",
+          updatedAt: Date.now(),
+        },
+      ]);
+
+      const capturedSystemPrompts: string[] = [];
+      let fetchCalls = 0;
+      const runWithPrompt = async (customPrompt?: string, filterCategories: Array<"doc_only" | "rename_or_move" | "generated_or_noise"> = ["doc_only", "generated_or_noise"]) =>
+        runFunnelL1Triage({
+          canonicalUrl: url,
+          items: [{ file: targetFile, fingerprint: targetFp }],
+          funnelConfig: {
+            l0_enabled: true,
+            l1_enabled: true,
+            l1_provider_id: "mimo",
+            filter_categories: filterCategories,
+            ...(customPrompt !== undefined ? { custom_prompt: customPrompt } : {}),
+          },
+          config,
+          secrets: { env },
+          store,
+          fetchOverride: async (_reqUrl, init) => {
+            fetchCalls += 1;
+            const body = JSON.parse(String(init?.body ?? "{}")) as {
+              messages?: Array<{ role?: string; content?: string }>;
+            };
+            const sysMsg = body.messages?.find((m) => m.role === "system")?.content ?? "";
+            capturedSystemPrompts.push(sysMsg);
+            const activePrompt = customPrompt?.trim();
+            return new Response(
+              JSON.stringify({
+                choices: [
+                  {
+                    message: {
+                      content: JSON.stringify({
+                        files: [
+                          activePrompt
+                            ? {
+                                path: targetFile.path,
+                                category: filterCategories.includes("generated_or_noise")
+                                  ? "generated_or_noise"
+                                  : "doc_only",
+                                priority: "skip",
+                                reason: `Matched custom exclusion rule: ${activePrompt}`,
+                              }
+                            : {
+                                path: targetFile.path,
+                                category: "real_code",
+                                priority: "medium",
+                                reason: "Standard real_code without custom rule",
+                              },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            );
+          },
+        });
+
+      // 1) Empty custom_prompt hits legacy warm cache (0 LLM calls)
+      const warmRes = await runWithPrompt(undefined);
+      assert.equal(fetchCalls, 0);
+      assert.equal(warmRes.cachedCount, 1);
+      assert.equal(warmRes.triages[0].skipDeepCr, false);
+
+      // 2) Setting custom_prompt Rule A misses legacy cache, injects section, and isolates cache by hash
+      const ruleA = "Exclude anything under src/testdata/**";
+      const hashA = resolveL1PromptVersion(ruleA);
+      assert.notEqual(hashA, L1_TRIAGE_PROMPT_VERSION);
+      assert.equal(resolveL1PromptVersion(`  ${ruleA}  `), hashA);
+
+      const resA1 = await runWithPrompt(ruleA);
+      assert.equal(fetchCalls, 1);
+      assert.equal(resA1.analyzedCount, 1);
+      assert.equal(resA1.triages[0].skipDeepCr, true);
+      assert.equal(resA1.triages[0].category, "generated_or_noise");
+      assert.equal(resA1.triages[0].promptVersion, hashA);
+      assert.equal(resA1.triages[0].fingerprint, targetFp);
+      assert.ok(capturedSystemPrompts[0].includes("## User Custom Exclusion Rules"));
+      assert.ok(capturedSystemPrompts[0].includes(ruleA));
+      assert.ok(capturedSystemPrompts[0].includes("skip_deep_cr: true"));
+
+      // Entry retains pure file fingerprint so retainTriagesByFingerprint does not drop it
+      assert.equal(
+        store.retainTriagesByFingerprint(url, [{ path: targetFile.path, fingerprint: targetFp }]).length,
+        1,
+      );
+
+      // 3) Re-running with equivalent trimmed Rule A hits cache (0 new LLM calls)
+      const resA2 = await runWithPrompt(`  ${ruleA}\n`);
+      assert.equal(fetchCalls, 1);
+      assert.equal(resA2.cachedCount, 1);
+      assert.equal(resA2.triages[0].skipDeepCr, true);
+
+      // 4) Changing custom_prompt to Rule B invalidates Rule A cache & injects Rule B
+      const ruleB = "Exclude fixture helpers when doc_only is enabled";
+      const hashB = resolveL1PromptVersion(ruleB);
+      assert.notEqual(hashB, hashA);
+
+      const resB = await runWithPrompt(ruleB, ["doc_only"]);
+      assert.equal(fetchCalls, 2);
+      assert.equal(resB.analyzedCount, 1);
+      assert.equal(resB.triages[0].category, "doc_only");
+      assert.equal(resB.triages[0].skipDeepCr, true);
+      assert.equal(resB.triages[0].promptVersion, hashB);
+      assert.ok(capturedSystemPrompts[1].includes("## User Custom Exclusion Rules"));
+      assert.ok(capturedSystemPrompts[1].includes(ruleB));
+      assert.ok(capturedSystemPrompts[1].includes("doc_only"));
+
+      // 5) Clearing custom_prompt back to empty invalidates Rule B cache & restores baseline prompt
+      const resCleared = await runWithPrompt("");
+      assert.equal(fetchCalls, 3);
+      assert.equal(resCleared.analyzedCount, 1);
+      assert.equal(resCleared.triages[0].category, "real_code");
+      assert.equal(resCleared.triages[0].skipDeepCr, false);
+      assert.equal(resCleared.triages[0].promptVersion, L1_TRIAGE_PROMPT_VERSION);
+      assert.equal(capturedSystemPrompts[2], L1_TRIAGE_SYSTEM_PROMPT);
+    } finally {
+      store.close();
+    }
   });
 });

@@ -826,6 +826,7 @@ export interface MrFunnelConfig {
   l1_enabled: boolean;
   l1_provider_id?: string;
   l1_model?: string;
+  custom_prompt?: string;
   filter_categories: Array<Exclude<MrTriageCategory, "real_code">>;
 }
 

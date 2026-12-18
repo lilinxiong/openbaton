@@ -573,6 +573,14 @@ export function normalizeMrFunnelConfig(raw: unknown): MrFunnelConfig {
     const trimmed = raw.l1_model.trim();
     if (trimmed) l1_model = trimmed;
   }
+  let custom_prompt: string | undefined;
+  if (raw.custom_prompt !== undefined && raw.custom_prompt !== null) {
+    if (typeof raw.custom_prompt !== "string") {
+      throw new Error("mr.funnel.custom_prompt must be a string");
+    }
+    const trimmed = raw.custom_prompt.trim();
+    if (trimmed) custom_prompt = trimmed;
+  }
   let filter_categories: Exclude<MrTriageCategory, "real_code">[];
   if (raw.filter_categories === undefined || raw.filter_categories === null) {
     filter_categories = [...MR_FUNNEL_FILTER_CATEGORIES];
@@ -600,6 +608,7 @@ export function normalizeMrFunnelConfig(raw: unknown): MrFunnelConfig {
     ...(l1_provider_id ? { l1_provider_id } : {}),
     ...(l1_model ? { l1_model } : {}),
     filter_categories,
+    ...(custom_prompt ? { custom_prompt } : {}),
   };
 }
 
@@ -1015,6 +1024,9 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
             ...(mr.funnel.l1_provider_id ? { l1_provider_id: mr.funnel.l1_provider_id } : {}),
             ...(mr.funnel.l1_model ? { l1_model: mr.funnel.l1_model } : {}),
             filter_categories: [...mr.funnel.filter_categories],
+            ...(mr.funnel.custom_prompt?.trim()
+              ? { custom_prompt: mr.funnel.custom_prompt.trim() }
+              : {}),
           },
         }
       : {}),

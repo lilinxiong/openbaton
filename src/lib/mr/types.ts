@@ -117,6 +117,7 @@ export interface FileTriageEntry {
   summary?: string;
   providerId?: string;
   model?: string;
+  promptVersion?: string;
   updatedAt: number;
 }
 
@@ -126,6 +127,7 @@ export interface MrFunnelConfig {
   l1_provider_id?: string;
   l1_model?: string;
   filter_categories: Exclude<MrTriageCategory, "real_code">[];
+  custom_prompt?: string;
 }
 
 export interface EngineReviewContextMeta {

@@ -22,6 +22,7 @@ import {
   DEFAULT_DIFF_FONT_SIZE,
   DEFAULT_FUNNEL_CATEGORIES,
   DEFAULT_MR_CUSTOM_PROMPT,
+  isMrSettingsDirty,
   joinCliArgs,
   makeInitialLocalCliForm,
   splitCliArgs,
@@ -67,9 +68,11 @@ export function useMrSettingsState({
   const [funnelL1Enabled, setFunnelL1Enabled] = useState<boolean>(false);
   const [funnelL1ProviderId, setFunnelL1ProviderId] = useState<string>("");
   const [funnelL1Model, setFunnelL1Model] = useState<string>("");
+  const [funnelCustomPrompt, setFunnelCustomPrompt] = useState<string>("");
   const [funnelCategories, setFunnelCategories] = useState<FunnelNoiseCategory[]>(
     DEFAULT_FUNNEL_CATEGORIES,
   );
+  const [hydrated, setHydrated] = useState<boolean>(false);
 
   const [customPrompt, setCustomPrompt] = useState<string>(DEFAULT_MR_CUSTOM_PROMPT);
   const [customPromptDraft, setCustomPromptDraft] = useState<string>(DEFAULT_MR_CUSTOM_PROMPT);
@@ -136,6 +139,7 @@ export function useMrSettingsState({
     setFunnelL1Enabled(Boolean(funnel?.l1_enabled));
     setFunnelL1ProviderId(funnel?.l1_provider_id ?? "");
     setFunnelL1Model(funnel?.l1_model ?? "");
+    setFunnelCustomPrompt(funnel?.custom_prompt ?? "");
     setFunnelCategories(
       funnel?.filter_categories && funnel.filter_categories.length > 0
         ? [...funnel.filter_categories]
@@ -171,6 +175,7 @@ export function useMrSettingsState({
       })),
     );
     hydrateCloudAndSessionsFromConfig(configData);
+    setHydrated(true);
   }, [configData, hydrateCloudAndSessionsFromConfig]);
 
   const builtinEngines = useMemo(
@@ -494,6 +499,7 @@ export function useMrSettingsState({
         funnelL1Enabled,
         funnelL1ProviderId,
         funnelL1Model,
+        funnelCustomPrompt,
         funnelCategories,
         customPrompt: effectiveCustomPrompt,
         configData,
@@ -519,8 +525,59 @@ export function useMrSettingsState({
     }
   };
 
+  const isDirty = useMemo(
+    () =>
+      hydrated &&
+      isMrSettingsDirty({
+        enabled,
+        autoReview,
+        mode,
+        synthesizerEnabled,
+        synthesizerEngineId,
+        diffFontSize,
+        shortcuts,
+        workspaceDirs,
+        engines,
+        providers,
+        funnelL0Enabled,
+        funnelL1Enabled,
+        funnelL1ProviderId,
+        funnelL1Model,
+        funnelCustomPrompt,
+        funnelCategories,
+        customPrompt,
+        customPromptDraft,
+        customPromptEditing,
+        configData,
+      }),
+    [
+      hydrated,
+      enabled,
+      autoReview,
+      mode,
+      synthesizerEnabled,
+      synthesizerEngineId,
+      diffFontSize,
+      shortcuts,
+      workspaceDirs,
+      engines,
+      providers,
+      funnelL0Enabled,
+      funnelL1Enabled,
+      funnelL1ProviderId,
+      funnelL1Model,
+      funnelCustomPrompt,
+      funnelCategories,
+      customPrompt,
+      customPromptDraft,
+      customPromptEditing,
+      configData,
+    ],
+  );
+
   return {
     ...cloudAndAuth,
+    isDirty,
     enabled,
     setEnabled,
     autoReview,
@@ -554,6 +611,8 @@ export function useMrSettingsState({
     setFunnelL1ProviderId,
     funnelL1Model,
     setFunnelL1Model,
+    funnelCustomPrompt,
+    setFunnelCustomPrompt,
     funnelCategories,
     customPrompt,
     customPromptDraft,

@@ -15,6 +15,7 @@ export interface FunnelConfigSectionProps {
   funnelL1Enabled: boolean;
   funnelL1ProviderId: string;
   funnelL1Model: string;
+  funnelCustomPrompt: string;
   funnelCategories: FunnelNoiseCategory[];
   l1TriageOptions: L1TriageOption[];
   selectedL1Option: L1TriageOption | null;
@@ -22,6 +23,7 @@ export interface FunnelConfigSectionProps {
   onL1EnabledChange: (next: boolean) => void;
   onL1ProviderChange: (nextId: string) => void;
   onL1ModelChange: (nextModel: string) => void;
+  onFunnelCustomPromptChange: (nextPrompt: string) => void;
   onToggleCategory: (cat: FunnelNoiseCategory) => void;
   onOpenProviders?: () => void;
 }
@@ -32,6 +34,7 @@ export function FunnelConfigSection({
   funnelL1Enabled,
   funnelL1ProviderId,
   funnelL1Model,
+  funnelCustomPrompt,
   funnelCategories,
   l1TriageOptions,
   selectedL1Option,
@@ -39,6 +42,7 @@ export function FunnelConfigSection({
   onL1EnabledChange,
   onL1ProviderChange,
   onL1ModelChange,
+  onFunnelCustomPromptChange,
   onToggleCategory,
   onOpenProviders,
 }: FunnelConfigSectionProps) {
@@ -149,6 +153,25 @@ export function FunnelConfigSection({
                   )}
                 </div>
               )}
+
+              <div class="pref-row mr-funnel-custom-prompt-row">
+                <div style={{ minWidth: 0 }}>
+                  <label class="pref-row-label" htmlFor="textarea-funnel-l1-custom-prompt">
+                    {t("mrFunnelL1CustomPromptLabel")}
+                  </label>
+                  <div class="field-hint">{t("mrFunnelL1CustomPromptHint")}</div>
+                </div>
+                <textarea
+                  id="textarea-funnel-l1-custom-prompt"
+                  class="mr-funnel-custom-prompt-textarea"
+                  rows={3}
+                  value={funnelCustomPrompt}
+                  placeholder={t("mrFunnelL1CustomPromptPlaceholder")}
+                  onInput={(e) =>
+                    onFunnelCustomPromptChange((e.currentTarget as HTMLTextAreaElement).value)
+                  }
+                />
+              </div>
             </>
           )}
         </div>

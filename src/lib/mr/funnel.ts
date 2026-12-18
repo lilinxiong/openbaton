@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { isRecord } from "../../types.js";
 import type { ApiProviderConfig, Config, MrFunnelConfig } from "../config.js";
 import { assertProviderHostAllowed, resolveProviderModelForMode } from "../providers/registry.js";
@@ -23,6 +24,8 @@ const MAX_L1_FILES_PER_BATCH = 15;
 const MAX_L1_PATCH_CHARS_PER_FILE = 2_000;
 const MAX_L1_BATCH_BYTES = 28_000;
 
+export const L1_TRIAGE_PROMPT_VERSION = "l1-v1";
+
 export const L1_TRIAGE_SYSTEM_PROMPT = [
   "你是 MR 变更文件 L1 增量补漏分诊员（Fast Diff Triage Classifier - L1 Incremental Leftover Pass）。",
   "上下文：输入文件均已通过 L0 基础规则预筛（L0 已确定性过滤纯移动、纯包名/import 迁移、lockfile、二进制与 0-hunk 改动）。",
@@ -43,6 +46,51 @@ export const L1_TRIAGE_SYSTEM_PROMPT = [
   "严格 Fail-Open 保守原则：只要存在任何真实逻辑、行为、状态、错误处理变化，或存在任何不确定性/潜在安全影响，必须归类为 real_code，绝不可漏掉真实代码。",
   '严格输出合法 JSON：{"files":[{"path":"<原样文件路径>","category":"real_code"|"doc_only"|"rename_or_move"|"generated_or_noise","priority":"high"|"medium"|"low"|"skip","reason":"<简短中文原因>","summary":"<简短中文摘要>"}]}。',
 ].join("\n");
+
+/**
+ * Compute the effective L1 triage cache prompt version, keeping the baseline version unchanged
+ * when `custom_prompt` is empty/unset and appending a short SHA-256 hash otherwise.
+ */
+export function resolveL1PromptVersion(customPrompt?: string): string {
+  const trimmed = customPrompt?.trim();
+  if (!trimmed) {
+    return L1_TRIAGE_PROMPT_VERSION;
+  }
+  const hash = crypto.createHash("sha256").update(trimmed, "utf8").digest("hex").slice(0, 12);
+  return `${L1_TRIAGE_PROMPT_VERSION}:${hash}`;
+}
+
+/**
+ * Build the L1 triage system prompt, appending `## User Custom Exclusion Rules` when
+ * `funnelConfig.custom_prompt` is non-empty.
+ */
+export function buildL1TriageSystemPrompt(funnelConfig: MrFunnelConfig): string {
+  const customPrompt = funnelConfig.custom_prompt?.trim();
+  if (!customPrompt) {
+    return L1_TRIAGE_SYSTEM_PROMPT;
+  }
+  const activeCategories = funnelConfig.filter_categories.filter(
+    (cat) => cat === "doc_only" || cat === "rename_or_move" || cat === "generated_or_noise",
+  );
+  const preferredDefaults = (["generated_or_noise", "doc_only"] as const).filter((cat) =>
+    activeCategories.includes(cat),
+  );
+  const categoryGuidance =
+    activeCategories.length > 0
+      ? `请使用当前已启用的过滤分类之一（${activeCategories.join(" / ")}${preferredDefaults.length > 0 ? `，优先使用 ${preferredDefaults.join(" 或 ")}` : ""}），并将 priority 设为 "skip"（对应 skip_deep_cr: true），确保该文件不会被分类过滤回退放行。`
+      : `请将其归类为最匹配的跳过分类（如 generated_or_noise 或 doc_only）并将 priority 设为 "skip"（对应 skip_deep_cr: true）。`;
+
+  return [
+    L1_TRIAGE_SYSTEM_PROMPT,
+    "",
+    "## User Custom Exclusion Rules",
+    "用户配置了额外的 L1 自定义排除规则。凡匹配以下任意目录、文件模式或规则的文件，均应分流过滤（skip_deep_cr: true）：",
+    categoryGuidance,
+    "在 reason 字段中明确引用命中的用户排除规则；未命中以下规则的文件仍严格遵循上述 Fail-Open 保守原则。",
+    "用户规则如下：",
+    customPrompt,
+  ].join("\n");
+}
 
 export interface FunnelL1TriageItemInput {
   file: MrFileDiff;
@@ -463,6 +511,10 @@ export async function runFunnelL1Triage(
   }
 
   const filterSet = new Set(options.funnelConfig.filter_categories);
+  const customPromptTrimmed = options.funnelConfig.custom_prompt?.trim() ?? "";
+  const effectivePromptVersion = resolveL1PromptVersion(customPromptTrimmed);
+  const matchLegacyUnversioned = customPromptTrimmed.length === 0;
+  const systemPrompt = buildL1TriageSystemPrompt(options.funnelConfig);
   const resultsByPath = new Map<string, FileTriageEntry>();
   const cachedTriages: FileTriageEntry[] = [];
   const dirty: FunnelL1TriageItemInput[] = [];
@@ -474,6 +526,8 @@ export async function runFunnelL1Triage(
         options.canonicalUrl,
         item.file.path,
         item.fingerprint,
+        effectivePromptVersion,
+        { matchUnversioned: matchLegacyUnversioned },
       );
       if (cached && cached.layer === "l1") {
         const skipDeepCr = cached.category !== "real_code" && filterSet.has(cached.category);
@@ -593,7 +647,7 @@ export async function runFunnelL1Triage(
         engine,
         config: options.config,
         secrets: options.secrets,
-        systemPrompt: L1_TRIAGE_SYSTEM_PROMPT,
+        systemPrompt,
         userPrompt: JSON.stringify(promptPayload),
         jsonSchema: buildL1TriageSchema(),
         timeoutMs,
@@ -670,6 +724,7 @@ export async function runFunnelL1Triage(
           ...(summary ? { summary } : {}),
           ...(providerId ? { providerId } : {}),
           ...(effectiveModel ? { model: effectiveModel } : {}),
+          promptVersion: effectivePromptVersion,
           updatedAt: Date.now(),
         };
         resultsByPath.set(item.file.path, entry);
