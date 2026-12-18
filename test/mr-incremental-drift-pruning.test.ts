@@ -554,4 +554,153 @@ describe("MR incremental update review, config snapshot/drift, and comment clean
       store.close();
     }
   });
+
+  it("(7) incremental re-synthesis flipping an adopted finding verdict to rejected prunes its old synthesis comment", async () => {
+    const home = makeTempDir("baton-mr-inc-verdict-prune-");
+    const env = { ...process.env, HOME: home };
+    const store = await openMrStore({ env });
+    const secrets: MrSecretsData = {
+      engineApiKeys: { "provider:ds": "sk-ds-1" },
+      hostCookies: {},
+      hostTokens: {},
+    };
+    const cfg1 = makeTwoEngineConfig({
+      synthesizerEnabled: true,
+      synthesizerEngineId: "provider:ds",
+      customPrompt: "Verdict v1",
+    });
+    const cfg2 = makeTwoEngineConfig({
+      synthesizerEnabled: true,
+      synthesizerEngineId: "provider:ds",
+      customPrompt: "Verdict v2",
+    });
+
+    let flipToRejected = false;
+    const fakeFetch = async (_url: string, init?: RequestInit) => {
+      const sys = (JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> })
+        .messages[0].content;
+      const user = (JSON.parse(String(init?.body ?? "{}")) as { messages: Array<{ content: string }> })
+        .messages[1].content;
+      const isSynth = sys.includes("Holistic Final Review Synthesizer") || user.includes("engineFindings");
+      const parsed = JSON.parse(user) as { files: Array<{ path: string }> };
+      const ndjson = parsed.files
+        .flatMap((f) => {
+          if (!isSynth) {
+            return [
+              JSON.stringify({
+                type: "finding",
+                path: f.path,
+                hunk: 1,
+                side: "new",
+                newLine: 2,
+                title: f.path === "src/core.ts" ? "Core Bug" : "Helper Bug",
+                risk: "high",
+                reason: `raw ${f.path}`,
+                suggestion: "fix",
+              }),
+              JSON.stringify({ type: "file_reviewed", path: f.path, risk: "high", summary: "ok" }),
+            ];
+          }
+          const rejectCore = flipToRejected && f.path === "src/core.ts";
+          return [
+            JSON.stringify({
+              type: "finding",
+              path: f.path,
+              hunk: 1,
+              side: "new",
+              newLine: 2,
+              title: f.path === "src/core.ts" ? "Core Bug" : "Helper Bug",
+              verdict: rejectCore ? "rejected" : "adopted",
+              risk: rejectCore ? "none" : "high",
+              originalRisk: "high",
+              sourceFindingIds: ["F1"],
+              reason: rejectCore ? "Core Bug refuted" : "Confirmed bug",
+              suggestion: rejectCore ? "无需修改" : "fix",
+            }),
+            JSON.stringify({
+              type: "file_reviewed",
+              path: f.path,
+              risk: rejectCore ? "none" : "high",
+              summary: "done",
+            }),
+          ];
+        })
+        .join("\n") + "\n";
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: ndjson } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    try {
+      await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          config: cfg1,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+
+      const coreSynthComment = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "**Core Bug**\nConfirmed bug",
+        sourceEngine: "DeepSeek (Synthesis)",
+        sourceEngineId: "__synthesis__",
+      });
+      const helperSynthComment = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/helper.ts",
+        hunkIndex: 1,
+        side: "new",
+        newLine: 2,
+        body: "**Helper Bug**\nConfirmed bug",
+        sourceEngine: "DeepSeek (Synthesis)",
+        sourceEngineId: "__synthesis__",
+      });
+      const manualComment = store.upsertMrComment({
+        canonicalUrl: mrUrl,
+        path: "src/core.ts",
+        side: "file",
+        body: "Manual user note",
+      });
+
+      flipToRejected = true;
+      const { events } = await collectStream(
+        streamReviewMr({
+          canonicalUrl: mrUrl,
+          baseSha: "base-707",
+          headSha: "head-707",
+          files,
+          incremental: true,
+          config: cfg2,
+          secrets,
+          store,
+          env,
+          fetchOverride: fakeFetch,
+        }),
+      );
+
+      const syncedEv = events.find(
+        (e): e is Extract<ReviewStreamEvent, { type: "comments_synced" }> =>
+          e.type === "comments_synced",
+      );
+      assert.deepEqual(syncedEv?.prunedCommentIds, [coreSynthComment.id]);
+      const remainingIds = store.listMrComments(mrUrl).map((c) => c.id);
+      assert.equal(remainingIds.includes(coreSynthComment.id), false);
+      assert.equal(remainingIds.includes(helperSynthComment.id), true);
+      assert.equal(remainingIds.includes(manualComment.id), true);
+    } finally {
+      store.close();
+    }
+  });
 });

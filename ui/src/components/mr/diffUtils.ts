@@ -35,7 +35,9 @@ export {
   getReviewFindingKey,
   getRiskBadgeClass,
   maxRisk,
+  resolveSynthesisVerdict,
   RISK_WEIGHT,
   riskLabel,
+  shouldShowOriginalRisk,
   upsertReviewItems,
 } from "./diff/review-helpers";

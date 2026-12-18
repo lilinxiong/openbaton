@@ -7,6 +7,7 @@ import type {
   MrLocalCliPreset,
   MrReviewEngineConfig,
   ReviewRisk,
+  SynthesisVerdict,
 } from "../types.js";
 
 export const DEFAULT_ENGINE_TIMEOUT_MS = 90_000;
@@ -196,6 +197,10 @@ export interface ParsedNdjsonFindingEvent {
   risk?: ReviewRisk | string;
   reason?: string;
   suggestion?: string;
+  verdict?: SynthesisVerdict;
+  sourceEngines?: string[];
+  originalRisk?: ReviewRisk;
+  sourceFindingIds?: string[];
 }
 
 export interface ParsedNdjsonFileReviewedEvent {

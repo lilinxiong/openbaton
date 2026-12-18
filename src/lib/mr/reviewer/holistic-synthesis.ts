@@ -3,6 +3,10 @@ import {
   NdjsonFindingStreamParser,
   type ResolvedReviewEngine,
 } from "../engines.js";
+import {
+  reconcileSynthesisFindings,
+  type SynthesisInputFindingRef,
+} from "../synthesis-meta.js";
 import type {
   EngineReviewResult,
   ReviewHunkItem,
@@ -88,6 +92,13 @@ export async function* runHolisticSynthesisStage(params: {
   interface DirtySynthFile {
     item: ReviewableMrFile;
     engineResults: EngineReviewResult[];
+    inputFindings: SynthesisInputFindingRef[];
+    promptEngineFindings: Array<{
+      engineId: string;
+      engineName: string;
+      model: string;
+      items: Array<ReviewHunkItem & { findingId: string }>;
+    }>;
     inputsHash: string;
   }
   const dirtySynthFiles: DirtySynthFile[] = [];
@@ -157,7 +168,35 @@ export async function* runHolisticSynthesisStage(params: {
       await emitEvent(ev);
       yield ev;
     } else {
-      dirtySynthFiles.push({ item, engineResults: succeeded, inputsHash });
+      const sortedSucceeded = [...succeeded].sort((a, b) =>
+        a.engineId.localeCompare(b.engineId),
+      );
+      let seq = 0;
+      const inputFindings: SynthesisInputFindingRef[] = [];
+      const promptEngineFindings = sortedSucceeded.map((er) => ({
+        engineId: er.engineId,
+        engineName: er.engineName,
+        model: er.model,
+        items: er.items
+          .filter((it) => it.risk !== "none")
+          .map((it) => {
+            seq += 1;
+            const findingId = `F${seq}`;
+            inputFindings.push({
+              findingId,
+              engineName: er.engineName,
+              item: it,
+            });
+            return { findingId, ...it };
+          }),
+      }));
+      dirtySynthFiles.push({
+        item,
+        engineResults: sortedSucceeded,
+        inputFindings,
+        promptEngineFindings,
+        inputsHash,
+      });
     }
   }
 
@@ -187,7 +226,10 @@ export async function* runHolisticSynthesisStage(params: {
       throwIfAborted(options.signal);
       const queue = new AsyncEventQueue<ReviewStreamEvent>();
       const parser = new NdjsonFindingStreamParser();
-      const findingsByPath = new Map<string, ReviewHunkItem[]>();
+      const findingsByPath = new Map<
+        string,
+        Array<{ item: ReviewHunkItem; sourceFindingIds?: string[] }>
+      >();
       const finalizedPaths = new Set<string>();
       let synthModel = synthesizer.candidateModels[0] ?? synthesizer.model ?? "";
 
@@ -200,12 +242,17 @@ export async function* runHolisticSynthesisStage(params: {
         finalizedPaths.add(item.file.path);
         const meta = dirtyByPath.get(item.file.path);
         if (!meta) return;
-        const findings = findingsByPath.get(item.file.path) ?? [];
+        const emitted = findingsByPath.get(item.file.path) ?? [];
+        const reconciled = reconcileSynthesisFindings({
+          emitted,
+          inputFindings: meta.inputFindings,
+          filePath: item.file.path,
+        });
         const synthResult: SynthesizedReviewResult = {
           synthesizerEngineId: synthesizer.id,
           synthesizerName: synthesizer.name,
           model: synthModel,
-          items: buildFinalFileItems(findings, summary, riskHint),
+          items: buildFinalFileItems(reconciled, summary, riskHint),
           inputsHash: meta.inputsHash,
           updatedAt: Date.now(),
         };
@@ -233,7 +280,7 @@ export async function* runHolisticSynthesisStage(params: {
             if (!matched) continue;
             const snapped = normalizeSnappedFinding(matched, ev);
             const list = findingsByPath.get(matched.file.path) ?? [];
-            list.push(snapped);
+            list.push({ item: snapped, sourceFindingIds: ev.sourceFindingIds });
             findingsByPath.set(matched.file.path, list);
           } else if (ev.type === "file_reviewed") {
             const matched = matchClusterFile(ev.path, cluster.files);
@@ -254,12 +301,7 @@ export async function* runHolisticSynthesisStage(params: {
             path: item.file.path,
             status: item.file.status,
             annotatedDiff: item.annotatedPatch,
-            engineFindings: (meta?.engineResults ?? []).map((er) => ({
-              engineId: er.engineId,
-              engineName: er.engineName,
-              model: er.model,
-              items: er.items,
-            })),
+            engineFindings: meta?.promptEngineFindings ?? [],
           };
         }),
       });

@@ -55,6 +55,8 @@ export interface MrSnapshot {
 
 export type ReviewRisk = "none" | "unknown" | "low" | "medium" | "high";
 
+export type SynthesisVerdict = "adopted" | "rejected" | "needs_verification";
+
 export type MrCommentSide = "old" | "new" | "file";
 
 export interface ReviewHunkItem {
@@ -71,6 +73,9 @@ export interface ReviewHunkItem {
   risk: ReviewRisk;
   reason: string;
   suggestion: string;
+  verdict?: SynthesisVerdict;
+  sourceEngines?: string[];
+  originalRisk?: ReviewRisk;
 }
 
 export type MrReviewEngineKind = "builtin-cli" | "local-cli" | "api-key" | "plugin";

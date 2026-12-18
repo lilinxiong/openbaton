@@ -76,6 +76,15 @@ export function MrFunnelPopover({
     driftSummaryText,
   } = useFunnelPopoverStats({ store, snapshot, t, onUpdateViewPref });
 
+  const selectFileFromPopover = (filePath: string) => {
+    batch(() => {
+      store.selectedPath.value = filePath;
+      store.focusedCommentId.value = null;
+      store.activePopover.value = null;
+      store.subView.value = "review";
+    });
+  };
+
   return (
     <div
       class="mr-popover mr-popover-status mr-popover-right"
@@ -259,14 +268,7 @@ export function MrFunnelPopover({
                 store.subView.value = "settings";
               });
             }}
-            onSelectFile={(filePath) => {
-              batch(() => {
-                store.selectedPath.value = filePath;
-                store.focusedCommentId.value = null;
-                store.activePopover.value = null;
-                store.subView.value = "review";
-              });
-            }}
+            onSelectFile={selectFileFromPopover}
             onApplySidebarStageFilter={applySidebarStageFilter}
           />
         )}
@@ -294,6 +296,7 @@ export function MrFunnelPopover({
             synthPct={synthPct}
             mrReviewSession={mrReviewSession}
             onStartSynthesisOnly={onStartSynthesisOnly}
+            onSelectFile={selectFileFromPopover}
           />
         )}
 
@@ -319,7 +322,16 @@ export function MrFunnelPopover({
                   : eng.totalFiles && eng.totalFiles > 0
                     ? Math.min(100, Math.round(((eng.doneFiles ?? 0) / eng.totalFiles) * 100))
                     : 0;
-              return (
+              const selectFileFromPopover = (filePath: string) => {
+    batch(() => {
+      store.selectedPath.value = filePath;
+      store.focusedCommentId.value = null;
+      store.activePopover.value = null;
+      store.subView.value = "review";
+    });
+  };
+
+  return (
                 <div key={eng.engineId} class="mr-popover-engine-row">
                   <div class="mr-popover-engine-top">
                     <div class="mr-popover-engine-main">

@@ -1,7 +1,17 @@
 import { batch } from "@preact/signals";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { MrSnapshot, SynthesizedReviewResult, TranslateFn } from "../../../types";
-import { getFileSummaryRisk } from "../diffUtils";
+import type {
+  MrSnapshot,
+  ReviewHunkItem,
+  SynthesisVerdict,
+  SynthesizedReviewResult,
+  TranslateFn,
+} from "../../../types";
+import {
+  getFileSummaryRisk,
+  resolveSynthesisVerdict,
+  RISK_WEIGHT,
+} from "../diffUtils";
 import type { FunnelStageFilter } from "../FileTreeSidebar";
 import type { MrViewPrefsLocal } from "../viewPrefs";
 import {
@@ -20,6 +30,12 @@ export type SynthStatus =
   | "done"
   | "error";
 
+export interface SynthVerdictEntry {
+  path: string;
+  item: ReviewHunkItem;
+  verdict: SynthesisVerdict;
+}
+
 export interface SynthStats {
   synthesizedCount: number;
   deepRiskyCount: number;
@@ -28,6 +44,11 @@ export interface SynthStats {
   p2: number;
   clean: number;
   firstSynth: SynthesizedReviewResult | null;
+  totalVerdicts: number;
+  adoptedCount: number;
+  rejectedCount: number;
+  needsVerificationCount: number;
+  verdictItems: SynthVerdictEntry[];
 }
 
 export interface FileRiskCounts {
@@ -96,7 +117,12 @@ export function useFunnelPopoverStats(params: {
     let p2 = 0;
     let clean = 0;
     let firstSynth: SynthesizedReviewResult | null = null;
-    for (const state of Object.values(reviewsByPath)) {
+    let adoptedCount = 0;
+    let rejectedCount = 0;
+    let needsVerificationCount = 0;
+    const verdictItems: SynthVerdictEntry[] = [];
+
+    for (const [filePath, state] of Object.entries(reviewsByPath)) {
       const hasDeepRisk = state.engineStates.some(
         (e) => e.result && !e.result.error && e.result.items.some((it) => it.risk !== "none"),
       );
@@ -109,9 +135,49 @@ export function useFunnelPopoverStats(params: {
         else if (risk === "medium") p1 += 1;
         else if (risk === "low") p2 += 1;
         else if (risk === "none") clean += 1;
+
+        for (const item of state.synthesis.items) {
+          const verdict = resolveSynthesisVerdict(item);
+          if (!verdict) continue;
+          if (verdict === "adopted") adoptedCount += 1;
+          else if (verdict === "rejected") rejectedCount += 1;
+          else if (verdict === "needs_verification") needsVerificationCount += 1;
+          verdictItems.push({ path: filePath, item, verdict });
+        }
       }
     }
-    return { synthesizedCount, deepRiskyCount, p0, p1, p2, clean, firstSynth };
+
+    const verdictOrder: Record<SynthesisVerdict, number> = {
+      adopted: 0,
+      needs_verification: 1,
+      rejected: 2,
+    };
+    verdictItems.sort((a, b) => {
+      const vDiff = verdictOrder[a.verdict] - verdictOrder[b.verdict];
+      if (vDiff !== 0) return vDiff;
+      const riskDiff = RISK_WEIGHT[b.item.risk] - RISK_WEIGHT[a.item.risk];
+      if (riskDiff !== 0) return riskDiff;
+      const origDiff =
+        RISK_WEIGHT[b.item.originalRisk ?? b.item.risk] -
+        RISK_WEIGHT[a.item.originalRisk ?? a.item.risk];
+      if (origDiff !== 0) return origDiff;
+      return a.path.localeCompare(b.path);
+    });
+
+    return {
+      synthesizedCount,
+      deepRiskyCount,
+      p0,
+      p1,
+      p2,
+      clean,
+      firstSynth,
+      totalVerdicts: verdictItems.length,
+      adoptedCount,
+      rejectedCount,
+      needsVerificationCount,
+      verdictItems,
+    };
   }, [reviewsByPath]);
 
   const showSynthesisStage = Boolean(

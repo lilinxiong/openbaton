@@ -618,4 +618,178 @@ describe("MR Upgrades (e): Holistic Whole-MR Streaming CR (streamReviewMr & POST
     assert.equal(chunks.join(""), fullText);
     assert.equal(res.rawText, fullText);
   });
+
+  it("streams gemini-api --stream -o json wrapped {data: {type: step.delta, ...}} NDJSON envelopes in holistic review", async () => {
+    const { home, env } = isolatedEnv();
+    const store = await openMrStore(home);
+    const mrUrl = "https://github.com/octocat/hello/pull/79";
+    const files: MrFileDiff[] = [
+      {
+        path: "src/a.ts",
+        oldPath: "src/a.ts",
+        status: "M",
+        plus: 1,
+        minus: 0,
+        patch: "@@ -1,1 +1,2 @@\n export const a = 1;\n+export const b = a!.toString();",
+      },
+      {
+        path: "src/b.ts",
+        oldPath: "src/b.ts",
+        status: "M",
+        plus: 1,
+        minus: 0,
+        patch: "@@ -1,1 +1,2 @@\n export const c = 1;\n+export const d = 2;",
+      },
+    ];
+    const config = normalizeConfig({
+      cli: {},
+      mr: {
+        enabled: true,
+        synthesizer_enabled: false,
+        engines: [
+          { id: "gem-cli", name: "Gemini CLI", kind: "local-cli", cliPreset: "gemini-api", enabled: true },
+        ],
+      },
+    });
+
+    const emittedEvents: Array<{ type: string; path?: string; engineId?: string; finding?: { reason: string; newLine?: number } }> = [];
+    const findingLine = JSON.stringify({
+      type: "finding",
+      path: "src/a.ts",
+      hunk: 1,
+      side: "new",
+      newLine: 2,
+      codeSnippet: "export const b = a!.toString();",
+      risk: "high",
+      reason: "Unsafe non-null assertion on a",
+      suggestion: "Guard before calling toString",
+    });
+    const fileADone = JSON.stringify({ type: "file_reviewed", path: "src/a.ts", risk: "high", summary: "1 issue" });
+    const fileBDone = JSON.stringify({ type: "file_reviewed", path: "src/b.ts", risk: "none", summary: "clean" });
+    const fullModelText = `${findingLine}\n${fileADone}\n${fileBDone}\n`;
+
+    try {
+      const result = await reviewMr({
+        canonicalUrl: mrUrl,
+        baseSha: "base",
+        headSha: "head",
+        files,
+        config,
+        secrets: { engineApiKeys: {}, hostCookies: {}, hostTokens: {} },
+        store,
+        env,
+        cliRunnerOverride: async (req) => {
+          assert.ok(req.args.includes("--stream"));
+          assert.equal(req.args[req.args.indexOf("-o") + 1], "json");
+          const lines = [
+            JSON.stringify({ data: { type: "interaction.start", interaction: { id: "v1_gem", status: "in_progress" } } }),
+            JSON.stringify({ data: { type: "step.delta", delta: { type: "thought", thought: "ignore me" } } }),
+            JSON.stringify({ data: { type: "step.delta", delta: { type: "text", text: `${findingLine.slice(0, 40)}` } } }),
+            JSON.stringify({ data: { type: "step.delta", delta: { type: "text", text: `${findingLine.slice(40)}\n` } } }),
+            JSON.stringify({ data: { type: "content.delta", delta: { type: "text", text: `${fileADone}\n${fileBDone}\n` } } }),
+            JSON.stringify({
+              data: {
+                type: "interaction.complete",
+                interaction: {
+                  id: "v1_gem",
+                  status: "completed",
+                  steps: [{ type: "model_output", content: [{ type: "text", text: fullModelText }] }],
+                },
+              },
+            }),
+          ];
+          const ndjson = `${lines.join("\n")}\n`;
+          req.onStdoutChunk?.(ndjson);
+          return { exitCode: 0, stdout: ndjson, stderr: "" };
+        },
+        onEvent: (ev) => {
+          emittedEvents.push(ev as { type: string; path?: string; engineId?: string; finding?: { reason: string; newLine?: number } });
+        },
+      });
+
+      const findings = emittedEvents.filter((e) => e.type === "engine_finding");
+      assert.equal(findings.length, 1);
+      assert.equal(findings[0].engineId, "gem-cli");
+      assert.equal(findings[0].path, "src/a.ts");
+      assert.equal(findings[0].finding?.newLine, 2);
+      assert.equal(findings[0].finding?.reason, "Unsafe non-null assertion on a");
+
+      const fileDones = emittedEvents.filter((e) => e.type === "engine_file_done") as Array<{
+        type: string;
+        path: string;
+        result: { items: Array<{ risk: string; reason: string }> };
+      }>;
+      assert.equal(fileDones.length, 2);
+      const fileADoneResult = fileDones.find((f) => f.path === "src/a.ts")?.result;
+      const fileBDoneResult = fileDones.find((f) => f.path === "src/b.ts")?.result;
+      assert.equal(fileADoneResult?.items.length, 1);
+      assert.equal(fileADoneResult?.items[0].risk, "high");
+      assert.equal(fileADoneResult?.items[0].reason, "Unsafe non-null assertion on a");
+      assert.equal(fileBDoneResult?.items.length, 1);
+      assert.equal(fileBDoneResult?.items[0].risk, "none");
+      assert.equal(fileBDoneResult?.items[0].reason, "clean");
+      assert.equal(result.engines["gem-cli"]?.length, 2);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("holistic synthesis tags F1..Fn, merges sourceFindingIds, normalizes rejected risk, and rescues uncovered findings", async () => {
+    const { home, env } = isolatedEnv();
+    const store = await openMrStore(home);
+    const mrUrl = "https://github.com/octocat/hello/pull/80";
+    const files: MrFileDiff[] = [{ path: "src/a.ts", oldPath: "src/a.ts", status: "M", plus: 3, minus: 0, patch: "@@ -1,1 +1,4 @@\n export const x = 1;\n+const a = 1;\n+const b = 2;\n+const c = 3;" }];
+    const config = normalizeConfig({
+      cli: {},
+      mr: { enabled: true, synthesizer_enabled: true, synthesizer_engine_id: "ds", engines: [
+        { id: "ds", name: "DeepSeek", kind: "api-key", preset: "deepseek", model: "deepseek-chat", enabled: true },
+        { id: "kimi", name: "Kimi", kind: "api-key", preset: "kimi", model: "moonshot-v1-auto", enabled: true },
+      ] },
+    });
+    let sawAllIds = false;
+    const sse = (lines: Record<string, unknown>[]) => new Response(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: lines.map((l) => JSON.stringify(l)).join("\n") + "\n" } }] })}\n\ndata: [DONE]\n\n`,
+      { status: 200, headers: { "Content-Type": "text/event-stream" } },
+    );
+    try {
+      const out = await reviewMr({
+        canonicalUrl: mrUrl, baseSha: "b1", headSha: "h1", files, config,
+        secrets: { engineApiKeys: { ds: "sk-1", kimi: "sk-2" }, hostCookies: {}, hostTokens: {} }, store, env,
+        fetchOverride: async (url, init) => {
+          const body = String(init?.body ?? "");
+          if (body.includes("Holistic Final Review Synthesizer")) {
+            const userPrompt = (JSON.parse(body) as { messages: Array<{ content: string }> }).messages[1].content;
+            sawAllIds = ["\"F1\"", "\"F2\"", "\"F3\"", "\"F4\""].every((id) => userPrompt.includes(id));
+            return sse([
+              { type: "finding", path: "src/a.ts", hunk: 1, side: "new", newLine: 2, verdict: "adopted", sourceFindingIds: ["F1", "F3"], risk: "high", reason: "merged issue", suggestion: "fix a" },
+              { type: "finding", path: "src/a.ts", hunk: 1, side: "new", newLine: 3, verdict: "not_adopted", sourceFindingIds: ["F2"], risk: "low", reason: "false positive", suggestion: "无需修改" },
+              { type: "file_reviewed", path: "src/a.ts", risk: "high", summary: "adjudicated" },
+            ]);
+          }
+          if (String(url).includes("moonshot.cn")) {
+            return sse([
+              { type: "finding", path: "src/a.ts", hunk: 1, side: "new", newLine: 2, risk: "medium", reason: "kimi dup", suggestion: "fix a" },
+              { type: "finding", path: "src/a.ts", hunk: 1, side: "new", newLine: 4, risk: "medium", reason: "uncovered issue", suggestion: "check c" },
+              { type: "file_reviewed", path: "src/a.ts", risk: "medium", summary: "kimi" },
+            ]);
+          }
+          return sse([
+            { type: "finding", path: "src/a.ts", hunk: 1, side: "new", newLine: 2, risk: "high", reason: "ds issue", suggestion: "fix a" },
+            { type: "finding", path: "src/a.ts", hunk: 1, side: "new", newLine: 3, risk: "low", reason: "ds noise", suggestion: "drop" },
+            { type: "file_reviewed", path: "src/a.ts", risk: "high", summary: "ds" },
+          ]);
+        },
+      });
+      assert.equal(sawAllIds, true);
+      const items = out.syntheses[0]?.items ?? [];
+      assert.deepEqual(
+        items.map((i) => [i.verdict, i.risk, i.originalRisk, i.sourceEngines]),
+        [
+          ["adopted", "high", "high", ["DeepSeek", "Kimi"]],
+          ["rejected", "none", "low", ["DeepSeek"]],
+          ["needs_verification", "unknown", "medium", ["Kimi"]],
+        ],
+      );
+    } finally { store.close(); }
+  });
 });

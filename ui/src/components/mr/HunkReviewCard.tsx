@@ -5,6 +5,7 @@ import type {
   MrReviewComment,
   ReviewHunkItem,
   ReviewRisk,
+  SynthesisVerdict,
   SynthesizedReviewResult,
   TranslateFn,
 } from "../../types";
@@ -13,8 +14,15 @@ import {
   formatFindingAnchorTag,
   getReviewFindingKey,
   getRiskBadgeClass,
+  resolveSynthesisVerdict,
   riskLabel,
 } from "./diffUtils";
+import {
+  getSynthesisCardVerdictClass,
+  SynthesisOriginalRiskPill,
+  SynthesisSourcesChip,
+  SynthesisVerdictBadge,
+} from "./SynthesisMetaBadges";
 
 export interface HunkEngineFindingState {
   engineId: string;
@@ -140,6 +148,8 @@ export function buildAdoptFindingInput(
       : item.side === "old" || (item.oldLine !== undefined && item.newLine === undefined)
         ? "old"
         : "new";
+  const effectiveRisk: ReviewRisk =
+    item.verdict === "rejected" ? (item.originalRisk ?? item.risk) : item.risk;
   return {
     hunkIndex,
     side,
@@ -149,7 +159,7 @@ export function buildAdoptFindingInput(
     sourceEngine,
     ...(sourceEngineId ? { sourceEngineId } : {}),
     ...(sourceModel ? { sourceModel } : {}),
-    risk: item.risk,
+    risk: effectiveRisk,
   };
 }
 
@@ -208,11 +218,13 @@ export function InlineAiFindingList({
         const accentClass = isSynth
           ? "is-synthesis"
           : getEngineAccentClass(entry.engineId, entry.engineName, entry.preset);
+        const synthVerdict = isSynth ? resolveSynthesisVerdict(entry.item) : null;
+        const verdictCardClass = isSynth ? getSynthesisCardVerdictClass(synthVerdict) : "";
 
         return (
           <div
             key={entry.key}
-            class={`mr-inline-finding-card ${accentClass} risk-${entry.item.risk}`}
+            class={`mr-inline-finding-card ${accentClass} risk-${entry.item.risk}${verdictCardClass}`}
           >
             <div class="mr-inline-finding-header">
               <div class="mr-inline-finding-meta">
@@ -226,14 +238,19 @@ export function InlineAiFindingList({
                     {t("mrSynthesisEnginePill", { name: entry.engineName })}
                   </span>
                 )}
+                {isSynth && <SynthesisVerdictBadge verdict={synthVerdict} t={t} />}
                 {entry.model && (
                   <span class={isSynth ? "mr-synth-model-chip mono" : "mr-model-chip mono"}>
                     {entry.model}
                   </span>
                 )}
+                {isSynth && (
+                  <SynthesisSourcesChip sourceEngines={entry.item.sourceEngines} t={t} />
+                )}
                 {anchorTag && <span class="mr-comment-loc-badge mono">{anchorTag}</span>}
               </div>
               <div class="mr-inline-finding-actions">
+                {isSynth && <SynthesisOriginalRiskPill item={entry.item} t={t} />}
                 <span class={getRiskBadgeClass(entry.item.risk)}>
                   {riskLabel(entry.item.risk, t)}
                 </span>
@@ -288,6 +305,9 @@ export function HunkReviewCard({
   onAdoptFinding,
 }: HunkReviewCardProps) {
   const [selectedEngineFilter, setSelectedEngineFilter] = useState<string>("all");
+  const [selectedVerdictFilter, setSelectedVerdictFilter] = useState<"all" | SynthesisVerdict>(
+    "all",
+  );
   const [localShowNoneFindings, setLocalShowNoneFindings] = useState<boolean>(false);
   const [adoptingKey, setAdoptingKey] = useState<string | null>(null);
 
@@ -325,6 +345,38 @@ export function HunkReviewCard({
         : (synthesis?.items.filter((item) => item.hunk === hunkIndex) ?? []),
     [synthesisItemsProp, synthesis, hunkIndex],
   );
+
+  const synthVerdictCounts = useMemo(() => {
+    let adopted = 0;
+    let rejected = 0;
+    let needsVerification = 0;
+    for (const item of synthesisItems) {
+      const v = resolveSynthesisVerdict(item);
+      if (v === "adopted") adopted += 1;
+      else if (v === "rejected") rejected += 1;
+      else if (v === "needs_verification") needsVerification += 1;
+    }
+    return { adopted, rejected, needsVerification };
+  }, [synthesisItems]);
+
+  const distinctVerdictCount =
+    (synthVerdictCounts.adopted > 0 ? 1 : 0) +
+    (synthVerdictCounts.rejected > 0 ? 1 : 0) +
+    (synthVerdictCounts.needsVerification > 0 ? 1 : 0);
+  const hasMixedVerdicts = synthesisItems.length > 1 && distinctVerdictCount > 1;
+  const effectiveVerdictFilter = hasMixedVerdicts ? selectedVerdictFilter : "all";
+  const visibleSynthesisItems =
+    effectiveVerdictFilter === "all"
+      ? synthesisItems
+      : synthesisItems.filter(
+          (item) => resolveSynthesisVerdict(item) === effectiveVerdictFilter,
+        );
+
+  useEffect(() => {
+    if (!hasMixedVerdicts && selectedVerdictFilter !== "all") {
+      setSelectedVerdictFilter("all");
+    }
+  }, [hasMixedVerdicts, selectedVerdictFilter]);
 
   const hasAnyContent =
     synthesisItems.length > 0 ||
@@ -428,7 +480,54 @@ export function HunkReviewCard({
               </div>
             )}
 
-            {synthesisItems.map((synItem, idx) => {
+            {hasMixedVerdicts && (
+              <div class="mr-synth-verdict-filter-bar" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveVerdictFilter === "all"}
+                  class={`mr-chip ${effectiveVerdictFilter === "all" ? "active" : ""}`}
+                  onClick={() => setSelectedVerdictFilter("all")}
+                >
+                  {t("mrVerdictFilterAll", { count: synthesisItems.length })}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveVerdictFilter === "adopted"}
+                  class={`mr-chip ${effectiveVerdictFilter === "adopted" ? "active" : ""}`}
+                  onClick={() => setSelectedVerdictFilter("adopted")}
+                >
+                  {t("mrVerdictFilterAdopted", { count: synthVerdictCounts.adopted })}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveVerdictFilter === "rejected"}
+                  class={`mr-chip ${effectiveVerdictFilter === "rejected" ? "active" : ""}`}
+                  onClick={() => setSelectedVerdictFilter("rejected")}
+                >
+                  {t("mrVerdictFilterRejected", { count: synthVerdictCounts.rejected })}
+                </button>
+                {synthVerdictCounts.needsVerification > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveVerdictFilter === "needs_verification"}
+                    class={`mr-chip ${
+                      effectiveVerdictFilter === "needs_verification" ? "active" : ""
+                    }`}
+                    onClick={() => setSelectedVerdictFilter("needs_verification")}
+                  >
+                    {t("mrVerdictFilterNeedsVerification", {
+                      count: synthVerdictCounts.needsVerification,
+                    })}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {visibleSynthesisItems.map((synItem, idx) => {
               const synKey = `synthesis:${getReviewFindingKey(synItem)}:${idx}`;
               const adoptInput = buildAdoptFindingInput(
                 synItem,
@@ -446,21 +545,30 @@ export function HunkReviewCard({
                 hunkIndex,
               );
               const anchorTag = formatFindingAnchorTag(synItem, t);
+              const synVerdict = resolveSynthesisVerdict(synItem);
 
               return (
-                <div key={synKey} class={`mr-synthesis-box risk-${synItem.risk}`}>
+                <div
+                  key={synKey}
+                  class={`mr-synthesis-box risk-${synItem.risk}${getSynthesisCardVerdictClass(
+                    synVerdict,
+                  )}`}
+                >
                   <div class="mr-synthesis-header">
                     <div class="mr-synthesis-title-row">
                       <span class="mr-synthesis-solid-badge">{t("mrSynthesisSolidBadge")}</span>
                       <span class="mr-synthesis-engine-pill">
                         {t("mrSynthesisEnginePill", { name: synthEngineLabel })}
                       </span>
+                      <SynthesisVerdictBadge verdict={synVerdict} t={t} />
                       {synthesis?.model && (
                         <span class="mr-synth-model-chip mono">{synthesis.model}</span>
                       )}
+                      <SynthesisSourcesChip sourceEngines={synItem.sourceEngines} t={t} />
                       {anchorTag && <span class="mr-comment-loc-badge mono">{anchorTag}</span>}
                     </div>
                     <div class="mr-synthesis-header-actions">
+                      <SynthesisOriginalRiskPill item={synItem} t={t} />
                       <span class={getRiskBadgeClass(synItem.risk)}>
                         {riskLabel(synItem.risk, t)}
                       </span>

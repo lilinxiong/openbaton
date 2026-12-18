@@ -1,0 +1,235 @@
+import type {
+  EngineReviewContextMeta,
+  EngineReviewResult,
+  FileTriageEntry,
+  MrAuthRequiredErrorPayload,
+  MrFileDiff,
+  MrLoadMeta,
+  MrLoadResponse,
+  MrLoadStage,
+  MrReadFileEntry,
+  MrReviewComment,
+  MrReviewConfigSnapshot,
+  MrReviewProgress,
+  ReviewHunkItem,
+  SynthesizedReviewResult,
+} from "./mr";
+
+export type MrLoadStreamEvent =
+  | { type: "ping" }
+  | {
+      type: "progress";
+      stage: MrLoadStage;
+      message: string;
+      loadedCount?: number;
+      totalCount?: number;
+    }
+  | {
+      type: "meta";
+      meta: MrLoadMeta;
+      markdownPath?: string;
+      state: {
+        readFiles: MrReadFileEntry[];
+        comments?: MrReviewComment[];
+      };
+    }
+  | {
+      type: "files_chunk";
+      files: MrFileDiff[];
+      fingerprints: Record<string, string>;
+      loadedCount: number;
+      totalCount?: number;
+    }
+  | {
+      type: "done";
+      data: MrLoadResponse;
+    }
+  | ({ type: "auth_required" } & MrAuthRequiredErrorPayload)
+  | { type: "error"; error: string };
+
+export type MrFunnelL1Status = "running" | "completed" | "skipped" | "disabled" | "error";
+
+export interface SynthesisConfirmationSucceededEngine {
+  engineId: string;
+  engineName: string;
+  doneFiles: number;
+  totalFiles: number;
+}
+
+export interface SynthesisConfirmationFailedEngine {
+  engineId: string;
+  engineName: string;
+  error: string;
+  doneFiles: number;
+  totalFiles: number;
+}
+
+export type ReviewStreamEvent =
+  | { type: "ping" }
+  | {
+      type: "funnel_stage";
+      stage: "l0" | "l1_start" | "l1_progress" | "l1_done" | "l2_start";
+      totalFiles: number;
+      l0Filtered: number;
+      l1Filtered: number;
+      deepCrFiles: number;
+      triages?: FileTriageEntry[];
+      entries?: FileTriageEntry[];
+      message?: string;
+      providerId?: string;
+      model?: string;
+      l1Status?: MrFunnelL1Status;
+      l1ProviderName?: string;
+      l1Model?: string;
+      l1InputCount?: number;
+      l1CachedCount?: number;
+      l1AnalyzedCount?: number;
+      l1Done?: number;
+      l1Total?: number;
+      l1BatchIndex?: number;
+      l1TotalBatches?: number;
+      l1Reason?: string;
+    }
+  | {
+      type: "engine_start";
+      engineId: string;
+      engineName: string;
+      model: string;
+      totalFiles?: number;
+      fileCount?: number;
+    }
+  | {
+      type: "engine_progress";
+      engineId: string;
+      engineName?: string;
+      model?: string;
+      path?: string;
+      currentPath?: string;
+      paths?: string[];
+      clusterIndex?: number;
+      totalClusters?: number;
+      done?: number;
+      total?: number;
+      findingsCount?: number;
+      message?: string;
+    }
+  | {
+      type: "engine_finding";
+      engineId: string;
+      engineName?: string;
+      model?: string;
+      path: string;
+      finding?: ReviewHunkItem;
+      item?: ReviewHunkItem;
+    }
+  | {
+      type: "engine_file_done";
+      engineId: string;
+      engineName?: string;
+      model?: string;
+      path: string;
+      result: EngineReviewResult;
+    }
+  | { type: "engine_cached"; engineId: string; path?: string; result: EngineReviewResult }
+  | {
+      type: "engine_batch";
+      engineId: string;
+      engineName: string;
+      model: string;
+      path?: string;
+      items: ReviewHunkItem[];
+      done: number;
+      total: number;
+      context?: EngineReviewContextMeta;
+    }
+  | {
+      type: "engine_done";
+      engineId: string;
+      engineName?: string;
+      model?: string;
+      path?: string;
+      result?: EngineReviewResult;
+      findingsCount?: number;
+    }
+  | { type: "engine_error"; engineId: string; engineName: string; path?: string; error: string }
+  | {
+      type: "engine_skipped";
+      engineId: string;
+      engineName: string;
+      reason: string;
+      doneFiles?: number;
+      totalFiles?: number;
+    }
+  | {
+      type: "synthesis_awaiting_confirmation";
+      synthesizerEngineId: string;
+      synthesizerName: string;
+      candidateFiles: number;
+      failedEngines: SynthesisConfirmationFailedEngine[];
+      succeededEngines: SynthesisConfirmationSucceededEngine[];
+    }
+  | { type: "synthesis_cached"; path?: string; result: SynthesizedReviewResult }
+  | {
+      type: "synthesis_start";
+      synthesizerEngineId: string;
+      synthesizerName: string;
+      path?: string;
+      totalFiles?: number;
+      cachedFiles?: number;
+      cleanFiles?: number;
+    }
+  | {
+      type: "synthesis_file_done";
+      path: string;
+      result: SynthesizedReviewResult;
+    }
+  | {
+      type: "synthesis_done";
+      path?: string;
+      result?: SynthesizedReviewResult;
+      summary?: string;
+    }
+  | { type: "synthesis_error"; path?: string; error: string }
+  | {
+      type: "reviews_pruned";
+      removedPaths: string[];
+      removedEngineIds: string[];
+      clearedSynthesis: boolean;
+    }
+  | {
+      type: "comments_synced";
+      comments: MrReviewComment[];
+      markdownPath?: string;
+      prunedCommentIds: string[];
+    }
+  | {
+      type: "done";
+      scope?: "file" | "mr";
+      engines?: EngineReviewResult[];
+      synthesis?: SynthesizedReviewResult | null;
+      syntheses?: SynthesizedReviewResult[];
+      skippedFiles?: string[];
+      summary?: string;
+      reviewedFiles?: number;
+      totalFiles?: number;
+      progress?: MrReviewProgress | null;
+      comments?: MrReviewComment[];
+      markdownPath?: string;
+      prunedCommentIds?: string[];
+      reviewConfigSnapshot?: MrReviewConfigSnapshot;
+      byPath?: Record<
+        string,
+        {
+          engines?: EngineReviewResult[];
+          synthesis?: SynthesizedReviewResult | null;
+        }
+      >;
+    }
+  | {
+      type: "cancelled";
+      reviewedCount: number;
+      totalFiles: number;
+      remainingCount: number;
+      progress?: MrReviewProgress | null;
+    }
+  | { type: "error"; error: string };

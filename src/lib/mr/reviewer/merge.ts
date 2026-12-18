@@ -255,6 +255,7 @@ export function computeSynthesisInputsHash(
     .createHash("sha256")
     .update(
       JSON.stringify({
+        synthesisProtocolVersion: 2,
         synthesizerEngineId,
         ...(options?.synthesizerModel !== undefined
           ? { synthesizerModel: options.synthesizerModel ?? "" }
@@ -278,33 +279,63 @@ export function buildSynthesisBatches(
   for (const hunk of hunks) {
     engineItemsByHunk.set(hunk.index, []);
   }
-  for (const engine of succeededEngines) {
+  const hunk0Findings: SynthesisHunkInput["findings"] = [];
+  const sortedEngines = [...succeededEngines].sort((a, b) =>
+    a.engineId.localeCompare(b.engineId),
+  );
+  let findingSeq = 0;
+
+  for (const engine of sortedEngines) {
     for (const item of engine.items) {
-      const list = engineItemsByHunk.get(item.hunk);
-      if (list) {
-        list.push({
-          engineId: engine.engineId,
-          engineName: engine.engineName,
-          model: engine.model,
-          ...(item.side ? { side: item.side } : {}),
-          ...(item.oldLine !== undefined ? { oldLine: item.oldLine } : {}),
-          ...(item.newLine !== undefined ? { newLine: item.newLine } : {}),
-          ...(item.codeSnippet ? { codeSnippet: item.codeSnippet } : {}),
-          ...(item.title ? { title: item.title } : {}),
-          risk: item.risk,
-          reason: item.reason,
-          suggestion: item.suggestion,
-        });
+      const targetList =
+        item.hunk > 0 ? engineItemsByHunk.get(item.hunk) : undefined;
+      if (!targetList && item.risk === "none") {
+        continue;
+      }
+      const findingId =
+        item.risk !== "none" ? `F${(findingSeq += 1)}` : undefined;
+      const entry: SynthesisHunkInput["findings"][number] = {
+        ...(findingId ? { findingId } : {}),
+        engineId: engine.engineId,
+        engineName: engine.engineName,
+        model: engine.model,
+        ...(item.side ? { side: item.side } : {}),
+        ...(item.oldLine !== undefined ? { oldLine: item.oldLine } : {}),
+        ...(item.newLine !== undefined ? { newLine: item.newLine } : {}),
+        ...(item.endOldLine !== undefined ? { endOldLine: item.endOldLine } : {}),
+        ...(item.endNewLine !== undefined ? { endNewLine: item.endNewLine } : {}),
+        ...(item.codeSnippet ? { codeSnippet: item.codeSnippet } : {}),
+        ...(item.title ? { title: item.title } : {}),
+        risk: item.risk,
+        reason: item.reason,
+        suggestion: item.suggestion,
+      };
+      if (targetList) {
+        targetList.push(entry);
+      } else {
+        hunk0Findings.push(entry);
       }
     }
   }
 
-  const allInputs: SynthesisHunkInput[] = hunks.map((hunk) => ({
-    hunk: hunk.index,
-    header: hunk.header,
-    diffSummary: summarizeDiffForSynthesis(hunk.text),
-    findings: engineItemsByHunk.get(hunk.index) ?? [],
-  }));
+  const allInputs: SynthesisHunkInput[] = [
+    ...(hunk0Findings.length > 0
+      ? [
+          {
+            hunk: 0,
+            header: "File-level findings",
+            diffSummary: "",
+            findings: hunk0Findings,
+          },
+        ]
+      : []),
+    ...hunks.map((hunk) => ({
+      hunk: hunk.index,
+      header: hunk.header,
+      diffSummary: summarizeDiffForSynthesis(hunk.text),
+      findings: engineItemsByHunk.get(hunk.index) ?? [],
+    })),
+  ];
 
   const prefixBytes = jsonByteLength({ path: filePath, hunks: [] });
   const batches: SynthesisHunkInput[][] = [];

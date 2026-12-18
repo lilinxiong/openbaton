@@ -121,7 +121,7 @@ export function collectFileLevelAiFindings(
   if (reviewState?.synthesis) {
     reviewState.synthesis.items.forEach((item, idx) => {
       if (item.hunk !== 0 && item.side !== "file") return;
-      if (item.risk === "none" && !showNoneFindings) return;
+      if (item.risk === "none" && !item.verdict && !showNoneFindings) return;
       out.push({
         key: `file:syn:${getReviewFindingKey(item)}:${idx}`,
         kind: "synthesis",
@@ -245,7 +245,7 @@ export function partitionHunkAnnotations(params: {
   const candidateLineFindings: InlineAiFindingEntry[] = [];
   rawHunkSynthesisItems.forEach((item, idx) => {
     if (!resolveFindingLineTarget(item)) return;
-    if (item.risk === "none" && !showNoneFindings) return;
+    if (item.risk === "none" && !item.verdict && !showNoneFindings) return;
     candidateLineFindings.push({
       key: `h${hunk.index}:syn:${getReviewFindingKey(item)}:${idx}`,
       kind: "synthesis",

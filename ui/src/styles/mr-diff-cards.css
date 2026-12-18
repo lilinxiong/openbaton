@@ -427,3 +427,128 @@
       color: var(--success);
       background: var(--success-bg);
     }
+
+    /* Synthesis verdict badges, source engine attribution, original risk, and rejected state */
+    .mr-verdict-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      line-height: 1.4;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .mr-verdict-badge.is-adopted {
+      background: var(--success-bg);
+      color: var(--success);
+      border-color: color-mix(in srgb, var(--success) 35%, transparent);
+    }
+    .mr-verdict-badge.is-rejected {
+      background: var(--bg-subtle);
+      color: var(--text-muted);
+      border-color: var(--border-strong);
+    }
+    .mr-verdict-badge.is-needs-verification {
+      background: var(--warning-bg);
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 38%, transparent);
+    }
+    .mr-synth-sources-chip {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 10.5px;
+      font-weight: 500;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    .mr-original-risk-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.35;
+      background: var(--bg-subtle);
+      border: 1px dashed var(--border-strong);
+      color: var(--text-muted);
+      text-decoration: line-through;
+      white-space: nowrap;
+    }
+    .mr-synthesis-box.is-verdict-needs-verification,
+    .mr-inline-finding-card.is-synthesis.is-verdict-needs-verification {
+      border-left-color: var(--warning);
+    }
+    .mr-synthesis-box.is-verdict-rejected,
+    .mr-inline-finding-card.is-synthesis.is-verdict-rejected,
+    :root:not([data-theme="light"]) .mr-synthesis-box.is-verdict-rejected,
+    :root:not([data-theme="light"]) .mr-inline-finding-card.is-synthesis.is-verdict-rejected,
+    :root[data-theme="dark"] .mr-synthesis-box.is-verdict-rejected,
+    :root[data-theme="dark"] .mr-inline-finding-card.is-synthesis.is-verdict-rejected {
+      border-color: var(--border);
+      border-left: 3px solid var(--text-muted);
+      background: var(--bg-subtle);
+      box-shadow: none;
+      opacity: 0.88;
+    }
+    .mr-synthesis-box.is-verdict-rejected .mr-risk-none,
+    .mr-inline-finding-card.is-synthesis.is-verdict-rejected .mr-risk-none {
+      background: var(--bg-surface);
+      color: var(--text-muted);
+      border-color: var(--border);
+    }
+    .mr-synth-verdict-filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .mr-synth-verdicts-section {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+    .mr-synth-verdict-list {
+      max-height: 220px;
+    }
+    .mr-synth-verdict-row.is-verdict-rejected {
+      background: var(--bg-subtle);
+      opacity: 0.86;
+    }
+    .mr-synth-verdict-row.is-verdict-rejected:hover {
+      opacity: 1;
+    }
+    .mr-synth-verdict-loc {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+    .mr-synth-verdict-sources-row {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .mr-synth-verdict-reason {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      width: 100%;
+    }
+    .mr-synth-verdict-title {
+      color: var(--text-primary);
+      font-weight: 600;
+    }

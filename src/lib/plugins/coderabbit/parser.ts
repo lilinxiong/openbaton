@@ -84,9 +84,13 @@ export function parseCodeRabbitNdjsonFinding(
   eventType: string,
   targetFiles: readonly MrFileDiff[],
 ): { file: MrFileDiff; item: ReviewHunkItem } | null {
-  const rawPath = nullableString(
-    obj.file ?? obj.path ?? obj.filePath ?? obj.filename,
-  ) ?? undefined;
+  const rawPath =
+    nullableString(obj.file) ??
+    nullableString(obj.path) ??
+    nullableString(obj.filePath) ??
+    nullableString(obj.fileName) ??
+    nullableString(obj.filename) ??
+    undefined;
   const matched = matchTargetFile(rawPath, targetFiles);
   if (!matched) return null;
 

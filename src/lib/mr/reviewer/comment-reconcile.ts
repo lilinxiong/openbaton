@@ -49,7 +49,7 @@ function findingMatchesComment(
   item: ReviewHunkItem,
   comment: MrReviewComment,
 ): boolean {
-  if (item.risk === "none") return false;
+  if (item.risk === "none" || item.verdict === "rejected") return false;
   const bodyNorm = normalizeMatchText(comment.body);
   const titleNorm = normalizeMatchText(item.title);
   const reasonNorm = normalizeMatchText(item.reason);
