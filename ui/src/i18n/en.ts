@@ -936,4 +936,13 @@ export const en: Record<string, string> = {
   mrFunnelL1RunningDetail: "{done}/{total} analyzed (batch {batch}/{batches})",
   mrTopbarStatusFunnelL1Progress: "L1 Triage {done}/{total} (-{filtered})",
   mrSynthesisProgress: "Synthesizing {done}/{total}",
+  mrRiskFilterAll: "All ({count})",
+  mrRiskFilterRisky: "Risky ({count})",
+  mrRiskFilterClean: "No Risk ({count})",
+  mrRiskBadgeP0: "P0",
+  mrRiskBadgeP1: "P1",
+  mrRiskBadgeP2: "P2",
+  mrRiskTitleP0: "High Risk (P0)",
+  mrRiskTitleP1: "Medium Risk (P1)",
+  mrRiskTitleP2: "Low Risk (P2)",
 };

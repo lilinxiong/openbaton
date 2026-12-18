@@ -5,12 +5,13 @@ import type {
   MrFunnelL1Status,
   MrReviewEngineKind,
   ReviewHunkItem,
+  ReviewRisk,
   ReviewStreamEvent,
 } from "../../../types";
 import type { FileReviewRuntimeState } from "../DiffViewer";
 import { getReviewFindingKey, upsertReviewItems } from "../diffUtils";
 import type { MrWorkspaceStore } from "./mrSignals";
-import type { MrSessionEngineProgress } from "./types";
+import type { MrEngineRiskCounts, MrSessionEngineProgress } from "./types";
 
 export interface ReviewStreamReducerContext {
   seq: number;
@@ -21,9 +22,61 @@ export interface ReviewStreamReducerContext {
   fallbackPath?: string;
   engineNameById: Map<string, string>;
   engineKindById: Map<string, MrReviewEngineKind>;
-  seenFindingKeysByEngine: Map<string, Set<string>>;
+  seenFindingKeysByEngine: Map<string, Map<string, ReviewRisk>>;
   donePathsByEngine: Map<string, Set<string>>;
   synthesizedPaths: Set<string>;
+}
+
+export function summarizeEngineRiskMap(
+  riskMap: ReadonlyMap<string, ReviewRisk> | undefined,
+): { findingsCount: number; riskCounts: MrEngineRiskCounts } {
+  let findingsCount = 0;
+  let high = 0;
+  let medium = 0;
+  let low = 0;
+  if (riskMap) {
+    for (const risk of riskMap.values()) {
+      if (risk === "none") continue;
+      findingsCount += 1;
+      if (risk === "high") high += 1;
+      else if (risk === "medium") medium += 1;
+      else if (risk === "low") low += 1;
+    }
+  }
+  return { findingsCount, riskCounts: { high, medium, low } };
+}
+
+export function syncEngineItemsIntoRiskMap(
+  seenFindingKeysByEngine: Map<string, Map<string, ReviewRisk>>,
+  engineId: string,
+  filePath: string,
+  items: readonly ReviewHunkItem[],
+  replacePath = false,
+): void {
+  const seen = seenFindingKeysByEngine.get(engineId) ?? new Map<string, ReviewRisk>();
+  const prefix = `${filePath}\0`;
+  if (replacePath) {
+    for (const key of seen.keys()) {
+      if (key.startsWith(prefix)) {
+        seen.delete(key);
+      }
+    }
+  }
+  for (const it of items) {
+    seen.set(`${prefix}${getReviewFindingKey(it)}`, it.risk);
+  }
+  seenFindingKeysByEngine.set(engineId, seen);
+}
+
+function hasSameEngineRiskCounts(
+  a: MrEngineRiskCounts | undefined,
+  b: MrEngineRiskCounts | undefined,
+): boolean {
+  return (
+    (a?.high ?? 0) === (b?.high ?? 0) &&
+    (a?.medium ?? 0) === (b?.medium ?? 0) &&
+    (a?.low ?? 0) === (b?.low ?? 0)
+  );
 }
 
 export function transitionActiveEnginesToError(
@@ -58,6 +111,7 @@ export function markEngineFileDone(
     model: opts?.model,
     status: "running" as const,
     findingsCount: 0,
+    riskCounts: { high: 0, medium: 0, low: 0 },
   };
   store.mrReviewSession.value = {
     ...sess,
@@ -118,17 +172,6 @@ export function mergeEngineItemsForPath(
   batchDone?: number,
   batchTotal?: number,
 ) {
-  const seen = ctx.seenFindingKeysByEngine.get(engineId) ?? new Set<string>();
-  let addedNonNone = 0;
-  for (const it of incomingItems) {
-    const composite = `${filePath}::${getReviewFindingKey(it)}`;
-    if (!seen.has(composite)) {
-      seen.add(composite);
-      if (it.risk !== "none") addedNonNone += 1;
-    }
-  }
-  ctx.seenFindingKeysByEngine.set(engineId, seen);
-
   batch(() => {
     const prev = store.reviewsByPath.peek();
     const curr = prev[filePath] ?? defaultFileRuntimeState(true);
@@ -136,6 +179,8 @@ export function mergeEngineItemsForPath(
     const idx = curr.engineStates.findIndex((e) => e.engineId === engineId);
     const prevEntry = idx >= 0 ? curr.engineStates[idx] : undefined;
     const mergedItems = upsertReviewItems(prevEntry?.result?.items ?? [], incomingItems);
+    syncEngineItemsIntoRiskMap(ctx.seenFindingKeysByEngine, engineId, filePath, mergedItems, true);
+    const summary = summarizeEngineRiskMap(ctx.seenFindingKeysByEngine.get(engineId));
     const nextResult: EngineReviewResult = {
       engineId,
       engineName: resolvedName,
@@ -165,24 +210,30 @@ export function mergeEngineItemsForPath(
       [filePath]: { ...curr, engineStates: nextEngineStates },
     };
 
-    if (addedNonNone > 0) {
-      const sess = store.mrReviewSession.peek();
-      if (sess) {
-        const prevEng = sess.engines[engineId] ?? {
-          engineId,
-          engineName: engineName || ctx.engineNameById.get(engineId) || engineId,
-          model,
-          status: "running" as const,
-          findingsCount: 0,
-        };
+    const sess = store.mrReviewSession.peek();
+    if (sess) {
+      const prevEng = sess.engines[engineId] ?? {
+        engineId,
+        engineName: resolvedName,
+        model,
+        status: "running" as const,
+        findingsCount: 0,
+        riskCounts: { high: 0, medium: 0, low: 0 },
+      };
+      const needsStatusTransition = prevEng.status === "pending";
+      const countsChanged =
+        prevEng.findingsCount !== summary.findingsCount ||
+        !hasSameEngineRiskCounts(prevEng.riskCounts, summary.riskCounts);
+      if (needsStatusTransition || countsChanged) {
         store.mrReviewSession.value = {
           ...sess,
           engines: {
             ...sess.engines,
             [engineId]: {
               ...prevEng,
-              status: prevEng.status === "pending" ? "running" : prevEng.status,
-              findingsCount: prevEng.findingsCount + addedNonNone,
+              status: needsStatusTransition ? "running" : prevEng.status,
+              findingsCount: summary.findingsCount,
+              riskCounts: summary.riskCounts,
             },
           },
         };
@@ -199,16 +250,10 @@ export function applyFinalEngineResultForPath(
   result: EngineReviewResult,
   status: "cached" | "done" | "error",
 ) {
-  const seen = ctx.seenFindingKeysByEngine.get(engineId) ?? new Set<string>();
-  let addedNonNone = 0;
-  for (const it of result.items) {
-    const composite = `${filePath}::${getReviewFindingKey(it)}`;
-    if (!seen.has(composite)) {
-      seen.add(composite);
-      if (it.risk !== "none") addedNonNone += 1;
-    }
+  if (!result.error || result.items.length > 0) {
+    syncEngineItemsIntoRiskMap(ctx.seenFindingKeysByEngine, engineId, filePath, result.items, true);
   }
-  ctx.seenFindingKeysByEngine.set(engineId, seen);
+  const summary = summarizeEngineRiskMap(ctx.seenFindingKeysByEngine.get(engineId));
 
   batch(() => {
     const prev = store.reviewsByPath.peek();
@@ -253,17 +298,29 @@ export function applyFinalEngineResultForPath(
       markPathReviewedInProgress(store, filePath);
     }
 
-    if (addedNonNone > 0) {
-      const sess = store.mrReviewSession.peek();
-      const prevEng = sess?.engines[engineId];
-      if (sess && prevEng) {
+    const sess = store.mrReviewSession.peek();
+    if (sess) {
+      const prevEng = sess.engines[engineId] ?? {
+        engineId,
+        engineName: resolvedName,
+        model: result.model,
+        status: result.error ? ("error" as const) : ("running" as const),
+        findingsCount: 0,
+        riskCounts: { high: 0, medium: 0, low: 0 },
+      };
+      const countsChanged =
+        !sess.engines[engineId] ||
+        prevEng.findingsCount !== summary.findingsCount ||
+        !hasSameEngineRiskCounts(prevEng.riskCounts, summary.riskCounts);
+      if (countsChanged) {
         store.mrReviewSession.value = {
           ...sess,
           engines: {
             ...sess.engines,
             [engineId]: {
               ...prevEng,
-              findingsCount: prevEng.findingsCount + addedNonNone,
+              findingsCount: summary.findingsCount,
+              riskCounts: summary.riskCounts,
             },
           },
         };
@@ -425,13 +482,24 @@ export function applyDoneEvent(
   batch(() => {
     const next = { ...store.reviewsByPath.peek() };
     const resolvedMrPaths: string[] = [];
+    const touchedEngines = new Set<string>();
+    const recordDoneEngineResults = (filePath: string, results: readonly EngineReviewResult[]) => {
+      for (const r of results) {
+        if (!r.error || r.items.length > 0) {
+          syncEngineItemsIntoRiskMap(ctx.seenFindingKeysByEngine, r.engineId, filePath, r.items, true);
+          touchedEngines.add(r.engineId);
+        }
+      }
+    };
 
     if (ev.byPath) {
       for (const [p, entry] of Object.entries(ev.byPath)) {
         const curr = next[p] ?? defaultFileRuntimeState(false);
+        const entryEngines = entry.engines ?? [];
+        recordDoneEngineResults(p, entryEngines);
         const engineStates = mergeEngineStatesOnDone(
           curr.engineStates,
-          entry.engines ?? [],
+          entryEngines,
           ctx.isLoadBalance,
           true,
         );
@@ -445,6 +513,7 @@ export function applyDoneEvent(
       }
     } else if (ctx.fallbackPath && ev.engines) {
       const curr = next[ctx.fallbackPath] ?? defaultFileRuntimeState(false);
+      recordDoneEngineResults(ctx.fallbackPath, ev.engines);
       const engineStates = mergeEngineStatesOnDone(
         curr.engineStates,
         ev.engines,
@@ -469,6 +538,7 @@ export function applyDoneEvent(
       }
       for (const [p, results] of enginesByPath) {
         resolvedMrPaths.push(p);
+        recordDoneEngineResults(p, results);
         const curr = next[p] ?? defaultFileRuntimeState(false);
         const engineStates = mergeEngineStatesOnDone(
           curr.engineStates,
@@ -516,10 +586,23 @@ export function applyDoneEvent(
     if (sess) {
       const engines: Record<string, MrSessionEngineProgress> = {};
       for (const [id, eng] of Object.entries(sess.engines)) {
-        engines[id] =
-          eng.status === "pending" || eng.status === "running"
-            ? { ...eng, status: "done" }
-            : eng;
+        const summary = summarizeEngineRiskMap(ctx.seenFindingKeysByEngine.get(id));
+        const hasSeenRisk = touchedEngines.has(id) || ctx.seenFindingKeysByEngine.has(id);
+        const nextFindingsCount = touchedEngines.has(id)
+          ? summary.findingsCount
+          : Math.max(eng.findingsCount, summary.findingsCount);
+        const nextRiskCounts = hasSeenRisk
+          ? summary.riskCounts
+          : (eng.riskCounts ?? summary.riskCounts);
+        engines[id] = {
+          ...eng,
+          status:
+            eng.status === "pending" || eng.status === "running"
+              ? "done"
+              : eng.status,
+          findingsCount: nextFindingsCount,
+          riskCounts: nextRiskCounts,
+        };
       }
       store.mrReviewSession.value = {
         ...sess,

@@ -24,6 +24,44 @@ import {
 
 export type FileTreeViewMode = "tree" | "flat";
 export type FunnelStageFilter = "all" | "prefilter" | "l0" | "l1" | "deep";
+export type RiskCategoryFilter = "all" | "risky" | "clean";
+export type RiskLevelFilter = "high" | "medium" | "low";
+
+const EMPTY_RISK_LEVELS: ReadonlySet<RiskLevelFilter> = new Set();
+
+function isRiskyLevel(risk: ReviewRisk | undefined): risk is RiskLevelFilter {
+  return risk === "high" || risk === "medium" || risk === "low";
+}
+
+function matchesRiskFilter(
+  risk: ReviewRisk | undefined,
+  riskCategory: RiskCategoryFilter,
+  selectedRiskLevels?: ReadonlySet<RiskLevelFilter>,
+): boolean {
+  if (riskCategory === "all") return true;
+  if (riskCategory === "clean") return risk === "none";
+  if (!isRiskyLevel(risk)) return false;
+  if (!selectedRiskLevels || selectedRiskLevels.size === 0) return true;
+  return selectedRiskLevels.has(risk);
+}
+
+function getFileRowRiskBadge(
+  risk: ReviewRisk,
+  t: TranslateFn,
+): { label: string; title: string } {
+  switch (risk) {
+    case "high":
+      return { label: t("mrRiskBadgeP0"), title: t("mrRiskTitleP0") };
+    case "medium":
+      return { label: t("mrRiskBadgeP1"), title: t("mrRiskTitleP1") };
+    case "low":
+      return { label: t("mrRiskBadgeP2"), title: t("mrRiskTitleP2") };
+    default: {
+      const label = riskLabel(risk, t);
+      return { label, title: label };
+    }
+  }
+}
 
 export function classifyFileFunnelStage(
   file: MrFileDiff,
@@ -74,28 +112,15 @@ function churnComparator(a: MrFileDiff, b: MrFileDiff): number {
   return diff !== 0 ? diff : a.path.localeCompare(b.path);
 }
 
-export function filterAndSortMrFiles(params: {
+function selectScopeFiles(params: {
   files: readonly MrFileDiff[];
-  readPaths: ReadonlySet<string>;
-  searchQuery: string;
-  unreadOnly: boolean;
   hidePureMove?: boolean;
   hideFunnelFiltered?: boolean;
   funnelStageFilter?: FunnelStageFilter;
   triageByPath?: ReadonlyMap<string, FileTriageEntry>;
-  sortByChurn: boolean;
-  viewMode: FileTreeViewMode;
-}): {
-  scopeFiles: MrFileDiff[];
-  filtered: MrFileDiff[];
-  orderedPaths: string[];
-  changedFiles: MrFileDiff[];
-  movedFiles: MrFileDiff[];
-} {
-  const q = params.searchQuery.trim().toLowerCase();
+}): MrFileDiff[] {
   const stageFilter = params.funnelStageFilter ?? "all";
-  // Stage 1: scope exclusions determine the active reviewable denominator and unread count.
-  const scopeFiles = params.files.filter((file) => {
+  return params.files.filter((file) => {
     if (params.hidePureMove && isTrivialMoveFile(file)) return false;
     const fileStage = classifyFileFunnelStage(file, params.triageByPath);
     if (params.hideFunnelFiltered && fileStage !== "l2") return false;
@@ -107,9 +132,47 @@ export function filterAndSortMrFiles(params: {
     }
     return true;
   });
+}
 
-  // Stage 2: view-level narrowing (unread-only + search query) within the active scope.
-  const filtered = scopeFiles.filter((file) => {
+export function filterAndSortMrFiles(params: {
+  files: readonly MrFileDiff[];
+  readPaths: ReadonlySet<string>;
+  searchQuery: string;
+  unreadOnly: boolean;
+  hidePureMove?: boolean;
+  hideFunnelFiltered?: boolean;
+  funnelStageFilter?: FunnelStageFilter;
+  triageByPath?: ReadonlyMap<string, FileTriageEntry>;
+  riskByPath?: ReadonlyMap<string, ReviewRisk>;
+  riskCategory?: RiskCategoryFilter;
+  selectedRiskLevels?: ReadonlySet<RiskLevelFilter>;
+  sortByChurn: boolean;
+  viewMode: FileTreeViewMode;
+}): {
+  scopeFiles: MrFileDiff[];
+  riskFilteredFiles: MrFileDiff[];
+  filtered: MrFileDiff[];
+  orderedPaths: string[];
+  changedFiles: MrFileDiff[];
+  movedFiles: MrFileDiff[];
+} {
+  const q = params.searchQuery.trim().toLowerCase();
+  // Stage 1: scope exclusions determine the active reviewable denominator and risk counts.
+  const scopeFiles = selectScopeFiles(params);
+  const riskCategory = params.riskCategory ?? "all";
+  const riskFilteredFiles =
+    riskCategory === "all"
+      ? scopeFiles
+      : scopeFiles.filter((file) =>
+          matchesRiskFilter(
+            params.riskByPath?.get(file.path),
+            riskCategory,
+            params.selectedRiskLevels,
+          ),
+        );
+
+  // Stage 2: view-level narrowing (unread-only + search query) within the active risk scope.
+  const filtered = riskFilteredFiles.filter((file) => {
     if (params.unreadOnly && params.readPaths.has(file.path)) return false;
     if (
       q &&
@@ -139,7 +202,7 @@ export function filterAndSortMrFiles(params: {
     orderedPaths = flattenTreePaths(tree);
   }
 
-  return { scopeFiles, filtered, orderedPaths, changedFiles, movedFiles };
+  return { scopeFiles, riskFilteredFiles, filtered, orderedPaths, changedFiles, movedFiles };
 }
 
 function flattenTreePaths(nodes: readonly FileTreeNode[]): string[] {
@@ -189,6 +252,10 @@ export function FileTreeSidebar({
     sidebarWidth !== undefined ? clampSidebarWidth(sidebarWidth) : readMrViewPrefs().sidebarWidth,
   );
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(() => new Set());
+  const [riskCategory, setRiskCategory] = useState<RiskCategoryFilter>("all");
+  const [selectedRiskLevels, setSelectedRiskLevels] = useState<Set<RiskLevelFilter>>(
+    () => new Set(),
+  );
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const onSidebarWidthChangeRef = useRef(onSidebarWidthChange);
   onSidebarWidthChangeRef.current = onSidebarWidthChange;
@@ -199,7 +266,53 @@ export function FileTreeSidebar({
     setWidth(clamped);
   }, [sidebarWidth]);
 
-  const { scopeFiles, filtered, changedFiles, movedFiles } = useMemo(
+  const scopeFiles = useMemo(
+    () =>
+      selectScopeFiles({
+        files,
+        hidePureMove,
+        hideFunnelFiltered,
+        funnelStageFilter,
+        triageByPath,
+      }),
+    [files, hidePureMove, hideFunnelFiltered, funnelStageFilter, triageByPath],
+  );
+
+  const riskStats = useMemo(() => {
+    let p0 = 0;
+    let p1 = 0;
+    let p2 = 0;
+    let clean = 0;
+    for (const file of scopeFiles) {
+      const risk = riskByPath.get(file.path);
+      if (risk === "high") p0 += 1;
+      else if (risk === "medium") p1 += 1;
+      else if (risk === "low") p2 += 1;
+      else if (risk === "none") clean += 1;
+    }
+    return {
+      total: scopeFiles.length,
+      riskyCount: p0 + p1 + p2,
+      cleanCount: clean,
+      p0Count: p0,
+      p1Count: p1,
+      p2Count: p2,
+    };
+  }, [scopeFiles, riskByPath]);
+
+  const showRiskFilterBar = riskStats.riskyCount > 0 || riskStats.cleanCount > 0;
+  const effectiveRiskCategory: RiskCategoryFilter = showRiskFilterBar ? riskCategory : "all";
+  const effectiveRiskLevels =
+    effectiveRiskCategory === "risky" ? selectedRiskLevels : EMPTY_RISK_LEVELS;
+
+  useEffect(() => {
+    if (!showRiskFilterBar && (riskCategory !== "all" || selectedRiskLevels.size > 0)) {
+      setRiskCategory("all");
+      setSelectedRiskLevels(new Set());
+    }
+  }, [showRiskFilterBar, riskCategory, selectedRiskLevels.size]);
+
+  const { riskFilteredFiles, filtered, changedFiles, movedFiles } = useMemo(
     () =>
       filterAndSortMrFiles({
         files,
@@ -210,6 +323,9 @@ export function FileTreeSidebar({
         hideFunnelFiltered,
         funnelStageFilter,
         triageByPath,
+        riskByPath,
+        riskCategory: effectiveRiskCategory,
+        selectedRiskLevels: effectiveRiskLevels,
         sortByChurn,
         viewMode,
       }),
@@ -222,6 +338,9 @@ export function FileTreeSidebar({
       hideFunnelFiltered,
       funnelStageFilter,
       triageByPath,
+      riskByPath,
+      effectiveRiskCategory,
+      effectiveRiskLevels,
       sortByChurn,
       viewMode,
     ],
@@ -232,9 +351,9 @@ export function FileTreeSidebar({
     [filtered, sortByChurn],
   );
   const allDirPaths = useMemo(() => collectAllDirPaths(treeNodes), [treeNodes]);
-  const scopeUnreadCount = useMemo(
-    () => scopeFiles.filter((f) => !readPaths.has(f.path)).length,
-    [scopeFiles, readPaths],
+  const activeScopeUnreadCount = useMemo(
+    () => riskFilteredFiles.filter((f) => !readPaths.has(f.path)).length,
+    [riskFilteredFiles, readPaths],
   );
   const funnelFilteredCount = useMemo(
     () => files.filter((f) => classifyFileFunnelStage(f, triageByPath) !== "l2").length,
@@ -311,6 +430,22 @@ export function FileTreeSidebar({
 
   const expandAll = () => setCollapsedDirs(new Set());
   const collapseAll = () => setCollapsedDirs(new Set(allDirPaths));
+
+  const handleSelectRiskCategory = useCallback((next: RiskCategoryFilter) => {
+    setRiskCategory(next);
+    if (next !== "risky") {
+      setSelectedRiskLevels(new Set());
+    }
+  }, []);
+
+  const handleToggleRiskLevel = useCallback((level: RiskLevelFilter) => {
+    setSelectedRiskLevels((prev) => {
+      const next = new Set(prev);
+      if (next.has(level)) next.delete(level);
+      else next.add(level);
+      return next;
+    });
+  }, []);
 
   const renderFileRow = (file: MrFileDiff, label: string, depth: number, showDirHint = false) => {
     const isSelected = selectedPath === file.path;
@@ -406,11 +541,14 @@ export function FileTreeSidebar({
               💬 {commentCount}
             </span>
           )}
-          {risk && (
-            <span class={getRiskBadgeClass(risk)} title={riskLabel(risk, t)}>
-              {riskLabel(risk, t)}
-            </span>
-          )}
+          {risk && (() => {
+            const badge = getFileRowRiskBadge(risk, t);
+            return (
+              <span class={getRiskBadgeClass(risk)} title={badge.title}>
+                {badge.label}
+              </span>
+            );
+          })()}
           <span class="mr-churn mono">
             {file.plus > 0 && <span class="mr-churn-plus">+{file.plus}</span>}
             {file.minus > 0 && <span class="mr-churn-minus">-{file.minus}</span>}
@@ -443,21 +581,21 @@ export function FileTreeSidebar({
     });
   };
 
-  const hiddenCount = files.length - scopeFiles.length;
+  const hiddenCount = files.length - riskFilteredFiles.length;
   const baseSummary =
     hiddenCount > 0
       ? t("mrFilterSummaryScoped", {
-          unread: scopeUnreadCount,
-          scope: scopeFiles.length,
+          unread: activeScopeUnreadCount,
+          scope: riskFilteredFiles.length,
           hidden: hiddenCount,
           total: files.length,
         })
       : t("mrFilterSummaryAll", {
-          unread: scopeUnreadCount,
+          unread: activeScopeUnreadCount,
           total: files.length,
         });
   const summaryText =
-    filtered.length !== scopeFiles.length
+    filtered.length !== riskFilteredFiles.length
       ? `${baseSummary} · ${t("mrFilterSummaryShowing", { shown: filtered.length })}`
       : baseSummary;
 
@@ -489,7 +627,7 @@ export function FileTreeSidebar({
               class={`mr-chip ${unreadOnly ? "active" : ""}`}
               onClick={() => onUnreadOnlyChange(!unreadOnly)}
             >
-              {t("mrFilterUnreadOnlyCount", { count: scopeUnreadCount })}
+              {t("mrFilterUnreadOnlyCount", { count: activeScopeUnreadCount })}
             </button>
             {onHideFunnelFilteredChange && (
               <button
@@ -521,6 +659,67 @@ export function FileTreeSidebar({
               </button>
             )}
           </div>
+          {showRiskFilterBar && (
+            <div class="mr-risk-filter-bar">
+              <div class="mr-risk-filter-row" role="group">
+                <button
+                  type="button"
+                  class={`mr-chip ${effectiveRiskCategory === "all" ? "active" : ""}`}
+                  aria-pressed={effectiveRiskCategory === "all"}
+                  onClick={() => handleSelectRiskCategory("all")}
+                >
+                  {t("mrRiskFilterAll", { count: riskStats.total })}
+                </button>
+                <button
+                  type="button"
+                  class={`mr-chip ${effectiveRiskCategory === "risky" ? "active" : ""}`}
+                  aria-pressed={effectiveRiskCategory === "risky"}
+                  onClick={() => handleSelectRiskCategory("risky")}
+                >
+                  {t("mrRiskFilterRisky", { count: riskStats.riskyCount })}
+                </button>
+                <button
+                  type="button"
+                  class={`mr-chip mr-risk-pill-clean ${effectiveRiskCategory === "clean" ? "active" : ""}`}
+                  aria-pressed={effectiveRiskCategory === "clean"}
+                  onClick={() => handleSelectRiskCategory("clean")}
+                >
+                  {t("mrRiskFilterClean", { count: riskStats.cleanCount })}
+                </button>
+              </div>
+              {effectiveRiskCategory === "risky" && (
+                <div class="mr-risk-subfilter-row" role="group">
+                  <button
+                    type="button"
+                    class={`mr-chip mr-risk-pill mr-risk-pill-p0 ${selectedRiskLevels.has("high") ? "active" : ""}`}
+                    aria-pressed={selectedRiskLevels.has("high")}
+                    title={t("mrRiskTitleP0")}
+                    onClick={() => handleToggleRiskLevel("high")}
+                  >
+                    {`${t("mrRiskBadgeP0")} (${riskStats.p0Count})`}
+                  </button>
+                  <button
+                    type="button"
+                    class={`mr-chip mr-risk-pill mr-risk-pill-p1 ${selectedRiskLevels.has("medium") ? "active" : ""}`}
+                    aria-pressed={selectedRiskLevels.has("medium")}
+                    title={t("mrRiskTitleP1")}
+                    onClick={() => handleToggleRiskLevel("medium")}
+                  >
+                    {`${t("mrRiskBadgeP1")} (${riskStats.p1Count})`}
+                  </button>
+                  <button
+                    type="button"
+                    class={`mr-chip mr-risk-pill mr-risk-pill-p2 ${selectedRiskLevels.has("low") ? "active" : ""}`}
+                    aria-pressed={selectedRiskLevels.has("low")}
+                    title={t("mrRiskTitleP2")}
+                    onClick={() => handleToggleRiskLevel("low")}
+                  >
+                    {`${t("mrRiskBadgeP2")} (${riskStats.p2Count})`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           <div class="mr-filter-summary mono">{summaryText}</div>
           <div class="mr-view-row">
             <div class="theme-segmented mr-view-seg" role="group">
@@ -557,8 +756,8 @@ export function FileTreeSidebar({
             {filtered.length === 0 ? (
               <div class="mr-file-empty">
                 {unreadOnly &&
-                scopeFiles.length > 0 &&
-                scopeUnreadCount === 0 &&
+                riskFilteredFiles.length > 0 &&
+                activeScopeUnreadCount === 0 &&
                 !searchQuery.trim()
                   ? t("mrAllFilesRead")
                   : t("mrFilesEmpty")}

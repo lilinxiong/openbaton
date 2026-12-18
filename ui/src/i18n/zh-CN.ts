@@ -928,4 +928,13 @@ export const zhCN: Record<string, string> = {
   mrFunnelL1RunningDetail: "已分析 {done}/{total}（批次 {batch}/{batches}）",
   mrTopbarStatusFunnelL1Progress: "L1 分诊 {done}/{total} (-{filtered})",
   mrSynthesisProgress: "汇总进度 {done}/{total}",
+  mrRiskFilterAll: "全部 ({count})",
+  mrRiskFilterRisky: "有风险 ({count})",
+  mrRiskFilterClean: "无风险 ({count})",
+  mrRiskBadgeP0: "P0",
+  mrRiskBadgeP1: "P1",
+  mrRiskBadgeP2: "P2",
+  mrRiskTitleP0: "高风险 (P0)",
+  mrRiskTitleP1: "中风险 (P1)",
+  mrRiskTitleP2: "低风险 (P2)",
 };

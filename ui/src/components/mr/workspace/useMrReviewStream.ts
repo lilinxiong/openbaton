@@ -7,12 +7,17 @@ import type {
   MrFileDiff,
   MrReviewEngineKind,
   MrSnapshot,
+  ReviewRisk,
 } from "../../../types";
 import type { FileReviewRuntimeState } from "../DiffViewer";
 import { isTrivialMoveFile, parseUnifiedDiffHunks } from "../diffUtils";
 import { isFileReviewCovered } from "./helpers";
 import type { MrWorkspaceStore } from "./mrSignals";
-import { transitionActiveEnginesToError } from "./reviewStreamMerge";
+import {
+  summarizeEngineRiskMap,
+  syncEngineItemsIntoRiskMap,
+  transitionActiveEnginesToError,
+} from "./reviewStreamMerge";
 import {
   applyMrReviewStreamEvent,
   type ReviewStreamReducerContext,
@@ -74,18 +79,6 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       store.refs.activeReviewId = reviewId;
 
       const fallbackPath = opts.scope === "file" ? opts.singleFile?.path : undefined;
-      const initialEngineMap: Record<string, MrSessionEngineProgress> = {};
-      for (const eng of enabledEngines) {
-        initialEngineMap[eng.id] = {
-          engineId: eng.id,
-          engineName: eng.name,
-          model: eng.model,
-          status: "pending",
-          findingsCount: 0,
-          totalFiles: opts.targetPaths.length,
-        };
-      }
-
       const isLoadBalance = cfg.config.mode === "load_balance";
       const targetSet = new Set(opts.targetPaths);
       const skippedByTriage = new Set<string>();
@@ -112,6 +105,33 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       const resumedPathSet = new Set<string>(
         hasMatchingProgress && prevProgress ? prevProgress.reviewedPaths : [],
       );
+
+      const seenFindingKeysByEngine = new Map<string, Map<string, ReviewRisk>>();
+      if (opts.scope === "mr" && opts.resume && hasMatchingProgress) {
+        const currentReviews = store.reviewsByPath.peek();
+        for (const p of resumedPathSet) {
+          const st = currentReviews[p];
+          if (!st) continue;
+          for (const es of st.engineStates) {
+            if (!es.result || es.result.error) continue;
+            syncEngineItemsIntoRiskMap(seenFindingKeysByEngine, es.engineId, p, es.result.items, true);
+          }
+        }
+      }
+
+      const initialEngineMap: Record<string, MrSessionEngineProgress> = {};
+      for (const eng of enabledEngines) {
+        const summary = summarizeEngineRiskMap(seenFindingKeysByEngine.get(eng.id));
+        initialEngineMap[eng.id] = {
+          engineId: eng.id,
+          engineName: eng.name,
+          model: eng.model,
+          status: "pending",
+          findingsCount: summary.findingsCount,
+          riskCounts: summary.riskCounts,
+          totalFiles: opts.targetPaths.length,
+        };
+      }
       const initialTotalFiles =
         opts.scope === "mr"
           ? Math.max(
@@ -214,7 +234,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         fallbackPath,
         engineNameById: new Map(enabledEngines.map((e) => [e.id, e.name])),
         engineKindById: new Map(enabledEngines.map((e) => [e.id, e.kind])),
-        seenFindingKeysByEngine: new Map(),
+        seenFindingKeysByEngine,
         donePathsByEngine: new Map(),
         synthesizedPaths: new Set(),
       };

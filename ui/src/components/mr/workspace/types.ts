@@ -48,12 +48,19 @@ export interface PendingAuthRetry {
   retry: () => Promise<void>;
 }
 
+export interface MrEngineRiskCounts {
+  high: number;
+  medium: number;
+  low: number;
+}
+
 export interface MrSessionEngineProgress {
   engineId: string;
   engineName: string;
   model?: string;
   status: "pending" | "running" | "done" | "error" | "cancelled" | "skipped";
   findingsCount: number;
+  riskCounts?: MrEngineRiskCounts;
   currentPath?: string;
   doneFiles?: number;
   totalFiles?: number;

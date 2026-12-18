@@ -52,6 +52,7 @@ export function applyMrReviewStreamEvent(
             model: ev.model || existing?.model,
             status: "running",
             findingsCount: existing?.findingsCount ?? 0,
+            riskCounts: existing?.riskCounts ?? { high: 0, medium: 0, low: 0 },
             totalFiles,
             doneFiles: Math.max(existing?.doneFiles ?? 0, cachedSoFar),
           },
@@ -69,6 +70,7 @@ export function applyMrReviewStreamEvent(
         model: ev.model,
         status: "running" as const,
         findingsCount: 0,
+        riskCounts: { high: 0, medium: 0, low: 0 },
       };
       const firstClusterPath =
         Array.isArray(ev.paths) && ev.paths.length > 0 ? ev.paths[0] : undefined;
@@ -270,6 +272,7 @@ export function applyMrReviewStreamEvent(
             engineName: ev.engineName || ev.engineId,
             status: "error" as const,
             findingsCount: 0,
+            riskCounts: { high: 0, medium: 0, low: 0 },
           };
           store.mrReviewSession.value = {
             ...sess,

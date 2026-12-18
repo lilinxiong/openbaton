@@ -1369,19 +1369,126 @@
       to { transform: rotate(360deg); }
     }
 
-    /* Risk Pills */
+    /* Risk Pills & Risk Filter Bar */
+    .mr-risk-filter-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .mr-risk-filter-row,
+    .mr-risk-subfilter-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .mr-risk-subfilter-row {
+      padding-left: 2px;
+    }
     .mr-risk-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
       font-size: 10.5px;
       font-weight: 650;
+      line-height: 1.35;
       padding: 1px 6px;
       border-radius: 999px;
+      border: 1px solid transparent;
       white-space: nowrap;
+      font-variant-numeric: tabular-nums;
     }
-    .mr-risk-high { background: var(--danger-bg); color: var(--danger); }
-    .mr-risk-medium { background: var(--warning-bg); color: var(--warning); }
-    .mr-risk-low { background: var(--info-bg); color: var(--accent); }
-    .mr-risk-unknown { background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border); }
-    .mr-risk-none { background: var(--success-bg); color: var(--success); }
+    button.mr-risk-pill {
+      cursor: pointer;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border-color: var(--border-strong);
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
+    }
+    button.mr-risk-pill:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+    button.mr-risk-pill.active {
+      background: var(--bg-active);
+      border-color: var(--info-border);
+      color: var(--accent);
+    }
+    .mr-risk-high,
+    .mr-risk-pill-p0 {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+    }
+    .mr-risk-medium,
+    .mr-risk-pill-p1 {
+      background: var(--warning-bg);
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+    }
+    .mr-risk-low,
+    .mr-risk-pill-p2 {
+      background: var(--info-bg);
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+    }
+    .mr-risk-unknown {
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+    }
+    .mr-risk-none,
+    .mr-risk-pill-clean {
+      background: var(--success-bg);
+      color: var(--success);
+      border-color: color-mix(in srgb, var(--success) 30%, transparent);
+    }
+    button.mr-risk-pill.mr-risk-pill-p0:not(.active),
+    button.mr-risk-pill.mr-risk-pill-p1:not(.active),
+    button.mr-risk-pill.mr-risk-pill-p2:not(.active),
+    button.mr-risk-pill.mr-risk-pill-clean:not(.active) {
+      background: var(--bg-subtle);
+      border-color: var(--border);
+      opacity: 0.78;
+    }
+    button.mr-risk-pill.mr-risk-pill-p0:not(.active):hover,
+    button.mr-risk-pill.mr-risk-pill-p1:not(.active):hover,
+    button.mr-risk-pill.mr-risk-pill-p2:not(.active):hover,
+    button.mr-risk-pill.mr-risk-pill-clean:not(.active):hover {
+      opacity: 1;
+      border-color: var(--border-strong);
+    }
+    button.mr-risk-pill.mr-risk-pill-p0.active {
+      background: var(--danger-bg);
+      color: var(--danger);
+      border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+    }
+    button.mr-risk-pill.mr-risk-pill-p1.active {
+      background: var(--warning-bg);
+      color: var(--warning);
+      border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+    }
+    button.mr-risk-pill.mr-risk-pill-p2.active {
+      background: var(--info-bg);
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    button.mr-risk-pill.mr-risk-pill-clean.active {
+      background: var(--success-bg);
+      color: var(--success);
+      border-color: color-mix(in srgb, var(--success) 55%, transparent);
+    }
+    .mr-engine-risk-counts {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .mr-engine-risk-counts .mr-risk-pill {
+      font-size: 10px;
+      padding: 0 5px;
+      line-height: 1.45;
+    }
 
     /* Diff Viewer */
     .mr-diff-pane {

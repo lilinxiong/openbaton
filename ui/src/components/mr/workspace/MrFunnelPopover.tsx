@@ -46,8 +46,23 @@ export function MrFunnelPopover({
   const enabledEngines = store.enabledEngines.value;
   const activeFocusFile = store.activeFocusFile.value;
   const engineEntries = store.engineEntries.value;
+  const riskByPath = store.riskByPath.value;
   const hideFunnelFiltered = store.hideFunnelFiltered.value;
   const hidePureMove = store.hidePureMove.value;
+
+  const fileRiskCounts = useMemo(() => {
+    let high = 0;
+    let medium = 0;
+    let low = 0;
+    let none = 0;
+    for (const risk of riskByPath.values()) {
+      if (risk === "high") high += 1;
+      else if (risk === "medium") medium += 1;
+      else if (risk === "low") low += 1;
+      else if (risk === "none") none += 1;
+    }
+    return { high, medium, low, none };
+  }, [riskByPath]);
 
   const funnelInspection = useMemo(
     () => computeFunnelInspection(snapshot, triageByPath, t),
@@ -533,6 +548,20 @@ export function MrFunnelPopover({
                     : t("mrPopoverNoActiveEngines"),
               })}
             </div>
+            <div class="mr-funnel-inspector-chips mr-deep-risk-summary">
+              <span class="mr-risk-pill mr-risk-pill-p0 mono" title={t("mrRiskTitleP0")}>
+                {t("mrRiskBadgeP0")} {fileRiskCounts.high}
+              </span>
+              <span class="mr-risk-pill mr-risk-pill-p1 mono" title={t("mrRiskTitleP1")}>
+                {t("mrRiskBadgeP1")} {fileRiskCounts.medium}
+              </span>
+              <span class="mr-risk-pill mr-risk-pill-p2 mono" title={t("mrRiskTitleP2")}>
+                {t("mrRiskBadgeP2")} {fileRiskCounts.low}
+              </span>
+              <span class="mr-risk-pill mr-risk-pill-clean mono">
+                {t("mrRiskNone")} {fileRiskCounts.none}
+              </span>
+            </div>
             <div class="mr-funnel-inspector-footer">
               <button
                 type="button"
@@ -592,6 +621,37 @@ export function MrFunnelPopover({
                     </div>
                     <div class="mr-popover-engine-meta">
                       {eng.findingsCount > 0 && <span class="badge custom">{eng.findingsCount}</span>}
+                      {eng.riskCounts &&
+                        (eng.riskCounts.high > 0 ||
+                          eng.riskCounts.medium > 0 ||
+                          eng.riskCounts.low > 0) && (
+                          <span class="mr-engine-risk-counts">
+                            {eng.riskCounts.high > 0 && (
+                              <span
+                                class="mr-risk-pill mr-risk-pill-p0 mono"
+                                title={t("mrRiskTitleP0")}
+                              >
+                                {t("mrRiskBadgeP0")} {eng.riskCounts.high}
+                              </span>
+                            )}
+                            {eng.riskCounts.medium > 0 && (
+                              <span
+                                class="mr-risk-pill mr-risk-pill-p1 mono"
+                                title={t("mrRiskTitleP1")}
+                              >
+                                {t("mrRiskBadgeP1")} {eng.riskCounts.medium}
+                              </span>
+                            )}
+                            {eng.riskCounts.low > 0 && (
+                              <span
+                                class="mr-risk-pill mr-risk-pill-p2 mono"
+                                title={t("mrRiskTitleP2")}
+                              >
+                                {t("mrRiskBadgeP2")} {eng.riskCounts.low}
+                              </span>
+                            )}
+                          </span>
+                        )}
                       {hasProgress && eng.totalFiles !== undefined && (
                         <span class="field-hint mono">
                           {eng.doneFiles ?? 0}/{eng.totalFiles}
