@@ -1111,97 +1111,99 @@ export function MrSettingsPanel({
               </label>
             </div>
 
-            <div class="pref-row">
-              <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-                <div class="pref-row-label">{t("mrFunnelL1Label")}</div>
-                <div class="field-hint">{t("mrFunnelL1Hint")}</div>
-              </div>
-              <label class="toggle">
-                <input
-                  id="toggle-funnel-l1"
-                  type="checkbox"
-                  checked={funnelL1Enabled}
-                  onChange={(e) =>
-                    setFunnelL1Enabled((e.currentTarget as HTMLInputElement).checked)
-                  }
-                />
-                <span class="toggle-track"><span class="toggle-thumb" /></span>
-                <span>{funnelL1Enabled ? t("enabled") : t("disabled")}</span>
-              </label>
-            </div>
-
-            {funnelL1Enabled && (
-              <div class="mr-funnel-l1-subsettings">
-                <div class="pref-row">
-                  <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-                    <label class="pref-row-label" htmlFor="select-funnel-l1-provider">
-                      {t("mrFunnelL1ProviderLabel")}
-                    </label>
-                    <div class="field-hint">
-                      {selectedL1Option?.resolvedModel
-                        ? t("mrFunnelL1ResolvedModel", { model: selectedL1Option.resolvedModel })
-                        : selectedL1Option
-                          ? t("mrFunnelL1NoTriageModel")
-                          : t("mrFunnelL1AutoOption")}
-                    </div>
-                  </div>
-                  <select
-                    id="select-funnel-l1-provider"
-                    class="select mr-settings-select"
-                    value={funnelL1ProviderId}
-                    onChange={(e) =>
-                      setFunnelL1ProviderId((e.currentTarget as HTMLSelectElement).value)
-                    }
-                  >
-                    <option value="">{t("mrFunnelL1AutoOption")}</option>
-                    {l1TriageOptions.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+            <div class="mr-funnel-l1-subsettings">
+              <div class="pref-row">
+                <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                  <div class="pref-row-label">{t("mrFunnelL1Label")}</div>
+                  <div class="field-hint">{t("mrFunnelL1Hint")}</div>
                 </div>
-
-                <div class="pref-row">
-                  <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-                    <label class="pref-row-label" htmlFor="input-funnel-l1-model">
-                      {t("mrFunnelL1ModelOverrideLabel")}
-                    </label>
-                  </div>
+                <label class="toggle">
                   <input
-                    id="input-funnel-l1-model"
-                    type="text"
-                    class="input mono mr-settings-select"
-                    value={funnelL1Model}
-                    placeholder={
-                      selectedL1Option?.resolvedModel
-                        ? t("mrFunnelL1ModelOverridePlaceholder", {
-                            model: selectedL1Option.resolvedModel,
-                          })
-                        : "mimo-v2-flash / deepseek-chat"
-                    }
-                    onInput={(e) =>
-                      setFunnelL1Model((e.currentTarget as HTMLInputElement).value)
+                    id="toggle-funnel-l1"
+                    type="checkbox"
+                    checked={funnelL1Enabled}
+                    onChange={(e) =>
+                      setFunnelL1Enabled((e.currentTarget as HTMLInputElement).checked)
                     }
                   />
-                </div>
-
-                {selectedL1Option && !selectedL1Option.resolvedModel && !funnelL1Model.trim() && (
-                  <div class="notice warning mr-l1-triage-warn">
-                    <span>{t("mrFunnelL1NoTriageModel")}</span>
-                    {selectedL1Option.isProvider && onOpenProviders && (
-                      <button
-                        type="button"
-                        class="btn btn-sm"
-                        onClick={onOpenProviders}
-                      >
-                        {t("mrGlobalProvidersManageBtn")}
-                      </button>
-                    )}
-                  </div>
-                )}
+                  <span class="toggle-track"><span class="toggle-thumb" /></span>
+                  <span>{funnelL1Enabled ? t("enabled") : t("disabled")}</span>
+                </label>
               </div>
-            )}
+
+              {funnelL1Enabled && (
+                <>
+                  <div class="pref-row">
+                    <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                      <label class="pref-row-label" htmlFor="select-funnel-l1-provider">
+                        {t("mrFunnelL1ProviderLabel")}
+                      </label>
+                      <div class="field-hint">
+                        {selectedL1Option?.resolvedModel
+                          ? t("mrFunnelL1ResolvedModel", { model: selectedL1Option.resolvedModel })
+                          : selectedL1Option
+                            ? t("mrFunnelL1NoTriageModel")
+                            : t("mrFunnelL1AutoOption")}
+                      </div>
+                    </div>
+                    <select
+                      id="select-funnel-l1-provider"
+                      class="select mr-settings-select"
+                      value={funnelL1ProviderId}
+                      onChange={(e) =>
+                        setFunnelL1ProviderId((e.currentTarget as HTMLSelectElement).value)
+                      }
+                    >
+                      <option value="">{t("mrFunnelL1AutoOption")}</option>
+                      {l1TriageOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div class="pref-row">
+                    <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+                      <label class="pref-row-label" htmlFor="input-funnel-l1-model">
+                        {t("mrFunnelL1ModelOverrideLabel")}
+                      </label>
+                    </div>
+                    <input
+                      id="input-funnel-l1-model"
+                      type="text"
+                      class="input mono mr-settings-select"
+                      value={funnelL1Model}
+                      placeholder={
+                        selectedL1Option?.resolvedModel
+                          ? t("mrFunnelL1ModelOverridePlaceholder", {
+                              model: selectedL1Option.resolvedModel,
+                            })
+                          : "mimo-v2-flash / deepseek-chat"
+                      }
+                      onInput={(e) =>
+                        setFunnelL1Model((e.currentTarget as HTMLInputElement).value)
+                      }
+                    />
+                  </div>
+
+                  {selectedL1Option && !selectedL1Option.resolvedModel && !funnelL1Model.trim() && (
+                    <div class="notice warning mr-l1-triage-warn">
+                      <span>{t("mrFunnelL1NoTriageModel")}</span>
+                      {selectedL1Option.isProvider && onOpenProviders && (
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          onClick={onOpenProviders}
+                        >
+                          {t("mrGlobalProvidersManageBtn")}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
 
             <div class="pref-row">
               <div style={{ flex: "1 1 260px", minWidth: 0 }}>

@@ -431,7 +431,7 @@ export function MrWorkspace({
   triageByPathRef.current = triageByPath;
   const [funnelProgress, setFunnelProgress] = useState<MrFunnelProgress | null>(null);
   const [funnelStageFilter, setFunnelStageFilter] = useState<FunnelStageFilter>("all");
-  const [activeFunnelStageTab, setActiveFunnelStageTab] = useState<FunnelStageFilter | null>("l2");
+  const [activeFunnelStageTab, setActiveFunnelStageTab] = useState<FunnelStageFilter | null>("deep");
 
   // Local repo alignment & pull --rebase state
   const [localSyncBusy, setLocalSyncBusy] = useState<boolean>(false);
@@ -2562,7 +2562,24 @@ export function MrWorkspace({
       count,
     }));
 
-    return { l0Files, l1Files, l2Files, l0Breakdown };
+    const prefilterFiles = [
+      ...l0Files.map((item) => ({
+        file: item.file,
+        source: "rule" as const,
+        categoryLabel: t(`mrFunnelL0Bucket_${item.bucket}`),
+        reason: item.reason,
+      })),
+      ...l1Files.map((item) => ({
+        file: item.file,
+        source: "ai" as const,
+        categoryLabel: item.triage?.category
+          ? t(`mrFunnelCat_${item.triage.category}`)
+          : undefined,
+        reason: item.reason,
+      })),
+    ];
+
+    return { l0Files, l1Files, l2Files, l0Breakdown, prefilterFiles };
   }, [snapshot, triageByPath, t]);
 
   const funnelStats = useMemo(() => {
@@ -2650,9 +2667,9 @@ export function MrWorkspace({
   const applySidebarStageFilter = useCallback(
     (stage: FunnelStageFilter) => {
       setFunnelStageFilter(stage);
-      if (stage === "l0" && (hideFunnelFiltered || hidePureMove)) {
+      if (stage === "prefilter" && (hideFunnelFiltered || hidePureMove)) {
         updateViewPref({ hideFunnelFiltered: false, hidePureMove: false });
-      } else if ((stage === "l1" || stage === "all") && hideFunnelFiltered) {
+      } else if (stage === "all" && hideFunnelFiltered) {
         updateViewPref({ hideFunnelFiltered: false });
       }
       setActivePopover(null);
@@ -3133,7 +3150,7 @@ export function MrWorkspace({
                       </span>
                     </div>
 
-                    {/* Interactive 4-Stage Funnel Breakdown Pills */}
+                    {/* Interactive 3-Stage Funnel Breakdown Pills */}
                     <div class="mr-funnel-breakdown" role="tablist" aria-label={t("mrPopoverFunnelTitle")}>
                       <button
                         type="button"
@@ -3150,24 +3167,11 @@ export function MrWorkspace({
                       <span class="mr-funnel-arrow">→</span>
                       <button
                         type="button"
-                        id="btn-funnel-stage-l0"
+                        id="btn-funnel-stage-prefilter"
                         role="tab"
-                        aria-selected={activeFunnelStageTab === "l0"}
-                        class={`mr-funnel-stage-pill ${activeFunnelStageTab === "l0" ? "active" : ""}`}
-                        onClick={() =>
-                          setActiveFunnelStageTab((prev) => (prev === "l0" ? null : "l0"))
-                        }
-                      >
-                        <span class="mono">{t("mrFunnelStatL0", { count: funnelStats.l0Filtered })}</span>
-                      </button>
-                      <span class="mr-funnel-arrow">→</span>
-                      <button
-                        type="button"
-                        id="btn-funnel-stage-l1"
-                        role="tab"
-                        aria-selected={activeFunnelStageTab === "l1"}
+                        aria-selected={activeFunnelStageTab === "prefilter"}
                         class={`mr-funnel-stage-pill ${
-                          activeFunnelStageTab === "l1" ? "active" : ""
+                          activeFunnelStageTab === "prefilter" ? "active" : ""
                         } ${
                           resolvedL1Diagnostics.status === "error"
                             ? "is-error"
@@ -3176,28 +3180,39 @@ export function MrWorkspace({
                               : ""
                         }`}
                         onClick={() =>
-                          setActiveFunnelStageTab((prev) => (prev === "l1" ? null : "l1"))
+                          setActiveFunnelStageTab((prev) => (prev === "prefilter" ? null : "prefilter"))
                         }
                       >
-                        {(resolvedL1Diagnostics.status === "error" ||
-                          resolvedL1Diagnostics.status === "skipped") && (
-                          <span aria-hidden="true">⚠ </span>
-                        )}
-                        <span class="mono">{t("mrFunnelStatL1", { count: funnelStats.l1Filtered })}</span>
+                        {isFunnelL1Running ? (
+                          <span class="mr-mini-spinner" aria-hidden="true" />
+                        ) : (resolvedL1Diagnostics.status === "error" ||
+                            resolvedL1Diagnostics.status === "skipped") ? (
+                          <span
+                            class={`mr-funnel-status-dot ${
+                              resolvedL1Diagnostics.status === "error" ? "is-error" : "is-warn"
+                            }`}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        <span class="mono">
+                          {t("mrFunnelStatPrefilter", {
+                            count: funnelStats.l0Filtered + funnelStats.l1Filtered,
+                          })}
+                        </span>
                       </button>
                       <span class="mr-funnel-arrow">→</span>
                       <button
                         type="button"
-                        id="btn-funnel-stage-l2"
+                        id="btn-funnel-stage-deep"
                         role="tab"
-                        aria-selected={activeFunnelStageTab === "l2"}
-                        class={`mr-funnel-stage-pill is-l2 ${activeFunnelStageTab === "l2" ? "active" : ""}`}
+                        aria-selected={activeFunnelStageTab === "deep"}
+                        class={`mr-funnel-stage-pill is-l2 ${activeFunnelStageTab === "deep" ? "active" : ""}`}
                         onClick={() =>
-                          setActiveFunnelStageTab((prev) => (prev === "l2" ? null : "l2"))
+                          setActiveFunnelStageTab((prev) => (prev === "deep" ? null : "deep"))
                         }
                       >
                         <span class="mono">
-                          {t("mrFunnelStatL2", {
+                          {t("mrFunnelStatDeep", {
                             done: reviewedCount,
                             total: funnelStats.deepCrFiles,
                           })}
@@ -3213,13 +3228,12 @@ export function MrWorkspace({
                         </div>
                         <div class="mr-funnel-inspector-chips">
                           <span class="badge mono">
-                            {t("mrFunnelStatL0", { count: funnelStats.l0Filtered })}
-                          </span>
-                          <span class="badge mono">
-                            {t("mrFunnelStatL1", { count: funnelStats.l1Filtered })}
+                            {t("mrFunnelStatPrefilter", {
+                              count: funnelStats.l0Filtered + funnelStats.l1Filtered,
+                            })}
                           </span>
                           <span class="badge custom mono">
-                            {t("mrFunnelStatL2", {
+                            {t("mrFunnelStatDeep", {
                               done: reviewedCount,
                               total: funnelStats.deepCrFiles,
                             })}
@@ -3237,115 +3251,105 @@ export function MrWorkspace({
                       </div>
                     )}
 
-                    {activeFunnelStageTab === "l0" && (
-                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-l0">
-                        <div class="mr-funnel-inspector-desc">{t("mrFunnelL0InspectorDesc")}</div>
-                        {funnelInspection.l0Breakdown.length > 0 && (
-                          <div class="mr-funnel-inspector-chips">
-                            {funnelInspection.l0Breakdown.map((b) => (
-                              <span key={b.key} class="badge mono">
-                                {t(`mrFunnelL0Bucket_${b.key}`)} · {b.count}
-                              </span>
-                            ))}
+                    {activeFunnelStageTab === "prefilter" && (
+                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-prefilter">
+                        {/* (a) Base Rule Pre-Filter (L0) summary */}
+                        <div class="mr-funnel-prefilter-section">
+                          <div class="mr-funnel-prefilter-head">
+                            <span class="mr-funnel-prefilter-title">
+                              {t("mrFunnelPrefilterRuleTitle")}
+                            </span>
+                            <span class="badge mono">-{funnelStats.l0Filtered}</span>
                           </div>
-                        )}
-                        {funnelInspection.l0Files.length === 0 ? (
-                          <div class="mr-funnel-inspector-empty">{t("mrFunnelL0Empty")}</div>
-                        ) : (
-                          <div class="mr-funnel-file-list">
-                            {funnelInspection.l0Files.map((item) => (
+                          <div class="mr-funnel-inspector-desc">
+                            {t("mrFunnelPrefilterRuleDesc")}
+                          </div>
+                          {funnelInspection.l0Breakdown.length > 0 && (
+                            <div class="mr-funnel-inspector-chips">
+                              {funnelInspection.l0Breakdown.map((b) => (
+                                <span key={b.key} class="badge mono">
+                                  {t(`mrFunnelL0Bucket_${b.key}`)} · {b.count}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* (b) AI Leftover Enhancement (L1) sub-section */}
+                        <div class="mr-funnel-prefilter-section">
+                          <div class="mr-funnel-prefilter-head">
+                            <span class="mr-funnel-prefilter-title">
+                              {t("mrFunnelPrefilterAiTitle")}
+                            </span>
+                            <span class="badge mono">-{funnelStats.l1Filtered}</span>
+                            <span
+                              class={`badge ${
+                                resolvedL1Diagnostics.status === "completed"
+                                  ? "enabled"
+                                  : resolvedL1Diagnostics.status === "running"
+                                    ? "custom"
+                                    : resolvedL1Diagnostics.status === "error"
+                                      ? "danger"
+                                      : resolvedL1Diagnostics.status === "skipped"
+                                        ? "warn"
+                                        : ""
+                              }`}
+                            >
+                              {t(`mrFunnelL1Status_${resolvedL1Diagnostics.status}`)}
+                            </span>
+                          </div>
+                          {(resolvedL1Diagnostics.providerName ||
+                            resolvedL1Diagnostics.model ||
+                            resolvedL1Diagnostics.inputCount !== undefined) && (
+                            <div class="mr-funnel-l1-meta-row">
+                              {(resolvedL1Diagnostics.providerName || resolvedL1Diagnostics.model) && (
+                                <span class="badge mono">
+                                  {[resolvedL1Diagnostics.providerName, resolvedL1Diagnostics.model]
+                                    .filter(Boolean)
+                                    .join(" · ")}
+                                </span>
+                              )}
+                              {resolvedL1Diagnostics.inputCount !== undefined && (
+                                <span class="badge mono">
+                                  {t("mrFunnelL1Counts", {
+                                    input: resolvedL1Diagnostics.inputCount,
+                                    cached: resolvedL1Diagnostics.cachedCount ?? 0,
+                                    analyzed: resolvedL1Diagnostics.analyzedCount ?? 0,
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {(resolvedL1Diagnostics.status === "disabled" ||
+                            resolvedL1Diagnostics.status === "skipped" ||
+                            resolvedL1Diagnostics.status === "error") && (
+                            <div
+                              class={`notice ${
+                                resolvedL1Diagnostics.status === "error" ? "error" : "warning"
+                              } mr-funnel-l1-reason-box`}
+                            >
+                              <span>{resolvedL1Diagnostics.reason}</span>
                               <button
-                                key={item.file.path}
                                 type="button"
-                                class="mr-funnel-file-row"
+                                class="btn btn-sm"
                                 onClick={() => {
-                                  setSelectedPath(item.file.path);
-                                  setFocusedCommentId(null);
                                   setActivePopover(null);
-                                  setSubView("review");
+                                  setSubView("settings");
                                 }}
                               >
-                                <span class="mr-funnel-file-path mono">{item.file.path}</span>
-                                <span class="mr-funnel-file-reason">{item.reason}</span>
+                                {t("mrFunnelGoToSettingsBtn")}
                               </button>
-                            ))}
-                          </div>
-                        )}
-                        <div class="mr-funnel-inspector-footer">
-                          <button
-                            type="button"
-                            class="btn btn-sm"
-                            onClick={() => applySidebarStageFilter("l0")}
-                          >
-                            {t("mrFunnelFilterSidebarL0")}
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {activeFunnelStageTab === "l1" && (
-                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-l1">
-                        <div class="mr-funnel-l1-meta-row">
-                          <span
-                            class={`badge ${
-                              resolvedL1Diagnostics.status === "completed"
-                                ? "enabled"
-                                : resolvedL1Diagnostics.status === "running"
-                                  ? "custom"
-                                  : resolvedL1Diagnostics.status === "error"
-                                    ? "danger"
-                                    : resolvedL1Diagnostics.status === "skipped"
-                                      ? "warn"
-                                      : ""
-                            }`}
-                          >
-                            {t(`mrFunnelL1Status_${resolvedL1Diagnostics.status}`)}
-                          </span>
-                          {(resolvedL1Diagnostics.providerName || resolvedL1Diagnostics.model) && (
-                            <span class="badge mono">
-                              {[resolvedL1Diagnostics.providerName, resolvedL1Diagnostics.model]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </span>
-                          )}
-                          {resolvedL1Diagnostics.inputCount !== undefined && (
-                            <span class="badge mono">
-                              {t("mrFunnelL1Counts", {
-                                input: resolvedL1Diagnostics.inputCount,
-                                cached: resolvedL1Diagnostics.cachedCount ?? 0,
-                                analyzed: resolvedL1Diagnostics.analyzedCount ?? 0,
-                              })}
-                            </span>
+                            </div>
                           )}
                         </div>
 
-                        {(resolvedL1Diagnostics.status === "disabled" ||
-                          resolvedL1Diagnostics.status === "skipped" ||
-                          resolvedL1Diagnostics.status === "error") && (
-                          <div
-                            class={`notice ${
-                              resolvedL1Diagnostics.status === "error" ? "error" : "warning"
-                            } mr-funnel-l1-reason-box`}
-                          >
-                            <span>{resolvedL1Diagnostics.reason}</span>
-                            <button
-                              type="button"
-                              class="btn btn-sm"
-                              onClick={() => {
-                                setActivePopover(null);
-                                setSubView("settings");
-                              }}
-                            >
-                              {t("mrGoToSettingsBtn")}
-                            </button>
-                          </div>
-                        )}
-
-                        {funnelInspection.l1Files.length === 0 ? (
-                          <div class="mr-funnel-inspector-empty">{t("mrFunnelL1Empty")}</div>
+                        {/* (c) Combined Filtered Files List (L0 + L1) */}
+                        {funnelInspection.prefilterFiles.length === 0 ? (
+                          <div class="mr-funnel-inspector-empty">{t("mrFunnelPrefilterEmpty")}</div>
                         ) : (
                           <div class="mr-funnel-file-list">
-                            {funnelInspection.l1Files.map((item) => (
+                            {funnelInspection.prefilterFiles.map((item) => (
                               <button
                                 key={item.file.path}
                                 type="button"
@@ -3359,11 +3363,20 @@ export function MrWorkspace({
                               >
                                 <div class="mr-funnel-file-row-top">
                                   <span class="mr-funnel-file-path mono">{item.file.path}</span>
-                                  {item.triage?.category && (
-                                    <span class="badge">
-                                      {t(`mrFunnelCat_${item.triage.category}`)}
+                                  <span class="mr-funnel-file-badges">
+                                    <span
+                                      class={`badge mr-funnel-source-badge ${
+                                        item.source === "ai" ? "is-ai" : "is-rule"
+                                      }`}
+                                    >
+                                      {item.source === "ai"
+                                        ? t("mrFunnelSourceAi")
+                                        : t("mrFunnelSourceRule")}
                                     </span>
-                                  )}
+                                    {item.categoryLabel && (
+                                      <span class="badge">{item.categoryLabel}</span>
+                                    )}
+                                  </span>
                                 </div>
                                 {item.reason && (
                                   <span class="mr-funnel-file-reason">{item.reason}</span>
@@ -3372,20 +3385,21 @@ export function MrWorkspace({
                             ))}
                           </div>
                         )}
+
                         <div class="mr-funnel-inspector-footer">
                           <button
                             type="button"
                             class="btn btn-sm"
-                            onClick={() => applySidebarStageFilter("l1")}
+                            onClick={() => applySidebarStageFilter("prefilter")}
                           >
-                            {t("mrFunnelFilterSidebarL1")}
+                            {t("mrFunnelFilterSidebarPrefilter")}
                           </button>
                         </div>
                       </div>
                     )}
 
-                    {activeFunnelStageTab === "l2" && (
-                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-l2">
+                    {activeFunnelStageTab === "deep" && (
+                      <div class="mr-funnel-inspector" id="mr-funnel-inspector-deep">
                         <div class="mr-funnel-inspector-desc">
                           {t("mrFunnelL2InspectorDesc", {
                             done: reviewedCount,
@@ -3400,9 +3414,9 @@ export function MrWorkspace({
                           <button
                             type="button"
                             class="btn btn-sm"
-                            onClick={() => applySidebarStageFilter("l2")}
+                            onClick={() => applySidebarStageFilter("deep")}
                           >
-                            {t("mrFunnelFilterSidebarL2")}
+                            {t("mrFunnelFilterSidebarDeep")}
                           </button>
                         </div>
                       </div>

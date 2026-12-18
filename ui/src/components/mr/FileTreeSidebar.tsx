@@ -23,7 +23,7 @@ import {
 } from "./viewPrefs";
 
 export type FileTreeViewMode = "tree" | "flat";
-export type FunnelStageFilter = "all" | "l0" | "l1" | "l2";
+export type FunnelStageFilter = "all" | "prefilter" | "deep";
 
 export function classifyFileFunnelStage(
   file: MrFileDiff,
@@ -99,8 +99,10 @@ export function filterAndSortMrFiles(params: {
     if (params.hideFunnelFiltered && params.triageByPath?.get(file.path)?.skipDeepCr) {
       return false;
     }
-    if (stageFilter !== "all" && classifyFileFunnelStage(file, params.triageByPath) !== stageFilter) {
-      return false;
+    if (stageFilter !== "all") {
+      const fileStage = classifyFileFunnelStage(file, params.triageByPath);
+      if (stageFilter === "prefilter" && fileStage === "l2") return false;
+      if (stageFilter === "deep" && fileStage !== "l2") return false;
     }
     if (
       q &&

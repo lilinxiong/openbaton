@@ -3894,6 +3894,20 @@
       color: var(--danger);
     }
 
+    .mr-funnel-status-dot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .mr-funnel-status-dot.is-warn {
+      background: var(--warning);
+    }
+    .mr-funnel-status-dot.is-error {
+      background: var(--danger);
+    }
+
     .mr-funnel-inspector {
       display: flex;
       flex-direction: column;
@@ -3902,6 +3916,35 @@
       border-radius: var(--radius-sm);
       border: 1px solid var(--border);
       background: var(--bg-subtle);
+    }
+    .mr-funnel-prefilter-section {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-bottom: 7px;
+      border-bottom: 1px solid var(--border);
+    }
+    .mr-funnel-prefilter-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .mr-funnel-prefilter-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+    .mr-funnel-file-badges {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .mr-funnel-source-badge.is-ai {
+      border-color: var(--info-border);
+      background: var(--info-bg);
+      color: var(--accent);
     }
     .mr-funnel-inspector-desc {
       font-size: 11.5px;
