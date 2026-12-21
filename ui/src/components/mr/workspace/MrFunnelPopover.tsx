@@ -361,7 +361,8 @@ export function MrFunnelPopover({
                       {eng.riskCounts &&
                         (eng.riskCounts.high > 0 ||
                           eng.riskCounts.medium > 0 ||
-                          eng.riskCounts.low > 0) && (
+                          eng.riskCounts.low > 0 ||
+                          (eng.riskCounts.unknown ?? 0) > 0) && (
                           <span class="mr-engine-risk-counts">
                             {eng.riskCounts.high > 0 && (
                               <span
@@ -385,6 +386,14 @@ export function MrFunnelPopover({
                                 title={t("mrRiskTitleP2")}
                               >
                                 {t("mrRiskBadgeP2")} {eng.riskCounts.low}
+                              </span>
+                            )}
+                            {(eng.riskCounts.unknown ?? 0) > 0 && (
+                              <span
+                                class="mr-risk-pill mr-risk-pill-unknown mono"
+                                title={t("mrRiskTitleUnknown")}
+                              >
+                                {t("mrRiskBadgeUnknown")} {eng.riskCounts.unknown}
                               </span>
                             )}
                           </span>

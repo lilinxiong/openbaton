@@ -733,6 +733,7 @@ describe("CodeRabbit batch review, quota usage, auth parsing & auto-skip", () =>
 
       assert.equal(callNum, 2);
       assert.equal(midResults.length, 20);
+      assert.ok(midResults.every((r) => r.context?.parserVersion === 2));
       assert.equal(midEvents.some((e) => e.type === "engine_error"), false);
       const midSkipped = midEvents.find((e) => e.type === "engine_skipped");
       assert.ok(midSkipped);

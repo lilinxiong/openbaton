@@ -143,6 +143,7 @@ export interface EngineReviewContextMeta {
   mode: string;
   complete: boolean;
   truncated?: boolean;
+  parserVersion?: number;
 }
 
 export interface EngineReviewResult {

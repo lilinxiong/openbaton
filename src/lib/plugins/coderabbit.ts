@@ -10,6 +10,7 @@ import { createLineBuffer, defaultCliRunner } from "../mr/engines.js";
 import type { ReviewStreamEvent } from "../mr/reviewer.js";
 import type { EngineReviewResult, ReviewHunkItem } from "../mr/types.js";
 import { redactProxyCredentials } from "../proxy.js";
+import { backfillCodeRabbitArtifactSeverities } from "./coderabbit/artifact-severity.js";
 import { assertCodeRabbitHostAllowed, getCodeRabbitUsage } from "./coderabbit/lifecycle.js";
 import { parseCodeRabbitNdjsonFinding } from "./coderabbit/parser.js";
 import {
@@ -371,6 +372,8 @@ export async function runCodeRabbitMrReview(
       }
 
       let sawComplete = false;
+      let reportedFindingsCount = 0;
+      let matchedFindingsCount = 0;
       let finalized = false;
       let batchFatalError: string | null = null;
       const pendingEvents: Promise<void>[] = [];
@@ -378,6 +381,9 @@ export async function runCodeRabbitMrReview(
       const finalizeBatchFiles = async () => {
         if (finalized) return;
         finalized = true;
+        backfillCodeRabbitArtifactSeverities(reviewCwd, findingsByPath, {
+          homeDir: env.HOME?.trim() || undefined,
+        });
         const durationMs = Date.now() - batchStartMs;
         const updatedAt = Date.now();
         for (const file of batchFiles) {
@@ -388,7 +394,7 @@ export async function runCodeRabbitMrReview(
             engineKind: "plugin",
             model,
             items: [...items],
-            context: { mode: "coderabbit-cli", complete: true },
+            context: { mode: "coderabbit-cli", complete: true, parserVersion: 2 },
             durationMs,
             updatedAt,
           };
@@ -452,6 +458,7 @@ export async function runCodeRabbitMrReview(
         if (eventType === "finding" || eventType === "unverified_finding") {
           const mapped = parseCodeRabbitNdjsonFinding(parsed, eventType, batchFiles);
           if (!mapped) return;
+          matchedFindingsCount += 1;
           const list = findingsByPath.get(mapped.file.path);
           if (list) {
             list.push(mapped.item);
@@ -482,9 +489,20 @@ export async function runCodeRabbitMrReview(
 
         if (eventType === "complete") {
           sawComplete = true;
-          if (!batchFatalError) {
-            await finalizeBatchFiles();
-          }
+          const reportedFindings =
+            typeof parsed.findings === "number" && Number.isFinite(parsed.findings) && parsed.findings > 0
+              ? parsed.findings
+              : 0;
+          const reportedUnverified =
+            typeof parsed.unverifiedFindings === "number" &&
+            Number.isFinite(parsed.unverifiedFindings) &&
+            parsed.unverifiedFindings > 0
+              ? parsed.unverifiedFindings
+              : 0;
+          reportedFindingsCount = Math.max(
+            reportedFindingsCount,
+            reportedFindings + reportedUnverified,
+          );
         }
       };
 
@@ -529,6 +547,9 @@ export async function runCodeRabbitMrReview(
       await Promise.all(pendingEvents);
 
       let effectiveErr = thrownErrorMsg ?? batchFatalError;
+      if (!effectiveErr && sawComplete && reportedFindingsCount > 0 && matchedFindingsCount === 0) {
+        effectiveErr = `CodeRabbit reported ${reportedFindingsCount} finding(s) in complete event, but 0 matched files in batch ${batchIdx + 1}/${totalBatches}`;
+      }
       if (!effectiveErr && runResult && runResult.exitCode !== 0 && !sawComplete) {
         effectiveErr = redactProxyCredentials(
           runResult.stderr.trim() ||

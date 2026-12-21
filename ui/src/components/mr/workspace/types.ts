@@ -57,6 +57,7 @@ export interface MrEngineRiskCounts {
   high: number;
   medium: number;
   low: number;
+  unknown?: number;
 }
 
 export interface MrSessionEngineProgress {

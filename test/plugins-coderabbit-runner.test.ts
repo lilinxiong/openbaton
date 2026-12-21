@@ -148,7 +148,7 @@ describe("CodeRabbit Plugin & MR Integration (MR Runner)", () => {
       assert.equal(findingEvents[0].finding.risk, "high");
       assert.equal(findingEvents[0].finding.newLine, 2);
       assert.equal(findingEvents[0].finding.side, "new");
-      assert.equal(findingEvents[1].finding.risk, "unknown"); // unverified_finding -> unknown
+      assert.equal(findingEvents[1].finding.risk, "medium"); // unverified_finding with severity: "minor" -> medium
       assert.ok(events.some((e) => e.type === "engine_file_done"));
       assert.ok(events.some((e) => e.type === "engine_done"));
 
