@@ -89,6 +89,32 @@ export function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
   };
 }
 
+export function applySavedDraft(
+  active: ProviderDraft | null,
+  submitted: ProviderDraft,
+  saved: ApiProviderStatus,
+): ProviderDraft | null {
+  // A different draft object means the user edited the form or changed selection during PUT.
+  return active === submitted ? draftFromStatus(saved) : active;
+}
+
+export function mergeFetchedModels(
+  active: ProviderDraft | null,
+  saved: ApiProviderStatus,
+  models: string[],
+): ProviderDraft | null {
+  if (
+    !active || active.isNew || active.id !== saved.id ||
+    active.base_url.trim().replace(/\/+$/, "") !== saved.base_url ||
+    active.protocol !== saved.protocol ||
+    (active.anthropic_auth ?? "x-api-key") !== (saved.anthropic_auth ?? "x-api-key") ||
+    active.apiKeyInput.trim() || active.clearApiKey ||
+    active.hasApiKey !== saved.hasApiKey ||
+    active.apiKeyHint !== (saved.apiKeyHint || saved.maskedApiKey || "")
+  ) return active;
+  return { ...active, models: [...new Set([...active.models, ...models])] };
+}
+
 function nextUniqueProviderId(
   presetId: ApiProviderPresetId,
   existing: readonly ApiProviderStatus[],

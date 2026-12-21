@@ -17,9 +17,11 @@ import type {
   TranslateFn,
 } from "../../types";
 import {
+  applySavedDraft,
   buildSavePayload,
   draftFromPreset,
   draftFromStatus,
+  mergeFetchedModels,
   normalizeProvidersCollection,
   type ProviderDraft,
 } from "./draftHelpers";
@@ -235,8 +237,8 @@ export function useProvidersController({
       onProvidersChanged?.(next);
       return next;
     });
-    setSelectedId(saved.id);
-    setDraft(draftFromStatus(saved));
+    setSelectedId((id) => (id === selectedId ? saved.id : id));
+    setDraft((prev) => applySavedDraft(prev, current, saved));
     return saved;
   };
 
@@ -359,11 +361,7 @@ export function useProvidersController({
           return next;
         });
       }
-      // Keep edits made while fetching and never switch back to a previously selected provider.
-      setDraft((prev) => {
-        if (!prev || prev.isNew || prev.id !== saved.id) return prev;
-        return { ...prev, models: [...new Set([...prev.models, ...res.models])] };
-      });
+      setDraft((prev) => mergeFetchedModels(prev, saved, res.models));
       setStatusNotice({
         type: "success",
         text: t("providerFetchModelsSuccess", {
