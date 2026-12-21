@@ -56,7 +56,7 @@ interface RunOptions {
   startupGraceMs?: number;
 }
 
-export const VERSION = "2.10.0";
+export const VERSION = "2.10.1";
 
 const HELP = `baton — host-native subagent selection
 
