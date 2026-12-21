@@ -16,6 +16,7 @@ import {
   type UpdateCheckResult,
 } from "../src/lib/self-update.js";
 import { I18N } from "../ui/src/i18n.ts";
+import { fixtureAdapterEnv } from "./home.ts";
 
 const tempDirs: string[] = [];
 const openServers: UiServer[] = [];
@@ -38,10 +39,7 @@ function isolatedEnv() {
   return {
     home,
     cwd,
-    env: {
-      ...process.env,
-      HOME: home,
-    } as NodeJS.ProcessEnv,
+    env: fixtureAdapterEnv({ HOME: home }),
   };
 }
 
