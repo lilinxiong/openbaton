@@ -1,6 +1,8 @@
 import Cocoa
 import WebKit
+import AsyncAlgorithms
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate, WKScriptMessageHandler {
   private let mode: LaunchMode
   private(set) var window: NSWindow!
@@ -13,17 +15,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
   var targetURL: URL?
   var serverTask: Task<Void, Never>?
-  var serverFinished: DispatchSemaphore?
   var stderrBuffer = RingLogBuffer(maxLines: 80)
   var serverGeneration: UInt64 = 0
   private static let mainWindowFrameAutosaveName: NSWindow.FrameAutosaveName = "OpenBatonMainWindow"
   private(set) var isTerminating = false
+  private var isTerminationReplySent = false
+  private var terminationTimer: Timer?
   var isShowingDiagnosticPage = false
   var hasLoadedMainPage = false
   var pendingCheckForUpdates = false
   var authWindowController: AuthLoginWindowController?
   var isWebInspectorEnabled = false
-  private var frameSaveWorkItem: DispatchWorkItem?
+  private var frameSaveTask: Task<Void, Never>?
+  private var frameSaveEvents: AsyncStream<UInt64>.Continuation?
+  private var frameSaveGeneration: UInt64 = 0
   private var hasPendingFrameSave = false
 
   init(mode: LaunchMode) {
@@ -129,14 +134,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
     applyWindowAppearance("system")
 
-    titleObservation = webView.observe(\.title, options: [.new]) { [weak self] view, _ in
-      if let title = view.title, !title.isEmpty {
-        DispatchQueue.main.async {
+    titleObservation = webView.observe(\.title, options: [.new]) { [weak self] _, change in
+      if let title = change.newValue ?? nil, !title.isEmpty {
+        Task { @MainActor in
           self?.window.title = title
         }
       }
     }
 
+    let (events, continuation) = AsyncStream.makeStream(of: UInt64.self, bufferingPolicy: .bufferingNewest(1))
+    frameSaveEvents = continuation
+    frameSaveTask = Task { [weak self] in
+      for await generation in events.debounce(for: .milliseconds(350)) {
+        guard let self, !Task.isCancelled else { return }
+        if generation == self.frameSaveGeneration {
+          self.flushFrameSave()
+        }
+      }
+    }
     showMainWindow()
 
     switch mode {
@@ -174,17 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
   private func scheduleFrameSave() {
     guard let win = window, win.isVisible else { return }
     hasPendingFrameSave = true
-    frameSaveWorkItem?.cancel()
-    let workItem = DispatchWorkItem { [weak self] in
-      self?.flushFrameSave()
-    }
-    frameSaveWorkItem = workItem
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+    frameSaveGeneration &+= 1
+    frameSaveEvents?.yield(frameSaveGeneration)
   }
 
   private func flushFrameSave() {
-    frameSaveWorkItem?.cancel()
-    frameSaveWorkItem = nil
+    frameSaveGeneration &+= 1
     guard hasPendingFrameSave, let win = window else { return }
     hasPendingFrameSave = false
     win.saveFrame(usingName: Self.mainWindowFrameAutosaveName)
@@ -199,12 +209,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     return true
   }
 
-  func applicationWillTerminate(_ notification: Notification) {
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard !isTerminating else { return .terminateLater }
     isTerminating = true
     flushFrameSave()
+    frameSaveEvents?.finish()
+    frameSaveTask?.cancel()
     authWindowController?.cancelAndClose()
     authWindowController = nil
-    stopServerSync()
+    guard let task = serverTask else { return .terminateNow }
+    task.cancel()
+    // AppKit can enter a modal run loop while waiting for the termination reply.
+    // A main-actor Task alone cannot reliably resume in that mode.
+    let modes: [RunLoop.Mode] = [.common, .modalPanel]
+    let timer = Timer(timeInterval: 2, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated {
+        self?.replyToTermination()
+      }
+    }
+    terminationTimer = timer
+    for mode in modes {
+      RunLoop.main.add(timer, forMode: mode)
+    }
+    Task.detached { [weak self] in
+      await task.value
+      RunLoop.main.perform(inModes: modes) {
+        MainActor.assumeIsolated {
+          self?.replyToTermination()
+        }
+      }
+    }
+    return .terminateLater
+  }
+
+  private func replyToTermination() {
+    guard !isTerminationReplySent else { return }
+    isTerminationReplySent = true
+    terminationTimer?.invalidate()
+    terminationTimer = nil
+    NSApp.reply(toApplicationShouldTerminate: true)
   }
 
   func showMainWindow() {

@@ -41,7 +41,7 @@ do {
   launchMode = try LaunchArguments.parse(Array(arguments)).launchMode()
 } catch {
   if error is ValidationError {
-    fputs("OpenBaton: invalid --url\n", stderr)
+    FileHandle.standardError.write(Data("OpenBaton: invalid --url\n".utf8))
     exit(2)
   }
   LaunchArguments.exit(withError: error)

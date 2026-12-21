@@ -17,11 +17,6 @@ extension AppDelegate {
     }
   }
 
-  func stopServerSync() {
-    cancelServer()
-    _ = serverFinished?.wait(timeout: .now() + 2.0)
-  }
-
   private func cancelServer() {
     serverGeneration &+= 1
     targetURL = nil
@@ -38,18 +33,14 @@ extension AppDelegate {
     updateStatusMenuText("Status: Starting...")
     renderLoadingPage(message: "Starting OpenBaton server...")
 
-    let finished = DispatchSemaphore(value: 0)
-    serverFinished = finished
     serverTask = Task.detached { [weak self] in
-      defer { finished.signal() }
       let resolution = await ShellEnvironmentResolver.resolveBackendCommand()
       guard !Task.isCancelled, let self else { return }
       switch resolution {
       case .failed(let reason, let diagnostics):
-        DispatchQueue.main.async {
+        await MainActor.run {
           guard self.serverGeneration == generation, !self.isTerminating else { return }
           self.serverTask = nil
-          self.serverFinished = nil
           self.updateStatusMenuText("Status: Failed")
           self.renderDiagnosticPage(
             title: "OpenBaton Failed to Start",
@@ -65,7 +56,8 @@ extension AppDelegate {
 
   private nonisolated func launchBackendProcess(_ cmd: ResolvedBackendCommand, generation: UInt64, stderrBuffer: RingLogBuffer) async {
     let status = BackendReadyStatus()
-    DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) { [weak self] in
+    let timeoutTask = Task { @MainActor [weak self] in
+      do { try await Task.sleep(for: .seconds(15)) } catch { return }
       guard let self, self.serverGeneration == generation, !self.isTerminating, status.markHandled() else { return }
       self.serverTask?.cancel()
       self.updateStatusMenuText("Status: Timed Out")
@@ -76,6 +68,8 @@ extension AppDelegate {
           extra: "Timed out waiting for baton_ui_ready handshake from backend.")
       )
     }
+
+    defer { timeoutTask.cancel() }
 
     var options = PlatformOptions()
     options.teardownSequence = [.gracefulShutDown(allowedDurationToNextStep: .milliseconds(1500))]
@@ -105,8 +99,10 @@ extension AppDelegate {
                 let urlString = json["url"] as? String,
                 let parsedURL = URL(string: urlString) else { continue }
           let port = (json["port"] as? NSNumber)?.intValue
-          DispatchQueue.main.async {
+          guard !Task.isCancelled else { return }
+          await MainActor.run {
             guard self.serverGeneration == generation, !self.isTerminating, status.markHandled() else { return }
+            timeoutTask.cancel()
             self.targetURL = parsedURL
             self.isShowingDiagnosticPage = false
             self.updateStatusMenuText(port.map { "Status: Running (port \($0))" } ?? "Status: Running")
@@ -121,10 +117,9 @@ extension AppDelegate {
       case .exited(let code): statusText = "exit code \(code)"
       case .signaled(let signal): statusText = "signal \(signal)"
       }
-      DispatchQueue.main.async {
+      await MainActor.run {
         guard self.serverGeneration == generation, !self.isTerminating else { return }
         self.serverTask = nil
-        self.serverFinished = nil
         self.targetURL = nil
         self.updateStatusMenuText("Status: Stopped (\(statusText))")
         let details = self.formatFailureDetails(
@@ -140,10 +135,9 @@ extension AppDelegate {
       }
     } catch {
       guard !Task.isCancelled else { return }
-      DispatchQueue.main.async {
+      await MainActor.run {
         guard self.serverGeneration == generation, !self.isTerminating else { return }
         self.serverTask = nil
-        self.serverFinished = nil
         self.targetURL = nil
         _ = status.markHandled()
         self.updateStatusMenuText("Status: Launch Error")

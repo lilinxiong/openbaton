@@ -1,6 +1,7 @@
 import Cocoa
 import WebKit
 
+@MainActor
 final class AuthLoginWindowController: NSObject, NSWindowDelegate, WKUIDelegate, WKNavigationDelegate {
   private let requestId: String
   private let loginURL: URL
@@ -61,9 +62,7 @@ final class AuthLoginWindowController: NSObject, NSWindowDelegate, WKUIDelegate,
     let wkConfig = WKWebViewConfiguration()
     wkConfig.websiteDataStore = .default()
     self.webView = WKWebView(frame: .zero, configuration: wkConfig)
-    if #available(macOS 13.3, *) {
-      self.webView.isInspectable = isInspectable
-    }
+    self.webView.isInspectable = isInspectable
 
     super.init()
 
@@ -144,41 +143,40 @@ final class AuthLoginWindowController: NSObject, NSWindowDelegate, WKUIDelegate,
     doneButton.isEnabled = false
     statusLabel.stringValue = "正在读取登录 Cookie... / Syncing login cookies..."
     let cookieStore = WKWebsiteDataStore.default().httpCookieStore
-    cookieStore.getAllCookies { [weak self] allCookies in
-      DispatchQueue.main.async {
-        guard let self, !self.finished else { return }
-        self.finished = true
-        let now = Date()
-        var serialized: [[String: Any]] = []
-        for cookie in allCookies {
-          guard Self.cookieMatchesHost(cookie, host: self.targetHost) else { continue }
-          if let expires = cookie.expiresDate, expires <= now { continue }
-          var entry: [String: Any] = [
-            "name": cookie.name,
-            "value": cookie.value,
-            "domain": cookie.domain,
-            "path": cookie.path.isEmpty ? "/" : cookie.path,
-            "httpOnly": cookie.isHTTPOnly,
-            "secure": cookie.isSecure,
-          ]
-          if let expires = cookie.expiresDate {
-            entry["expires"] = expires.timeIntervalSince1970 * 1000.0
-          }
-          serialized.append(entry)
-        }
-        var detail: [String: Any] = [
-          "requestId": self.requestId,
-          "host": self.targetHost,
-          "cookies": serialized,
+    Task { [weak self] in
+      let allCookies = await cookieStore.allCookies()
+      guard let self, !self.finished else { return }
+      self.finished = true
+      let now = Date()
+      var serialized: [[String: Any]] = []
+      for cookie in allCookies {
+        guard Self.cookieMatchesHost(cookie, host: self.targetHost) else { continue }
+        if let expires = cookie.expiresDate, expires <= now { continue }
+        var entry: [String: Any] = [
+          "name": cookie.name,
+          "value": cookie.value,
+          "domain": cookie.domain,
+          "path": cookie.path.isEmpty ? "/" : cookie.path,
+          "httpOnly": cookie.isHTTPOnly,
+          "secure": cookie.isSecure,
         ]
-        if let platform = self.platform {
-          detail["platform"] = platform
+        if let expires = cookie.expiresDate {
+          entry["expires"] = expires.timeIntervalSince1970 * 1000.0
         }
-        self.closePopups()
-        self.window.delegate = nil
-        self.window.close()
-        self.onComplete(detail)
+        serialized.append(entry)
       }
+      var detail: [String: Any] = [
+        "requestId": self.requestId,
+        "host": self.targetHost,
+        "cookies": serialized,
+      ]
+      if let platform = self.platform {
+        detail["platform"] = platform
+      }
+      self.closePopups()
+      self.window.delegate = nil
+      self.window.close()
+      self.onComplete(detail)
     }
   }
 

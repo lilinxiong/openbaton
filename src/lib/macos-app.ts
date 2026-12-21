@@ -8,7 +8,7 @@ import { writeFileAtomicSync } from "./fs-utils.js";
 import { batonHomeDir, hostHome, packageRoot } from "./paths.js";
 import { readInstalledVersion } from "./self-update.js";
 
-export const MACOS_APP_SHELL_VERSION = "10";
+export const MACOS_APP_SHELL_VERSION = "11";
 export const MACOS_APP_NAME = "OpenBaton";
 const MACOS_APP_MINIMUM_SYSTEM_VERSION = "26.0";
 const MACOS_APP_MINIMUM_DARWIN_MAJOR = 25; // macOS Tahoe

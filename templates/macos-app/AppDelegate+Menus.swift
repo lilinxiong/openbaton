@@ -3,9 +3,7 @@ import WebKit
 
 extension AppDelegate {
   func updateStatusMenuText(_ text: String) {
-    DispatchQueue.main.async { [weak self] in
-      self?.statusSummaryItem?.title = text
-    }
+    statusSummaryItem?.title = text
   }
 
   func setupStatusBar() {

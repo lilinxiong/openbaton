@@ -578,14 +578,14 @@ describe("standalone macOS OpenBaton.app management", () => {
     );
   });
 
-  it("exposes shell version 10 and Swift bridges for window-shown, Web Inspector, and restartServer", () => {
-    assert.equal(MACOS_APP_SHELL_VERSION, "10");
+  it("exposes shell version 11 and Swift bridges for window-shown, Web Inspector, and restartServer", () => {
+    assert.equal(MACOS_APP_SHELL_VERSION, "11");
     assert.ok(SWIFT_APP_SOURCE.includes("openbaton:window-shown"));
     assert.ok(SWIFT_APP_SOURCE.includes("openbatonInspector"));
     assert.ok(SWIFT_APP_SOURCE.includes("openbatonHost"));
     assert.ok(SWIFT_APP_SOURCE.includes('action == "restartServer"'));
     assert.ok(SWIFT_APP_SOURCE.includes("isInspectable"));
-    assert.ok(SWIFT_APP_SOURCE.includes("#available(macOS 13.3"));
+    assert.equal(SWIFT_APP_SOURCE.includes("#available(macOS 13.3"), false);
     assert.ok(SWIFT_APP_SOURCE.includes('!isShowingDiagnosticPage, webView?.url?.host == "127.0.0.1"'));
     assert.match(SWIFT_APP_SOURCE, /message\.name == "openbatonInspector",\s+message\.frameInfo\.isMainFrame/);
   });
@@ -630,6 +630,7 @@ describe("standalone macOS OpenBaton.app management", () => {
     assert.ok(SWIFT_APP_SOURCE.includes("func windowDidResize(_ notification: Notification)"));
     assert.ok(SWIFT_APP_SOURCE.includes("func windowDidEndLiveResize(_ notification: Notification)"));
     assert.ok(SWIFT_APP_SOURCE.includes("win.saveFrame(usingName: Self.mainWindowFrameAutosaveName)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("events.debounce(for: .milliseconds(350))"));
     assert.ok(SWIFT_APP_SOURCE.includes("scheduleFrameSave()"));
     assert.ok(SWIFT_APP_SOURCE.includes("flushFrameSave()"));
   });

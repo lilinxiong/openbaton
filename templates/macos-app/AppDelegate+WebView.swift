@@ -4,21 +4,15 @@ import WebKit
 extension AppDelegate {
   func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
     if message.name == "openbatonTheme", let mode = message.body as? String {
-      DispatchQueue.main.async { [weak self] in
-        self?.applyWindowAppearance(mode)
-      }
+      applyWindowAppearance(mode)
       return
     }
     if message.name == "openbatonInspector",
        message.frameInfo.isMainFrame,
        let enabled = message.body as? Bool {
-      DispatchQueue.main.async { [weak self] in
-        guard let self, let webView = self.webView else { return }
-        self.isWebInspectorEnabled = enabled
-        if #available(macOS 13.3, *) {
-          webView.isInspectable = enabled
-        }
-      }
+      guard let webView else { return }
+      isWebInspectorEnabled = enabled
+      webView.isInspectable = enabled
       return
     }
     if message.name == "openbatonAuth",
@@ -28,9 +22,7 @@ extension AppDelegate {
        webView?.url?.host == "127.0.0.1",
        let body = message.body as? [String: Any],
        let action = body["action"] as? String {
-      DispatchQueue.main.async { [weak self] in
-        self?.handleAuthBridgeMessage(action: action, body: body)
-      }
+      handleAuthBridgeMessage(action: action, body: body)
       return
     }
     if message.name == "openbatonHost",
@@ -39,16 +31,12 @@ extension AppDelegate {
        let body = message.body as? [String: Any],
        let action = body["action"] as? String {
       if action == "retry", isShowingDiagnosticPage {
-        DispatchQueue.main.async { [weak self] in
-          self?.restartServer()
-        }
+        restartServer()
       } else if action == "restartServer",
                 !isShowingDiagnosticPage,
                 message.frameInfo.securityOrigin.host == "127.0.0.1",
                 webView?.url?.host == "127.0.0.1" {
-        DispatchQueue.main.async { [weak self] in
-          self?.restartServer()
-        }
+        restartServer()
       }
     }
   }
@@ -113,27 +101,22 @@ extension AppDelegate {
 
   private func handleClearCookies(requestId: String?, host: String) {
     let store = WKWebsiteDataStore.default().httpCookieStore
-    store.getAllCookies { [weak self] cookies in
+    Task { [weak self] in
+      let cookies = await store.allCookies()
       let matching = cookies.filter { AuthLoginWindowController.cookieMatchesHost($0, host: host) }
-      let group = DispatchGroup()
       for cookie in matching {
-        group.enter()
-        store.delete(cookie) {
-          group.leave()
-        }
+        await store.deleteCookie(cookie)
       }
-      group.notify(queue: .main) {
-        var detail: [String: Any] = [
-          "action": "clearCookies",
-          "host": host,
-          "cleared": matching.count,
-          "ok": true,
-        ]
-        if let requestId, !requestId.isEmpty {
-          detail["requestId"] = requestId
-        }
-        self?.dispatchAuthResult(detail)
+      var detail: [String: Any] = [
+        "action": "clearCookies",
+        "host": host,
+        "cleared": matching.count,
+        "ok": true,
+      ]
+      if let requestId, !requestId.isEmpty {
+        detail["requestId"] = requestId
       }
+      self?.dispatchAuthResult(detail)
     }
   }
 
