@@ -152,20 +152,6 @@ export function AppSidebar({
         <div class="nav-section-label" style={{ marginTop: "12px" }}>{t("navSystemSection")}</div>
         <button
           type="button"
-          class={`nav-item ${activeTab === "__settings__" ? "active" : ""}`}
-          data-nav="__settings__"
-          onClick={() => onSelectTab("__settings__")}
-        >
-          <span class="nav-item-main">
-            <SettingsNavIcon />
-            <span class="nav-item-label">{t("navSettings")}</span>
-          </span>
-          <span class="nav-badges">
-            {draftConfig?.proxy?.enabled && <span class="badge enabled">Proxy</span>}
-          </span>
-        </button>
-        <button
-          type="button"
           class={`nav-item ${activeTab === "__providers__" ? "active" : ""}`}
           data-nav="__providers__"
           onClick={() => onSelectTab("__providers__")}
@@ -197,6 +183,20 @@ export function AppSidebar({
             {pluginJobRunning && (
               <span class="badge custom">{t("pluginJobRunningBadge")}</span>
             )}
+          </span>
+        </button>
+        <button
+          type="button"
+          class={`nav-item ${activeTab === "__settings__" ? "active" : ""}`}
+          data-nav="__settings__"
+          onClick={() => onSelectTab("__settings__")}
+        >
+          <span class="nav-item-main">
+            <SettingsNavIcon />
+            <span class="nav-item-label">{t("navSettings")}</span>
+          </span>
+          <span class="nav-badges">
+            {draftConfig?.proxy?.enabled && <span class="badge enabled">Proxy</span>}
           </span>
         </button>
         <button
