@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency ESM gate enforcing the 800-line single code file limit.
- * Scans tracked and non-ignored workspace code files (.ts, .tsx, .js, .mjs, .css, .py),
+ * Scans tracked and non-ignored workspace code files (.ts, .tsx, .js, .mjs, .css, .py, .swift),
  * excluding dist/, node_modules/, and .git/.
  */
 import { spawnSync } from "node:child_process";
@@ -10,7 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_MAX_LINES = 800;
-const CODE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".mjs", ".css", ".py"]);
+const CODE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".mjs", ".css", ".py", ".swift"]);
 const EXCLUDED_DIRS = new Set(["dist", "node_modules", ".git"]);
 
 function parseCliArgs(argv) {

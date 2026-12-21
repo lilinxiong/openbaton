@@ -195,9 +195,13 @@ baton config --ui
   version, local config/log paths (with copy & open-in-Finder actions), `baton`
   CLI `PATH` status, runtime info, discovered host adapters, and copyable
   update/uninstall commands.
-- **Standalone window:** on macOS, `baton ui` launches a native WKWebView app
-  shell with theme-matched transparent titlebar and full-titlebar double-click
-  zoom; on other platforms it opens an isolated browser `--app` window.
+- **Standalone window:** on macOS 13 or later, `baton ui` uses a native WKWebView
+  window with a standard title bar and double-click zoom. Building the app locally
+  requires Swift 6.2 or later and Swift Package Manager. SwiftPM downloads uncached
+  dependencies from GitHub at build time using the versions in
+  [Package.resolved](templates/macos-app/Package.resolved). Subsequent launches reuse
+  the compiled app. If the native app is unavailable, `baton ui` looks for a
+  Chromium-based browser to open an isolated `--app` window.
 
 ### MR/PR Code Review (`baton mr`)
 

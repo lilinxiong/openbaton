@@ -8,9 +8,11 @@ import { writeFileAtomicSync } from "./fs-utils.js";
 import { batonHomeDir, hostHome, packageRoot } from "./paths.js";
 import { readInstalledVersion } from "./self-update.js";
 
-export const MACOS_APP_SHELL_VERSION = "8";
+export const MACOS_APP_SHELL_VERSION = "9";
 export const MACOS_APP_NAME = "OpenBaton";
-export const MACOS_APP_BUILD_TIMEOUT_MS = 60_000;
+const MACOS_APP_MINIMUM_SYSTEM_VERSION = "13.0";
+const MACOS_APP_MINIMUM_DARWIN_MAJOR = 22; // macOS Ventura
+export const MACOS_APP_BUILD_TIMEOUT_MS = 300_000;
 
 export interface MacOsAppBundleResult {
   appDir: string;
@@ -21,6 +23,7 @@ export interface MacOsAppBundleResult {
 export interface EnsureMacOsAppOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  darwinRelease?: string;
   logoPath?: string;
   appDir?: string;
   version?: string;
@@ -41,6 +44,7 @@ export interface InstallMacOsAppOptions {
   dir?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  darwinRelease?: string;
   logoPath?: string;
   version?: string;
 }
@@ -67,6 +71,7 @@ export interface OpenMacOsAppOptions {
   dir?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  darwinRelease?: string;
   openImpl?: (appDir: string, env: NodeJS.ProcessEnv) => void;
 }
 
@@ -75,10 +80,31 @@ export interface OpenMacOsAppResult {
   executable: string;
 }
 
-export const SWIFT_APP_SOURCE: string = fs.readFileSync(
-  path.join(packageRoot(), "templates", "macos-app", "OpenBatonApp.swift"),
-  "utf8",
-);
+const swiftSourceDir = path.join(packageRoot(), "templates", "macos-app");
+
+export const SWIFT_APP_SOURCE_FILES = Object.freeze([
+  "main.swift",
+  "ShellEnvironmentResolver.swift",
+  "RingLogBuffer.swift",
+  "BatonWindow.swift",
+  "OpenBatonApp.swift",
+  "AppDelegate+Menus.swift",
+  "AppDelegate+Backend.swift",
+  "AppDelegate+WebView.swift",
+  "AuthLoginWindowController.swift",
+]);
+
+const swiftPackageFiles = ["Package.swift", "Package.resolved"].map((name) => ({
+  name,
+  contents: fs.readFileSync(path.join(swiftSourceDir, name), "utf8"),
+}));
+
+const swiftSources = SWIFT_APP_SOURCE_FILES.map((name) => ({
+  name,
+  contents: fs.readFileSync(path.join(swiftSourceDir, name), "utf8"),
+}));
+
+export const SWIFT_APP_SOURCE: string = swiftSources.map(({ contents }) => contents).join("\n");
 
 function renderInfoPlist(shortVersion: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -106,7 +132,7 @@ function renderInfoPlist(shortVersion: string): string {
   <key>CFBundleVersion</key>
   <string>${MACOS_APP_SHELL_VERSION}</string>
   <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
+  <string>${MACOS_APP_MINIMUM_SYSTEM_VERSION}</string>
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSAppTransportSecurity</key>
@@ -130,6 +156,20 @@ function assertDarwinPlatform(platform: NodeJS.Platform, action: string): void {
     throw codedError(
       "MACOS_APP_UNSUPPORTED_PLATFORM",
       `${action} is only supported on darwin (got ${platform})`,
+    );
+  }
+}
+
+function supportsNativeMacOsShell(darwinRelease = process.platform === "darwin" ? os.release() : undefined): boolean {
+  // Darwin releases are relevant only on macOS; a caller may supply one for platform simulation.
+  return darwinRelease === undefined || Number(darwinRelease.split(".")[0]) >= MACOS_APP_MINIMUM_DARWIN_MAJOR;
+}
+
+function assertSupportedMacOsVersion(darwinRelease?: string): void {
+  if (!supportsNativeMacOsShell(darwinRelease)) {
+    throw codedError(
+      "MACOS_APP_UNSUPPORTED_VERSION",
+      `OpenBaton.app requires macOS ${MACOS_APP_MINIMUM_SYSTEM_VERSION} or newer.`,
     );
   }
 }
@@ -191,10 +231,11 @@ function findExecutable(names: readonly string[], env: NodeJS.ProcessEnv): strin
 export function isMacOsNativeShellAvailable(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
+  darwinRelease?: string,
 ): boolean {
-  if (platform !== "darwin") return false;
+  if (platform !== "darwin" || !supportsNativeMacOsShell(darwinRelease)) return false;
   if (fs.existsSync(resolveMacOsAppBinary(env))) return true;
-  return findExecutable(["/usr/bin/swiftc", "swiftc"], env) !== null;
+  return findExecutable(["/usr/bin/swift", "swift"], env) !== null;
 }
 
 export function buildMacOsLauncherMetadata(env: NodeJS.ProcessEnv = process.env): MacOsLauncherMetadata {
@@ -249,7 +290,12 @@ function computeShellStamp(logoFile: string, infoPlist: string): string {
   const hash = crypto.createHash("sha256");
   hash.update(MACOS_APP_SHELL_VERSION);
   hash.update("\0");
-  hash.update(SWIFT_APP_SOURCE);
+  for (const { name, contents } of [...swiftPackageFiles, ...swiftSources]) {
+    hash.update(name);
+    hash.update("\0");
+    hash.update(contents);
+    hash.update("\0");
+  }
   hash.update("\0");
   hash.update(infoPlist);
   try {
@@ -303,6 +349,7 @@ function buildIcnsIcon(logoFile: string, outputIcns: string, env: NodeJS.Process
 function buildMacOsAppBundleStrict(options: EnsureMacOsAppOptions = {}): InstallMacOsAppResult {
   const platform = options.platform || process.platform;
   assertDarwinPlatform(platform, "macOS app bundle");
+  assertSupportedMacOsVersion(options.darwinRelease);
 
   const env = options.env || process.env;
   const appDir = options.appDir || resolveMacOsAppBundleDir(env);
@@ -326,15 +373,15 @@ function buildMacOsAppBundleStrict(options: EnsureMacOsAppOptions = {}): Install
     }
   }
 
-  const swiftc = findExecutable(["/usr/bin/swiftc", "swiftc"], env);
-  if (!swiftc) {
-    throw codedError("MACOS_APP_SWIFTC_MISSING", "swiftc was not found (install Xcode Command Line Tools via 'xcode-select --install')");
+  const swift = findExecutable(["/usr/bin/swift", "swift"], env);
+  if (!swift) {
+    throw codedError("MACOS_APP_SWIFTC_MISSING", "Swift was not found (install Swift 6.2 or newer via Xcode or Command Line Tools)");
   }
 
   const parentDir = path.dirname(appDir);
   fs.mkdirSync(parentDir, { recursive: true });
   const stageDir = `${appDir}.tmp-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
-  const srcFile = path.join(os.tmpdir(), `openbaton-ui-${process.pid}-${crypto.randomUUID().slice(0, 8)}.swift`);
+  const sourceDir = fs.mkdtempSync(path.join(os.tmpdir(), "openbaton-ui-"));
 
   try {
     const contentsDir = path.join(stageDir, "Contents");
@@ -350,23 +397,31 @@ function buildMacOsAppBundleStrict(options: EnsureMacOsAppOptions = {}): Install
     }
     writeLauncherMetadataIfChanged(stageResourcesDir, launcherMetadata);
 
-    fs.writeFileSync(srcFile, SWIFT_APP_SOURCE, "utf8");
+    for (const { name, contents } of [...swiftPackageFiles, ...swiftSources]) {
+      fs.writeFileSync(path.join(sourceDir, name), contents, "utf8");
+    }
     const stageExecutable = bundleExecutablePath(stageDir);
     const compileResult = spawnSync(
-      swiftc,
-      ["-O", "-framework", "Cocoa", "-framework", "WebKit", srcFile, "-o", stageExecutable],
-      { encoding: "utf8", timeout: MACOS_APP_BUILD_TIMEOUT_MS, env },
+      swift,
+      ["build", "--package-path", sourceDir, "--configuration", "release", "--disable-automatic-resolution"],
+      {
+        encoding: "utf8",
+        timeout: MACOS_APP_BUILD_TIMEOUT_MS,
+        maxBuffer: 8 * 1024 * 1024,
+        env: { ...env, MACOSX_DEPLOYMENT_TARGET: MACOS_APP_MINIMUM_SYSTEM_VERSION },
+      },
     );
     if (compileResult.error) {
-      throw codedError("MACOS_APP_BUILD_FAILED", `swiftc execution failed: ${compileResult.error.message}`);
+      throw codedError("MACOS_APP_BUILD_FAILED", `SwiftPM execution failed: ${compileResult.error.message}`);
     }
     if (compileResult.status !== 0) {
-      const detail = (compileResult.stderr || compileResult.stdout || "").trim();
+      const detail = [compileResult.stdout, compileResult.stderr].filter(Boolean).join("\n").trim();
       throw codedError(
         "MACOS_APP_BUILD_FAILED",
-        `swiftc failed (exit ${compileResult.status ?? "null"})${detail ? `: ${detail}` : ""}`,
+        `SwiftPM build failed (exit ${compileResult.status ?? "null"}). Swift 6.2 or newer and access to the locked dependencies are required.${detail ? `\n${detail}` : ""}`,
       );
     }
+    fs.copyFileSync(path.join(sourceDir, ".build", "release", MACOS_APP_NAME), stageExecutable);
 
     fs.chmodSync(stageExecutable, 0o755);
     fs.writeFileSync(path.join(stageResourcesDir, "shell-stamp.txt"), `${expectedStamp}\n`, "utf8");
@@ -382,14 +437,14 @@ function buildMacOsAppBundleStrict(options: EnsureMacOsAppOptions = {}): Install
       rebuilt: true,
     };
   } finally {
-    fs.rmSync(srcFile, { force: true });
+    fs.rmSync(sourceDir, { recursive: true, force: true });
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
 }
 
 /**
  * Ensure ~/.baton/OpenBaton.app is built and up-to-date on macOS.
- * Returns null if not on macOS or if swiftc is unavailable (caller falls back to Chromium --app).
+ * Returns null if the platform/version is unsupported or Swift is unavailable (caller falls back to Chromium --app).
  */
 export function ensureMacOsAppBundle(options: EnsureMacOsAppOptions = {}): MacOsAppBundleResult | null {
   try {
@@ -406,7 +461,7 @@ export function ensureMacOsAppBundle(options: EnsureMacOsAppOptions = {}): MacOs
 
 /**
  * Build and install OpenBaton.app into ~/Applications (or an explicit --dir).
- * Throws a coded error on non-darwin platforms or when swiftc compilation fails.
+ * Throws a coded error on non-darwin platforms or when SwiftPM compilation fails.
  */
 export function installMacOsAppBundle(options: InstallMacOsAppOptions = {}): InstallMacOsAppResult {
   const env = options.env || process.env;
@@ -415,6 +470,7 @@ export function installMacOsAppBundle(options: InstallMacOsAppOptions = {}): Ins
   return buildMacOsAppBundleStrict({
     env,
     platform,
+    darwinRelease: options.darwinRelease,
     logoPath: options.logoPath,
     version: options.version,
     appDir,
@@ -438,6 +494,7 @@ export function uninstallMacOsAppBundle(options: UninstallMacOsAppOptions = {}):
 export function openMacOsAppBundle(options: OpenMacOsAppOptions = {}): OpenMacOsAppResult {
   const platform = options.platform || process.platform;
   assertDarwinPlatform(platform, "macOS app open");
+  assertSupportedMacOsVersion(options.darwinRelease);
   const env = options.env || process.env;
   const candidates = options.dir
     ? [resolveInstalledMacOsAppBundleDir(env, options.dir)]

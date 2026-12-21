@@ -6,3 +6,5 @@ dist
 openspec/**
 samples/probe-e2e/src
 package-lock.json
+/templates/macos-app/.build/
+/templates/macos-app/.swiftpm/

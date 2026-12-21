@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "bun:test";
@@ -24,10 +25,12 @@ import {
   resolveMacOsAppBinary,
   resolveMacOsAppBundleDir,
   SWIFT_APP_SOURCE,
+  SWIFT_APP_SOURCE_FILES,
   uninstallMacOsAppBundle,
 } from "../src/lib/macos-app.js";
 import { runApp } from "../src/commands/app.js";
 import { run } from "../src/cli.js";
+import { packageRoot } from "../src/lib/paths.js";
 import type { CodedError } from "../src/types.js";
 
 function makeExists(paths: readonly string[]) {
@@ -333,7 +336,7 @@ describe("app-window launch args and process spawning", () => {
 
   it("resolves macOS native OpenBaton.app bundle paths and returns null on non-darwin", () => {
     const env = { HOME: "/tmp/baton-macos-app-test" };
-    assert.equal(MACOS_APP_BUILD_TIMEOUT_MS, 60_000);
+    assert.equal(MACOS_APP_BUILD_TIMEOUT_MS, 300_000);
     assert.equal(resolveMacOsAppBundleDir(env), "/tmp/baton-macos-app-test/.baton/OpenBaton.app");
     assert.equal(
       resolveMacOsAppBinary(env),
@@ -394,6 +397,26 @@ describe("standalone macOS OpenBaton.app management", () => {
     );
   });
 
+  it("falls back from native shell on macOS 12 and rejects explicit install/open", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-macos-legacy-"));
+    try {
+      const env = { HOME: tempDir };
+      const executable = resolveMacOsAppBinary(env);
+      fs.mkdirSync(path.dirname(executable), { recursive: true });
+      fs.writeFileSync(executable, "cached app", "utf8");
+
+      const legacy = { env, platform: "darwin" as const, darwinRelease: "21.6.0" };
+      assert.equal(isMacOsNativeShellAvailable(env, "darwin", "21.6.0"), false);
+      assert.equal(isMacOsNativeShellAvailable(env, "darwin", "22.0.0"), true);
+      assert.equal(ensureMacOsAppBundle(legacy), null);
+      assert.throws(() => installMacOsAppBundle(legacy), /MACOS_APP_UNSUPPORTED_VERSION.*macOS 13\.0/);
+      assert.throws(() => openMacOsAppBundle(legacy), /MACOS_APP_UNSUPPORTED_VERSION.*macOS 13\.0/);
+      assert.equal(fs.readFileSync(executable, "utf8"), "cached app");
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed when opening an uninstalled app and validates CLI usage", async () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-app-cmd-"));
     try {
@@ -409,7 +432,7 @@ describe("standalone macOS OpenBaton.app management", () => {
         /--dir must not be empty/,
       );
 
-      // Simulate an installed app bundle and verify uninstall + open dispatch without running swiftc
+      // Simulate an installed app bundle and verify uninstall + open dispatch without running SwiftPM
       const fakeAppDir = resolveInstalledMacOsAppBundleDir(env, tempDir);
       const fakeBin = resolveInstalledMacOsAppBinary(env, tempDir);
       fs.mkdirSync(path.dirname(fakeBin), { recursive: true });
@@ -454,11 +477,11 @@ describe("standalone macOS OpenBaton.app management", () => {
     }
   });
 
-  it("compiles and installs OpenBaton.app with swiftc on macOS, writes launcher.json, and uninstalls cleanly", async () => {
+  it("compiles and installs OpenBaton.app with SwiftPM on macOS, writes launcher.json, and uninstalls cleanly", async () => {
     if (process.platform !== "darwin" || !isMacOsNativeShellAvailable()) {
       return;
     }
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-app-swiftc-"));
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-app-swiftpm-"));
     try {
       const installOut: string[] = [];
       const opened: string[] = [];
@@ -482,7 +505,23 @@ describe("standalone macOS OpenBaton.app management", () => {
       assert.equal(installed.opened, true);
       assert.deepEqual(opened, [installed.appDir]);
       assert.equal(fs.existsSync(installed.executable), true);
-      assert.equal(fs.existsSync(path.join(installed.appDir, "Contents", "Info.plist")), true);
+      const infoPlist = fs.readFileSync(path.join(installed.appDir, "Contents", "Info.plist"), "utf8");
+      assert.match(infoPlist, /<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/);
+      const buildVersion = execFileSync("xcrun", ["vtool", "-show-build", installed.executable], { encoding: "utf8" });
+      assert.match(buildVersion, /^\s*minos 13\.0\s*$/m);
+      const help = execFileSync(installed.executable, ["--help"], { encoding: "utf8" });
+      assert.match(help, /USAGE: OpenBaton/);
+      assert.match(help, /--window-size/);
+      for (const args of [
+        ["--url", "invalid"],
+        ["--url=invalid"],
+        ["-psn_0_1234", "--unknown", "invalid"],
+      ]) {
+        const invalid = spawnSync(installed.executable, args, { encoding: "utf8" });
+        assert.equal(invalid.status, 2);
+        assert.match(invalid.stderr, /OpenBaton: invalid --url/);
+      }
+
       assert.equal(fs.existsSync(installed.launcherPath), true);
 
       const launcher = JSON.parse(fs.readFileSync(installed.launcherPath, "utf8")) as {
@@ -524,10 +563,22 @@ describe("standalone macOS OpenBaton.app management", () => {
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
+  }, MACOS_APP_BUILD_TIMEOUT_MS + 30_000);
+
+  it("loads all packaged Swift source files for the native shell", () => {
+    const sourceDir = path.join(packageRoot(), "templates", "macos-app");
+    const fileNames = fs.readdirSync(sourceDir).filter((name) => name.endsWith(".swift") && name !== "Package.swift").sort();
+    assert.deepEqual([...SWIFT_APP_SOURCE_FILES].sort(), fileNames);
+    assert.ok(fileNames.includes("main.swift"));
+    assert.ok(fileNames.includes("OpenBatonApp.swift"));
+    assert.equal(
+      SWIFT_APP_SOURCE,
+      SWIFT_APP_SOURCE_FILES.map((name) => fs.readFileSync(path.join(sourceDir, name), "utf8")).join("\n"),
+    );
   });
 
-  it("exposes shell version 8 and Swift bridges for window-shown, Web Inspector, and restartServer", () => {
-    assert.equal(MACOS_APP_SHELL_VERSION, "8");
+  it("exposes shell version 9 and Swift bridges for window-shown, Web Inspector, and restartServer", () => {
+    assert.equal(MACOS_APP_SHELL_VERSION, "9");
     assert.ok(SWIFT_APP_SOURCE.includes("openbaton:window-shown"));
     assert.ok(SWIFT_APP_SOURCE.includes("openbatonInspector"));
     assert.ok(SWIFT_APP_SOURCE.includes("openbatonHost"));
@@ -551,6 +602,11 @@ describe("standalone macOS OpenBaton.app management", () => {
     assert.ok(appSource.includes('window.addEventListener("openbaton:check-updates"'));
     assert.ok(appSource.includes('handleSelectTab("__about__")'));
     assert.ok(appSource.includes("handleCheckUpdate(true)"));
+  });
+
+  it("keeps the standard titlebar for dragging the main window between displays", () => {
+    assert.equal(SWIFT_APP_SOURCE.includes(".fullSizeContentView"), false);
+    assert.equal(SWIFT_APP_SOURCE.includes("titlebarAppearsTransparent = true"), false);
   });
 
   it("debounces main window frame persistence instead of using synchronous setFrameAutosaveName", () => {

@@ -129,7 +129,7 @@ baton config --ui
 - **模型供应商（`--tab providers`）**：集中管理第三方 API 供应商（内置 **DeepSeek**、**Kimi (Moonshot)**、**Xiaomi MiMo**、**OpenAI**、**Anthropic**、**Gemini** 与**自定义**预设），API Key 以 `0o600` 权限本地保存于 `~/.baton/mr-secrets.json`，支持连通性测试、拉取模型池、5 类工作模式（`execution` / `implementation` / `investigation` / `review` / `triage`）按优先级分配、全局启停开关，以及余额/额度实时查询（支持 DeepSeek、Kimi、Xiaomi MiMo）。
 - **插件管理（`--tab plugins`）**：管理外部 AI 代码审阅插件（当前内置 **CodeRabbit Review**，`coderabbit --agent`），支持 CLI 安装、更新、健康检查、卸载、OAuth / API Key 登录与切换账号、免责声明确认，以及默认拒绝的双重确认 Git 域名白名单。
 - **系统设置与关于页**：支持外观（跟随系统 / 浅色 / 深色）、语言（`简体中文` / `English`）与全局代理配置；**「关于」**页展示版本与协议、本机配置与日志目录（一键复制与在 Finder 中打开）、`baton` CLI `PATH` 检测、运行时环境、已接入宿主适配器以及更新/卸载命令。
-- **原生独立窗口**：在 macOS 上自动编译原生 WKWebView 窗口壳，支持与深浅主题一致的透明标题栏及整条标题栏双击缩放/全屏；其他平台以独立浏览器 `--app` 窗口打开。
+- **原生独立窗口**：在 macOS 13 及以上版本，`baton ui` 使用原生 WKWebView 窗口，支持标准标题栏和双击缩放。本地构建需要 Swift 6.2 或更高版本及 Swift Package Manager。构建时，SwiftPM 按 [Package.resolved](templates/macos-app/Package.resolved) 锁定的版本从 GitHub 下载尚未缓存的依赖。后续启动会复用已编译的应用。原生应用不可用时，`baton ui` 会查找 Chromium 内核浏览器，以独立的 `--app` 窗口打开。
 
 ### MR/PR 代码审查（`baton mr`）
 
