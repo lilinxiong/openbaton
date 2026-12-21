@@ -105,14 +105,54 @@ function isMechanicalPathRewritePair(
   return false;
 }
 
+interface CachedMoveClassification {
+  status: string;
+  path: string;
+  oldPath: string | undefined;
+  plus: number;
+  minus: number;
+  patch: string;
+  value: MoveClassification | null;
+}
+
+const moveClassificationCache = new WeakMap<MrFileDiff, CachedMoveClassification>();
+
 export function classifyMoveFile(file: MrFileDiff): MoveClassification | null {
-  if (file.status !== "R" && (!file.oldPath || file.oldPath === file.path)) {
-    return null;
-  }
-  if (file.plus === 0 && file.minus === 0 && !file.patch.includes("@@")) {
-    return "pure_move";
+  const cached = moveClassificationCache.get(file);
+  if (
+    cached &&
+    cached.status === file.status &&
+    cached.path === file.path &&
+    cached.oldPath === file.oldPath &&
+    cached.plus === file.plus &&
+    cached.minus === file.minus &&
+    cached.patch === file.patch
+  ) {
+    return cached.value;
   }
 
+  let result: MoveClassification | null;
+  if (file.status !== "R" && (!file.oldPath || file.oldPath === file.path)) {
+    result = null;
+  } else if (file.plus === 0 && file.minus === 0 && !file.patch.includes("@@")) {
+    result = "pure_move";
+  } else {
+    result = classifyMoveFileWithPatch(file);
+  }
+
+  moveClassificationCache.set(file, {
+    status: file.status,
+    path: file.path,
+    oldPath: file.oldPath,
+    plus: file.plus,
+    minus: file.minus,
+    patch: file.patch,
+    value: result,
+  });
+  return result;
+}
+
+function classifyMoveFileWithPatch(file: MrFileDiff): MoveClassification {
   const hunks = parseUnifiedDiffHunks(file.patch);
   if (hunks.length === 0) {
     return file.plus === 0 && file.minus === 0 ? "pure_move" : "edited_move";

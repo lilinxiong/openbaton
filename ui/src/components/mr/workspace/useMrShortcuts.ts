@@ -18,7 +18,6 @@ export function useMrShortcuts(params: {
   const subView = store.subView.value;
   const authDialog = store.authDialog.value;
   const activeShortcuts = store.activeShortcuts.value;
-  const orderedPaths = store.orderedPaths.value;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -59,6 +58,7 @@ export function useMrShortcuts(params: {
       }
 
       if (matchesShortcut(e, activeShortcuts.next_file)) {
+        const orderedPaths = store.orderedPaths.peek();
         if (orderedPaths.length > 0) {
           e.preventDefault();
           const cur = store.selectedPath.peek();
@@ -73,6 +73,7 @@ export function useMrShortcuts(params: {
       }
 
       if (matchesShortcut(e, activeShortcuts.prev_file)) {
+        const orderedPaths = store.orderedPaths.peek();
         if (orderedPaths.length > 0) {
           e.preventDefault();
           const cur = store.selectedPath.peek();
@@ -117,7 +118,6 @@ export function useMrShortcuts(params: {
     subView,
     authDialog,
     activeShortcuts,
-    orderedPaths,
     searchInputRef,
     handleToggleRead,
     handleDiffFontSizeChange,
