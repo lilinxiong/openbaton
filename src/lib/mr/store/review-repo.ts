@@ -49,6 +49,27 @@ function buildScopedWhere(query: {
   return { whereSql: clauses.join(" AND "), params };
 }
 
+function isInvalidatedLegacyEngineReview(
+  engineId: string,
+  result: EngineReviewResult,
+): boolean {
+  if (
+    result.context?.mode === "holistic-mr" &&
+    (!Array.isArray(result.items) || result.items.length === 0) &&
+    !result.error
+  ) {
+    return true;
+  }
+  const effectiveEngineId = engineId || result.engineId;
+  if (
+    effectiveEngineId === "coderabbit" &&
+    (result.context?.parserVersion ?? 0) < 2
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /** Repository for engine reviews, syntheses, file triage, config snapshots, and review progress. */
 export class MrReviewRepo {
   constructor(private readonly db: SqliteBackend) {}
@@ -139,7 +160,11 @@ export class MrReviewRepo {
         return null;
       }
     }
-    return JSON.parse(String(row.result_json)) as EngineReviewResult;
+    const result = JSON.parse(String(row.result_json)) as EngineReviewResult;
+    if (isInvalidatedLegacyEngineReview(query.engineId, result)) {
+      return null;
+    }
+    return result;
   }
 
   listEngineReviews(query: {

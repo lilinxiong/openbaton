@@ -9,10 +9,7 @@ import type {
 } from "../../mr/types.js";
 import { nullableString } from "./runner.js";
 
-function mapCodeRabbitSeverity(eventType: string, rawSeverity: unknown): ReviewRisk {
-  if (eventType === "unverified_finding") {
-    return "unknown";
-  }
+export function mapCodeRabbitSeverity(rawSeverity: unknown): ReviewRisk {
   const normalized =
     typeof rawSeverity === "string" ? rawSeverity.trim().toLowerCase() : "";
   if (normalized === "critical" || normalized === "major" || normalized === "high") {
@@ -131,10 +128,16 @@ export function parseCodeRabbitNdjsonFinding(
   const codeSnippet =
     nullableString(obj.codeSnippet ?? obj.code_snippet ?? obj.code ?? obj.snippet) ??
     undefined;
-  const risk = mapCodeRabbitSeverity(
-    eventType,
-    obj.severity ?? obj.risk ?? obj.level,
-  );
+  const securityFindingSeverity = isRecord(obj.securityFinding)
+    ? nullableString(obj.securityFinding.severity)
+    : null;
+  const rawSeverity =
+    nullableString(obj.severity) ??
+    securityFindingSeverity ??
+    nullableString(obj.risk) ??
+    nullableString(obj.level) ??
+    undefined;
+  const risk = mapCodeRabbitSeverity(rawSeverity);
 
   const snapped = snapFindingToDiff(matched, {
     id: crypto.randomUUID(),

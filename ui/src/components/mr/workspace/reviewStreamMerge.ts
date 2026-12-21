@@ -35,6 +35,7 @@ export function summarizeEngineRiskMap(
   let high = 0;
   let medium = 0;
   let low = 0;
+  let unknown = 0;
   if (riskMap) {
     for (const risk of riskMap.values()) {
       if (risk === "none") continue;
@@ -42,9 +43,10 @@ export function summarizeEngineRiskMap(
       if (risk === "high") high += 1;
       else if (risk === "medium") medium += 1;
       else if (risk === "low") low += 1;
+      else unknown += 1;
     }
   }
-  return { findingsCount, riskCounts: { high, medium, low } };
+  return { findingsCount, riskCounts: { high, medium, low, unknown } };
 }
 
 export function syncEngineItemsIntoRiskMap(
@@ -76,7 +78,8 @@ function hasSameEngineRiskCounts(
   return (
     (a?.high ?? 0) === (b?.high ?? 0) &&
     (a?.medium ?? 0) === (b?.medium ?? 0) &&
-    (a?.low ?? 0) === (b?.low ?? 0)
+    (a?.low ?? 0) === (b?.low ?? 0) &&
+    (a?.unknown ?? 0) === (b?.unknown ?? 0)
   );
 }
 
@@ -112,7 +115,7 @@ export function markEngineFileDone(
     model: opts?.model,
     status: "running" as const,
     findingsCount: 0,
-    riskCounts: { high: 0, medium: 0, low: 0 },
+    riskCounts: { high: 0, medium: 0, low: 0, unknown: 0 },
   };
   store.mrReviewSession.value = {
     ...sess,
@@ -219,7 +222,7 @@ export function mergeEngineItemsForPath(
         model,
         status: "running" as const,
         findingsCount: 0,
-        riskCounts: { high: 0, medium: 0, low: 0 },
+        riskCounts: { high: 0, medium: 0, low: 0, unknown: 0 },
       };
       const needsStatusTransition = prevEng.status === "pending";
       const countsChanged =
@@ -307,7 +310,7 @@ export function applyFinalEngineResultForPath(
         model: result.model,
         status: result.error ? ("error" as const) : ("running" as const),
         findingsCount: 0,
-        riskCounts: { high: 0, medium: 0, low: 0 },
+        riskCounts: { high: 0, medium: 0, low: 0, unknown: 0 },
       };
       const countsChanged =
         !sess.engines[engineId] ||

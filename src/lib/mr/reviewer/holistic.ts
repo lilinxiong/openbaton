@@ -320,6 +320,7 @@ export async function runHolisticEngineClusters(options: {
     const parser = new NdjsonFindingStreamParser();
     const findingsByPath = new Map<string, ReviewHunkItem[]>();
     const finalizedPaths = new Set<string>();
+    let parsedEventCount = 0;
     let currentModel = startedModel;
 
     const finalizeFile = (
@@ -360,6 +361,9 @@ export async function runHolisticEngineClusters(options: {
 
     const handleParsedEvents = (events: ReturnType<NdjsonFindingStreamParser["push"]>) => {
       for (const ev of events) {
+        if (ev.type === "finding" || ev.type === "file_reviewed" || ev.type === "summary") {
+          parsedEventCount += 1;
+        }
         if (ev.type === "finding") {
           const matched = matchClusterFile(ev.path, cluster.files);
           if (!matched) continue;
@@ -415,6 +419,12 @@ export async function runHolisticEngineClusters(options: {
     }
 
     handleParsedEvents(parser.flush());
+    throwIfAborted(signal);
+    if (cluster.files.length > 0 && parsedEventCount === 0) {
+      throw new Error(
+        `Engine "${engine.name}" (${currentModel || engine.id}) emitted 0 structured review events for cluster ${cIdx + 1}/${clusters.length}`,
+      );
+    }
     for (const item of cluster.files) {
       finalizeFile(item);
     }

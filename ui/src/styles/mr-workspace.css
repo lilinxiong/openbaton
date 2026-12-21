@@ -621,10 +621,11 @@
       color: var(--accent);
       border-color: color-mix(in srgb, var(--accent) 30%, transparent);
     }
-    .mr-risk-unknown {
+    .mr-risk-unknown,
+    .mr-risk-pill-unknown {
       background: var(--bg-subtle);
       color: var(--text-secondary);
-      border: 1px solid var(--border);
+      border-color: var(--border-strong);
     }
     .mr-risk-none,
     .mr-risk-pill-clean {

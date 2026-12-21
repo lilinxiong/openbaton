@@ -448,7 +448,7 @@ export function createMrWorkspaceStore(
       model: e.model,
       status: "pending" as const,
       findingsCount: 0,
-      riskCounts: { high: 0, medium: 0, low: 0 },
+      riskCounts: { high: 0, medium: 0, low: 0, unknown: 0 },
     }));
   });
 
