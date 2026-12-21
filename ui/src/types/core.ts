@@ -270,17 +270,32 @@ export interface ApplyUpdateResult {
   error?: string;
 }
 
+export type UpdateStageStatus = "running" | "completed" | "failed" | "skipped";
+
+export interface UpdateStageEntry {
+  stage: UpdateStage;
+  startedAt: string;
+  finishedAt: string | null;
+  status: UpdateStageStatus;
+}
+
 export interface UiUpdateJob {
   id: string;
   status: "running" | "completed" | "failed";
   stage: UpdateStage;
+  stageStartedAt?: string;
   message: string;
   startedAt: string;
   finishedAt: string | null;
   targetVersion: string | null;
+  stages?: UpdateStageEntry[];
   logs: string[];
   result: ApplyUpdateResult | null;
   error: string | null;
+}
+
+export interface UpdateStatusResponse {
+  job: UiUpdateJob | null;
 }
 
 export interface UpdateCheckResponse {
@@ -306,11 +321,15 @@ export interface UpdateSseEventPayload {
   jobId?: string;
   status?: "running" | "completed" | "failed";
   stage?: UpdateStage;
+  stageStartedAt?: string;
+  startedAt?: string;
+  finishedAt?: string | null;
   message?: string;
   logLine?: string;
   stream?: "stdout" | "stderr" | "info";
   currentVersion?: string;
   targetVersion?: string | null;
+  stages?: UpdateStageEntry[];
   result?: ApplyUpdateResult | null;
   error?: string | null;
   timestamp?: string;

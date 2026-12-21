@@ -279,6 +279,11 @@ describe("UI self-update APIs & SSE streaming", () => {
       headers: { "x-baton-token": server.token },
     });
     assert.equal(wrongMethodRestart.status, 405);
+    assert.equal((await rawHttpRequest({ port: server.port, path: "/api/update/status" })).status, 401);
+    assert.equal(
+      (await rawHttpRequest({ port: server.port, path: "/api/update/status", method: "POST", headers: { "x-baton-token": server.token } })).status,
+      405,
+    );
   });
 
   it("handles GET /api/update/check parameters, installMethod flags, and error mapping", async () => {
@@ -474,6 +479,13 @@ describe("UI self-update APIs & SSE streaming", () => {
           (ev.data as { stage?: string }).stage === "installing",
       );
       assert.ok(!JSON.stringify(installEvent.data).includes("secretpass"));
+      const liveStatus = JSON.parse((await rawHttpRequest({ port: server.port, path: "/api/update/status", headers: { "x-baton-token": server.token } })).body);
+      assert.equal(liveStatus.job.stage, "installing");
+      assert.ok(typeof liveStatus.job.stageStartedAt === "string");
+      assert.deepEqual(
+        liveStatus.job.stages.map((s: { stage: string; status: string }) => [s.stage, s.status]),
+        [["checking", "completed"], ["installing", "running"]],
+      );
 
       releaseInstall();
 
@@ -487,11 +499,16 @@ describe("UI self-update APIs & SSE streaming", () => {
       const completedData = completedEvent.data as {
         status: string;
         stage: string;
+        stages: Array<{ stage: string; status: string }>;
         result: ApplyUpdateResult;
       };
       assert.equal(completedData.stage, "completed");
       assert.equal(completedData.result.status, "updated");
       assert.equal(completedData.result.installedVersion, "2.8.0");
+      assert.deepEqual(
+        completedData.stages.map((s) => [s.stage, s.status]),
+        [["checking", "completed"], ["installing", "completed"], ["syncing", "completed"], ["refreshing_app", "skipped"]],
+      );
 
       const checkAfter = await rawHttpRequest({
         port: server.port,
@@ -698,6 +715,44 @@ describe("UI self-update APIs & SSE streaming", () => {
 });
 
 describe("UI self-update i18n, manual commands, and built bundle", () => {
+  it("serves GET /api/update/status without checkForUpdateFn and tracks stages for up_to_date, refresh, and failure", async () => {
+    const { cwd, env } = isolatedEnv();
+    let checkCalls = 0;
+    let mode: "up_to_date" | "with_refresh" | "fail_install" = "up_to_date";
+    const server = await startUiServer({
+      cwd, env, port: 0, version: "2.7.0", autoShutdown: false, heartbeatIntervalMs: 0,
+      checkForUpdateFn: async () => { checkCalls += 1; return makeCheckResult(); },
+      applySelfUpdateFn: async (opts: ApplySelfUpdateOptions = {}) => {
+        const ts = () => new Date().toISOString();
+        opts.onProgress?.({ stage: "checking", message: "Checking...", stream: "info", timestamp: ts() });
+        if (mode === "up_to_date") return makeApplyResult({ status: "up_to_date", installedVersion: "2.7.0", message: "Up to date" });
+        opts.onProgress?.({ stage: "installing", message: "Installing...", stream: "info", timestamp: ts() });
+        if (mode === "fail_install") return makeApplyResult({ ok: false, status: "failed", installedVersion: null, message: "Install failed", error: "Install failed" });
+        opts.onProgress?.({ stage: "syncing", message: "Syncing...", stream: "info", timestamp: ts() });
+        opts.onProgress?.({ stage: "refreshing_app", message: "Refreshing...", stream: "info", timestamp: ts() });
+        return makeApplyResult({ appRefreshed: true });
+      },
+    });
+    openServers.push(server);
+    const getStatus = async () => JSON.parse((await rawHttpRequest({ port: server.port, path: "/api/update/status", headers: { "x-baton-token": server.token } })).body).job;
+    const runApply = async () => {
+      const id = JSON.parse((await rawHttpRequest({ port: server.port, path: "/api/update/apply", method: "POST", headers: { "x-baton-token": server.token } })).body).job.id;
+      for (let i = 0; i < 40; i++) { const job = await getStatus(); if (job?.id === id && job.status !== "running") return job; await new Promise((r) => setTimeout(r, 15)); }
+      throw new Error("update job did not finish");
+    };
+    assert.equal(await getStatus(), null);
+    assert.equal(checkCalls, 0);
+    const upToDate = await runApply();
+    assert.deepEqual(upToDate.stages.map((s: { stage: string; status: string }) => [s.stage, s.status]), [["checking", "completed"], ["installing", "skipped"], ["syncing", "skipped"], ["refreshing_app", "skipped"]]);
+    mode = "fail_install";
+    const failed = await runApply();
+    assert.deepEqual(failed.stages.map((s: { stage: string; status: string }) => [s.stage, s.status]), [["checking", "completed"], ["installing", "failed"]]);
+    mode = "with_refresh";
+    const refreshed = await runApply();
+    assert.deepEqual(refreshed.stages.map((s: { stage: string; status: string }) => [s.stage, s.status]), [["checking", "completed"], ["installing", "completed"], ["syncing", "completed"], ["refreshing_app", "completed"]]);
+    assert.equal(checkCalls, 0);
+  });
+
   it("uses baton update --sync-only in AboutView manual fallback commands", () => {
     const aboutSrc = fs.readFileSync(
       path.resolve(import.meta.dir, "..", "ui", "src", "components", "AboutView.tsx"),

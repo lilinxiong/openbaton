@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { applySelfUpdate, checkForUpdate, restartUiServer } from "../api";
+import { applySelfUpdate, checkForUpdate, fetchUpdateStatus, restartUiServer } from "../api";
 import type { UiUpdateJob, UpdateCheckResponse, UpdateSseEventPayload } from "../types";
 
 /** Manages self-update check, apply, SSE progress, and restart state. */
@@ -32,6 +32,20 @@ export function useSelfUpdate(token: string, initialized: boolean) {
         raw.status ||
         (raw.stage === "completed" ? "completed" : raw.stage === "failed" ? "failed" : "running");
       const nextStage = raw.stage || prev?.stage || "checking";
+      const nextStartedAt =
+        raw.startedAt ||
+        (isNewJob ? raw.timestamp : prev?.startedAt) ||
+        raw.timestamp ||
+        new Date().toISOString();
+      const stageChanged = !prev || isNewJob || (raw.stage !== undefined && raw.stage !== prev.stage);
+      const nextStageStartedAt =
+        raw.stageStartedAt ||
+        (stageChanged ? raw.timestamp || new Date().toISOString() : prev?.stageStartedAt || nextStartedAt);
+      const nextStages = Array.isArray(raw.stages)
+        ? raw.stages
+        : isNewJob
+          ? undefined
+          : prev?.stages;
       const nextTarget =
         raw.targetVersion !== undefined
           ? raw.targetVersion
@@ -42,13 +56,15 @@ export function useSelfUpdate(token: string, initialized: boolean) {
         id: nextId,
         status: nextStatus,
         stage: nextStage,
+        stageStartedAt: nextStageStartedAt,
         message: raw.message || prev?.message || "",
-        startedAt: (isNewJob ? raw.timestamp : prev?.startedAt) || raw.timestamp || new Date().toISOString(),
+        startedAt: nextStartedAt,
         finishedAt:
           nextStatus === "completed" || nextStatus === "failed"
-            ? (raw.timestamp || new Date().toISOString())
+            ? (raw.finishedAt ?? raw.timestamp ?? new Date().toISOString())
             : null,
         targetVersion: nextTarget,
+        ...(nextStages ? { stages: nextStages } : {}),
         logs: nextLogs,
         result,
         error:
@@ -60,6 +76,18 @@ export function useSelfUpdate(token: string, initialized: boolean) {
       };
     });
   }, []);
+
+  const refreshUpdateStatus = useCallback(async () => {
+    try {
+      const res = await fetchUpdateStatus(token);
+      setUpdateJob((prev) => {
+        if (res.job) return res.job;
+        return prev?.status === "running" ? null : prev;
+      });
+    } catch {
+      // Silent resync: keep current local state on transient network errors.
+    }
+  }, [token]);
 
   const handleCheckUpdate = useCallback(
     async (force = true) => {
@@ -167,6 +195,7 @@ export function useSelfUpdate(token: string, initialized: boolean) {
     restarting,
     restartError,
     handleUpdateSseEvent,
+    refreshUpdateStatus,
     handleCheckUpdate,
     handleApplyUpdate,
     handleRestartToApply,

@@ -35,14 +35,25 @@ export { spawnUpdatedUiServer, type RestartUiServerResult };
 const RELEASES_URL = "https://github.com/lilinxiong/openbaton/releases";
 const MAX_UPDATE_LOG_LINES = 2000;
 
+export type UpdateStageStatus = "running" | "completed" | "failed" | "skipped";
+
+export interface UpdateStageEntry {
+  stage: UpdateStage;
+  startedAt: string;
+  finishedAt: string | null;
+  status: UpdateStageStatus;
+}
+
 export interface UiUpdateJob {
   id: string;
   status: "running" | "completed" | "failed";
   stage: UpdateStage;
+  stageStartedAt: string;
   message: string;
   startedAt: string;
   finishedAt: string | null;
   targetVersion: string | null;
+  stages: UpdateStageEntry[];
   logs: string[];
   result: ApplyUpdateResult | null;
   error: string | null;
@@ -52,12 +63,35 @@ function canSelfUpdateMethod(method: UpdateCheckResult["installMethod"]): boolea
   return method === "npm-global" || method === "bun-global" || method === "pnpm-global";
 }
 
+function snapshotStages(stages: UpdateStageEntry[]): UpdateStageEntry[] {
+  return stages.map((entry) => ({ ...entry }));
+}
+
 function snapshotUpdateJob(job: UiUpdateJob | null): UiUpdateJob | null {
   if (!job) return null;
   return {
     ...job,
+    stages: snapshotStages(job.stages),
     logs: [...job.logs],
   };
+}
+
+function transitionJobStage(job: UiUpdateJob, nextStage: UpdateStage, timestamp: string): void {
+  if (nextStage === "completed" || nextStage === "failed") return;
+  if (job.stage === nextStage) return;
+  const last = job.stages[job.stages.length - 1];
+  if (last && last.status === "running") {
+    last.status = "completed";
+    last.finishedAt = timestamp;
+  }
+  job.stages.push({
+    stage: nextStage,
+    startedAt: timestamp,
+    finishedAt: null,
+    status: "running",
+  });
+  job.stage = nextStage;
+  job.stageStartedAt = timestamp;
 }
 
 function appendJobLog(job: UiUpdateJob, line: string): void {
@@ -115,8 +149,36 @@ export function registerCliAndUpdateRoutes(
     },
   ): void {
     const finishedAt = new Date().toISOString();
+    const lastStage = job.stages[job.stages.length - 1];
+    if (lastStage && lastStage.status === "running") {
+      lastStage.status = outcome.ok ? "completed" : "failed";
+      lastStage.finishedAt = finishedAt;
+    }
+    if (outcome.ok) {
+      if (outcome.result?.status === "up_to_date") {
+        for (const skippedStage of ["installing", "syncing"] as const) {
+          if (!job.stages.some((entry) => entry.stage === skippedStage)) {
+            job.stages.push({
+              stage: skippedStage,
+              startedAt: finishedAt,
+              finishedAt,
+              status: "skipped",
+            });
+          }
+        }
+      }
+      if (!job.stages.some((entry) => entry.stage === "refreshing_app")) {
+        job.stages.push({
+          stage: "refreshing_app",
+          startedAt: finishedAt,
+          finishedAt,
+          status: "skipped",
+        });
+      }
+    }
     job.status = outcome.ok ? "completed" : "failed";
     job.stage = job.status;
+    job.stageStartedAt = finishedAt;
     job.message = redactProxyCredentials(outcome.message);
     job.finishedAt = finishedAt;
     job.result = outcome.result;
@@ -136,9 +198,13 @@ export function registerCliAndUpdateRoutes(
       jobId: job.id,
       status: job.status,
       stage: job.stage,
+      stageStartedAt: job.stageStartedAt,
+      startedAt: job.startedAt,
+      finishedAt: job.finishedAt,
       message: job.message,
       currentVersion: version,
       targetVersion: job.targetVersion,
+      stages: snapshotStages(job.stages),
       result: job.result,
       error: job.error,
       timestamp: finishedAt,
@@ -298,6 +364,13 @@ export function registerCliAndUpdateRoutes(
   });
   disallowOtherMethods(app, "/api/update/check");
 
+  app.get("/api/update/status", (c) => {
+    return jsonResponse(c, 200, {
+      job: snapshotUpdateJob(currentUpdateJob),
+    });
+  });
+  disallowOtherMethods(app, "/api/update/status");
+
   app.post("/api/update/apply", async (c) => {
     const rejectIfBusy = (): Response | null => {
       if (deps.isClosing()) {
@@ -329,10 +402,19 @@ export function registerCliAndUpdateRoutes(
       id: crypto.randomUUID(),
       status: "running",
       stage: "checking",
+      stageStartedAt: startedAt,
       message: "Starting OpenBaton update...",
       startedAt,
       finishedAt: null,
       targetVersion: requestedVersion || null,
+      stages: [
+        {
+          stage: "checking",
+          startedAt,
+          finishedAt: null,
+          status: "running",
+        },
+      ],
       logs: [],
       result: null,
       error: null,
@@ -343,9 +425,12 @@ export function registerCliAndUpdateRoutes(
       jobId: job.id,
       status: "running",
       stage: job.stage,
+      stageStartedAt: job.stageStartedAt,
+      startedAt: job.startedAt,
       message: job.message,
       currentVersion: version,
       targetVersion: job.targetVersion,
+      stages: snapshotStages(job.stages),
       timestamp: startedAt,
     });
 
@@ -357,9 +442,12 @@ export function registerCliAndUpdateRoutes(
       ...(requestedVersion ? { version: requestedVersion } : {}),
       ...(force ? { force: true } : {}),
       onProgress: (event: UpdateProgressEvent) => {
+        const eventTs = event.timestamp || new Date().toISOString();
         const cleanMessage = redactProxyCredentials(event.message || "");
         const cleanLogLine = event.logLine ? redactProxyCredentials(event.logLine) : undefined;
-        job.stage = event.stage;
+        if (event.stage !== "completed" && event.stage !== "failed") {
+          transitionJobStage(job, event.stage, eventTs);
+        }
         if (cleanMessage) job.message = cleanMessage;
         if (event.targetVersion !== undefined) {
           job.targetVersion = event.targetVersion ?? null;
@@ -374,12 +462,15 @@ export function registerCliAndUpdateRoutes(
             jobId: job.id,
             status: "running",
             stage: event.stage,
+            stageStartedAt: job.stageStartedAt,
+            startedAt: job.startedAt,
             message: cleanMessage,
             ...(cleanLogLine ? { logLine: cleanLogLine } : {}),
             ...(event.stream ? { stream: event.stream } : {}),
             currentVersion: event.currentVersion || version,
             targetVersion: event.targetVersion ?? job.targetVersion,
-            timestamp: event.timestamp || new Date().toISOString(),
+            stages: snapshotStages(job.stages),
+            timestamp: eventTs,
           });
         }
       },

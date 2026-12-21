@@ -89,11 +89,21 @@ export default function App() {
     updateBannerDismissed,
     restarting,
     restartError,
+    refreshUpdateStatus,
     handleCheckUpdate,
     handleApplyUpdate,
     handleRestartToApply,
     dismissUpdateBanner,
   } = selfUpdate;
+
+  const prevSseStatusRef = useRef(sseStatus);
+  useEffect(() => {
+    const prev = prevSseStatusRef.current;
+    prevSseStatusRef.current = sseStatus;
+    if (initialized && sseStatus === "open" && prev === "error") {
+      void refreshUpdateStatus();
+    }
+  }, [initialized, sseStatus, refreshUpdateStatus]);
 
   const pendingCheckUpdatesRef = useRef(false);
   const workspaceScrollRef = useRef<HTMLElement | null>(null);
@@ -459,6 +469,7 @@ export default function App() {
               onCheckUpdate={handleCheckUpdate}
               onApplyUpdate={handleApplyUpdate}
               onRestartToApply={handleRestartToApply}
+              onRefreshUpdateStatus={refreshUpdateStatus}
             />
           ) : activeTab !== "__mr__" && savedConfig && draftConfig ? (
             <WorkspaceView

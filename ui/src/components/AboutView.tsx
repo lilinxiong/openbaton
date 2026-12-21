@@ -10,8 +10,8 @@ import type {
   UiLang,
   UiUpdateJob,
   UpdateCheckResponse,
-  UpdateStage,
 } from "../types";
+import { UpdateProgressBox, UpdateStepper } from "./about/UpdateProgress";
 
 export interface AboutViewProps {
   token: string;
@@ -29,6 +29,7 @@ export interface AboutViewProps {
   onCheckUpdate: (force?: boolean) => void | Promise<void>;
   onApplyUpdate: () => void | Promise<void>;
   onRestartToApply: () => void | Promise<void>;
+  onRefreshUpdateStatus: () => void | Promise<void>;
 }
 
 function platformLabel(platform: string, arch: string): string {
@@ -48,23 +49,6 @@ function installMethodLabel(method: InstallMethod, t: TranslateFn): string {
       return t("updateMethodLocalCheckout");
     default:
       return t("updateMethodUnknown");
-  }
-}
-
-function stageLabel(stage: UpdateStage, t: TranslateFn): string {
-  switch (stage) {
-    case "checking":
-      return t("updateStageChecking");
-    case "installing":
-      return t("updateStageInstalling");
-    case "syncing":
-      return t("updateStageSyncing");
-    case "refreshing_app":
-      return t("updateStageRefreshingApp");
-    case "completed":
-      return t("updateStageCompleted");
-    case "failed":
-      return t("updateStageFailed");
   }
 }
 
@@ -134,11 +118,35 @@ export function AboutView({
   onCheckUpdate,
   onApplyUpdate,
   onRestartToApply,
+  onRefreshUpdateStatus,
 }: AboutViewProps) {
   const [info, setInfo] = useState<AboutInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [logsExpanded, setLogsExpanded] = useState(false);
+
+  useEffect(() => {
+    void onRefreshUpdateStatus();
+  }, [onRefreshUpdateStatus]);
+
+  useEffect(() => {
+    if (updateJob?.status !== "running") return;
+    const poll = () => {
+      if (document.visibilityState === "hidden") return;
+      void onRefreshUpdateStatus();
+    };
+    const timer = window.setInterval(poll, 2000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void onRefreshUpdateStatus();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [updateJob?.status, onRefreshUpdateStatus]);
 
   useEffect(() => {
     let active = true;
@@ -371,6 +379,7 @@ export function AboutView({
           </div>
         ) : restartPending ? (
           <div class="update-status-panel">
+            {updateJob && <UpdateStepper job={updateJob} t={t} />}
             <div class="notice success">
               <span>{t("updateRestartHint")}</span>
               <button
@@ -390,14 +399,10 @@ export function AboutView({
             )}
           </div>
         ) : isUpdating ? (
-          <div class="update-progress-box">
-            <div class="update-progress-header">
-              <span class="badge custom">{stageLabel(updateJob?.stage || "checking", t)}</span>
-              <span class="update-progress-msg">{updateJob?.message || t("updateUpdatingBtn")}</span>
-            </div>
-          </div>
+          <UpdateProgressBox job={updateJob} t={t} />
         ) : updateFailed ? (
           <div class="update-status-panel">
+            {updateJob && <UpdateStepper job={updateJob} t={t} />}
             <div class="notice error">
               <div>
                 <div>{t("updateApplyFailed", { err: updateJob?.error || updateJob?.message || "" })}</div>
@@ -435,6 +440,10 @@ export function AboutView({
             >
               {t("updateApplyBtn", { version: targetVersion })}
             </button>
+          </div>
+        ) : updateJob?.status === "completed" ? (
+          <div class="update-status-panel">
+            <UpdateStepper job={updateJob} t={t} />
           </div>
         ) : null}
 
