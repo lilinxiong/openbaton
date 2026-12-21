@@ -70,6 +70,7 @@ export interface ApplyUpdateResult {
   command?: PackageManagerCommand | null;
   synced: boolean;
   appRefreshed: boolean;
+  appRefreshWarning?: string;
   newBatonPath?: string | null;
   logs: string[];
   message: string;

@@ -397,7 +397,7 @@ describe("standalone macOS OpenBaton.app management", () => {
     );
   });
 
-  it("falls back from native shell on macOS 15 and rejects explicit install/open", () => {
+  it("falls back from native shell on macOS 15, rejects install and opens installed legacy bundles", () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-macos-legacy-"));
     try {
       const env = { HOME: tempDir };
@@ -410,7 +410,15 @@ describe("standalone macOS OpenBaton.app management", () => {
       assert.equal(isMacOsNativeShellAvailable(env, "darwin", "25.0.0"), true);
       assert.equal(ensureMacOsAppBundle(legacy), null);
       assert.throws(() => installMacOsAppBundle(legacy), /MACOS_APP_UNSUPPORTED_VERSION.*macOS 26\.0/);
-      assert.throws(() => openMacOsAppBundle(legacy), /MACOS_APP_UNSUPPORTED_VERSION.*macOS 26\.0/);
+      const installedDir = resolveInstalledMacOsAppBundleDir(env, tempDir);
+      const installedBin = resolveInstalledMacOsAppBinary(env, tempDir);
+      const openedPaths: string[] = [];
+      const openOptions = { ...legacy, dir: tempDir, openImpl: (appDir: string) => openedPaths.push(appDir) };
+      assert.throws(() => openMacOsAppBundle(openOptions), /MACOS_APP_NOT_INSTALLED/);
+      fs.mkdirSync(path.dirname(installedBin), { recursive: true });
+      fs.writeFileSync(installedBin, "legacy installed app", { mode: 0o755 });
+      assert.deepEqual(openMacOsAppBundle(openOptions), { appDir: installedDir, executable: installedBin });
+      assert.deepEqual(openedPaths, [installedDir]);
       assert.equal(fs.readFileSync(executable, "utf8"), "cached app");
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });

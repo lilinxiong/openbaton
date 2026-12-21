@@ -89,9 +89,29 @@ extension AppDelegate {
       ) { execution in
         // Keep the input writer open for the lifetime of the backend.
         async let readError: Void = {
-          for try await line in execution.standardError.strings() {
-            stderrBuffer.append(line: line)
+          // Drain raw buffers so an oversized log line cannot fail the reader.
+          // Preserve complete lines where possible and bound unterminated lines.
+          let maxLineBytes = 16 * 1024
+          var pending: [UInt8] = []
+          pending.reserveCapacity(maxLineBytes + 3)
+          for try await buffer in execution.standardError {
+            buffer.withUnsafeBytes { bytes in
+              for byte in bytes {
+                if byte == 0x0A || byte == 0x0D {
+                  stderrBuffer.append(line: String(decoding: pending, as: UTF8.self))
+                  pending.removeAll(keepingCapacity: true)
+                  continue
+                }
+                // Do not split a valid UTF-8 scalar at the size boundary.
+                if pending.count >= maxLineBytes && (byte & 0xC0 != 0x80 || pending.count >= maxLineBytes + 3) {
+                  stderrBuffer.append(line: String(decoding: pending, as: UTF8.self))
+                  pending.removeAll(keepingCapacity: true)
+                }
+                pending.append(byte)
+              }
+            }
           }
+          stderrBuffer.append(line: String(decoding: pending, as: UTF8.self))
         }()
         for try await line in execution.standardOutput.strings() {
           guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],

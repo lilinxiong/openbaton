@@ -263,6 +263,7 @@ export interface ApplyUpdateResult {
   registryUrl: string;
   synced: boolean;
   appRefreshed: boolean;
+  appRefreshWarning?: string;
   newBatonPath?: string | null;
   logs: string[];
   message: string;

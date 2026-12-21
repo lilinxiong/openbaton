@@ -201,7 +201,10 @@ baton config --ui
   dependencies from GitHub at build time using the versions in
   [Package.resolved](templates/macos-app/Package.resolved). Subsequent launches reuse
   the compiled app. If the native app is unavailable, `baton ui` looks for a
-  Chromium-based browser to open an isolated `--app` window.
+  Chromium-based browser to open an isolated `--app` window. If a native app
+  refresh fails after an otherwise successful self-update, the CLI upgrade succeeds
+  with a warning. Use `baton ui` to access the interface or retry the native app
+  installation with `baton app install` on a supported system.
 
 ### MR/PR Code Review (`baton mr`)
 

@@ -151,7 +151,7 @@ export function registerCliAndUpdateRoutes(
     const finishedAt = new Date().toISOString();
     const lastStage = job.stages[job.stages.length - 1];
     if (lastStage && lastStage.status === "running") {
-      lastStage.status = outcome.ok ? "completed" : "failed";
+      lastStage.status = outcome.ok && !(lastStage.stage === "refreshing_app" && outcome.result?.appRefreshWarning) ? "completed" : "failed";
       lastStage.finishedAt = finishedAt;
     }
     if (outcome.ok) {

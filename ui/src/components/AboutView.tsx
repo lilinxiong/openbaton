@@ -447,6 +447,12 @@ export function AboutView({
           </div>
         ) : null}
 
+        {updateJob?.result?.appRefreshWarning && (
+          <div class="notice warning update-status-box" role="status">
+            <span>{updateJob.result.appRefreshWarning}</span>
+          </div>
+        )}
+
         {updateJob && updateJob.logs.length > 0 && (
           <div class="update-logs-section">
             <button

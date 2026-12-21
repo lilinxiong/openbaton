@@ -494,7 +494,7 @@ export function uninstallMacOsAppBundle(options: UninstallMacOsAppOptions = {}):
 export function openMacOsAppBundle(options: OpenMacOsAppOptions = {}): OpenMacOsAppResult {
   const platform = options.platform || process.platform;
   assertDarwinPlatform(platform, "macOS app open");
-  assertSupportedMacOsVersion(options.darwinRelease);
+  // LaunchServices checks compatibility against the selected installed bundle.
   const env = options.env || process.env;
   const candidates = options.dir
     ? [resolveInstalledMacOsAppBundleDir(env, options.dir)]

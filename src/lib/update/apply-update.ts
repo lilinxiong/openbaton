@@ -571,6 +571,7 @@ export async function applySelfUpdate(
 
   // Post-update hook 2: on macOS, refresh ~/Applications/OpenBaton.app if already installed
   let appRefreshed = false;
+  let appRefreshWarning: string | undefined;
   const installedMacAppDir = resolveInstalledMacOsAppBundleDir(effectiveEnv);
   if (platform === "darwin" && fs.existsSync(installedMacAppDir)) {
     emit({
@@ -584,33 +585,18 @@ export async function applySelfUpdate(
       const appInvoke = buildBatonInvocation(newBatonPath, ["app", "install"]);
       const appRes = await runStageCommand("refreshing_app", appInvoke.command, appInvoke.args, effectiveEnv);
       if (appRes.exitCode !== 0) {
-        return fail(
-          `Post-update OpenBaton.app refresh failed: ${stageFailureDetail(appRes)}`,
-          {
-            targetVersion,
-            installedVersion: targetVersion,
-            registryUrl: check.registryUrl,
-            command: pmCommand,
-            synced,
-            newBatonPath,
-            check,
-          },
-        );
+        appRefreshWarning = `Post-update OpenBaton.app refresh failed: ${stageFailureDetail(appRes)}`;
+      } else {
+        appRefreshed = true;
       }
-      appRefreshed = true;
     } catch (error) {
-      return fail(
-        `Failed to refresh OpenBaton.app: ${stageErrorDetail(error)}`,
-        {
-          targetVersion,
-          installedVersion: targetVersion,
-          registryUrl: check.registryUrl,
-          command: pmCommand,
-          synced,
-          newBatonPath,
-          check,
-        },
-      );
+      appRefreshWarning = `Failed to refresh OpenBaton.app: ${stageErrorDetail(error)}`;
+    }
+    if (appRefreshWarning) {
+      const recovery = appRefreshWarning.includes("MACOS_APP_UNSUPPORTED_VERSION")
+        ? "Use baton ui for the browser or Chromium fallback."
+        : "Run baton app install to retry, or baton ui to use the available UI.";
+      appRefreshWarning = redactProxyCredentials(`${appRefreshWarning} ${recovery}`);
     }
   }
 
@@ -635,6 +621,7 @@ export async function applySelfUpdate(
     command: pmCommand,
     synced,
     appRefreshed,
+    appRefreshWarning,
     newBatonPath,
     message: doneMessage,
     check,
