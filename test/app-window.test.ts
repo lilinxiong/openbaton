@@ -552,4 +552,15 @@ describe("standalone macOS OpenBaton.app management", () => {
     assert.ok(appSource.includes('handleSelectTab("__about__")'));
     assert.ok(appSource.includes("handleCheckUpdate(true)"));
   });
+
+  it("debounces main window frame persistence instead of using synchronous setFrameAutosaveName", () => {
+    assert.equal(SWIFT_APP_SOURCE.includes("setFrameAutosaveName("), false);
+    assert.ok(SWIFT_APP_SOURCE.includes("window.setFrameUsingName(Self.mainWindowFrameAutosaveName)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("func windowDidMove(_ notification: Notification)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("func windowDidResize(_ notification: Notification)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("func windowDidEndLiveResize(_ notification: Notification)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("win.saveFrame(usingName: Self.mainWindowFrameAutosaveName)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("scheduleFrameSave()"));
+    assert.ok(SWIFT_APP_SOURCE.includes("flushFrameSave()"));
+  });
 });
