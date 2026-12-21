@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "OpenBaton",
-  platforms: [.macOS(.v13)],
+  platforms: [.macOS(.v26)],
   dependencies: [
     .package(url: "https://github.com/swiftlang/swift-subprocess.git", exact: "1.0.3"),
     .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),

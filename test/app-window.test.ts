@@ -397,7 +397,7 @@ describe("standalone macOS OpenBaton.app management", () => {
     );
   });
 
-  it("falls back from native shell on macOS 12 and rejects explicit install/open", () => {
+  it("falls back from native shell on macOS 15 and rejects explicit install/open", () => {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-macos-legacy-"));
     try {
       const env = { HOME: tempDir };
@@ -405,12 +405,12 @@ describe("standalone macOS OpenBaton.app management", () => {
       fs.mkdirSync(path.dirname(executable), { recursive: true });
       fs.writeFileSync(executable, "cached app", "utf8");
 
-      const legacy = { env, platform: "darwin" as const, darwinRelease: "21.6.0" };
-      assert.equal(isMacOsNativeShellAvailable(env, "darwin", "21.6.0"), false);
-      assert.equal(isMacOsNativeShellAvailable(env, "darwin", "22.0.0"), true);
+      const legacy = { env, platform: "darwin" as const, darwinRelease: "24.6.0" };
+      assert.equal(isMacOsNativeShellAvailable(env, "darwin", "24.6.0"), false);
+      assert.equal(isMacOsNativeShellAvailable(env, "darwin", "25.0.0"), true);
       assert.equal(ensureMacOsAppBundle(legacy), null);
-      assert.throws(() => installMacOsAppBundle(legacy), /MACOS_APP_UNSUPPORTED_VERSION.*macOS 13\.0/);
-      assert.throws(() => openMacOsAppBundle(legacy), /MACOS_APP_UNSUPPORTED_VERSION.*macOS 13\.0/);
+      assert.throws(() => installMacOsAppBundle(legacy), /MACOS_APP_UNSUPPORTED_VERSION.*macOS 26\.0/);
+      assert.throws(() => openMacOsAppBundle(legacy), /MACOS_APP_UNSUPPORTED_VERSION.*macOS 26\.0/);
       assert.equal(fs.readFileSync(executable, "utf8"), "cached app");
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -506,9 +506,10 @@ describe("standalone macOS OpenBaton.app management", () => {
       assert.deepEqual(opened, [installed.appDir]);
       assert.equal(fs.existsSync(installed.executable), true);
       const infoPlist = fs.readFileSync(path.join(installed.appDir, "Contents", "Info.plist"), "utf8");
-      assert.match(infoPlist, /<key>LSMinimumSystemVersion<\/key>\s*<string>13\.0<\/string>/);
+      assert.match(infoPlist, /<key>LSMinimumSystemVersion<\/key>\s*<string>26\.0<\/string>/);
       const buildVersion = execFileSync("xcrun", ["vtool", "-show-build", installed.executable], { encoding: "utf8" });
-      assert.match(buildVersion, /^\s*minos 13\.0\s*$/m);
+      assert.match(buildVersion, /^\s*minos 26\.0\s*$/m);
+      assert.ok(Number(buildVersion.match(/^\s*sdk (\d+)\./m)?.[1]) >= 26);
       const help = execFileSync(installed.executable, ["--help"], { encoding: "utf8" });
       assert.match(help, /USAGE: OpenBaton/);
       assert.match(help, /--window-size/);
@@ -577,8 +578,8 @@ describe("standalone macOS OpenBaton.app management", () => {
     );
   });
 
-  it("exposes shell version 9 and Swift bridges for window-shown, Web Inspector, and restartServer", () => {
-    assert.equal(MACOS_APP_SHELL_VERSION, "9");
+  it("exposes shell version 10 and Swift bridges for window-shown, Web Inspector, and restartServer", () => {
+    assert.equal(MACOS_APP_SHELL_VERSION, "10");
     assert.ok(SWIFT_APP_SOURCE.includes("openbaton:window-shown"));
     assert.ok(SWIFT_APP_SOURCE.includes("openbatonInspector"));
     assert.ok(SWIFT_APP_SOURCE.includes("openbatonHost"));
@@ -604,9 +605,22 @@ describe("standalone macOS OpenBaton.app management", () => {
     assert.ok(appSource.includes("handleCheckUpdate(true)"));
   });
 
-  it("keeps the standard titlebar for dragging the main window between displays", () => {
-    assert.equal(SWIFT_APP_SOURCE.includes(".fullSizeContentView"), false);
-    assert.equal(SWIFT_APP_SOURCE.includes("titlebarAppearsTransparent = true"), false);
+  it("uses native glass in a full-size content window and reserves the titlebar above the web view", () => {
+    assert.ok(SWIFT_APP_SOURCE.includes(".fullSizeContentView"));
+    assert.ok(SWIFT_APP_SOURCE.includes("titlebarAppearsTransparent = true"));
+    assert.ok(SWIFT_APP_SOURCE.includes("NSGlassEffectView()"));
+    assert.ok(SWIFT_APP_SOURCE.includes("titlebar.style = .clear"));
+    assert.ok(SWIFT_APP_SOURCE.includes("window.titlebarSeparatorStyle = .none"));
+    assert.ok(SWIFT_APP_SOURCE.includes("window.isOpaque = false"));
+    assert.ok(SWIFT_APP_SOURCE.includes("window.backgroundColor = .clear"));
+    assert.ok(SWIFT_APP_SOURCE.includes("titlebarBackdrop.blendingMode = .behindWindow"));
+    assert.ok(SWIFT_APP_SOURCE.includes("titlebarBackdrop.bottomAnchor.constraint(equalTo: contentLayoutGuide.topAnchor)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("contentBackgroundView.topAnchor.constraint(equalTo: webView.topAnchor)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("contentBackgroundView.layer?.backgroundColor = darkBg.cgColor"));
+    assert.ok(SWIFT_APP_SOURCE.includes("contentBackgroundView.layer?.backgroundColor = lightBg.cgColor"));
+    assert.ok(SWIFT_APP_SOURCE.includes("webView.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor)"));
+    assert.ok(SWIFT_APP_SOURCE.includes("!styleMask.contains(.fullScreen)"));
+    assert.match(SWIFT_APP_SOURCE, /if inTitlebar && pastTrafficLights \{[\s\S]*?if event\.type == \.leftMouseDown, titlebarAppearsTransparent \{[\s\S]*?titlebarAppearsTransparent = false\s+defer \{ titlebarAppearsTransparent = true \}\s+super\.sendEvent\(event\)\s+return/);
   });
 
   it("debounces main window frame persistence instead of using synchronous setFrameAutosaveName", () => {

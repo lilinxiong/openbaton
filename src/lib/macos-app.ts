@@ -8,10 +8,10 @@ import { writeFileAtomicSync } from "./fs-utils.js";
 import { batonHomeDir, hostHome, packageRoot } from "./paths.js";
 import { readInstalledVersion } from "./self-update.js";
 
-export const MACOS_APP_SHELL_VERSION = "9";
+export const MACOS_APP_SHELL_VERSION = "10";
 export const MACOS_APP_NAME = "OpenBaton";
-const MACOS_APP_MINIMUM_SYSTEM_VERSION = "13.0";
-const MACOS_APP_MINIMUM_DARWIN_MAJOR = 22; // macOS Ventura
+const MACOS_APP_MINIMUM_SYSTEM_VERSION = "26.0";
+const MACOS_APP_MINIMUM_DARWIN_MAJOR = 25; // macOS Tahoe
 export const MACOS_APP_BUILD_TIMEOUT_MS = 300_000;
 
 export interface MacOsAppBundleResult {
@@ -375,7 +375,7 @@ function buildMacOsAppBundleStrict(options: EnsureMacOsAppOptions = {}): Install
 
   const swift = findExecutable(["/usr/bin/swift", "swift"], env);
   if (!swift) {
-    throw codedError("MACOS_APP_SWIFTC_MISSING", "Swift was not found (install Swift 6.2 or newer via Xcode or Command Line Tools)");
+    throw codedError("MACOS_APP_SWIFTC_MISSING", "Swift was not found (install Swift 6.2 or newer with the macOS 26 SDK or newer via Xcode or Command Line Tools)");
   }
 
   const parentDir = path.dirname(appDir);
@@ -418,7 +418,7 @@ function buildMacOsAppBundleStrict(options: EnsureMacOsAppOptions = {}): Install
       const detail = [compileResult.stdout, compileResult.stderr].filter(Boolean).join("\n").trim();
       throw codedError(
         "MACOS_APP_BUILD_FAILED",
-        `SwiftPM build failed (exit ${compileResult.status ?? "null"}). Swift 6.2 or newer and access to the locked dependencies are required.${detail ? `\n${detail}` : ""}`,
+        `SwiftPM build failed (exit ${compileResult.status ?? "null"}). Swift 6.2 or newer, the macOS 26 SDK or newer, and access to the locked dependencies are required.${detail ? `\n${detail}` : ""}`,
       );
     }
     fs.copyFileSync(path.join(sourceDir, ".build", "release", MACOS_APP_NAME), stageExecutable);

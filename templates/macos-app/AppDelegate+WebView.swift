@@ -204,14 +204,14 @@ extension AppDelegate {
     switch mode {
     case "dark":
       win.appearance = NSAppearance(named: .darkAqua)
-      win.backgroundColor = darkBg
+      contentBackgroundView.layer?.backgroundColor = darkBg.cgColor
     case "light":
       win.appearance = NSAppearance(named: .aqua)
-      win.backgroundColor = lightBg
+      contentBackgroundView.layer?.backgroundColor = lightBg.cgColor
     default:
       win.appearance = nil
       let isDark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-      win.backgroundColor = isDark ? darkBg : lightBg
+      contentBackgroundView.layer?.backgroundColor = (isDark ? darkBg : lightBg).cgColor
     }
   }
 

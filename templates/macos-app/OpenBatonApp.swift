@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
   private let mode: LaunchMode
   private(set) var window: NSWindow!
   private(set) var webView: WKWebView!
+  private(set) var contentBackgroundView: NSView!
   private var titleObservation: NSKeyValueObservation?
 
   var statusItem: NSStatusItem?
@@ -70,23 +71,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
       height: max(initialSize.height, 800)
     )
     let contentRect = NSRect(origin: .zero, size: launchSize)
-    let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+    let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
     window = BatonWindow(contentRect: contentRect, styleMask: style, backing: .buffered, defer: false)
     window.delegate = self
     window.isReleasedWhenClosed = false
     window.title = "OpenBaton"
+    window.titlebarAppearsTransparent = true
+    window.titlebarSeparatorStyle = .none
+    window.isOpaque = false
+    window.backgroundColor = .clear
     window.collectionBehavior.insert(.fullScreenPrimary)
     window.minSize = NSSize(width: 900, height: 620)
     if !window.setFrameUsingName(Self.mainWindowFrameAutosaveName) {
       window.center()
     }
-    applyWindowAppearance("system")
 
-    webView = WKWebView(frame: window.contentView?.bounds ?? contentRect, configuration: config)
-    webView.autoresizingMask = [.width, .height]
+    let rootView = NSView(frame: window.contentView?.bounds ?? contentRect)
+    window.contentView = rootView
+    let contentLayoutGuide = window.contentLayoutGuide as! NSLayoutGuide
+    webView = WKWebView(frame: .zero, configuration: config)
+    webView.translatesAutoresizingMaskIntoConstraints = false
     webView.uiDelegate = self
     webView.navigationDelegate = self
-    window.contentView = webView
+    contentBackgroundView = NSView()
+    contentBackgroundView.wantsLayer = true
+    contentBackgroundView.translatesAutoresizingMaskIntoConstraints = false
+    rootView.addSubview(contentBackgroundView)
+    rootView.addSubview(webView)
+    let titlebarBackdrop = NSVisualEffectView()
+    titlebarBackdrop.blendingMode = .behindWindow
+    titlebarBackdrop.material = .headerView
+    titlebarBackdrop.translatesAutoresizingMaskIntoConstraints = false
+    rootView.addSubview(titlebarBackdrop)
+    let titlebar = NSGlassEffectView()
+    titlebar.style = .clear
+    titlebar.cornerRadius = 0
+    titlebar.translatesAutoresizingMaskIntoConstraints = false
+    rootView.addSubview(titlebar)
+    NSLayoutConstraint.activate([
+      webView.topAnchor.constraint(equalTo: contentLayoutGuide.topAnchor),
+      webView.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
+      webView.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+      webView.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+      contentBackgroundView.topAnchor.constraint(equalTo: webView.topAnchor),
+      contentBackgroundView.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
+      contentBackgroundView.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
+      contentBackgroundView.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
+      titlebarBackdrop.topAnchor.constraint(equalTo: rootView.topAnchor),
+      titlebarBackdrop.bottomAnchor.constraint(equalTo: contentLayoutGuide.topAnchor),
+      titlebarBackdrop.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+      titlebarBackdrop.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+      titlebar.topAnchor.constraint(equalTo: rootView.topAnchor),
+      titlebar.bottomAnchor.constraint(equalTo: contentLayoutGuide.topAnchor),
+      titlebar.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
+      titlebar.trailingAnchor.constraint(equalTo: rootView.trailingAnchor),
+    ])
+
+    applyWindowAppearance("system")
 
     titleObservation = webView.observe(\.title, options: [.new]) { [weak self] view, _ in
       if let title = view.title, !title.isEmpty {
