@@ -442,7 +442,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     window.delegate = self
     window.isReleasedWhenClosed = false
     window.title = "OpenBaton"
-    window.titlebarAppearsTransparent = true
     window.collectionBehavior.insert(.fullScreenPrimary)
     window.minSize = NSSize(width: 900, height: 620)
     if !window.setFrameUsingName(Self.mainWindowFrameAutosaveName) {
@@ -1285,7 +1284,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     guard let win = window else { return }
     let darkBg = NSColor(srgbRed: 0.071, green: 0.078, blue: 0.094, alpha: 1.0) // #121418 (--bg-app dark)
     let lightBg = NSColor(srgbRed: 0.953, green: 0.961, blue: 0.973, alpha: 1.0) // #f3f5f8 (--bg-app light)
-    win.titlebarAppearsTransparent = true
     switch mode {
     case "dark":
       win.appearance = NSAppearance(named: .darkAqua)
