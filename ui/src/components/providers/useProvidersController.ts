@@ -241,7 +241,7 @@ export function useProvidersController({
   };
 
   const handleSave = async () => {
-    if (!draft || saving) return;
+    if (!draft || saving || fetchingModels) return;
     setSaving(true);
     setStatusNotice(null);
     try {
@@ -268,7 +268,7 @@ export function useProvidersController({
   };
 
   const handleTestConnection = async () => {
-    if (!draft || testing) return;
+    if (!draft || testing || fetchingModels) return;
     setTesting(true);
     setStatusNotice(null);
     try {
@@ -341,7 +341,7 @@ export function useProvidersController({
   };
 
   const handleFetchModels = async () => {
-    if (!draft || fetchingModels) return;
+    if (!draft || fetchingModels || testing || saving) return;
     setFetchingModels(true);
     setStatusNotice(null);
     try {
@@ -358,11 +358,12 @@ export function useProvidersController({
           onProvidersChanged?.(next);
           return next;
         });
-        setDraft(draftFromStatus(res.provider));
-      } else if (Array.isArray(res.models)) {
-        const merged = Array.from(new Set([...saved.models, ...res.models]));
-        setDraft((prev) => (prev ? { ...prev, models: merged } : prev));
       }
+      // Keep edits made while fetching and never switch back to a previously selected provider.
+      setDraft((prev) => {
+        if (!prev || prev.isNew || prev.id !== saved.id) return prev;
+        return { ...prev, models: [...new Set([...prev.models, ...res.models])] };
+      });
       setStatusNotice({
         type: "success",
         text: t("providerFetchModelsSuccess", {

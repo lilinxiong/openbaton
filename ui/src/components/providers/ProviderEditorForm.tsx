@@ -172,7 +172,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm"
               id="btn-provider-test-conn"
-              disabled={testing || saving || !draft.base_url.trim()}
+              disabled={testing || fetchingModels || saving || !draft.base_url.trim()}
               onClick={onTestConnection}
             >
               {testing ? t("providerTestingConnBtn") : t("providerTestConnBtn")}
@@ -181,7 +181,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm"
               id="btn-provider-fetch-models"
-              disabled={fetchingModels || saving || !draft.base_url.trim()}
+              disabled={fetchingModels || testing || saving || !draft.base_url.trim()}
               onClick={onFetchModels}
             >
               {fetchingModels ? t("providerFetchingModelsBtn") : t("providerFetchModelsBtn")}
@@ -190,7 +190,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm btn-primary"
               id="btn-provider-save"
-              disabled={saving || !draft.id.trim() || !draft.base_url.trim()}
+              disabled={saving || fetchingModels || !draft.id.trim() || !draft.base_url.trim()}
               onClick={onSave}
             >
               {saving ? t("providerSavingBtn") : t("providerSaveBtn")}

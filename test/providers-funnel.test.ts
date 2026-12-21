@@ -493,6 +493,52 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
     }
   });
 
+  it("rejects stale model refreshes and preserves unrelated concurrent saves", async () => {
+    const { cwd, env } = isolatedEnv();
+    let duringFetch: () => Promise<void>;
+    const ui = await startUiServer({
+      cwd, env, heartbeatIntervalMs: 0, autoShutdown: false,
+      providerFetchOverride: async () => {
+        await duringFetch();
+        return Response.json({ data: [{ id: "new-model" }] });
+      },
+    });
+    openServers.push(ui);
+    const endpoint = `${ui.origin}/api/providers`;
+    const headers = { "Content-Type": "application/json", "X-Baton-Token": ui.token };
+    const put = async (id: string, changes: Record<string, unknown>) => {
+      const response = await fetch(`${endpoint}/${id}`, {
+        method: "PUT", headers, body: JSON.stringify(changes),
+      });
+      assert.equal(response.status, 200);
+    };
+    const refresh = async (change: () => Promise<void>, status: number) => {
+      duringFetch = change;
+      const response = await fetch(`${endpoint}/gateway/models`, {
+        method: "POST", headers, body: JSON.stringify({ save: true }),
+      });
+      assert.equal(response.status, status);
+    };
+    await put("gateway", {
+      preset: "custom", protocol: "anthropic", base_url: "https://example.test/v1",
+      anthropic_auth: "bearer", apiKey: "mock-key",
+    });
+    await refresh(() => put("gateway", { anthropic_auth: "x-api-key" }), 409);
+    assert.equal(loadConfig(cwd, { env }).providers!.gateway.anthropic_auth, "x-api-key");
+    await refresh(() => put("gateway", { apiKey: "rotated-key" }), 409);
+    assert.equal(getProviderApiKey("gateway", { env }), "rotated-key");
+    assert.deepEqual(loadConfig(cwd, { env }).providers!.gateway.models, []);
+    await refresh(() => put("other", { preset: "openai" }), 200);
+    const providers = loadConfig(cwd, { env }).providers!;
+    assert.equal(providers.other.preset, "openai");
+    assert.deepEqual(providers.gateway.models, ["new-model"]);
+    await refresh(async () => {
+      const response = await fetch(`${endpoint}/gateway`, { method: "DELETE", headers });
+      assert.equal(response.status, 200);
+    }, 409);
+    assert.equal(loadConfig(cwd, { env }).providers!.gateway, undefined);
+  });
+
   it("(c) enforces assertProviderHostAllowed default-deny & origin check and isolates mode model pools", () => {
     const repoDir = initTempGitRepo("https://gitlab.internal.org/team/app.git");
     const baseProvider: ApiProviderConfig = {
