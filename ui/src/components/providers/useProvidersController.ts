@@ -276,6 +276,7 @@ export function useProvidersController({
       const res = await testProviderConnection(token, saved.id, {
         base_url: saved.base_url,
         protocol: saved.protocol,
+        anthropic_auth: saved.anthropic_auth,
         model: saved.triage_models[0] || saved.review_models[0] || saved.models[0],
       });
       if (res.balance) {
@@ -349,6 +350,7 @@ export function useProvidersController({
         save: true,
         base_url: saved.base_url,
         protocol: saved.protocol,
+        anthropic_auth: saved.anthropic_auth,
       });
       if (res.provider) {
         setProviders((prev) => {

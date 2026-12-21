@@ -304,7 +304,29 @@ export function ProviderEditorForm({
                 setDraft((p) => (p ? { ...p, base_url: val } : p));
               }}
             />
+            {draft.protocol === "anthropic" && (
+              <div class="field-hint">{t("providerAnthropicBaseUrlHint")}</div>
+            )}
           </div>
+          {draft.protocol === "anthropic" && (
+            <div class="field full">
+              <label class="field-label" htmlFor="select-provider-anthropic-auth">
+                {t("providerAnthropicAuthLabel")}
+              </label>
+              <select
+                id="select-provider-anthropic-auth"
+                class="select"
+                value={draft.anthropic_auth ?? "x-api-key"}
+                onChange={(e) => {
+                  const auth = e.currentTarget.value === "bearer" ? "bearer" : "x-api-key";
+                  setDraft((p) => (p ? { ...p, anthropic_auth: auth } : p));
+                }}
+              >
+                <option value="x-api-key">x-api-key</option>
+                <option value="bearer">Authorization: Bearer</option>
+              </select>
+            </div>
+          )}
           <div class="field full">
             <label class="field-label" htmlFor="input-provider-apikey">
               {t("providerApiKeyLabel")}

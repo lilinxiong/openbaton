@@ -59,7 +59,7 @@ function extractModelsFromPayload(
  * Fetch available model IDs from a provider's live `/models` endpoint.
  */
 export async function fetchProviderModels(
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url">,
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "anthropic_auth">,
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<string[]> {
@@ -81,7 +81,9 @@ export async function fetchProviderModels(
   } else if (protocol === "anthropic") {
     headers = {
       Accept: "application/json",
-      "x-api-key": cleanKey,
+      ...(provider.anthropic_auth === "bearer"
+        ? { Authorization: `Bearer ${cleanKey}` }
+        : { "x-api-key": cleanKey }),
       "anthropic-version": "2023-06-01",
     };
   } else {
@@ -129,7 +131,7 @@ export async function fetchProviderModels(
  * Probe connectivity and credentials for a provider via its `/models` endpoint.
  */
 export async function testProviderConnection(
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url">,
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "anthropic_auth">,
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<ProviderConnectionTestResult> {

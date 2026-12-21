@@ -72,6 +72,7 @@ function resolveOpenAiTemperatureRetryMode(
 function createLanguageModelForProtocol(params: {
   protocol: MrApiEngineProtocol;
   providerName: string;
+  useAnthropicBearer: boolean;
   baseUrl: string;
   apiKey: string;
   model: string;
@@ -97,7 +98,7 @@ function createLanguageModelForProtocol(params: {
   }
   const provider = createAnthropic({
     baseURL: baseUrl,
-    apiKey,
+    ...(params.useAnthropicBearer ? { authToken: apiKey } : { apiKey }),
     fetch: sdkFetch,
   });
   return provider(model);
@@ -260,6 +261,7 @@ export async function invokeApiKeyEngine(
     const languageModel = createLanguageModelForProtocol({
       protocol,
       providerName: providerId ?? engine.id,
+      useAnthropicBearer: !!providerId && config.providers?.[providerId]?.anthropic_auth === "bearer",
       baseUrl,
       apiKey,
       model,

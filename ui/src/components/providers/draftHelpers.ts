@@ -12,6 +12,7 @@ export interface ProviderDraft {
   name: string;
   preset: ApiProviderPresetId;
   protocol: ApiProviderProtocol;
+  anthropic_auth?: ApiProviderStatus["anthropic_auth"];
   base_url: string;
   models: string[];
   execution_models: string[];
@@ -69,6 +70,7 @@ export function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
     name: provider.name,
     preset: provider.preset,
     protocol: provider.protocol,
+    anthropic_auth: provider.anthropic_auth,
     base_url: provider.base_url,
     models: [...(provider.models ?? [])],
     execution_models: [...(provider.execution_models ?? [])],
@@ -140,6 +142,7 @@ export function buildSavePayload(
     name: current.name.trim() || current.id.trim(),
     preset: current.preset,
     protocol: current.protocol,
+    ...(current.protocol === "anthropic" ? { anthropic_auth: current.anthropic_auth ?? "x-api-key" } : {}),
     base_url: current.base_url.trim(),
     models: current.models,
     execution_models: current.execution_models,

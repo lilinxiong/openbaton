@@ -14,6 +14,8 @@ export const enProviders: Record<string, string> = {
   providerPreset_custom: "Custom",
   providerIdLabel: "Provider ID",
   providerNameLabel: "Display Name",
+  providerAnthropicAuthLabel: "Authentication header",
+  providerAnthropicBaseUrlHint: "Include the gateway path and version, e.g. https://example.com/anthropic/v1. Baton appends /models or /messages.",
   providerProtocolLabel: "Protocol",
   providerBaseUrlLabel: "Base URL",
   providerBaseUrlPlaceholder: "https://api.deepseek.com/v1",

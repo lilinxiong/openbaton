@@ -427,6 +427,72 @@ describe("Global API Providers & Three-Layer Funnel CR", () => {
     assert.equal(loadConfig(cwd, { env }).providers, undefined);
   });
 
+  it("persists Anthropic gateway auth and uses one matching header for models and messages", async () => {
+    const { cwd, env } = isolatedEnv();
+    const base = "https://example.test/gateway/v1";
+    const requests: Array<[string, Headers]> = [];
+    const fetchOverride: ReviewFetchLike = async (url, init) => {
+      requests.push([String(url), new Headers(init?.headers)]);
+      return Response.json(String(url).endsWith("/models")
+        ? { data: [{ id: "model" }] }
+        : { content: [{ type: "text", text: '{"items":[]}' }] });
+    };
+    const ui = await startUiServer({
+      cwd, env, heartbeatIntervalMs: 0, autoShutdown: false, providerFetchOverride: fetchOverride,
+    });
+    openServers.push(ui);
+    const endpoint = `${ui.origin}/api/providers/gateway`;
+    const headers = { "Content-Type": "application/json", "X-Baton-Token": ui.token };
+    const save = (auth?: string) => fetch(endpoint, {
+      method: "PUT", headers,
+      body: JSON.stringify({
+        preset: "custom", protocol: "anthropic", base_url: base, anthropic_auth: auth,
+        apiKey: "mock-token", acceptDisclaimer: true,
+      }),
+    });
+    assert.equal((await save("invalid")).status, 400);
+    const probe = await fetch(`${endpoint}/test`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        preset: "custom", protocol: "anthropic", base_url: base, anthropic_auth: "bearer",
+        apiKey: "mock-token",
+      }),
+    });
+    assert.equal((await probe.json()).ok, true);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0][1].get("authorization"), "Bearer mock-token");
+    assert.equal(requests[0][1].has("x-api-key"), false);
+
+    for (const auth of [undefined, "bearer", "x-api-key"]) {
+      requests.length = 0;
+      const saved = await save(auth);
+      assert.equal(saved.status, 200);
+      assert.equal((await saved.json()).provider.anthropic_auth, auth);
+      const config = loadConfig(cwd, { env });
+      const provider = config.providers!.gateway;
+      assert.equal(provider.anthropic_auth, auth);
+      const models = await fetch(`${endpoint}/models`, { method: "POST", headers, body: "{}" });
+      assert.deepEqual((await models.json()).models, ["model"]);
+      provider.mr_enabled = true;
+      provider.allowed_hosts = ["github.com"];
+      await invokeReviewEngine({
+        engine: {
+          id: "provider:gateway", name: "Gateway", kind: "api-key", enabled: true,
+          protocol: provider.protocol, preset: "custom", baseUrl: provider.base_url, model: "model",
+        },
+        config, secrets: { env }, canonicalUrl: "https://github.com/org/repo/pull/1",
+        systemPrompt: "sys", userPrompt: "usr", jsonSchema: { type: "object" }, fetchOverride,
+      });
+      assert.deepEqual(requests.map(([url]) => url), [base + "/models", base + "/messages"]);
+      for (const [, sent] of requests) {
+        assert.ok(sent.get("anthropic-version"));
+        assert.equal(sent.get("authorization"), auth === "bearer" ? "Bearer mock-token" : null);
+        assert.equal(sent.get("x-api-key"), auth === "bearer" ? null : "mock-token");
+      }
+    }
+  });
+
   it("(c) enforces assertProviderHostAllowed default-deny & origin check and isolates mode model pools", () => {
     const repoDir = initTempGitRepo("https://gitlab.internal.org/team/app.git");
     const baseProvider: ApiProviderConfig = {
