@@ -8,6 +8,7 @@ import {
   type SubprocessRequest,
   type UpdateProgressEvent,
 } from "../src/lib/self-update.js";
+import { redactProxyCredentials } from "../src/lib/proxy.js";
 import {
   makeFakeRegistryFetch,
   makeIsolatedEnv,
@@ -117,6 +118,7 @@ describe("applySelfUpdate", () => {
           "npm",
           "install",
           "-g",
+          "--prefer-online",
           "@zhouliuya/openbaton@2.8.0",
           "--registry",
           "https://registry.npmjs.org",
@@ -222,7 +224,8 @@ describe("applySelfUpdate", () => {
       spawnImpl: async () => ({
         exitCode: 1,
         stdout: "",
-        stderr: "ERR! proxy http://alice:supersecret@127.0.0.1:7890 failed",
+        stderr:
+          "ERR! proxy http://alice:supersecret@127.0.0.1:7890 failed\nnpm error notarget No matching version found for @zhouliuya/openbaton@2.8.0",
       }),
     });
 
@@ -231,6 +234,14 @@ describe("applySelfUpdate", () => {
     assert.equal(events.at(-1)?.stage, "failed");
     assert.doesNotMatch(result.message, /supersecret/);
     assert.match(result.message, /\*\*\*:\*\*\*@127\.0\.0\.1:7890/);
+    assert.ok(result.message.includes("--prefer-online"));
+    assert.ok(result.message.includes("--registry https://registry.npmjs.org"));
+    assert.ok(result.message.includes("--@zhouliuya:registry=https://registry.npmjs.org"));
+    assert.ok(result.message.includes("No matching version found for @zhouliuya/openbaton@2.8.0"));
+    const failedLog = result.logs.at(-1) ?? "";
+    assert.ok(failedLog.includes("--registry https://registry.npmjs.org --@zhouliuya:registry=https://registry.npmjs.org"));
+    assert.ok(failedLog.includes("No matching version found for @zhouliuya/openbaton@2.8.0"));
+    assert.doesNotMatch(failedLog, /supersecret/);
   });
 
   it("falls back from update --sync-only to update when downgrading to an older binary that rejects --sync-only", async () => {
@@ -302,6 +313,7 @@ describe("applySelfUpdate", () => {
           "npm",
           "install",
           "-g",
+          "--prefer-online",
           "@zhouliuya/openbaton@2.7.0",
           "--registry",
           "https://registry.npmjs.org",
@@ -360,6 +372,7 @@ describe("applySelfUpdate", () => {
           "npm",
           "install",
           "-g",
+          "--prefer-online",
           "@zhouliuya/openbaton@2.8.0",
           "--registry",
           "https://registry.npmjs.org",
@@ -425,6 +438,7 @@ describe("applySelfUpdate", () => {
           "npm",
           "install",
           "-g",
+          "--prefer-online",
           "@zhouliuya/openbaton@2.8.0",
           "--registry",
           "http://registry.npm.bilibili.co",
@@ -484,6 +498,7 @@ describe("applySelfUpdate", () => {
     assert.deepEqual(npmCalls[0].args, [
       "install",
       "-g",
+      "--prefer-online",
       "@zhouliuya/openbaton@2.8.0",
       "--registry",
       "https://registry.npmjs.org",
@@ -581,5 +596,48 @@ describe("applySelfUpdate", () => {
     assert.doesNotMatch(observedTempNpmrcContent, /scoped\.mirror\.invalid/);
     assert.equal(fs.existsSync(observedTempNpmrcPath!), false);
     assert.equal(bunCalls[1].env.NPM_CONFIG_USERCONFIG, undefined);
+  });
+
+  it("does not mangle clean registry URLs or scoped packages during credential redaction", async () => {
+    const root = makeTempDir();
+    const home = path.join(root, "home");
+    const npmPkg = path.join(root, "npm", "lib", "node_modules", "@zhouliuya", "openbaton");
+    fs.mkdirSync(npmPkg, { recursive: true });
+    fs.writeFileSync(path.join(npmPkg, "package.json"), JSON.stringify({ name: PACKAGE_NAME, version: "2.10.0" }));
+    const env = makeIsolatedEnv(home);
+
+    const result = await applySelfUpdate({
+      cwd: root,
+      env,
+      packageRoot: npmPkg,
+      fetchImpl: makeFakeRegistryFetch({
+        "dist-tags": { latest: "2.10.1" },
+        versions: { "2.10.0": {}, "2.10.1": {} },
+      }),
+      spawnImpl: async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: "npm error notarget No matching version found for @zhouliuya/openbaton@2.10.1",
+      }),
+    });
+
+    assert.equal(result.ok, false);
+    const expected =
+      "Package manager upgrade failed (npm install -g --prefer-online @zhouliuya/openbaton@2.10.1 --registry https://registry.npmjs.org --@zhouliuya:registry=https://registry.npmjs.org): npm error notarget No matching version found for @zhouliuya/openbaton@2.10.1";
+    assert.equal(result.message, expected);
+    assert.equal(result.logs.at(-1), expected);
+    assert.equal(redactProxyCredentials(expected), expected);
+    assert.equal(
+      redactProxyCredentials("https://registry.npmjs.org --@zhouliuya:registry=https://registry.npmjs.org"),
+      "https://registry.npmjs.org --@zhouliuya:registry=https://registry.npmjs.org",
+    );
+    assert.equal(
+      redactProxyCredentials("https://registry.npmjs.org:443 contact support@example.com"),
+      "https://registry.npmjs.org:443 contact support@example.com",
+    );
+    assert.equal(
+      redactProxyCredentials("Error: contact support@example.com"),
+      "Error: contact support@example.com",
+    );
   });
 });
