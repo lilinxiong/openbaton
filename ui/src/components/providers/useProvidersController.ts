@@ -17,9 +17,11 @@ import type {
   TranslateFn,
 } from "../../types";
 import {
+  applySavedDraft,
   buildSavePayload,
   draftFromPreset,
   draftFromStatus,
+  mergeFetchedModels,
   normalizeProvidersCollection,
   type ProviderDraft,
 } from "./draftHelpers";
@@ -235,13 +237,13 @@ export function useProvidersController({
       onProvidersChanged?.(next);
       return next;
     });
-    setSelectedId(saved.id);
-    setDraft(draftFromStatus(saved));
+    setSelectedId((id) => (id === selectedId ? saved.id : id));
+    setDraft((prev) => applySavedDraft(prev, current, saved));
     return saved;
   };
 
   const handleSave = async () => {
-    if (!draft || saving) return;
+    if (!draft || saving || fetchingModels) return;
     setSaving(true);
     setStatusNotice(null);
     try {
@@ -268,7 +270,7 @@ export function useProvidersController({
   };
 
   const handleTestConnection = async () => {
-    if (!draft || testing) return;
+    if (!draft || testing || fetchingModels) return;
     setTesting(true);
     setStatusNotice(null);
     try {
@@ -276,6 +278,7 @@ export function useProvidersController({
       const res = await testProviderConnection(token, saved.id, {
         base_url: saved.base_url,
         protocol: saved.protocol,
+        anthropic_auth: saved.anthropic_auth,
         model: saved.triage_models[0] || saved.review_models[0] || saved.models[0],
       });
       if (res.balance) {
@@ -340,7 +343,7 @@ export function useProvidersController({
   };
 
   const handleFetchModels = async () => {
-    if (!draft || fetchingModels) return;
+    if (!draft || fetchingModels || testing || saving) return;
     setFetchingModels(true);
     setStatusNotice(null);
     try {
@@ -349,6 +352,7 @@ export function useProvidersController({
         save: true,
         base_url: saved.base_url,
         protocol: saved.protocol,
+        anthropic_auth: saved.anthropic_auth,
       });
       if (res.provider) {
         setProviders((prev) => {
@@ -356,11 +360,8 @@ export function useProvidersController({
           onProvidersChanged?.(next);
           return next;
         });
-        setDraft(draftFromStatus(res.provider));
-      } else if (Array.isArray(res.models)) {
-        const merged = Array.from(new Set([...saved.models, ...res.models]));
-        setDraft((prev) => (prev ? { ...prev, models: merged } : prev));
       }
+      setDraft((prev) => mergeFetchedModels(prev, saved, res.models));
       setStatusNotice({
         type: "success",
         text: t("providerFetchModelsSuccess", {

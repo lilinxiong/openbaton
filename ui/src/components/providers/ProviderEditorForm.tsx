@@ -172,7 +172,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm"
               id="btn-provider-test-conn"
-              disabled={testing || saving || !draft.base_url.trim()}
+              disabled={testing || fetchingModels || saving || !draft.base_url.trim()}
               onClick={onTestConnection}
             >
               {testing ? t("providerTestingConnBtn") : t("providerTestConnBtn")}
@@ -181,7 +181,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm"
               id="btn-provider-fetch-models"
-              disabled={fetchingModels || saving || !draft.base_url.trim()}
+              disabled={fetchingModels || testing || saving || !draft.base_url.trim()}
               onClick={onFetchModels}
             >
               {fetchingModels ? t("providerFetchingModelsBtn") : t("providerFetchModelsBtn")}
@@ -190,7 +190,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm btn-primary"
               id="btn-provider-save"
-              disabled={saving || !draft.id.trim() || !draft.base_url.trim()}
+              disabled={saving || fetchingModels || !draft.id.trim() || !draft.base_url.trim()}
               onClick={onSave}
             >
               {saving ? t("providerSavingBtn") : t("providerSaveBtn")}
@@ -304,7 +304,29 @@ export function ProviderEditorForm({
                 setDraft((p) => (p ? { ...p, base_url: val } : p));
               }}
             />
+            {draft.protocol === "anthropic" && (
+              <div class="field-hint">{t("providerAnthropicBaseUrlHint")}</div>
+            )}
           </div>
+          {draft.protocol === "anthropic" && (
+            <div class="field full">
+              <label class="field-label" htmlFor="select-provider-anthropic-auth">
+                {t("providerAnthropicAuthLabel")}
+              </label>
+              <select
+                id="select-provider-anthropic-auth"
+                class="select"
+                value={draft.anthropic_auth ?? "x-api-key"}
+                onChange={(e) => {
+                  const auth = e.currentTarget.value === "bearer" ? "bearer" : "x-api-key";
+                  setDraft((p) => (p ? { ...p, anthropic_auth: auth } : p));
+                }}
+              >
+                <option value="x-api-key">x-api-key</option>
+                <option value="bearer">Authorization: Bearer</option>
+              </select>
+            </div>
+          )}
           <div class="field full">
             <label class="field-label" htmlFor="input-provider-apikey">
               {t("providerApiKeyLabel")}

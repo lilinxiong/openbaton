@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   getGlobalThirdPartyDisclaimerAcceptedAt,
@@ -107,6 +108,7 @@ function buildDraftProviderForProbe(
     ...(body?.name !== undefined ? { name: body.name } : {}),
     ...(body?.preset !== undefined ? { preset: body.preset } : {}),
     ...(body?.protocol !== undefined ? { protocol: body.protocol } : {}),
+    ...(body?.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
     ...(body?.base_url !== undefined ? { base_url: body.base_url } : {}),
     ...(body?.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
   };
@@ -244,6 +246,7 @@ export function createProvidersRouteHandler(
           ...(body.name !== undefined ? { name: body.name } : {}),
           ...(body.preset !== undefined ? { preset: body.preset } : {}),
           ...(body.protocol !== undefined ? { protocol: body.protocol } : {}),
+          ...(body.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
           ...(body.base_url !== undefined ? { base_url: body.base_url } : {}),
           ...(body.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
           ...(body.models !== undefined ? { models: body.models } : {}),
@@ -354,10 +357,14 @@ export function createProvidersRouteHandler(
         throw new HttpError(400, "save must be a boolean");
       }
 
-      const apiKey =
-        (typeof body?.apiKey === "string" && body.apiKey.trim()) ||
-        getProviderApiKey(id, { env }) ||
-        "";
+      const savedKey = getProviderApiKey(id, { env });
+      const apiKey = (typeof body?.apiKey === "string" && body.apiKey.trim()) || savedKey || "";
+      if (
+        body?.save === true &&
+        (!savedProvider || apiKey !== savedKey || !isDeepStrictEqual(effectiveProvider, savedProvider))
+      ) {
+        throw new HttpError(409, "Save provider settings before refreshing models");
+      }
       if (!apiKey) {
         throw new HttpError(400, `Missing API key for provider "${id}"`);
       }
@@ -379,24 +386,26 @@ export function createProvidersRouteHandler(
       const latencyMs = Date.now() - startMs;
 
       let updatedSummary: ProviderSummary | undefined;
-      if (body?.save === true && savedConfig && savedProvider) {
-        const mergedModels = [...new Set([...savedProvider.models, ...models])];
+      if (body?.save === true) {
+        // Other requests may have updated the config or rotated the key during discovery.
+        const latest = loadSavedConfigOptional(cwd, env);
+        const current = latest?.providers?.[id];
+        if (
+          !current ||
+          !isDeepStrictEqual(current, savedProvider) ||
+          getProviderApiKey(id, { env }) !== savedKey
+        ) {
+          throw new HttpError(409, "Provider changed during model refresh. Reload and try again.");
+        }
         const updatedProvider: ApiProviderConfig = {
-          ...savedProvider,
-          models: mergedModels,
+          ...current,
+          models: [...new Set([...current.models, ...models])],
         };
-        const nextConfig: Config = {
-          ...savedConfig,
-          providers: {
-            ...(savedConfig.providers ?? {}),
-            [id]: updatedProvider,
-          },
-        };
-        saveConfig(cwd, nextConfig, { env });
-        updatedSummary = summarizeProvider(
-          updatedProvider,
-          getProviderApiKey(id, { env }) ?? apiKey,
-        );
+        saveConfig(cwd, {
+          ...latest,
+          providers: { ...latest.providers, [id]: updatedProvider },
+        }, { env });
+        updatedSummary = summarizeProvider(updatedProvider, savedKey);
       }
 
       sendJson(res, 200, {

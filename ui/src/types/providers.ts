@@ -23,6 +23,7 @@ export interface ApiProviderConfig {
   name: string;
   preset: ApiProviderPresetId;
   protocol: ApiProviderProtocol;
+  anthropic_auth?: "x-api-key" | "bearer";
   base_url: string;
   models: string[];
   execution_models: string[];
@@ -138,6 +139,7 @@ export interface SaveProviderRequest {
   name?: string;
   preset?: ApiProviderPresetId;
   protocol?: ApiProviderProtocol;
+  anthropic_auth?: ApiProviderConfig["anthropic_auth"];
   base_url?: string;
   models?: string[];
   execution_models?: string[];
@@ -161,6 +163,7 @@ export interface FetchProviderModelsRequest {
   apiKey?: string;
   base_url?: string;
   protocol?: ApiProviderProtocol;
+  anthropic_auth?: ApiProviderConfig["anthropic_auth"];
 }
 
 export interface FetchProviderModelsResponse {
@@ -175,6 +178,7 @@ export interface TestProviderConnectionRequest {
   apiKey?: string;
   base_url?: string;
   protocol?: ApiProviderProtocol;
+  anthropic_auth?: ApiProviderConfig["anthropic_auth"];
   model?: string;
 }
 

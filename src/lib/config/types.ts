@@ -83,6 +83,7 @@ export interface ApiProviderConfig {
   name: string;
   preset: ApiProviderPresetId;
   protocol: ApiProviderProtocol;
+  anthropic_auth?: "x-api-key" | "bearer";
   base_url: string;
   enabled?: boolean;
   models: string[];

@@ -177,6 +177,11 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
       ? DEFAULT_PROVIDER_PRESET_PROTOCOLS[preset]
       : validateEnum(raw.protocol, MR_API_PROTOCOLS, `providers.${id}.protocol`);
 
+  const anthropicAuth =
+    protocol === "anthropic" && raw.anthropic_auth !== undefined
+      ? validateEnum(raw.anthropic_auth, ["x-api-key", "bearer"] as const, `providers.${id}.anthropic_auth`)
+      : undefined;
+
   const baseUrlRaw = parseWith(
     nullableTrimmedStringSchema(`providers.${id}.base_url must be a string`),
     raw.base_url ?? raw.baseUrl,
@@ -213,6 +218,7 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
     name,
     preset,
     protocol,
+    ...(anthropicAuth ? { anthropic_auth: anthropicAuth } : {}),
     base_url,
     ...(enabled === false ? { enabled: false } : {}),
     ...modelLists,

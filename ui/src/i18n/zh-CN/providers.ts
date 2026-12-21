@@ -14,6 +14,8 @@ export const zhCNProviders: Record<string, string> = {
   providerPreset_custom: "自定义",
   providerIdLabel: "供应商 ID",
   providerNameLabel: "显示名称",
+  providerAnthropicAuthLabel: "认证请求头",
+  providerAnthropicBaseUrlHint: "请填入网关路径和版本号，例如 https://example.com/anthropic/v1。Baton 会追加 /models 或 /messages。",
   providerProtocolLabel: "API 协议",
   providerBaseUrlLabel: "Base URL",
   providerBaseUrlPlaceholder: "https://api.deepseek.com/v1",

@@ -150,6 +150,7 @@ function serializeProvidersConfig(
       name: provider.name,
       preset: provider.preset,
       protocol: provider.protocol,
+      ...(provider.anthropic_auth ? { anthropic_auth: provider.anthropic_auth } : {}),
       base_url: provider.base_url,
       ...(provider.enabled === false ? { enabled: false } : {}),
       models: [...provider.models],

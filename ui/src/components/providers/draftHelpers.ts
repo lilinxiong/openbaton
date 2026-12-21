@@ -12,6 +12,7 @@ export interface ProviderDraft {
   name: string;
   preset: ApiProviderPresetId;
   protocol: ApiProviderProtocol;
+  anthropic_auth?: ApiProviderStatus["anthropic_auth"];
   base_url: string;
   models: string[];
   execution_models: string[];
@@ -69,6 +70,7 @@ export function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
     name: provider.name,
     preset: provider.preset,
     protocol: provider.protocol,
+    anthropic_auth: provider.anthropic_auth,
     base_url: provider.base_url,
     models: [...(provider.models ?? [])],
     execution_models: [...(provider.execution_models ?? [])],
@@ -85,6 +87,32 @@ export function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
     mr_enabled: provider.mr_enabled,
     allowed_hosts: [...(provider.allowed_hosts ?? [])],
   };
+}
+
+export function applySavedDraft(
+  active: ProviderDraft | null,
+  submitted: ProviderDraft,
+  saved: ApiProviderStatus,
+): ProviderDraft | null {
+  // A different draft object means the user edited the form or changed selection during PUT.
+  return active === submitted ? draftFromStatus(saved) : active;
+}
+
+export function mergeFetchedModels(
+  active: ProviderDraft | null,
+  saved: ApiProviderStatus,
+  models: string[],
+): ProviderDraft | null {
+  if (
+    !active || active.isNew || active.id !== saved.id ||
+    active.base_url.trim().replace(/\/+$/, "") !== saved.base_url ||
+    active.protocol !== saved.protocol ||
+    (active.anthropic_auth ?? "x-api-key") !== (saved.anthropic_auth ?? "x-api-key") ||
+    active.apiKeyInput.trim() || active.clearApiKey ||
+    active.hasApiKey !== saved.hasApiKey ||
+    active.apiKeyHint !== (saved.apiKeyHint || saved.maskedApiKey || "")
+  ) return active;
+  return { ...active, models: [...new Set([...active.models, ...models])] };
 }
 
 function nextUniqueProviderId(
@@ -140,6 +168,7 @@ export function buildSavePayload(
     name: current.name.trim() || current.id.trim(),
     preset: current.preset,
     protocol: current.protocol,
+    ...(current.protocol === "anthropic" ? { anthropic_auth: current.anthropic_auth ?? "x-api-key" } : {}),
     base_url: current.base_url.trim(),
     models: current.models,
     execution_models: current.execution_models,
