@@ -138,7 +138,7 @@ export function resolvePackageManagerCommand(
     return {
       manager: "npm",
       command: "npm",
-      args: ["install", "-g", specifier, ...registryArgs, ...scopedRegistryArgs],
+      args: ["install", "-g", "--prefer-online", specifier, ...registryArgs, ...scopedRegistryArgs],
       specifier,
     };
   }

@@ -492,7 +492,7 @@ describe("resolvePackageManagerCommand", () => {
     assert.deepEqual(resolvePackageManagerCommand("npm-global", "2.8.0"), {
       manager: "npm",
       command: "npm",
-      args: ["install", "-g", "@zhouliuya/openbaton@2.8.0"],
+      args: ["install", "-g", "--prefer-online", "@zhouliuya/openbaton@2.8.0"],
       specifier: "@zhouliuya/openbaton@2.8.0",
     });
     assert.deepEqual(
@@ -505,6 +505,7 @@ describe("resolvePackageManagerCommand", () => {
         args: [
           "install",
           "-g",
+          "--prefer-online",
           "@zhouliuya/openbaton@2.8.0",
           "--registry",
           "https://registry.npmjs.org",

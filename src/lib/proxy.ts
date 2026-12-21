@@ -51,13 +51,22 @@ export interface ProxyConfigLike {
  * Redact userinfo credentials (user:pass@ or user@) from proxy URLs and error text.
  */
 export function redactProxyCredentials(text: string): string {
-  const withScheme = text.replace(
-    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/@]+)@/g,
+  const withStandalone = text
+    .replace(
+      /^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+:(?!\s|\d{1,5}\s)[^/@]+(?<!\s|--))@((?:\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?)$/,
+      "$1***:***@$3",
+    )
+    .replace(
+      /^([^/\s:@]+:(?!\s|\d{1,5}\s)[^/@]+(?<!\s|--))@((?:\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?)$/,
+      "***:***@$2",
+    );
+  const withScheme = withStandalone.replace(
+    /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@]+)@/g,
     (_match, scheme: string, userinfo: string) =>
       `${scheme}${userinfo.includes(":") ? "***:***" : "***"}@`,
   );
   return withScheme.replace(
-    /(^|[\s"'(=,])([^/\s:@]+:[^/@]+)@(?=[^\s/@])/g,
+    /(^|[\s"'(=,])([^/\s:@]+:[^/\s@]+)@(?=[^\s/@])/g,
     "$1***:***@",
   );
 }
