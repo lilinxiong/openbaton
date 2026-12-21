@@ -1,9 +1,9 @@
 /** @jsxImportSource preact */
 import type { RefObject } from "preact";
+import { memo } from "preact/compat";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { FileTriageEntry, MrFileDiff, ReviewRisk, TranslateFn } from "../../types";
 import {
-  buildCompressedFileTree,
   classifyMoveFile,
   collectAllDirPaths,
   getRiskBadgeClass,
@@ -11,7 +11,6 @@ import {
 } from "./diffUtils";
 import { FileTreeFilterBar } from "./FileTreeFilterBar";
 import {
-  churnComparator,
   classifyFileFunnelStage,
   computeRiskStats,
   EMPTY_RISK_LEVELS,
@@ -72,6 +71,146 @@ export interface FileTreeSidebarProps {
   onSidebarWidthChange?: (width: number) => void;
 }
 
+const SEARCH_DEBOUNCE_MS = 150;
+
+interface FileTreeRowProps {
+  file: MrFileDiff;
+  label: string;
+  depth: number;
+  showDirHint: boolean;
+  viewMode: FileTreeViewMode;
+  isSelected: boolean;
+  isRead: boolean;
+  risk: ReviewRisk | undefined;
+  commentCount: number;
+  isReviewing: boolean;
+  triage: FileTriageEntry | undefined;
+  t: TranslateFn;
+  onSelectFile: (filePath: string) => void;
+  onToggleRead: (filePath: string) => void;
+}
+
+const FileTreeRow = memo(function FileTreeRow({
+  file,
+  label,
+  depth,
+  showDirHint,
+  viewMode,
+  isSelected,
+  isRead,
+  risk,
+  commentCount,
+  isReviewing,
+  triage,
+  t,
+  onSelectFile,
+  onToggleRead,
+}: FileTreeRowProps) {
+  const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
+  const moveKind = classifyMoveFile(file);
+  const isL1Triage = triage?.layer === "l1";
+  const showTriageBadge =
+    Boolean(triage?.skipDeepCr) &&
+    (isL1Triage ||
+      !(
+        triage?.category === "rename_or_move" &&
+        (moveKind === "pure_move" || moveKind === "mechanical_move")
+      ));
+  const baseTriageLabel =
+    triage?.category === "doc_only"
+      ? t("mrBadgeTriageDoc")
+      : triage?.category === "rename_or_move"
+        ? t("mrBadgeTriageMove")
+        : triage?.category === "custom_exclusion"
+          ? t("mrBadgeTriageCustom")
+          : t("mrBadgeTriageNoise");
+  const triageBadgeLabel = isL1Triage ? `AI·${baseTriageLabel}` : baseTriageLabel;
+  const triageBadgeClass =
+    triage?.category === "doc_only" || triage?.category === "custom_exclusion"
+      ? "triage-doc"
+      : triage?.category === "rename_or_move"
+        ? "move-mech"
+        : "triage-noise";
+  const lastSlash = file.path.lastIndexOf("/");
+  const dirHint = showDirHint && lastSlash > 0 ? file.path.slice(0, lastSlash) : "";
+
+  return (
+    <div
+      class={`mr-tree-file-row ${isSelected ? "selected" : ""} ${isRead ? "is-read" : ""}`}
+      style={viewMode === "tree" ? { paddingLeft: `${8 + depth * 12}px` } : undefined}
+      onClick={() => onSelectFile(file.path)}
+      title={file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path}
+    >
+      <button
+        type="button"
+        class={`mr-read-check ${isRead ? "checked" : ""}`}
+        title={isRead ? t("mrMarkUnread") : t("mrMarkRead")}
+        aria-label={isRead ? t("mrMarkUnread") : t("mrMarkRead")}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleRead(file.path);
+        }}
+      >
+        {isRead ? "✓" : ""}
+      </button>
+
+      <span class={`mr-status-badge mr-status-${file.status.toLowerCase()}`}>
+        {file.status}
+      </span>
+
+      <div class="mr-tree-file-main">
+        <div class="mr-tree-file-name-row">
+          <span class="mr-tree-file-name mono">{label}</span>
+          {isLfs && <span class="mr-mini-badge lfs">LFS</span>}
+          {moveKind === "pure_move" && (
+            <span class="mr-mini-badge move">{t("mrBadgePureMove")}</span>
+          )}
+          {moveKind === "mechanical_move" && (
+            <span class="mr-mini-badge move-mech">{t("mrBadgeMechMove")}</span>
+          )}
+          {showTriageBadge && triage && (
+            <span
+              class={`mr-mini-badge ${triageBadgeClass}${isL1Triage ? " triage-l1" : ""}`}
+              title={t("mrTriageTooltip", {
+                layer: triage.layer.toUpperCase(),
+                category: t(`mrFunnelCat_${triage.category}`),
+                reason: triage.reason || triage.summary || "",
+              })}
+            >
+              {triageBadgeLabel}
+            </span>
+          )}
+          {isReviewing && <span class="mr-mini-spinner" aria-hidden="true" />}
+        </div>
+        {dirHint && <div class="mr-tree-file-dir mono">{dirHint}</div>}
+      </div>
+
+      <div class="mr-tree-file-meta">
+        {commentCount > 0 && (
+          <span
+            class="mr-tree-comment-badge"
+            title={t("mrFileCommentsCountTitle", { count: commentCount })}
+          >
+            💬 {commentCount}
+          </span>
+        )}
+        {risk && (() => {
+          const badge = getFileRowRiskBadge(risk, t);
+          return (
+            <span class={getRiskBadgeClass(risk)} title={badge.title}>
+              {badge.label}
+            </span>
+          );
+        })()}
+        <span class="mr-churn mono">
+          {file.plus > 0 && <span class="mr-churn-plus">+{file.plus}</span>}
+          {file.minus > 0 && <span class="mr-churn-minus">-{file.minus}</span>}
+        </span>
+      </div>
+    </div>
+  );
+});
+
 export function FileTreeSidebar({
   files,
   selectedPath,
@@ -108,9 +247,34 @@ export function FileTreeSidebar({
   const [selectedRiskLevels, setSelectedRiskLevels] = useState<Set<RiskLevelFilter>>(
     () => new Set(),
   );
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>(searchQuery);
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const onSidebarWidthChangeRef = useRef(onSidebarWidthChange);
   onSidebarWidthChangeRef.current = onSidebarWidthChange;
+  const onSelectFileRef = useRef(onSelectFile);
+  onSelectFileRef.current = onSelectFile;
+  const onToggleReadRef = useRef(onToggleRead);
+  onToggleReadRef.current = onToggleRead;
+
+  const handleSelectFile = useCallback((filePath: string) => {
+    onSelectFileRef.current(filePath);
+  }, []);
+  const handleToggleRead = useCallback((filePath: string) => {
+    onToggleReadRef.current(filePath);
+  }, []);
+
+  useEffect(() => {
+    if (searchQuery.trim() === "") {
+      setDebouncedSearchQuery((prev) => (prev === "" ? prev : ""));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  const effectiveSearchQuery = searchQuery.trim() === "" ? "" : debouncedSearchQuery;
 
   useEffect(() => {
     if (sidebarWidth === undefined || dragStateRef.current) return;
@@ -146,12 +310,13 @@ export function FileTreeSidebar({
     }
   }, [showRiskFilterBar, riskCategory, selectedRiskLevels.size]);
 
-  const { riskFilteredFiles, filtered, changedFiles, movedFiles } = useMemo(
+  const { riskFilteredFiles, filtered, treeNodes, changedFiles, movedFiles } = useMemo(
     () =>
       filterAndSortMrFiles({
         files,
+        scopeFiles,
         readPaths,
-        searchQuery,
+        searchQuery: effectiveSearchQuery,
         unreadOnly,
         hidePureMove,
         hideFunnelFiltered,
@@ -165,8 +330,9 @@ export function FileTreeSidebar({
       }),
     [
       files,
+      scopeFiles,
       readPaths,
-      searchQuery,
+      effectiveSearchQuery,
       unreadOnly,
       hidePureMove,
       hideFunnelFiltered,
@@ -180,10 +346,6 @@ export function FileTreeSidebar({
     ],
   );
 
-  const treeNodes = useMemo(
-    () => buildCompressedFileTree(filtered, sortByChurn ? churnComparator : undefined),
-    [filtered, sortByChurn],
-  );
   const allDirPaths = useMemo(() => collectAllDirPaths(treeNodes), [treeNodes]);
   const activeScopeUnreadCount = useMemo(
     () => riskFilteredFiles.filter((f) => !readPaths.has(f.path)).length,
@@ -272,141 +434,115 @@ export function FileTreeSidebar({
     });
   }, []);
 
-  const renderFileRow = (file: MrFileDiff, label: string, depth: number, showDirHint = false) => {
-    const isSelected = selectedPath === file.path;
-    const isRead = readPaths.has(file.path);
-    const risk = riskByPath.get(file.path);
-    const commentCount = commentCountsByPath?.get(file.path) ?? 0;
-    const isReviewing = reviewingPaths.has(file.path);
-    const isLfs = Boolean(file.isLfsPointer || file.lfs === "expanded");
-    const moveKind = classifyMoveFile(file);
-    const triage = triageByPath?.get(file.path);
-    const isL1Triage = triage?.layer === "l1";
-    const showTriageBadge =
-      Boolean(triage?.skipDeepCr) &&
-      (isL1Triage ||
-        !(
-          triage?.category === "rename_or_move" &&
-          (moveKind === "pure_move" || moveKind === "mechanical_move")
-        ));
-    const baseTriageLabel =
-      triage?.category === "doc_only"
-        ? t("mrBadgeTriageDoc")
-        : triage?.category === "rename_or_move"
-          ? t("mrBadgeTriageMove")
-          : triage?.category === "custom_exclusion"
-            ? t("mrBadgeTriageCustom")
-            : t("mrBadgeTriageNoise");
-    const triageBadgeLabel = isL1Triage ? `AI·${baseTriageLabel}` : baseTriageLabel;
-    const triageBadgeClass =
-      triage?.category === "doc_only" || triage?.category === "custom_exclusion"
-        ? "triage-doc"
-        : triage?.category === "rename_or_move"
-          ? "move-mech"
-          : "triage-noise";
-    const lastSlash = file.path.lastIndexOf("/");
-    const dirHint = showDirHint && lastSlash > 0 ? file.path.slice(0, lastSlash) : "";
-
-    return (
-      <div
+  const fileListContent = useMemo(() => {
+    const isSearching = effectiveSearchQuery.trim() !== "";
+    const renderFileRow = (file: MrFileDiff, label: string, depth: number, showDirHint = false) => (
+      <FileTreeRow
         key={file.path}
-        class={`mr-tree-file-row ${isSelected ? "selected" : ""} ${isRead ? "is-read" : ""}`}
-        style={viewMode === "tree" ? { paddingLeft: `${8 + depth * 12}px` } : undefined}
-        onClick={() => onSelectFile(file.path)}
-        title={file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path}
-      >
-        <button
-          type="button"
-          class={`mr-read-check ${isRead ? "checked" : ""}`}
-          title={isRead ? t("mrMarkUnread") : t("mrMarkRead")}
-          aria-label={isRead ? t("mrMarkUnread") : t("mrMarkRead")}
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleRead(file.path);
-          }}
-        >
-          {isRead ? "✓" : ""}
-        </button>
-
-        <span class={`mr-status-badge mr-status-${file.status.toLowerCase()}`}>
-          {file.status}
-        </span>
-
-        <div class="mr-tree-file-main">
-          <div class="mr-tree-file-name-row">
-            <span class="mr-tree-file-name mono">{label}</span>
-            {isLfs && <span class="mr-mini-badge lfs">LFS</span>}
-            {moveKind === "pure_move" && (
-              <span class="mr-mini-badge move">{t("mrBadgePureMove")}</span>
-            )}
-            {moveKind === "mechanical_move" && (
-              <span class="mr-mini-badge move-mech">{t("mrBadgeMechMove")}</span>
-            )}
-            {showTriageBadge && triage && (
-              <span
-                class={`mr-mini-badge ${triageBadgeClass}${isL1Triage ? " triage-l1" : ""}`}
-                title={t("mrTriageTooltip", {
-                  layer: triage.layer.toUpperCase(),
-                  category: t(`mrFunnelCat_${triage.category}`),
-                  reason: triage.reason || triage.summary || "",
-                })}
-              >
-                {triageBadgeLabel}
-              </span>
-            )}
-            {isReviewing && <span class="mr-mini-spinner" aria-hidden="true" />}
-          </div>
-          {dirHint && <div class="mr-tree-file-dir mono">{dirHint}</div>}
-        </div>
-
-        <div class="mr-tree-file-meta">
-          {commentCount > 0 && (
-            <span
-              class="mr-tree-comment-badge"
-              title={t("mrFileCommentsCountTitle", { count: commentCount })}
-            >
-              💬 {commentCount}
-            </span>
-          )}
-          {risk && (() => {
-            const badge = getFileRowRiskBadge(risk, t);
-            return (
-              <span class={getRiskBadgeClass(risk)} title={badge.title}>
-                {badge.label}
-              </span>
-            );
-          })()}
-          <span class="mr-churn mono">
-            {file.plus > 0 && <span class="mr-churn-plus">+{file.plus}</span>}
-            {file.minus > 0 && <span class="mr-churn-minus">-{file.minus}</span>}
-          </span>
-        </div>
-      </div>
+        file={file}
+        label={label}
+        depth={depth}
+        showDirHint={showDirHint}
+        viewMode={viewMode}
+        isSelected={selectedPath === file.path}
+        isRead={readPaths.has(file.path)}
+        risk={riskByPath.get(file.path)}
+        commentCount={commentCountsByPath?.get(file.path) ?? 0}
+        isReviewing={reviewingPaths.has(file.path)}
+        triage={triageByPath?.get(file.path)}
+        t={t}
+        onSelectFile={handleSelectFile}
+        onToggleRead={handleToggleRead}
+      />
     );
-  };
 
-  const renderTreeNodes = (nodes: readonly FileTreeNode[], depth: number) => {
-    return nodes.map((node) => {
-      if (node.type === "file") {
-        return renderFileRow(node.file, node.name, depth, false);
-      }
-      const isCollapsed = collapsedDirs.has(node.path) && !searchQuery.trim();
+    const renderTreeNodes = (nodes: readonly FileTreeNode[], depth: number) =>
+      nodes.map((node) => {
+        if (node.type === "file") {
+          return renderFileRow(node.file, node.name, depth, false);
+        }
+        const isCollapsed = collapsedDirs.has(node.path) && !isSearching;
+        return (
+          <div key={`dir:${node.path}`} class="mr-tree-dir-group">
+            <button
+              type="button"
+              class="mr-tree-dir-row"
+              style={{ paddingLeft: `${8 + depth * 12}px` }}
+              onClick={() => toggleDir(node.path)}
+            >
+              <span class="mr-tree-caret">{isCollapsed ? "▸" : "▾"}</span>
+              <span class="mr-tree-dir-name mono">{node.name}</span>
+            </button>
+            {!isCollapsed && renderTreeNodes(node.children, depth + 1)}
+          </div>
+        );
+      });
+
+    if (filtered.length === 0) {
       return (
-        <div key={`dir:${node.path}`} class="mr-tree-dir-group">
-          <button
-            type="button"
-            class="mr-tree-dir-row"
-            style={{ paddingLeft: `${8 + depth * 12}px` }}
-            onClick={() => toggleDir(node.path)}
-          >
-            <span class="mr-tree-caret">{isCollapsed ? "▸" : "▾"}</span>
-            <span class="mr-tree-dir-name mono">{node.name}</span>
-          </button>
-          {!isCollapsed && renderTreeNodes(node.children, depth + 1)}
+        <div class="mr-file-empty">
+          {unreadOnly &&
+          riskFilteredFiles.length > 0 &&
+          activeScopeUnreadCount === 0 &&
+          !isSearching
+            ? t("mrAllFilesRead")
+            : t("mrFilesEmpty")}
         </div>
       );
-    });
-  };
+    }
+
+    if (viewMode === "tree") {
+      return renderTreeNodes(treeNodes, 0);
+    }
+
+    return (
+      <>
+        {changedFiles.length > 0 && (
+          <div class="mr-flat-group">
+            <div class="mr-flat-group-title">
+              {t("mrFlatGroupChanged", { count: changedFiles.length })}
+            </div>
+            {changedFiles.map((f) => {
+              const name = f.path.split("/").pop() || f.path;
+              return renderFileRow(f, name, 0, true);
+            })}
+          </div>
+        )}
+        {movedFiles.length > 0 && (
+          <div class="mr-flat-group">
+            <div class="mr-flat-group-title">
+              {t("mrFlatGroupMoved", { count: movedFiles.length })}
+            </div>
+            {movedFiles.map((f) => {
+              const name = f.path.split("/").pop() || f.path;
+              return renderFileRow(f, name, 0, true);
+            })}
+          </div>
+        )}
+      </>
+    );
+  }, [
+    filtered,
+    treeNodes,
+    changedFiles,
+    movedFiles,
+    viewMode,
+    collapsedDirs,
+    effectiveSearchQuery,
+    selectedPath,
+    readPaths,
+    riskByPath,
+    commentCountsByPath,
+    reviewingPaths,
+    triageByPath,
+    unreadOnly,
+    riskFilteredFiles.length,
+    activeScopeUnreadCount,
+    t,
+    handleSelectFile,
+    handleToggleRead,
+    toggleDir,
+  ]);
 
   const hiddenCount = files.length - riskFilteredFiles.length;
   const baseSummary =
@@ -461,45 +597,7 @@ export function FileTreeSidebar({
         />
 
         <div class="mr-file-list" role="listbox" aria-label="Files">
-          <div class="mr-file-active-area">
-            {filtered.length === 0 ? (
-              <div class="mr-file-empty">
-                {unreadOnly &&
-                riskFilteredFiles.length > 0 &&
-                activeScopeUnreadCount === 0 &&
-                !searchQuery.trim()
-                  ? t("mrAllFilesRead")
-                  : t("mrFilesEmpty")}
-              </div>
-            ) : viewMode === "tree" ? (
-              renderTreeNodes(treeNodes, 0)
-            ) : (
-              <>
-                {changedFiles.length > 0 && (
-                  <div class="mr-flat-group">
-                    <div class="mr-flat-group-title">
-                      {t("mrFlatGroupChanged", { count: changedFiles.length })}
-                    </div>
-                    {changedFiles.map((f) => {
-                      const name = f.path.split("/").pop() || f.path;
-                      return renderFileRow(f, name, 0, true);
-                    })}
-                  </div>
-                )}
-                {movedFiles.length > 0 && (
-                  <div class="mr-flat-group">
-                    <div class="mr-flat-group-title">
-                      {t("mrFlatGroupMoved", { count: movedFiles.length })}
-                    </div>
-                    {movedFiles.map((f) => {
-                      const name = f.path.split("/").pop() || f.path;
-                      return renderFileRow(f, name, 0, true);
-                    })}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+          <div class="mr-file-active-area">{fileListContent}</div>
         </div>
       </div>
 

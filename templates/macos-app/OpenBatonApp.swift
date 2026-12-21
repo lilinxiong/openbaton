@@ -382,12 +382,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
   private let stderrBuffer = RingLogBuffer(maxLines: 80)
   private let serverQueue = DispatchQueue(label: "dev.openbaton.ui.server")
   private var serverGeneration: UInt64 = 0
+  private static let mainWindowFrameAutosaveName: NSWindow.FrameAutosaveName = "OpenBatonMainWindow"
   private var isTerminating = false
   private var isShowingDiagnosticPage = false
   private var hasLoadedMainPage = false
   private var pendingCheckForUpdates = false
   private var authWindowController: AuthLoginWindowController?
   private var isWebInspectorEnabled = false
+  private var frameSaveWorkItem: DispatchWorkItem?
+  private var hasPendingFrameSave = false
 
   init(mode: LaunchMode) {
     self.mode = mode
@@ -442,8 +445,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     window.titlebarAppearsTransparent = true
     window.collectionBehavior.insert(.fullScreenPrimary)
     window.minSize = NSSize(width: 900, height: 620)
-    window.center()
-    window.setFrameAutosaveName("OpenBatonMainWindow")
+    if !window.setFrameUsingName(Self.mainWindowFrameAutosaveName) {
+      window.center()
+    }
     applyWindowAppearance("system")
 
     webView = WKWebView(frame: window.contentView?.bounds ?? contentRect, configuration: config)
@@ -479,7 +483,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     return true
   }
 
+  func windowDidMove(_ notification: Notification) {
+    guard notification.object as? NSWindow === window else { return }
+    scheduleFrameSave()
+  }
+
+  func windowDidResize(_ notification: Notification) {
+    guard notification.object as? NSWindow === window else { return }
+    scheduleFrameSave()
+  }
+
+  func windowDidEndLiveResize(_ notification: Notification) {
+    guard notification.object as? NSWindow === window else { return }
+    flushFrameSave()
+  }
+
+  private func scheduleFrameSave() {
+    guard let win = window, win.isVisible else { return }
+    hasPendingFrameSave = true
+    frameSaveWorkItem?.cancel()
+    let workItem = DispatchWorkItem { [weak self] in
+      self?.flushFrameSave()
+    }
+    frameSaveWorkItem = workItem
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+  }
+
+  private func flushFrameSave() {
+    frameSaveWorkItem?.cancel()
+    frameSaveWorkItem = nil
+    guard hasPendingFrameSave, let win = window else { return }
+    hasPendingFrameSave = false
+    win.saveFrame(usingName: Self.mainWindowFrameAutosaveName)
+  }
+
   func windowShouldClose(_ sender: NSWindow) -> Bool {
+    flushFrameSave()
     if isStandalone {
       sender.orderOut(nil)
       return false
@@ -489,6 +528,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
 
   func applicationWillTerminate(_ notification: Notification) {
     isTerminating = true
+    flushFrameSave()
     authWindowController?.cancelAndClose()
     authWindowController = nil
     stopServerSync()

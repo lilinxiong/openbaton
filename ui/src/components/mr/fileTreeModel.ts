@@ -57,6 +57,46 @@ export function getFileRowRiskBadge(
   }
 }
 
+interface CachedSearchKeys {
+  path: string;
+  oldPath: string | undefined;
+  pathLower: string;
+  oldPathLower: string;
+}
+
+interface CachedHasHunks {
+  patch: string;
+  hasHunks: boolean;
+}
+
+const fileSearchKeyCache = new WeakMap<MrFileDiff, CachedSearchKeys>();
+const fileHasHunksCache = new WeakMap<MrFileDiff, CachedHasHunks>();
+
+function getFileSearchKeys(file: MrFileDiff): CachedSearchKeys {
+  const cached = fileSearchKeyCache.get(file);
+  if (cached && cached.path === file.path && cached.oldPath === file.oldPath) {
+    return cached;
+  }
+  const next: CachedSearchKeys = {
+    path: file.path,
+    oldPath: file.oldPath,
+    pathLower: file.path.toLowerCase(),
+    oldPathLower: file.oldPath ? file.oldPath.toLowerCase() : "",
+  };
+  fileSearchKeyCache.set(file, next);
+  return next;
+}
+
+function fileHasDiffHunks(file: MrFileDiff): boolean {
+  const cached = fileHasHunksCache.get(file);
+  if (cached && cached.patch === file.patch) {
+    return cached.hasHunks;
+  }
+  const hasHunks = parseUnifiedDiffHunks(file.patch).length > 0;
+  fileHasHunksCache.set(file, { patch: file.patch, hasHunks });
+  return hasHunks;
+}
+
 export function classifyFileFunnelStage(
   file: MrFileDiff,
   triageByPath?: ReadonlyMap<string, FileTriageEntry>,
@@ -65,7 +105,7 @@ export function classifyFileFunnelStage(
   if (triage?.skipDeepCr) {
     return triage.layer === "l0" ? "l0" : "l1";
   }
-  if (isTrivialMoveFile(file) || parseUnifiedDiffHunks(file.patch).length === 0) {
+  if (isTrivialMoveFile(file) || !fileHasDiffHunks(file)) {
     return "l0";
   }
   return "l2";
@@ -140,6 +180,7 @@ export function flattenTreePaths(nodes: readonly FileTreeNode[]): string[] {
 
 export function filterAndSortMrFiles(params: {
   files: readonly MrFileDiff[];
+  scopeFiles?: MrFileDiff[];
   readPaths: ReadonlySet<string>;
   searchQuery: string;
   unreadOnly: boolean;
@@ -157,12 +198,13 @@ export function filterAndSortMrFiles(params: {
   riskFilteredFiles: MrFileDiff[];
   filtered: MrFileDiff[];
   orderedPaths: string[];
+  treeNodes: FileTreeNode[];
   changedFiles: MrFileDiff[];
   movedFiles: MrFileDiff[];
 } {
   const q = params.searchQuery.trim().toLowerCase();
   // Stage 1: scope exclusions determine the active reviewable denominator and risk counts.
-  const scopeFiles = selectScopeFiles(params);
+  const scopeFiles = params.scopeFiles ?? selectScopeFiles(params);
   const riskCategory = params.riskCategory ?? "all";
   const riskFilteredFiles =
     riskCategory === "all"
@@ -176,37 +218,52 @@ export function filterAndSortMrFiles(params: {
         );
 
   // Stage 2: view-level narrowing (unread-only + search query) within the active risk scope.
-  const filtered = riskFilteredFiles.filter((file) => {
-    if (params.unreadOnly && params.readPaths.has(file.path)) return false;
-    if (
-      q &&
-      !file.path.toLowerCase().includes(q) &&
-      !(file.oldPath && file.oldPath.toLowerCase().includes(q))
-    ) {
-      return false;
+  const filtered: MrFileDiff[] = [];
+  const changedFiles: MrFileDiff[] = [];
+  const movedFiles: MrFileDiff[] = [];
+  for (const file of riskFilteredFiles) {
+    if (params.unreadOnly && params.readPaths.has(file.path)) continue;
+    if (q) {
+      const keys = getFileSearchKeys(file);
+      if (!keys.pathLower.includes(q) && !(keys.oldPathLower && keys.oldPathLower.includes(q))) {
+        continue;
+      }
     }
-    return true;
-  });
+    filtered.push(file);
+    if (isTrivialMoveFile(file)) {
+      movedFiles.push(file);
+    } else {
+      changedFiles.push(file);
+    }
+  }
 
-  const changedFiles = filtered.filter((f) => !isTrivialMoveFile(f));
-  const movedFiles = filtered.filter((f) => isTrivialMoveFile(f));
   if (params.sortByChurn) {
     changedFiles.sort(churnComparator);
     movedFiles.sort(churnComparator);
   }
 
   let orderedPaths: string[];
+  let treeNodes: FileTreeNode[];
   if (params.viewMode === "flat") {
+    treeNodes = [];
     orderedPaths = [...changedFiles, ...movedFiles].map((f) => f.path);
   } else {
-    const tree = buildCompressedFileTree(
+    treeNodes = buildCompressedFileTree(
       filtered,
       params.sortByChurn ? churnComparator : undefined,
     );
-    orderedPaths = flattenTreePaths(tree);
+    orderedPaths = flattenTreePaths(treeNodes);
   }
 
-  return { scopeFiles, riskFilteredFiles, filtered, orderedPaths, changedFiles, movedFiles };
+  return {
+    scopeFiles,
+    riskFilteredFiles,
+    filtered,
+    orderedPaths,
+    treeNodes,
+    changedFiles,
+    movedFiles,
+  };
 }
 
 export function formatStagePillLabel(funnelStageFilter: FunnelStageFilter, t: TranslateFn): string {
