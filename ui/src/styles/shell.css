@@ -572,22 +572,67 @@
       align-items: center;
     }
     .update-progress-box {
-      margin-top: 12px;
-      padding: 10px 12px;
-      border-radius: var(--radius-sm);
-      border: 1px solid var(--info-border);
-      background: var(--info-bg);
+      margin-top: 12px; padding: 12px 14px; border-radius: var(--radius-sm);
+      border: 1px solid var(--info-border); background: var(--info-bg);
+      display: flex; flex-direction: column; gap: 10px;
     }
-    .update-progress-header {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
+    .update-progress-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .update-progress-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+    .update-progress-msg { font-size: 12.5px; color: var(--text-primary); word-break: break-word; }
+    .update-progress-timers { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--text-secondary); flex-shrink: 0; }
+    .update-progress-stage-timer { color: var(--text-muted); }
+    .update-stepper {
+      list-style: none; margin: 0; padding: 8px 10px; display: flex; align-items: flex-start; gap: 4px;
+      border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-surface); overflow-x: auto;
     }
-    .update-progress-msg {
-      font-size: 12.5px;
-      color: var(--text-primary);
-      word-break: break-word;
+    .update-step {
+      position: relative; flex: 1 1 0; min-width: 78px;
+      display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px;
+    }
+    .update-step + .update-step::before {
+      content: ""; position: absolute; top: 10px; right: 50%; width: calc(100% - 22px);
+      transform: translateX(-11px); height: 2px; background: var(--border); border-radius: 1px;
+    }
+    .update-step.is-done::before, .update-step.is-running::before, .update-step.is-failed::before { background: var(--accent); }
+    .update-step.is-done + .update-step.is-done::before { background: var(--success); }
+    .update-step-indicator {
+      position: relative; z-index: 1; width: 22px; height: 22px; border-radius: 999px;
+      border: 1.5px solid var(--border-strong); background: var(--bg-subtle); color: var(--text-muted);
+      display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; line-height: 1;
+    }
+    .update-step.is-running .update-step-indicator { border-color: var(--accent); background: var(--bg-active); color: var(--accent); }
+    .update-step.is-done .update-step-indicator { border-color: var(--success); background: var(--success-bg); color: var(--success); }
+    .update-step.is-failed .update-step-indicator { border-color: var(--danger); background: var(--danger-bg); color: var(--danger); }
+    .update-step.is-skipped .update-step-indicator { border-color: var(--border); background: var(--bg-subtle); color: var(--text-muted); border-style: dashed; }
+    .update-step-spinner {
+      width: 11px; height: 11px; border-radius: 999px;
+      border: 2px solid var(--info-border); border-top-color: var(--accent);
+      animation: update-spin 0.8s linear infinite;
+    }
+    .update-step-content { display: flex; flex-direction: column; align-items: center; gap: 1px; max-width: 100%; }
+    .update-step-label { font-size: 11.5px; font-weight: 500; color: var(--text-secondary); line-height: 1.3; }
+    .update-step.is-running .update-step-label { color: var(--accent); font-weight: 600; }
+    .update-step.is-done .update-step-label { color: var(--text-primary); }
+    .update-step.is-failed .update-step-label { color: var(--danger); font-weight: 600; }
+    .update-step.is-skipped .update-step-label, .update-step.is-pending .update-step-label { color: var(--text-muted); }
+    .update-step-meta { font-size: 10.5px; color: var(--text-muted); line-height: 1.2; }
+    .update-progress-bar { position: relative; width: 100%; height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
+    .update-progress-bar-fill {
+      position: absolute; inset: 0 auto 0 0; width: 38%; border-radius: 999px;
+      background: var(--accent); animation: update-indeterminate 1.4s ease-in-out infinite;
+    }
+    .update-progress-latest {
+      display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius-sm);
+      border: 1px solid var(--border); background: var(--bg-subtle); min-width: 0;
+    }
+    .update-progress-latest-label { font-size: 11px; font-weight: 600; color: var(--text-muted); flex-shrink: 0; }
+    .update-progress-latest-text { font-size: 11.5px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .update-progress-hint { font-size: 11.5px; color: var(--text-muted); }
+    @keyframes update-spin { to { transform: rotate(360deg); } }
+    @keyframes update-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(280%); } }
+    @media (prefers-reduced-motion: reduce) {
+      .update-step-spinner { animation: none; border-top-color: var(--accent); }
+      .update-progress-bar-fill { animation: none; width: 55%; }
     }
     .update-logs-section {
       margin-top: 10px;

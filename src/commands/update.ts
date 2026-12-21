@@ -229,7 +229,7 @@ export async function runUpdate(
       stdout.write(`  install method: ${result.installMethod}\n`);
       stdout.write(`  post-sync:      ${result.synced ? "done" : "skipped"}\n`);
       if (platform === "darwin") {
-        stdout.write(`  macOS app:      ${result.appRefreshed ? "refreshed" : "not installed"}\n`);
+        stdout.write(`  macOS app:      ${result.appRefreshed ? "refreshed" : result.appRefreshWarning ? "refresh incomplete" : "not installed"}\n`);
       }
     }
   } else {
@@ -237,6 +237,10 @@ export async function runUpdate(
     if (result.hint) {
       stderr.write(`hint: ${result.hint}\n`);
     }
+  }
+
+  if (!json && result.appRefreshWarning) {
+    stderr.write(`warning: ${result.appRefreshWarning}\n`);
   }
 
   return result.ok ? 0 : 1;

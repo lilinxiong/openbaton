@@ -75,7 +75,7 @@ describe("baton ui background IPC handshake", () => {
   }
 
   it("aligns DEFAULT_UI_BACKGROUND_HANDSHAKE_MS above macOS Swift compile timeout + startup grace + buffer", () => {
-    assert.equal(MACOS_APP_BUILD_TIMEOUT_MS, 60_000);
+    assert.equal(MACOS_APP_BUILD_TIMEOUT_MS, 300_000);
     assert.equal(DEFAULT_UI_STARTUP_GRACE_MS, 15_000);
     assert.ok(
       DEFAULT_UI_BACKGROUND_HANDSHAKE_MS > MACOS_APP_BUILD_TIMEOUT_MS + DEFAULT_UI_STARTUP_GRACE_MS,

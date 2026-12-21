@@ -12,6 +12,7 @@ import type {
   UiPrefs,
   UiStatePayload,
   UpdateCheckResponse,
+  UpdateStatusResponse,
 } from "../types";
 import { apiFetch } from "./client";
 
@@ -114,6 +115,10 @@ export function checkForUpdate(
   if (options.version) params.set("version", options.version);
   const query = params.toString();
   return apiFetch<UpdateCheckResponse>(token, `/api/update/check${query ? `?${query}` : ""}`);
+}
+
+export function fetchUpdateStatus(token: string): Promise<UpdateStatusResponse> {
+  return apiFetch<UpdateStatusResponse>(token, "/api/update/status");
 }
 
 export function applySelfUpdate(

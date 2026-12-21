@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { applySelfUpdate, checkForUpdate, restartUiServer } from "../api";
+import { applySelfUpdate, checkForUpdate, fetchUpdateStatus, restartUiServer } from "../api";
 import type { UiUpdateJob, UpdateCheckResponse, UpdateSseEventPayload } from "../types";
 
 /** Manages self-update check, apply, SSE progress, and restart state. */
@@ -13,8 +13,26 @@ export function useSelfUpdate(token: string, initialized: boolean) {
   const [restarting, setRestarting] = useState(false);
   const [restartError, setRestartError] = useState<string | null>(null);
   const initialUpdateCheckedRef = useRef(false);
+  const updateEventRevision = useRef(0);
+  const nextRequestId = useRef(0);
+  const latestAppliedRequestId = useRef(0);
+
+  // A snapshot can only replace the job if no SSE event or newer request has
+  // already supplied newer job state since the snapshot request started.
+  const beginSnapshot = useCallback(() => {
+    const revision = updateEventRevision.current;
+    const requestId = ++nextRequestId.current;
+    return () => {
+      if (revision !== updateEventRevision.current || requestId < latestAppliedRequestId.current) {
+        return false;
+      }
+      latestAppliedRequestId.current = requestId;
+      return true;
+    };
+  }, []);
 
   const handleUpdateSseEvent = useCallback((raw: UpdateSseEventPayload) => {
+    updateEventRevision.current += 1;
     setUpdateJob((prev) => {
       const nextId = raw.jobId || prev?.id || "live";
       const isNewJob = Boolean(raw.jobId && prev?.id && raw.jobId !== prev.id);
@@ -32,6 +50,20 @@ export function useSelfUpdate(token: string, initialized: boolean) {
         raw.status ||
         (raw.stage === "completed" ? "completed" : raw.stage === "failed" ? "failed" : "running");
       const nextStage = raw.stage || prev?.stage || "checking";
+      const nextStartedAt =
+        raw.startedAt ||
+        (isNewJob ? raw.timestamp : prev?.startedAt) ||
+        raw.timestamp ||
+        new Date().toISOString();
+      const stageChanged = !prev || isNewJob || (raw.stage !== undefined && raw.stage !== prev.stage);
+      const nextStageStartedAt =
+        raw.stageStartedAt ||
+        (stageChanged ? raw.timestamp || new Date().toISOString() : prev?.stageStartedAt || nextStartedAt);
+      const nextStages = Array.isArray(raw.stages)
+        ? raw.stages
+        : isNewJob
+          ? undefined
+          : prev?.stages;
       const nextTarget =
         raw.targetVersion !== undefined
           ? raw.targetVersion
@@ -42,13 +74,15 @@ export function useSelfUpdate(token: string, initialized: boolean) {
         id: nextId,
         status: nextStatus,
         stage: nextStage,
+        stageStartedAt: nextStageStartedAt,
         message: raw.message || prev?.message || "",
-        startedAt: (isNewJob ? raw.timestamp : prev?.startedAt) || raw.timestamp || new Date().toISOString(),
+        startedAt: nextStartedAt,
         finishedAt:
           nextStatus === "completed" || nextStatus === "failed"
-            ? (raw.timestamp || new Date().toISOString())
+            ? (raw.finishedAt ?? raw.timestamp ?? new Date().toISOString())
             : null,
         targetVersion: nextTarget,
+        ...(nextStages ? { stages: nextStages } : {}),
         logs: nextLogs,
         result,
         error:
@@ -61,14 +95,29 @@ export function useSelfUpdate(token: string, initialized: boolean) {
     });
   }, []);
 
+  const refreshUpdateStatus = useCallback(async () => {
+    const acceptSnapshot = beginSnapshot();
+    try {
+      const res = await fetchUpdateStatus(token);
+      if (!acceptSnapshot()) return;
+      setUpdateJob((prev) => {
+        if (res.job) return res.job;
+        return prev?.status === "running" ? null : prev;
+      });
+    } catch {
+      // Silent resync: keep current local state on transient network errors.
+    }
+  }, [token, beginSnapshot]);
+
   const handleCheckUpdate = useCallback(
     async (force = true) => {
+      const acceptSnapshot = beginSnapshot();
       setUpdateChecking(true);
       setUpdateCheckError(null);
       try {
         const res = await checkForUpdate(token, { force });
         setUpdateInfo(res);
-        if (res.job) {
+        if (res.job && acceptSnapshot()) {
           setUpdateJob(res.job);
         }
         if (res.updateAvailable) {
@@ -80,19 +129,21 @@ export function useSelfUpdate(token: string, initialized: boolean) {
         setUpdateChecking(false);
       }
     },
-    [token],
+    [token, beginSnapshot],
   );
 
   const handleApplyUpdate = useCallback(async () => {
+    const acceptSnapshot = beginSnapshot();
     setUpdateStarting(true);
     setUpdateCheckError(null);
     setRestartError(null);
     try {
       const res = await applySelfUpdate(token);
-      if (res.job) {
+      if (res.job && acceptSnapshot()) {
         setUpdateJob(res.job);
       }
     } catch (err) {
+      if (!acceptSnapshot()) return;
       const msg = err instanceof Error ? err.message : String(err);
       setUpdateJob((prev) => ({
         id: prev?.id || "error",
@@ -109,7 +160,7 @@ export function useSelfUpdate(token: string, initialized: boolean) {
     } finally {
       setUpdateStarting(false);
     }
-  }, [token, updateInfo?.targetVersion]);
+  }, [token, updateInfo?.targetVersion, beginSnapshot]);
 
   const handleRestartToApply = useCallback(async () => {
     setRestartError(null);
@@ -145,17 +196,18 @@ export function useSelfUpdate(token: string, initialized: boolean) {
   useEffect(() => {
     if (!initialized || initialUpdateCheckedRef.current) return;
     initialUpdateCheckedRef.current = true;
+    const acceptSnapshot = beginSnapshot();
     checkForUpdate(token)
       .then((res) => {
         setUpdateInfo(res);
-        if (res.job) {
+        if (res.job && acceptSnapshot()) {
           setUpdateJob(res.job);
         }
       })
       .catch(() => {
         // Silent background check: ignore network/registry failures on mount.
       });
-  }, [initialized, token]);
+  }, [initialized, token, beginSnapshot]);
 
   return {
     updateInfo,
@@ -167,6 +219,7 @@ export function useSelfUpdate(token: string, initialized: boolean) {
     restarting,
     restartError,
     handleUpdateSseEvent,
+    refreshUpdateStatus,
     handleCheckUpdate,
     handleApplyUpdate,
     handleRestartToApply,

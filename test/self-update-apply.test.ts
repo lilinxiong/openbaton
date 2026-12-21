@@ -201,6 +201,38 @@ describe("applySelfUpdate", () => {
         [bunBin, "update", "--sync-only"],
       ],
     );
+
+    fs.mkdirSync(path.join(home, "Applications", "OpenBaton.app"), { recursive: true });
+    for (const failure of ["MACOS_APP_UNSUPPORTED_VERSION", "build failed", "spawn failed"]) {
+      const result = await applySelfUpdate({
+        cwd: root,
+        env,
+        platform: "darwin",
+        packageRoot: bunPkg,
+        version: "2.8.0",
+        force: true,
+        fetchImpl: makeFakeRegistryFetch({
+          "dist-tags": { latest: "2.8.0" },
+          versions: { "2.8.0": {} },
+        }),
+        spawnImpl: async (req) => {
+          if (req.args[0] === "app") {
+            if (failure === "spawn failed") throw new Error(failure);
+            return { exitCode: 1, stdout: "", stderr: failure };
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      });
+      assert.equal(result.ok, true);
+      assert.equal(result.status, "updated");
+      assert.equal(result.synced, true);
+      assert.equal(result.appRefreshed, false);
+      assert.ok(result.appRefreshWarning?.includes(failure));
+      assert.match(result.appRefreshWarning || "", /baton ui/);
+      if (failure !== "MACOS_APP_UNSUPPORTED_VERSION") {
+        assert.match(result.appRefreshWarning || "", /baton app install/);
+      }
+    }
   });
 
   it("reports failure and redacts proxy credentials if package manager fails", async () => {

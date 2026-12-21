@@ -64,10 +64,20 @@ Include in the PR body:
 - concise bullet list of user-facing and technical changes;
 - exact local verification commands run and their results (`bun run check`, `bun run test`, `bun run build`).
 
-## 4. Watch CI, Wait for Reviews, and Merge (Only When Requested)
+## 4. Ensure CodeRabbit Review After Every Push
+
+When a PR is opened ready for review, marked ready, or updated by a push while ready, run this step even if no merge was requested. Obtain the PR number and current head SHA. After 30 seconds, inspect check runs for that exact SHA using `gh api repos/{owner}/{repo}/commits/<sha>/check-runs` and identify CodeRabbit by `app.slug == "coderabbitai"` and `name == "CodeRabbit"`. Check existing PR comments and review activity before requesting a review so an existing request or in-progress review for this head is not duplicated.
+
+- If a CodeRabbit run is queued or in progress, wait for it; do not request another.
+- If its completed run is skipped, or no run appears after the grace period and no request is already pending, request a review once with `gh pr comment <number> --body '@coderabbitai review'`. Wait for a fresh run or review activity for that head; a skipped run is not success.
+- Poll every 15 seconds for up to 15 minutes. If the request fails, no fresh activity appears, or the review does not complete in time, report the blocker and links. Do not claim review success. If the head changes, repeat this process for the new SHA.
+
+## 5. Watch CI, Wait for Reviews, and Merge (Only When Requested)
 
 Never merge a PR unless the user explicitly asked to merge it.
 Never ignore automated or human review results (for example CodeRabbit or maintainer reviews).
+
+When merging is requested, require a completed CodeRabbit check with conclusion `success` for the exact current PR head SHA. Recheck the head SHA and its successful check immediately before merging; if it changed, restart verification. A skipped, missing, stale, failed, or pending check never satisfies this gate.
 
 When merging is requested:
 
