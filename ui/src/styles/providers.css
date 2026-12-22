@@ -323,7 +323,7 @@
     }
     .provider-pool-row {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 315px);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 342px);
       align-items: center;
       gap: 10px;
       padding: 6px 10px;
@@ -332,7 +332,8 @@
       background: var(--bg-subtle);
     }
     .provider-pool-model-info {
-      display: flex;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
       align-items: center;
       gap: 6px;
       min-width: 0;
@@ -374,16 +375,12 @@
       width: 100%;
       gap: 8px;
     }
-    .provider-pool-model-info {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-    }
     .provider-pool-model-info .model-id {
       min-width: 0;
     }
     .provider-pool-row .catalog-item-pills {
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: 1fr 1fr .9fr 1.25fr 1.2fr;
       padding: 0;
     }
     .provider-pool-row .pool-quick-pill {
@@ -398,7 +395,7 @@
         gap: 6px;
       }
     }
-    @container (max-width: 290px) {
+    @container (max-width: 360px) {
       .provider-pool-row .catalog-item-pills {
         grid-template-columns: repeat(3, minmax(0, 1fr));
       }
