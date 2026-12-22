@@ -78,3 +78,55 @@ it("serves bounded exact local context for only changed paths and matching MR re
     assert.equal((await post(unsupported)).status, 422, unsupported);
   }
 });
+
+it("reads old lines from the GitHub PR merge base when the target branch advances", async () => {
+  const { cwd, env: isolated } = isolatedEnv();
+  const env = { ...isolated, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  const git = (...args: string[]) => {
+    const result = runGit(["-C", cwd, ...args], { env });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  git("init", "-b", "main");
+  git("config", "user.name", "Fixture");
+  git("config", "user.email", "fixture@example.test");
+  fs.writeFileSync(path.join(cwd, "file.txt"), "common ancestor\n");
+  git("add", ".");
+  git("commit", "-m", "common ancestor");
+  const mergeBase = git("rev-parse", "HEAD");
+  git("switch", "-c", "feature");
+  fs.writeFileSync(path.join(cwd, "file.txt"), "PR content\n");
+  git("commit", "-am", "PR change");
+  const headSha = git("rev-parse", "HEAD");
+  git("switch", "main");
+  fs.writeFileSync(path.join(cwd, "file.txt"), "advanced target content\n");
+  git("commit", "-am", "advance target");
+  const targetSha = git("rev-parse", "HEAD");
+  const host = "context.example.test";
+  const canonicalUrl = `https://${host}/group/project/pull/1`;
+  const entry = {
+    snapshot: {
+      url: canonicalUrl, canonicalUrl, platform: "github" as const, host, projectPath: "group/project", iid: 1,
+      title: "Fixture", webUrl: canonicalUrl, base: { sha: targetSha }, head: { sha: headSha },
+      files: [{ path: "file.txt", status: "M", oldPath: "file.txt", patch: "", plus: 1, minus: 1 }],
+      fetchedAt: Date.now(), source: "remote-api" as const,
+    }, auth: { host, platform: "github" as const, method: "none" as const },
+    repoDir: cwd, origin: `https://${host}`, loginUrl: `https://${host}/login`, cachedAt: Date.now(),
+  };
+  setCachedMrSnapshot(canonicalUrl, entry);
+  const ui = await startUiServer({ cwd, env, heartbeatIntervalMs: 0, autoShutdown: false });
+  openServers.push(ui);
+  const post = (baseSha: string) => fetch(`${ui.origin}/api/mr/file-context`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+    body: JSON.stringify({ canonicalUrl, baseSha, headSha, path: "file.txt" }),
+  });
+  const fromTarget = await post(targetSha);
+  assert.equal(fromTarget.status, 200);
+  assert.deepEqual(await fromTarget.json(), { oldLines: ["common ancestor"], newLines: ["PR content"] });
+  // Local/hybrid loads may already have resolved this base, with the same result.
+  entry.snapshot.base.sha = mergeBase;
+  const fromAncestor = await post(mergeBase);
+  assert.equal(fromAncestor.status, 200);
+  assert.deepEqual(await fromAncestor.json(), { oldLines: ["common ancestor"], newLines: ["PR content"] });
+  assert.equal((await post(targetSha)).status, 409);
+});

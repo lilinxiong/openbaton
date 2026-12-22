@@ -201,7 +201,7 @@ export const zhCNMr: Record<string, string> = {
   mrPrepareStage_check: "检查本地仓库",
   mrPrepareStage_fetch: "拉取远程变更",
   mrPrepareStage_checkout: "切换至目标分支",
-  mrPrepareStage_rebase: "变基本地分支",
+  mrPrepareStage_rebase: "同步本地分支",
   mrPrepareStage_readme: "读取环境配置说明",
   mrPrepareStage_lfs: "下载 Git LFS 文件",
   mrPrepareStage_done: "完成仓库准备",

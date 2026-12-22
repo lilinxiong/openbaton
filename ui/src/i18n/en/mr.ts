@@ -201,7 +201,7 @@ export const enMr: Record<string, string> = {
   mrPrepareStage_check: "Checking local repository",
   mrPrepareStage_fetch: "Fetching remote changes",
   mrPrepareStage_checkout: "Checking out target branch",
-  mrPrepareStage_rebase: "Rebasing local branch",
+  mrPrepareStage_rebase: "Updating local branch",
   mrPrepareStage_readme: "Reading setup instructions",
   mrPrepareStage_lfs: "Downloading Git LFS files",
   mrPrepareStage_done: "Finishing repository preparation",

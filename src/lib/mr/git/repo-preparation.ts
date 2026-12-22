@@ -117,7 +117,9 @@ async function prepare(
       if (ancestor.status !== 0) throw new Error("Local MR branch has commits that are absent from the MR head");
       await run(["switch", "--progress", "--no-guess", "--no-overwrite-ignore", branch], true);
       setStage("rebase");
-      await run(["-c", "rebase.autoStash=false", "rebase", fetched]);
+      // The ancestry check guarantees a fast-forward is sufficient. Unlike
+      // rebase, merge can explicitly reject overwriting ignored local files.
+      await run(["merge", "--ff-only", "--no-overwrite-ignore", "--no-autostash", fetched]);
     } else {
       await run(["switch", "--progress", "--no-overwrite-ignore", "-c", branch, fetched], true);
     }

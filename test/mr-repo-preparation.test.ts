@@ -49,6 +49,7 @@ it("clones the SSH MR in the configured workspace and updates the cached reposit
     git("config", "user.email", "fixture@example.test");
     git("config", "user.name", "Fixture");
     fs.writeFileSync(path.join(origin, "file.txt"), "fixture\n");
+    fs.writeFileSync(path.join(origin, ".gitignore"), "ignored.txt\n");
     git("add", ".");
     git("commit", "-m", "fixture");
     git("switch", "-c", "feature");
@@ -100,6 +101,19 @@ it("clones the SSH MR in the configured workspace and updates the cached reposit
     assert.equal(fs.existsSync(hookMarker), false);
     assert.equal(checkoutGit("config", "--local", "--get", "core.hooksPath").stdout.trim(), hookDirectory);
     assert.equal(checkoutGit("config", "--local", "--get", "core.fsmonitor").stdout.trim(), path.join(hookDirectory, "post-checkout"));
+    // A clean-looking review checkout can still contain a user's ignored file.
+    fs.writeFileSync(path.join(updated.repoDir!, "ignored.txt"), "local ignored content");
+    fs.writeFileSync(path.join(origin, "ignored.txt"), "new tracked content");
+    git("add", "-f", "ignored.txt");
+    git("commit", "-m", "track previously ignored file");
+    git("update-ref", "refs/merge-requests/1/head", "HEAD");
+    const colliding = cached(git("rev-parse", "HEAD"));
+    setCachedMrSnapshot(url, colliding);
+    const blocked = await waitForJob(() => requestMrRepositoryPreparation(colliding, [workspace], hookEnv));
+    assert.equal(blocked.state, "error");
+    assert.equal(fs.readFileSync(path.join(updated.repoDir!, "ignored.txt"), "utf8"), "local ignored content");
+    assert.equal(checkoutGit("rev-parse", "HEAD").stdout.trim(), updated.snapshot.head.sha);
+
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

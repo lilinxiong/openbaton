@@ -228,7 +228,7 @@ baton ui --tab mr --mr <url>
 - **Dedicated review workspace.** Set `mr.workspace_dirs` to directories reserved for reviews.
   Opening an MR checks the remote revision and displays cached or remote changes first.
   In the background, OpenBaton reuses a matching repository or clones into the first
-  directory over SSH first. It switches to the source branch, rebases clean branches
+  directory over SSH first. It switches to the source branch, fast-forwards clean branches
   without local-only commits onto the verified MR head, pulls Git LFS files, and
   renders README setup instructions with Markdown without executing scripts. Refresh to pick up new commits.
   Leave the list empty to disable automatic preparation.
