@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { SnapshotCacheEntry } from "../export/snapshot-cache.js";
 import { getCachedMrSnapshot } from "../export/snapshot-cache.js";
@@ -171,12 +172,24 @@ export function requestMrRepositoryPreparation(
   jobs.set(cached, job);
   activeProjects.add(projectKey);
   setImmediate(async () => {
+    let hooksDir: string | undefined;
     try {
-      const localRepoStatus = await prepare(cached, workspaces, setStage, onProgress, env);
+      // A project can configure core.hooksPath to point at files in its checkout.
+      // Suppress hooks for automated Git commands without changing any repo config.
+      hooksDir = fs.mkdtempSync(path.join(os.tmpdir(), "baton-mr-hooks-"));
+      const gitEnv = { ...(env ?? process.env) };
+      const configCount = Number(gitEnv.GIT_CONFIG_COUNT ?? "0");
+      if (!Number.isSafeInteger(configCount) || configCount < 0) {
+        throw new Error("Invalid Git configuration environment");
+      }
+      gitEnv.GIT_CONFIG_COUNT = String(configCount + 1);
+      gitEnv[`GIT_CONFIG_KEY_${configCount}`] = "core.hooksPath";
+      gitEnv[`GIT_CONFIG_VALUE_${configCount}`] = hooksDir;
+      const localRepoStatus = await prepare(cached, workspaces, setStage, onProgress, gitEnv);
       if (localRepoStatus.state !== "aligned" || !localRepoStatus.repoDir) {
         throw new Error("Local repository is not aligned with the MR head");
       }
-      const notes = await initializeReviewRepo(localRepoStatus.repoDir, env, setStage, onProgress);
+      const notes = await initializeReviewRepo(localRepoStatus.repoDir, gitEnv, setStage, onProgress);
       const current = getCachedMrSnapshot(canonicalUrl, Date.now(), Number.POSITIVE_INFINITY);
       if (current && current.snapshot.head.sha === head.sha) {
         jobs.set(current, job);
@@ -188,6 +201,7 @@ export function requestMrRepositoryPreparation(
     } catch (error) {
       job.status = { state: "error", error: error instanceof Error ? error.message : String(error) };
     } finally {
+      if (hooksDir) fs.rmSync(hooksDir, { recursive: true, force: true });
       activeProjects.delete(projectKey);
     }
   });

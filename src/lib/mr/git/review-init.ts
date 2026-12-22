@@ -17,12 +17,12 @@ export function setupNotes(file: string, text: string): string[] {
 }
 
 export async function initializeReviewRepo(
-  cwd: string, env?: NodeJS.ProcessEnv,
+  cwd: string, env: NodeJS.ProcessEnv,
   onStage?: (stage: "readme" | "lfs") => void,
   onProgress?: (progress: GitProgress) => void,
 ): Promise<string[]> {
   const run = (args: string[]) => runGitAsync(args, {
-    cwd, env: { ...(env ?? process.env), GIT_SSH_COMMAND: "ssh -o BatchMode=yes", LC_ALL: "C", GIT_LFS_FORCE_PROGRESS: "1" },
+    cwd, env: { ...env, GIT_SSH_COMMAND: "ssh -o BatchMode=yes", LC_ALL: "C", GIT_LFS_FORCE_PROGRESS: "1" },
     timeoutMs: 15 * 60_000,
     onProgress,
   });

@@ -71,6 +71,18 @@ it("clones the SSH MR in the configured workspace and updates the cached reposit
     // Keep discovery independent of the SSH insteadOf transport used by this fixture.
     assert.equal(runGit(["-C", entry.repoDir!, "remote", "set-url", "origin",
       `https://${host}/group/project.git`], { env }).status, 0);
+    const hookDirectory = path.join(root, "hooks");
+    const hookMarker = path.join(root, "hook-ran");
+    fs.mkdirSync(hookDirectory);
+    for (const hook of ["post-checkout", "pre-rebase"]) {
+      fs.writeFileSync(path.join(hookDirectory, hook), '#!/bin/sh\nprintf ran > "$BATON_TEST_HOOK_MARKER"\n', { mode: 0o700 });
+    }
+    const hookEnv = { ...env, BATON_TEST_HOOK_MARKER: hookMarker };
+    const checkoutGit = (...args: string[]) => runGit(["-C", entry.repoDir!, ...args], { env: hookEnv });
+    assert.equal(checkoutGit("config", "core.hooksPath", hookDirectory).status, 0);
+    assert.equal(checkoutGit("switch", "feature").status, 0);
+    assert.equal(fs.readFileSync(hookMarker, "utf8"), "ran");
+    fs.unlinkSync(hookMarker);
     git("switch", "feature");
     fs.writeFileSync(path.join(origin, "README.md"), "# Repo\n## Setup\nmake init\n## Other\nignored");
     git("add", ".");
@@ -78,11 +90,13 @@ it("clones the SSH MR in the configured workspace and updates the cached reposit
     git("update-ref", "refs/merge-requests/1/head", "HEAD");
     const updated = cached(git("rev-parse", "HEAD"));
     setCachedMrSnapshot(url, updated);
-    const next = await waitForJob(() => requestMrRepositoryPreparation(updated, [workspace], env));
+    const next = await waitForJob(() => requestMrRepositoryPreparation(updated, [workspace], hookEnv));
     assert.equal(next.state, "ready", next.error);
     assert.equal(next.localRepoStatus?.localHeadSha, updated.snapshot.head.sha);
     assert.deepEqual(next.notes, ["README.md\n## Setup\nmake init"]);
     assert.equal(entry.repoDir, updated.repoDir);
+    assert.equal(fs.existsSync(hookMarker), false);
+    assert.equal(checkoutGit("config", "--local", "--get", "core.hooksPath").stdout.trim(), hookDirectory);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
