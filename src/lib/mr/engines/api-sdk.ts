@@ -3,7 +3,7 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { generateText, streamText, type JSONSchema7, type LanguageModel } from "ai";
 import {
-  resolveEffectiveProxyFromParts,
+  resolveProviderEffectiveProxy,
   type EffectiveProxy,
 } from "../../proxy.js";
 import { assertProviderHostAllowed } from "../../providers/registry.js";
@@ -229,8 +229,11 @@ export async function invokeApiKeyEngine(
     (config.mr?.timeout_sec ? config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
   const effectiveProxy =
     engine.useProxy === false
-      ? ({ source: "direct" } satisfies EffectiveProxy)
-      : resolveEffectiveProxyFromParts(config.proxy, undefined);
+      ? (providerId ? ({ source: "direct" } satisfies EffectiveProxy) : null)
+      : resolveProviderEffectiveProxy(
+          config.proxy,
+          providerId ? config.providers?.[providerId]?.proxy : undefined,
+        );
 
   const isNdjson = options.outputMode === "ndjson";
   const wantsStream = isNdjson || Boolean(options.onTextChunk);

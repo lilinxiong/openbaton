@@ -237,6 +237,17 @@ export function resolveEffectiveProxyFromParts(
   return hasProxyFields(fields) ? { source: "global", ...fields } : null;
 }
 
+/** Resolve a provider override, requiring an explicit proxy URL in custom mode. */
+export function resolveProviderEffectiveProxy(
+  globalProxy?: GlobalProxySettings | null,
+  providerProxy?: CliProxySettings | null,
+): EffectiveProxy | null {
+  if (providerProxy?.mode === "custom" && !hasProxyUrlFields(providerProxy)) {
+    throw new Error("Custom provider proxy requires at least one proxy URL");
+  }
+  return resolveEffectiveProxyFromParts(globalProxy, providerProxy);
+}
+
 export function resolveEffectiveProxy(
   config: ProxyConfigLike | undefined,
   host: CliId,

@@ -22,7 +22,7 @@ function escapeCurlConfigValue(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll(/[\r\n]/g, " ");
 }
 
-/** Execute an HTTP GET/POST JSON or streaming request via `curl` when global proxy is active. */
+/** Execute an HTTP GET/POST JSON or streaming request via `curl` with an isolated proxy environment. */
 export async function postJsonViaCurl(options: {
   method?: "GET" | "POST";
   url: string;
@@ -72,6 +72,7 @@ export async function postJsonViaCurl(options: {
   try {
     return await new Promise<{ status: number; text: string }>((resolve, reject) => {
       const curlArgs = [
+        "-q",
         "-sS",
         ...(options.onRawChunk ? ["-N"] : []),
         "--max-time",
@@ -193,7 +194,7 @@ export async function postJsonViaCurl(options: {
   }
 }
 
-/** Perform an HTTP JSON/streaming request via `fetch` or `curl` (for global proxy configs). */
+/** Perform an HTTP JSON/streaming request via `fetch` or `curl` (for configured proxy modes). */
 export async function httpJsonRequest(options: {
   method?: "GET" | "POST";
   url: string;
@@ -212,8 +213,7 @@ export async function httpJsonRequest(options: {
   if (
     !options.fetchOverride &&
     options.effectiveProxy &&
-    options.effectiveProxy.source === "global" &&
-    hasProxyUrlFields(options.effectiveProxy)
+    (options.effectiveProxy.source !== "global" || hasProxyUrlFields(options.effectiveProxy))
   ) {
     const proxyEnv = applyProxyEnv(
       stripMrAuthEnv(options.baseEnv),

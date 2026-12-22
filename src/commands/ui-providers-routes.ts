@@ -111,6 +111,7 @@ function buildDraftProviderForProbe(
     ...(body?.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
     ...(body?.base_url !== undefined ? { base_url: body.base_url } : {}),
     ...(body?.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
+    ...(body?.proxy !== undefined ? { proxy: body.proxy } : {}),
   };
   try {
     return normalizeApiProviderConfig(merged, id);
@@ -249,6 +250,7 @@ export function createProvidersRouteHandler(
           ...(body.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
           ...(body.base_url !== undefined ? { base_url: body.base_url } : {}),
           ...(body.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
+          ...(body.proxy !== undefined ? { proxy: body.proxy } : {}),
           ...(body.models !== undefined ? { models: body.models } : {}),
           ...(body.execution_models !== undefined
             ? { execution_models: body.execution_models }

@@ -89,7 +89,7 @@ function pickNonEmptyProxyFields(src: Required<ProxyFields>): ProxyFields {
   return out;
 }
 
-function normalizeCliProxy(raw: unknown): UiCliProxy {
+export function normalizeCliProxy(raw: unknown): UiCliProxy {
   const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const mode: CliProxyMode = src.mode === "custom" || src.mode === "direct" ? src.mode : "inherit";
   return { mode, ...readProxyFields(src) };
@@ -146,7 +146,7 @@ function serializeProxyDraft(proxy: UiGlobalProxy): GlobalProxySettings {
   return { enabled: proxy.enabled === true, ...pickNonEmptyProxyFields(proxy) };
 }
 
-function serializeCliProxyDraft(cliProxy: UiCliProxy): CliProxySettings {
+export function serializeCliProxyDraft(cliProxy: UiCliProxy): CliProxySettings {
   const mode = cliProxy.mode || "inherit";
   return mode === "custom" ? { mode: "custom", ...pickNonEmptyProxyFields(cliProxy) } : { mode };
 }

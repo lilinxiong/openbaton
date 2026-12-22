@@ -23,6 +23,7 @@ import {
   draftFromStatus,
   mergeFetchedModels,
   normalizeProvidersCollection,
+  validateProviderProxy,
   type ProviderDraft,
 } from "./draftHelpers";
 import {
@@ -227,6 +228,8 @@ export function useProvidersController({
     if (!cleanId || !cleanUrl) {
       throw new Error(t("providerValidationError"));
     }
+    const proxyError = validateProviderProxy(current.proxy, t);
+    if (proxyError) throw new Error(proxyError);
     const res = await saveProvider(token, cleanId, buildSavePayload(current, extra));
     const saved = res.provider;
     setProviders((prev) => {
@@ -279,6 +282,7 @@ export function useProvidersController({
         base_url: saved.base_url,
         protocol: saved.protocol,
         anthropic_auth: saved.anthropic_auth,
+        proxy: saved.proxy,
         model: saved.triage_models[0] || saved.review_models[0] || saved.models[0],
       });
       if (res.balance) {
@@ -316,7 +320,7 @@ export function useProvidersController({
   const handleRefreshBalance = async () => {
     if (!draft || balanceLoadingId === draft.id) return;
     const targetId = draft.id.trim();
-    if (!targetId) return;
+    if (!targetId || validateProviderProxy(draft.proxy, t)) return;
     setBalanceLoadingId(targetId);
     try {
       const res = await fetchProviderBalance(token, targetId, {
@@ -324,6 +328,7 @@ export function useProvidersController({
         base_url: draft.base_url.trim(),
         protocol: draft.protocol,
         preset: draft.preset,
+        proxy: buildSavePayload(draft).proxy,
       });
       setBalanceByProviderId((prev) => ({ ...prev, [targetId]: res }));
     } catch (err) {
@@ -353,6 +358,7 @@ export function useProvidersController({
         base_url: saved.base_url,
         protocol: saved.protocol,
         anthropic_auth: saved.anthropic_auth,
+        proxy: saved.proxy,
       });
       if (res.provider) {
         setProviders((prev) => {

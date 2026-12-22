@@ -85,6 +85,7 @@ export interface ApiProviderConfig {
   protocol: ApiProviderProtocol;
   anthropic_auth?: "x-api-key" | "bearer";
   base_url: string;
+  proxy?: CliProxySettings;
   enabled?: boolean;
   models: string[];
   execution_models: string[];

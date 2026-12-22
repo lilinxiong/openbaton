@@ -185,7 +185,7 @@ baton config --ui
   in `~/.baton/mr-secrets.json`), test connections, fetch models, assign
   priority-ordered models across 5 work modes (`execution`, `implementation`,
   `investigation`, `review`, `triage`), toggle providers globally, and check
-  live balance/quota (DeepSeek, Kimi, Xiaomi MiMo).
+  live balance/quota (DeepSeek, Kimi, Xiaomi MiMo). Each provider can inherit the global proxy (default), configure a custom proxy, or force a direct connection for its API requests.
   For Custom Anthropic gateways, include the version in the base URL (e.g. `https://example.com/anthropic/v1`). Baton appends `/models` or `/messages`. Authentication defaults to `x-api-key`. For Bearer gateways select `Authorization: Bearer` (`anthropic_auth = "bearer"`) and enter the raw token in API Key.
   **Rollback to 3.0** — Stop the current UI and run every 3.0 command with a separate home (e.g. `HOME="$HOME/baton-3.0" /path/to/3.0/baton init`). Version 3.0 drops `anthropic_auth` when saving. Resume the newer CLI with the original home.
 - **Plugins (`--tab plugins`):** manage external AI code review plugins—currently

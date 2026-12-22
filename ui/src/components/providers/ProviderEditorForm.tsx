@@ -1,5 +1,6 @@
 /** @jsxImportSource preact */
 import type { Dispatch, StateUpdater } from "preact/hooks";
+import { ProxyFieldsForm } from "../ProxyFieldsForm";
 import { formatFetchedAt } from "../../i18n";
 import type {
   ApiProviderPresetId,
@@ -12,6 +13,7 @@ import type {
 import {
   formatCurrencyAmount,
   quotaSeverityClass,
+  validateProviderProxy,
   type ProviderDraft,
 } from "./draftHelpers";
 import {
@@ -101,6 +103,7 @@ export function ProviderEditorForm({
     );
   }
 
+  const proxyError = validateProviderProxy(draft.proxy, t);
   const supportsBal = providerSupportsBalanceUi(draft);
   const bal = balanceByProviderId[draft.id];
   const consoleUrl = bal?.consoleUrl || resolveConsoleUrlUi(draft, presets);
@@ -172,7 +175,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm"
               id="btn-provider-test-conn"
-              disabled={testing || fetchingModels || saving || !draft.base_url.trim()}
+              disabled={testing || fetchingModels || saving || Boolean(proxyError) || !draft.base_url.trim()}
               onClick={onTestConnection}
             >
               {testing ? t("providerTestingConnBtn") : t("providerTestConnBtn")}
@@ -181,7 +184,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm"
               id="btn-provider-fetch-models"
-              disabled={fetchingModels || testing || saving || !draft.base_url.trim()}
+              disabled={fetchingModels || testing || saving || Boolean(proxyError) || !draft.base_url.trim()}
               onClick={onFetchModels}
             >
               {fetchingModels ? t("providerFetchingModelsBtn") : t("providerFetchModelsBtn")}
@@ -190,7 +193,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm btn-primary"
               id="btn-provider-save"
-              disabled={saving || fetchingModels || !draft.id.trim() || !draft.base_url.trim()}
+              disabled={saving || fetchingModels || Boolean(proxyError) || !draft.id.trim() || !draft.base_url.trim()}
               onClick={onSave}
             >
               {saving ? t("providerSavingBtn") : t("providerSaveBtn")}
@@ -378,6 +381,34 @@ export function ProviderEditorForm({
             )}
           </div>
           <div class="field full">
+            <label class="field-label" htmlFor="provider-proxy-mode">{t("providerProxyTitle")}</label>
+            <select
+              id="provider-proxy-mode"
+              class="select"
+              value={draft.proxy.mode}
+              onChange={(e) => {
+                const mode = e.currentTarget.value as typeof draft.proxy.mode;
+                setDraft((prev) => prev ? { ...prev, proxy: { ...prev.proxy, mode } } : prev);
+              }}
+            >
+              <option value="inherit">{t("proxyModeInherit")}</option>
+              <option value="custom">{t("proxyModeCustom")}</option>
+              <option value="direct">{t("proxyModeDirect")}</option>
+            </select>
+            <div class="field-hint">{t("providerProxyHint")}</div>
+            {proxyError && <div class="field-error" role="alert">{proxyError}</div>}
+            {draft.proxy.mode === "custom" && (
+              <ProxyFieldsForm
+                idPrefix="provider-proxy"
+                values={draft.proxy}
+                t={t}
+                onChange={(key, value) =>
+                  setDraft((prev) => prev ? { ...prev, proxy: { ...prev.proxy, [key]: value } } : prev)
+                }
+              />
+            )}
+          </div>
+          <div class="field full">
             <div class="provider-balance-strip" id="provider-balance-strip">
               <div class="provider-balance-main">
                 <span class="field-label" style={{ marginBottom: 0 }}>
@@ -488,7 +519,7 @@ export function ProviderEditorForm({
                     type="button"
                     class="btn btn-sm"
                     id="btn-provider-refresh-balance"
-                    disabled={isBalLoading || !hasKeyAvailable || !draft.base_url.trim()}
+                    disabled={isBalLoading || !hasKeyAvailable || Boolean(proxyError) || !draft.base_url.trim()}
                     onClick={onRefreshBalance}
                   >
                     {isBalLoading

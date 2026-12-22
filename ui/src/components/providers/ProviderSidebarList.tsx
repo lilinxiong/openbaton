@@ -148,6 +148,8 @@ export function ProviderSidebarList({
                   <div class="provider-list-item-meta">
                     <span class="badge mono">{p.id}</span>
                     <span class="badge">{p.protocol}</span>
+                    {p.proxy?.mode === "custom" && <span class="badge custom">{t("badgeCustomProxy")}</span>}
+                    {p.proxy?.mode === "direct" && <span class="badge direct">{t("badgeDirect")}</span>}
                     {!isEnabled ? (
                       <span class="badge provider-disabled-badge">
                         {t("providerDisabledBadge")}

@@ -152,6 +152,14 @@ function serializeProvidersConfig(
       protocol: provider.protocol,
       ...(provider.anthropic_auth ? { anthropic_auth: provider.anthropic_auth } : {}),
       base_url: provider.base_url,
+      ...(provider.proxy && shouldSerializeCliProxy(provider.proxy)
+        ? {
+            proxy: {
+              mode: provider.proxy.mode,
+              ...serializeProxyFields(provider.proxy),
+            },
+          }
+        : {}),
       ...(provider.enabled === false ? { enabled: false } : {}),
       models: [...provider.models],
       execution_models: [...provider.execution_models],

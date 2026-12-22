@@ -1,5 +1,6 @@
 import * as v from "valibot";
 import { isRecord } from "../../types.js";
+import { hasProxyUrlFields, normalizeCliProxy, shouldSerializeCliProxy } from "../proxy.js";
 import {
   nullableField,
   nullableTrimmedStringSchema,
@@ -208,6 +209,19 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
     `providers.${id}.allowed_hosts`,
   );
 
+  let proxy: ApiProviderConfig["proxy"];
+  if (raw.proxy != null) {
+    try {
+      const normalized = normalizeCliProxy(raw.proxy, id);
+      if (normalized.mode === "custom" && !hasProxyUrlFields(normalized)) {
+        throw new Error(`providers.${id}.proxy custom mode requires at least one of http_proxy, https_proxy, or all_proxy`);
+      }
+      if (shouldSerializeCliProxy(normalized)) proxy = normalized;
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message.replace(`cli.${id}.proxy`, `providers.${id}.proxy`) : String(error));
+    }
+  }
+
   const modelLists = {} as Record<(typeof PROVIDER_MODEL_LIST_FIELDS)[number], string[]>;
   for (const field of PROVIDER_MODEL_LIST_FIELDS) {
     modelLists[field] = validateProviderModelList(raw[field], `providers.${id}.${field}`);
@@ -220,6 +234,7 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
     protocol,
     ...(anthropicAuth ? { anthropic_auth: anthropicAuth } : {}),
     base_url,
+    ...(proxy ? { proxy } : {}),
     ...(enabled === false ? { enabled: false } : {}),
     ...modelLists,
     ...(disclaimer_accepted_at ? { disclaimer_accepted_at } : {}),

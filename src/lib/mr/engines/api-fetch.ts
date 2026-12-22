@@ -203,8 +203,7 @@ export function createSdkFetch(params: {
     if (
       !fetchOverride &&
       effectiveProxy &&
-      effectiveProxy.source === "global" &&
-      hasProxyUrlFields(effectiveProxy)
+      (effectiveProxy.source !== "global" || hasProxyUrlFields(effectiveProxy))
     ) {
       const proxyEnv = applyProxyEnv(stripMrAuthEnv(baseEnv), effectiveProxy);
       const res = await postJsonViaCurl({

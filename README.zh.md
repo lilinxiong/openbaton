@@ -126,7 +126,7 @@ baton config --ui
 
 - **效率概览（Insights）**：展示卸载调度次数、主上下文隔离度、Worker 实际用量与缓存命中率、等效旗舰节省估算、每日趋势交互图表（基于 `uPlot`）、模型用量排行，以及可展开的 Root → Worker 调度记录树。
 - **Agent 工作台**：支持 **Antigravity**、**Codex** 等已接入宿主的模型目录搜索与刷新、4 类工作模式池（`execution` / `implementation` / `investigation` / `review`）拖拽与快捷编排、最大并发数配置与实时并发探测，以及按宿主自定义或继承代理。
-- **模型供应商（`--tab providers`）**：集中管理第三方 API 供应商（内置 **DeepSeek**、**Kimi (Moonshot)**、**Xiaomi MiMo**、**OpenAI**、**Anthropic**、**Gemini** 与**自定义**预设），API Key 以 `0o600` 权限本地保存于 `~/.baton/mr-secrets.json`，支持连通性测试、拉取模型池、5 类工作模式（`execution` / `implementation` / `investigation` / `review` / `triage`）按优先级分配、全局启停开关，以及余额/额度实时查询（支持 DeepSeek、Kimi、Xiaomi MiMo）。
+- **模型供应商（`--tab providers`）**：集中管理第三方 API 供应商（内置 **DeepSeek**、**Kimi (Moonshot)**、**Xiaomi MiMo**、**OpenAI**、**Anthropic**、**Gemini** 与**自定义**预设），API Key 以 `0o600` 权限本地保存于 `~/.baton/mr-secrets.json`，支持连通性测试、拉取模型池、5 类工作模式（`execution` / `implementation` / `investigation` / `review` / `triage`）按优先级分配、全局启停开关，以及余额/额度实时查询（支持 DeepSeek、Kimi、Xiaomi MiMo）。每个供应商的 API 请求均可独立选择跟随全局代理（默认）、自定义代理或强制直连。
   使用自定义 Anthropic 网关时，基础 URL 应包含版本号（例如 `https://example.com/anthropic/v1`）。Baton 会追加 `/models` 或 `/messages`。认证请求头默认为 `x-api-key`。如网关要求 Bearer 认证，请选择 `Authorization: Bearer`（`anthropic_auth = "bearer"`），在 API Key 中填写不含前缀的令牌。
   **回退到 3.0** 时，先停止当前 UI，为所有 3.0 命令指定独立的 HOME（例如 `HOME="$HOME/baton-3.0" /path/to/3.0/baton init`）。3.0 保存时会丢弃 `anthropic_auth`。恢复新版后使用原 HOME。
 - **插件管理（`--tab plugins`）**：管理外部 AI 代码审阅插件（当前内置 **CodeRabbit Review**，`coderabbit --agent`），支持 CLI 安装、更新、健康检查、卸载、OAuth / API Key 登录与切换账号、免责声明确认，以及默认拒绝的双重确认 Git 域名白名单。
