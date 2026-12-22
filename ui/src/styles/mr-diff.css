@@ -276,17 +276,30 @@
       border-radius: 0;
     }
     .mr-context-expand {
-      display: block;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
       width: 100%;
-      padding: 5px 10px;
+      min-height: 36px;
+      padding: 8px 12px;
       border: 0;
       border-top: 1px solid var(--border);
       border-bottom: 1px solid var(--border);
       background: var(--bg-subtle);
       color: var(--accent);
-      font-size: 11px;
-      text-align: left;
+      font-size: 13px;
+      font-weight: 600;
+      text-align: center;
       cursor: pointer;
+      box-sizing: border-box;
+    }
+    .mr-context-expand kbd {
+      padding: 1px 5px;
+      border: 1px solid currentColor;
+      border-radius: 4px;
+      font-size: 11px;
+      line-height: 1.4;
     }
     .mr-context-expand:hover {
       background: var(--diff-hunk-bg);

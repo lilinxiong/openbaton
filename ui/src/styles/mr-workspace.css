@@ -133,8 +133,14 @@
       gap: 8px;
       flex-wrap: wrap;
     }
-    .mr-top-banner {
-      margin: 8px 14px 0;
+    .notice.mr-top-banner {
+      margin: 0;
+      padding: 6px 12px;
+      border-width: 0 0 1px;
+      border-bottom-color: var(--border);
+      border-radius: 0;
+      min-width: 0;
+      overflow-wrap: anywhere;
       flex-shrink: 0;
     }
 

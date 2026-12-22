@@ -1,5 +1,6 @@
 import { batch } from "@preact/signals";
 import { useEffect } from "preact/hooks";
+import { activateContextButton } from "../diff/context-shortcuts";
 import { matchesShortcut } from "../shortcuts";
 import { DEFAULT_DIFF_FONT_SIZE, type MrViewPrefsLocal } from "../viewPrefs";
 import { isEditableEventTarget } from "./helpers";
@@ -109,6 +110,16 @@ export function useMrShortcuts(params: {
           e.preventDefault();
           updateViewPref({ wrapLines: !store.refs.viewPrefs.wrapLines });
         }
+        return;
+      }
+
+      if (inEditable) return;
+      if (matchesShortcut(e, activeShortcuts.expand_context_before)) {
+        if (activateContextButton("before")) e.preventDefault();
+        return;
+      }
+      if (matchesShortcut(e, activeShortcuts.expand_context_after)) {
+        if (activateContextButton("after")) e.preventDefault();
       }
     };
     window.addEventListener("keydown", onKeyDown);
