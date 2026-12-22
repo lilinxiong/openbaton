@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { prepareMr, streamLoadMr } from "../ui/src/api/mr";
-import { startMrPreparation } from "../ui/src/components/mr/workspace/mrPreparation";
+import { shouldDeferAutoReview, startMrPreparation } from "../ui/src/components/mr/workspace/mrPreparation";
 import { createMrWorkspaceStore } from "../ui/src/components/mr/workspace/mrSignals";
-import type { MrSnapshot } from "../ui/src/types";
+import type { MrConfigResponse, MrSnapshot } from "../ui/src/types";
 import { DEFAULT_MR_VIEW_PREFS } from "../ui/src/components/mr/viewPrefs";
 
 
@@ -38,6 +38,39 @@ describe("Remote-first MR preparation", () => {
       { url: "/api/mr/load", body: { url: snapshot.url, refresh: false, remoteFirst: true } },
       { url: "/api/mr/prepare", body: { canonicalUrl: snapshot.canonicalUrl, headSha: "head" } },
     ]);
+  });
+
+  test("only defers engine batches requiring repository preparation", () => {
+    const config = (enabled: boolean, kind: string, id: string) => ({
+      engines: [{ enabled, kind, id }],
+    }) as MrConfigResponse;
+    expect(shouldDeferAutoReview(true, config(true, "plugin", "coderabbit"))).toBe(true);
+    expect(shouldDeferAutoReview(false, config(true, "plugin", "coderabbit"))).toBe(false);
+    expect(shouldDeferAutoReview(true, config(false, "plugin", "coderabbit"))).toBe(false);
+    expect(shouldDeferAutoReview(true, config(true, "api-key", "other"))).toBe(false);
+  });
+
+  test("invokes the deferred callback only for a successful current preparation", async () => {
+    let resolve!: (response: Response) => void;
+    globalThis.fetch = (() => new Promise<Response>((done) => { resolve = done; })) as typeof fetch;
+    const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
+    store.snapshot.value = snapshot;
+    let launches = 0;
+    const start = () => startMrPreparation(store, "", snapshot, store.refs.loadRequestSeq, () => { launches++; });
+    start();
+    expect(launches).toBe(0);
+    resolve(Response.json({ state: "error", error: "clone failed" }));
+    await Bun.sleep(0);
+    expect(launches).toBe(0);
+    start();
+    resolve(Response.json({ state: "ready", localRepoStatus: { state: "aligned" } }));
+    await Bun.sleep(0);
+    expect(launches).toBe(1);
+    start();
+    store.refs.loadRequestSeq++;
+    resolve(Response.json({ state: "ready" }));
+    await Bun.sleep(0);
+    expect(launches).toBe(1);
   });
 
   test("applies repository status and ignores a stale response", async () => {

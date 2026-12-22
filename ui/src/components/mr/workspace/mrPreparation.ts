@@ -1,14 +1,25 @@
 import { batch } from "@preact/signals";
 import { prepareMr } from "../../../api";
-import type { MrSnapshot } from "../../../types";
+import type { MrConfigResponse, MrSnapshot } from "../../../types";
 import type { MrWorkspaceStore } from "./mrSignals";
+
+export function shouldDeferAutoReview(
+  prepareLocal: boolean,
+  config: MrConfigResponse,
+): boolean {
+  return prepareLocal && config.engines.some(
+    (engine) => engine.enabled && engine.kind === "plugin" && engine.id === "coderabbit",
+  );
+}
 
 export function startMrPreparation(
   store: MrWorkspaceStore,
   token: string,
   snapshot: MrSnapshot,
   seq: number,
+  onReady?: () => void,
 ): void {
+  store.refs.prepareAbort?.abort();
   const controller = new AbortController();
   store.refs.prepareAbort = controller;
   const request = { canonicalUrl: snapshot.canonicalUrl, headSha: snapshot.head.sha };
@@ -31,11 +42,12 @@ export function startMrPreparation(
           if (current) store.snapshot.value = { ...current, localRepoStatus: result.localRepoStatus };
         }
       });
+      if (result.state === "ready" && isCurrent()) onReady?.();
       if (result.state === "preparing") {
         const timer = setTimeout(() => {
           controller.signal.removeEventListener("abort", cancelTimer);
           if (isCurrent()) void poll();
-        }, 2000);
+        }, 750);
         const cancelTimer = () => clearTimeout(timer);
         controller.signal.addEventListener("abort", cancelTimer, { once: true });
       }

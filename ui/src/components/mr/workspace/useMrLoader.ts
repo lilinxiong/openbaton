@@ -18,7 +18,7 @@ import type {
 import type { FileReviewRuntimeState } from "../DiffViewer";
 import { hydrateReviewsFromLoadResponse, isSameMrUrl } from "./helpers";
 import type { MrWorkspaceStore } from "./mrSignals";
-import { startMrPreparation } from "./mrPreparation";
+import { shouldDeferAutoReview, startMrPreparation } from "./mrPreparation";
 import { useMrLfsAndSync } from "./useMrLfsAndSync";
 
 export function useMrLoader(params: {
@@ -341,29 +341,40 @@ export function useMrLoader(params: {
           store.selectedPath.value = nextSelected;
         });
 
-        if (prepareLocal) {
-          startMrPreparation(store, token, res.snapshot, seq);
-        }
+        const reviewSeq = store.refs.activeReviewSeq;
+        const autoReview = () => {
+          const config = store.configData.peek() ?? latestConfig;
+          const snapshot = store.snapshot.peek();
+          if (
+            store.refs.loadRequestSeq !== seq ||
+            store.refs.activeReviewSeq !== reviewSeq ||
+            store.mrReviewSession.peek() ||
+            !snapshot ||
+            !config?.config.enabled ||
+            !config.config.auto_review ||
+            store.reviewProgress.peek()?.status === "cancelled" ||
+            !hasUncachedReviewableFiles(snapshot, store.reviewsByPath.peek(), config, store.triageByPath.peek())
+          ) return;
 
-        if (
-          latestConfig?.config.enabled &&
-          latestConfig.config.auto_review &&
-          res.reviewProgress?.status !== "cancelled" &&
-          hasUncachedReviewableFiles(res.snapshot, hydrated, latestConfig, nextTriages)
-        ) {
+          const progress = store.reviewProgress.peek();
           const canResume = Boolean(
-            res.reviewProgress &&
-              res.reviewProgress.headSha === res.snapshot.head.sha &&
-              res.reviewProgress.status !== "completed" &&
-              res.reviewProgress.reviewedPaths.length > 0 &&
-              res.reviewProgress.remainingCount > 0,
+            progress &&
+              progress.headSha === snapshot.head.sha &&
+              progress.status !== "completed" &&
+              progress.reviewedPaths.length > 0 &&
+              progress.remainingCount > 0,
           );
           startHolisticMrReview({
             force: false,
             ...(canResume ? { resume: true } : {}),
-            priorityPath: nextSelected ?? undefined,
+            priorityPath: store.selectedPath.peek() ?? undefined,
           });
+        };
+        const deferAutoReview = latestConfig && shouldDeferAutoReview(prepareLocal, latestConfig);
+        if (prepareLocal) {
+          startMrPreparation(store, token, res.snapshot, seq, deferAutoReview ? autoReview : undefined);
         }
+        if (!deferAutoReview) autoReview();
       } catch (err) {
         if (
           store.refs.loadRequestSeq !== seq ||
