@@ -6,6 +6,7 @@ import {
   getCachedMrSnapshot,
   invalidateMrSnapshotCache,
   loadMrSnapshot,
+  MrRevisionMismatchError,
   type MrLoadFilesChunkInfo,
   type MrLoadMetaInfo,
   type MrLoadProgressInfo,
@@ -170,6 +171,8 @@ export function registerMrLoadRoutes(
     if (body.remoteFirst !== undefined && typeof body.remoteFirst !== "boolean") {
       throw new HttpError(400, "remoteFirst must be a boolean");
     }
+    const expectedHeadSha = body.expectedHeadSha === undefined ? undefined : requireNonEmptyString(body.expectedHeadSha, "expectedHeadSha");
+    const expectedBaseSha = body.expectedBaseSha === undefined ? undefined : requireNonEmptyString(body.expectedBaseSha, "expectedBaseSha");
     const parsed = safeParseMrUrl(rawUrl);
     const savedConfig = loadSavedConfigOptional(cwd, env);
     const acceptHeader = c.req.header("accept") ?? "";
@@ -181,6 +184,8 @@ export function registerMrLoadRoutes(
         const result = await loadMrSnapshot(rawUrl, {
           refresh: body.refresh === true,
           remoteFirst: body.remoteFirst === true,
+          expectedHeadSha,
+          expectedBaseSha,
           workspaceDirs: savedConfig?.mr?.workspace_dirs ?? [],
           cwd,
           env,
@@ -202,6 +207,7 @@ export function registerMrLoadRoutes(
         if (error instanceof MrAuthRequiredError) {
           return authRequiredResponse(c, error, parsed.canonicalUrl);
         }
+        if (error instanceof MrRevisionMismatchError) throw new HttpError(409, error.message);
         const message = redactProxyCredentials(
           error instanceof Error ? error.message : String(error),
         );
@@ -219,6 +225,8 @@ export function registerMrLoadRoutes(
         const result = await loadMrSnapshot(rawUrl, {
           refresh: body.refresh === true,
           remoteFirst: body.remoteFirst === true,
+          expectedHeadSha,
+          expectedBaseSha,
           workspaceDirs: savedConfig?.mr?.workspace_dirs ?? [],
           cwd,
           env,
@@ -293,7 +301,9 @@ export function registerMrLoadRoutes(
         const message = redactProxyCredentials(
           error instanceof Error ? error.message : String(error),
         );
-        write({ type: "error", error: message });
+        write({ type: "error", error: message,
+          ...(error instanceof MrRevisionMismatchError ? { code: "MR_REVISION_MISMATCH" } : {}),
+        });
       },
       onFinally: () => {
         store.close();

@@ -100,6 +100,8 @@ export interface MrRefreshStats {
 export interface LoadMrSnapshotOptions {
   refresh?: boolean;
   remoteFirst?: boolean;
+  expectedHeadSha?: string;
+  expectedBaseSha?: string;
   workspaceDirs?: string[];
   cwd?: string;
   homeDir?: string;
@@ -121,6 +123,13 @@ export interface LoadMrSnapshotOptions {
   onProgress?: (info: MrLoadProgressInfo) => void;
   onMeta?: (meta: MrLoadMetaInfo) => void;
   onFilesChunk?: (chunk: MrLoadFilesChunkInfo) => void;
+}
+
+export class MrRevisionMismatchError extends Error {
+  constructor() {
+    super("MR revision changed; reload before preparing the local diff");
+    this.name = "MrRevisionMismatchError";
+  }
 }
 
 export interface LoadMrSnapshotResult {
@@ -479,7 +488,9 @@ export async function loadMrSnapshot(
   const nowMs = options?.nowMs ?? Date.now();
   const ttlMs = options?.ttlMs ?? MR_SNAPSHOT_CACHE_TTL_MS;
 
-  if (!options?.refresh && !options?.remoteFirst) {
+  const guarded = options?.expectedHeadSha !== undefined || options?.expectedBaseSha !== undefined;
+  const guardedHydration = guarded && !options?.remoteFirst;
+  if (!options?.refresh && !options?.remoteFirst && !guarded) {
     const cachedResult = await tryLoadFromCache(parsed.canonicalUrl, nowMs, ttlMs, options);
     if (cachedResult) return cachedResult;
   }
@@ -520,6 +531,14 @@ export async function loadMrSnapshot(
       ? await fetchGitHubPrMetadata(parsed, auth, { fetchImpl: options?.fetchImpl })
       : null;
   const meta = (gitlabMeta ?? githubMeta)!;
+  checkAborted(options?.signal);
+  // A background hydration must only operate on the provider revision from
+  // which the preview was created. GitHub metadata uses the target tip here;
+  // its local diff resolves the merge base after this validation.
+  if ((options?.expectedHeadSha !== undefined && options.expectedHeadSha !== meta.head.sha) ||
+      (options?.expectedBaseSha !== undefined && options.expectedBaseSha !== meta.base.sha)) {
+    throw new MrRevisionMismatchError();
+  }
 
   // A cached diff is reusable only while both ends still match the remote MR.
   if (options?.remoteFirst && !options.refresh) {
@@ -552,6 +571,9 @@ export async function loadMrSnapshot(
   );
 
   checkAborted(options?.signal);
+  if (guardedHydration && (!repoDir || !meta.base.sha || !meta.head.sha)) {
+    throw new Error("Local MR diff is unavailable for this revision");
+  }
   // On reopening a previously refreshed MR, keep the exact local patches.
   // Replacing them with truncated provider diffs would discard read/review state.
   let indexed: MrFileDiff[] | undefined;
@@ -570,7 +592,7 @@ export async function loadMrSnapshot(
   }
   const initialSource: MrSnapshot["source"] =
     !options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api";
-  options?.onMeta?.({
+  const emitMeta = (baseSha: string, source: MrSnapshot["source"]) => options?.onMeta?.({
     url: url.trim(),
     canonicalUrl: parsed.canonicalUrl,
     platform: parsed.platform,
@@ -579,11 +601,12 @@ export async function loadMrSnapshot(
     iid: parsed.iid,
     title: meta.title,
     webUrl: meta.webUrl,
-    base: meta.base,
+    base: { ...meta.base, sha: baseSha },
     head: meta.head,
     repoFound: Boolean(repoDir),
-    source: initialSource,
+    source,
   });
+  if (!guardedHydration) emitMeta(meta.base.sha, initialSource);
 
   let files: MrFileDiff[] | null = indexed ?? null;
   if (indexed) await emitFilesInChunks(parsed.canonicalUrl, indexed, options);
@@ -621,6 +644,7 @@ export async function loadMrSnapshot(
       effectiveBaseSha = localResult.resolvedBaseSha;
       source = "hybrid";
       checkAborted(options?.signal);
+      if (guardedHydration) emitMeta(effectiveBaseSha, source);
       options?.onProgress?.({
         stage: "computing_diff",
         message: `Parsed ${files.length} changed files`,
@@ -632,6 +656,7 @@ export async function loadMrSnapshot(
       if (isAbortError(error, options?.signal)) {
         throw error;
       }
+      if (guardedHydration) throw new Error("Local MR diff is unavailable for this revision");
       files = null;
     }
   }

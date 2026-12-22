@@ -685,7 +685,11 @@ process.exit(res.status ?? 1);
     const headSha = runGitChecked(["rev-parse", "HEAD"], repoDir);
 
     const prUrl = "https://github.com/org/gh-proj/pull/77";
-    const result = await loadMrSnapshot(prUrl, {
+    const metadataBases: string[] = [];
+    const load = () => loadMrSnapshot(prUrl, {
+      expectedHeadSha: headSha,
+      expectedBaseSha: targetTipSha,
+      onMeta: meta => metadataBases.push(meta.base.sha),
       homeDir: home,
       env,
       workspaceDirs: [root],
@@ -706,8 +710,14 @@ process.exit(res.status ?? 1);
       },
     });
 
+    const result = await load();
     assert.equal(result.snapshot.source, "hybrid");
     assert.equal(result.snapshot.base.sha, mergeBaseSha);
+    // Guard compares provider target SHA; metadata and final local patches use
+    // their effective merge base, including if a hybrid result is cached.
+    const second = await load();
+    assert.equal(second.snapshot.base.sha, mergeBaseSha);
+    assert.deepEqual(metadataBases, [mergeBaseSha, mergeBaseSha]);
     assert.deepEqual(
       result.snapshot.files.map((f) => `${f.status}:${f.path}`),
       ["A:pr-file.ts"],
