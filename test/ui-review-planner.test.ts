@@ -3,6 +3,7 @@ import { test } from "bun:test";
 import { buildConnectionTestPayload, buildSavePayload, draftFromStatus } from "../ui/src/components/providers/draftHelpers";
 import { buildMrSettingsPayload, plannerDraft, isMrSettingsDirty } from "../ui/src/components/mr/settings/types";
 import { DEFAULT_MR_SHORTCUTS } from "../ui/src/components/mr/shortcuts";
+import { resolveFunnelTabs } from "../ui/src/components/mr/workspace/MrFunnelPopover";
 import { nextReviewPlan, ReviewPlanPanel } from "../ui/src/components/mr/workspace/ReviewPlanPanel";
 import { computeMrReviewDrift } from "../ui/src/components/mr/workspace/helpers";
 import type { ApiProviderStatus, MrConfigResponse, MrReviewConfigSnapshot } from "../ui/src/types";
@@ -122,4 +123,31 @@ test("planner records activity and keeps a retryable failure through stream term
     assert.ok(text.includes("timeout"));
     assert.ok(text.includes(t("plannerRetry")));
   }
+});
+
+test("funnel follows the current stage until an available tab is selected manually", () => {
+  const base = {
+    manualTab: null,
+    showPlannerStage: true,
+    showSynthesisStage: true,
+    planner: null,
+    synthStatus: "waiting" as const,
+    prefilterRunning: true,
+  };
+  assert.equal(resolveFunnelTabs(base).activeTab, "prefilter");
+  const planning = {
+    ...base,
+    planner: nextReviewPlan(null, { type: "planner_start", totalFiles: 3, providerId: "provider", model: "model" }),
+    prefilterRunning: false,
+  };
+  assert.equal(resolveFunnelTabs(planning).activeTab, "planner");
+  const failed = { ...planning, planner: nextReviewPlan(planning.planner, { type: "planner_error", error: "timeout" }) };
+  assert.equal(resolveFunnelTabs(failed).activeTab, "planner");
+  const deep = { ...base, prefilterRunning: false };
+  assert.equal(resolveFunnelTabs(deep).activeTab, "deep");
+  const synthesis = { ...deep, synthStatus: "running" as const };
+  assert.equal(resolveFunnelTabs(synthesis).activeTab, "synthesis");
+  assert.deepEqual(resolveFunnelTabs({ ...synthesis, manualTab: "all" }), { liveTab: "synthesis", activeTab: "all" });
+  assert.equal(resolveFunnelTabs({ ...deep, manualTab: "planner", showPlannerStage: false }).activeTab, "deep");
+  assert.equal(resolveFunnelTabs({ ...deep, manualTab: "synthesis", showSynthesisStage: false }).activeTab, "deep");
 });

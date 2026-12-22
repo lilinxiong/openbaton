@@ -10,7 +10,7 @@ import type {
 import type { FunnelStageFilter } from "../FileTreeSidebar";
 
 export type MrSubView = "review" | "settings";
-export type FunnelInspectorTab = FunnelStageFilter | "synthesis";
+export type FunnelInspectorTab = FunnelStageFilter | "planner" | "synthesis";
 
 export interface MrWorkspaceProps {
   token: string;

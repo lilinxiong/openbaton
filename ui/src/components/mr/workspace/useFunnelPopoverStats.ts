@@ -1,5 +1,5 @@
 import { batch } from "@preact/signals";
-import { useCallback, useEffect, useMemo } from "preact/hooks";
+import { useCallback, useMemo } from "preact/hooks";
 import type {
   MrSnapshot,
   ReviewHunkItem,
@@ -91,7 +91,6 @@ export function useFunnelPopoverStats(params: {
   const { store, snapshot, t, onUpdateViewPref } = params;
   const configData = store.configData.value;
   const readPaths = store.readPaths.value;
-  const activeFunnelStageTab = store.activeFunnelStageTab.value;
   const funnelStats = store.funnelStats.value;
   const funnelProgress = store.funnelProgress.value;
   const triageByPath = store.triageByPath.value;
@@ -187,12 +186,6 @@ export function useFunnelPopoverStats(params: {
       mrReviewSession?.synthesisError ||
       mrReviewSession?.synthesisPendingConfirmation,
   );
-
-  useEffect(() => {
-    if (!showSynthesisStage && activeFunnelStageTab === "synthesis") {
-      store.activeFunnelStageTab.value = "deep";
-    }
-  }, [showSynthesisStage, activeFunnelStageTab, store]);
 
   const configuredSynthEngine = useMemo(() => {
     const id = configData?.config.synthesizer_engine_id;
@@ -344,7 +337,6 @@ export function useFunnelPopoverStats(params: {
   return {
     configData,
     readPaths,
-    activeFunnelStageTab,
     funnelStats,
     funnelProgress,
     mrReviewSession,

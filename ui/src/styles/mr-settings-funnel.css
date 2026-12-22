@@ -389,7 +389,7 @@
       padding-top: 8px;
     }
 
-    /* Interactive 4-stage Funnel Inspector */
+    /* Review funnel tabs */
     .mr-popover-status {
       width: min(500px, 94vw);
     }
@@ -417,37 +417,6 @@
       border-color: var(--accent);
       color: var(--accent);
     }
-    .mr-funnel-stage-pill.is-l2 {
-      border-color: var(--info-border);
-      color: var(--accent);
-    }
-    .mr-funnel-stage-pill.is-l2.active {
-      background: var(--info-bg);
-      border-color: var(--accent);
-    }
-    .mr-funnel-stage-pill.is-synthesis {
-      border-color: rgba(110, 86, 207, 0.35);
-      color: var(--chart-purple);
-    }
-    .mr-funnel-stage-pill.is-synthesis.active {
-      background: rgba(110, 86, 207, 0.12);
-      border-color: var(--chart-purple);
-      color: var(--chart-purple);
-    }
-    .mr-funnel-stage-pill.is-warn {
-      border-color: var(--warning);
-      color: var(--warning);
-    }
-    .mr-funnel-stage-pill.is-error {
-      border-color: var(--danger);
-      color: var(--danger);
-    }
-    .mr-funnel-stage-pill.is-error.active {
-      background: var(--danger-bg);
-      border-color: var(--danger);
-      color: var(--danger);
-    }
-
     .mr-funnel-status-dot {
       display: inline-block;
       width: 6px;

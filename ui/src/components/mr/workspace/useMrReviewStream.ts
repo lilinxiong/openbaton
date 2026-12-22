@@ -257,7 +257,6 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
     batch(() => {
       store.summaryDismissed.value = false;
       store.infoNotice.value = null;
-      store.activeFunnelStageTab.value = "synthesis";
       store.mrReviewSession.value = {
         reviewId,
         headSha: snap.head.sha,
@@ -343,7 +342,6 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
           modalDismissed: true,
         },
       };
-      store.activeFunnelStageTab.value = "synthesis";
     });
   }, [store]);
 

@@ -37,7 +37,6 @@ import { resolveShortcuts } from "../shortcuts";
 import type { MrViewPrefsLocal } from "../viewPrefs";
 import { basenameOfPath, computeMrReviewDrift, countNonNoneItems } from "./helpers";
 import type {
-  FunnelInspectorTab,
   MrFunnelProgress,
   MrLoadProgressState,
   MrReviewSessionState,
@@ -108,7 +107,6 @@ export interface MrWorkspaceStore {
   reviewPlan: Signal<ReviewPlanState>;
   funnelProgress: Signal<MrFunnelProgress | null>;
   funnelStageFilter: Signal<FunnelStageFilter>;
-  activeFunnelStageTab: Signal<FunnelInspectorTab | null>;
 
   localSyncBusy: Signal<boolean>;
   localSyncError: Signal<string | null>;
@@ -213,7 +211,6 @@ export function createMrWorkspaceStore(
   const triageByPath = signal<Map<string, FileTriageEntry>>(new Map());
   const funnelProgress = signal<MrFunnelProgress | null>(null);
   const funnelStageFilter = signal<FunnelStageFilter>("all");
-  const activeFunnelStageTab = signal<FunnelInspectorTab | null>("deep");
 
   const localSyncBusy = signal<boolean>(false);
   const localSyncError = signal<string | null>(null);
@@ -546,7 +543,6 @@ export function createMrWorkspaceStore(
     reviewPlan: signal<ReviewPlanState>(null),
     funnelProgress,
     funnelStageFilter,
-    activeFunnelStageTab,
     localSyncBusy,
     localSyncError,
     dismissedSyncKey,

@@ -1,5 +1,7 @@
 /** @jsxImportSource preact */
-import { ReviewPlanPanel } from "./ReviewPlanPanel";
+import { ReviewPlanPanel, type ReviewPlanState } from "./ReviewPlanPanel";
+import { useState } from "preact/hooks";
+import type { FunnelInspectorTab } from "./types";
 import { batch } from "@preact/signals";
 import type { MrSnapshot, TranslateFn } from "../../../types";
 import type { MrViewPrefsLocal } from "../viewPrefs";
@@ -9,7 +11,7 @@ import { FunnelSynthesisTab } from "./FunnelSynthesisTab";
 import { basenameOfPath, isFileReviewCovered } from "./helpers";
 import { canRetryMrEngine } from "./retryMrEngine";
 import { canRunWholeMrReview, useMrStore } from "./mrSignals";
-import { formatEngineStatusLabel, useFunnelPopoverStats } from "./useFunnelPopoverStats";
+import { formatEngineStatusLabel, useFunnelPopoverStats, type SynthStatus } from "./useFunnelPopoverStats";
 
 export interface MrFunnelPopoverProps {
   t: TranslateFn;
@@ -30,6 +32,27 @@ export interface MrFunnelPopoverProps {
   onNextRiskJump: () => void;
 }
 
+export function resolveFunnelTabs({
+  manualTab, showPlannerStage, showSynthesisStage, synthStatus, planner, prefilterRunning,
+}: {
+  manualTab: FunnelInspectorTab | null;
+  showPlannerStage: boolean;
+  showSynthesisStage: boolean;
+  synthStatus: SynthStatus;
+  planner: ReviewPlanState;
+  prefilterRunning: boolean;
+}): { liveTab: FunnelInspectorTab; activeTab: FunnelInspectorTab } {
+  const liveTab = synthStatus === "running" || synthStatus === "awaiting_confirmation" || synthStatus === "error"
+    ? "synthesis"
+    : planner?.type === "planner_start" || planner?.type === "planner_error"
+      ? "planner"
+      : prefilterRunning ? "prefilter" : "deep";
+  const activeTab = manualTab &&
+    (manualTab !== "planner" || showPlannerStage) &&
+    (manualTab !== "synthesis" || showSynthesisStage) ? manualTab : liveTab;
+  return { liveTab, activeTab };
+}
+
 export function MrFunnelPopover({
   t,
   snapshot,
@@ -48,7 +71,6 @@ export function MrFunnelPopover({
   const {
     configData,
     readPaths,
-    activeFunnelStageTab,
     funnelStats,
     funnelProgress,
     mrReviewSession,
@@ -79,6 +101,14 @@ export function MrFunnelPopover({
     showUpdateReview,
     driftSummaryText,
   } = useFunnelPopoverStats({ store, snapshot, t, onUpdateViewPref });
+
+  const showPlannerStage = Boolean(planner || configData?.config.funnel?.planner_enabled);
+  const [manualTab, selectTab] = useState<FunnelInspectorTab | null>(null);
+  const { liveTab, activeTab: activeFunnelStageTab } = resolveFunnelTabs({
+    manualTab, showPlannerStage, showSynthesisStage, synthStatus, planner,
+    prefilterRunning: isFunnelL1Running ||
+      Boolean(mrReviewSession?.streamError && resolvedL1Diagnostics.status === "running"),
+  });
 
   const enabledIds = enabledEngines.map(e => e.id);
   const allReused = !mrReviewSession && store.refreshSummary.value && !showUpdateReview &&
@@ -139,7 +169,7 @@ export function MrFunnelPopover({
             aria-selected={activeFunnelStageTab === "all"}
             class={`mr-funnel-stage-pill ${activeFunnelStageTab === "all" ? "active" : ""}`}
             onClick={() => {
-              store.activeFunnelStageTab.value = activeFunnelStageTab === "all" ? null : "all";
+              selectTab("all");
             }}
           >
             <span class="mono">{t("mrFunnelStatTotal", { count: funnelStats.total })}</span>
@@ -160,8 +190,7 @@ export function MrFunnelPopover({
                   : ""
             }`}
             onClick={() => {
-              store.activeFunnelStageTab.value =
-                activeFunnelStageTab === "prefilter" ? null : "prefilter";
+              selectTab("prefilter");
             }}
           >
             {isFunnelL1Running ? (
@@ -182,15 +211,12 @@ export function MrFunnelPopover({
             </span>
           </button>
           <span class="mr-funnel-arrow">→</span>
-          {(planner || configData?.config.funnel?.planner_enabled) && <>
+          {showPlannerStage && <>
             <button type="button" id="btn-funnel-stage-planner"
-              class={`mr-funnel-stage-pill ${planner?.type === "planner_start" ? "active" : ""}`}
-              disabled={!planner}
-              onClick={() => {
-                const panel = document.getElementById("mr-review-plan");
-                if (panel instanceof HTMLDetailsElement) panel.open = true;
-                panel?.scrollIntoView({ block: "nearest" });
-              }}>
+              role="tab"
+              aria-selected={activeFunnelStageTab === "planner"}
+              class={`mr-funnel-stage-pill ${activeFunnelStageTab === "planner" ? "active" : ""}`}
+              onClick={() => selectTab("planner")}>
               {planner?.type === "planner_start" && <span class="mr-mini-spinner" aria-hidden="true" />}
               {planner?.type === "planner_done" ? t("plannerBatches", { count: planner.plan.tasks.length })
                 : planner?.type === "planner_error" && planner.error ? t("plannerFailedStatus") : t("plannerLabel")}
@@ -202,11 +228,12 @@ export function MrFunnelPopover({
             id="btn-funnel-stage-deep"
             role="tab"
             aria-selected={activeFunnelStageTab === "deep"}
-            class={`mr-funnel-stage-pill is-l2 ${activeFunnelStageTab === "deep" ? "active" : ""}`}
+            class={`mr-funnel-stage-pill ${activeFunnelStageTab === "deep" ? "active" : ""}`}
             onClick={() => {
-              store.activeFunnelStageTab.value = activeFunnelStageTab === "deep" ? null : "deep";
+              selectTab("deep");
             }}
           >
+            {liveTab === "deep" && mrReviewSession?.running && <span class="mr-mini-spinner" aria-hidden="true" />}
             <span class="mono">
               {t("mrFunnelStatDeep", {
                 done: reviewedCount,
@@ -222,7 +249,7 @@ export function MrFunnelPopover({
                 id="btn-funnel-stage-synthesis"
                 role="tab"
                 aria-selected={activeFunnelStageTab === "synthesis"}
-                class={`mr-funnel-stage-pill is-synthesis ${
+                class={`mr-funnel-stage-pill ${
                   activeFunnelStageTab === "synthesis" ? "active" : ""
                 } ${
                   synthStatus === "error"
@@ -232,8 +259,7 @@ export function MrFunnelPopover({
                       : ""
                 }`}
                 onClick={() => {
-                  store.activeFunnelStageTab.value =
-                    activeFunnelStageTab === "synthesis" ? null : "synthesis";
+                  selectTab("synthesis");
                 }}
               >
                 {synthStatus === "running" ? (
@@ -249,7 +275,7 @@ export function MrFunnelPopover({
           )}
         </div>
 
-        <ReviewPlanPanel
+        {activeFunnelStageTab === "planner" && <ReviewPlanPanel
           t={t}
           state={store.reviewPlan.value}
           covered={(path) => enabledIds.length > 0 && isFileReviewCovered(
@@ -257,26 +283,12 @@ export function MrFunnelPopover({
           )}
           onSelect={selectFileFromPopover}
           onRetry={mrReviewSession?.running ? undefined : onRetryPlanner}
-        />
+        />}
 
         {activeFunnelStageTab === "all" && (
           <div class="mr-funnel-inspector" id="mr-funnel-inspector-all">
             <div class="mr-funnel-inspector-desc">
               {t("mrFunnelAllInspectorDesc", { total: funnelStats.total })}
-            </div>
-            <div class="mr-funnel-inspector-chips">
-              <span class="badge mono">
-                {t("mrFunnelStatPrefilter", {
-                  count: funnelStats.l0Filtered + funnelStats.l1Filtered,
-                })}
-              </span>
-              <span class="badge custom mono">
-                {t("mrFunnelStatDeep", {
-                  done: reviewedCount,
-                  total: funnelStats.deepCrFiles,
-                })}
-              </span>
-              {showSynthesisStage && <span class="badge mono">{synthesisPillLabel}</span>}
             </div>
             <div class="mr-funnel-inspector-footer">
               <button
@@ -334,14 +346,14 @@ export function MrFunnelPopover({
           />
         )}
 
-        {funnelProgress?.message && isFunnelL1Running && (
+        {activeFunnelStageTab === "prefilter" && funnelProgress?.message && isFunnelL1Running && (
           <div class="field-hint">
             {funnelProgress.message}
             {activeFocusFile ? ` (${activeFocusFile})` : ""}
           </div>
         )}
 
-        {isFunnelL1Running && funnelProgress?.l1CachedCount !== undefined && (
+        {activeFunnelStageTab === "prefilter" && isFunnelL1Running && funnelProgress?.l1CachedCount !== undefined && (
           <div class="field-hint mono">
             {t("mrFunnelL1Counts", {
               input: funnelProgress.l1InputCount ?? 0,
@@ -350,185 +362,188 @@ export function MrFunnelPopover({
             })}
           </div>
         )}
-        {plan && (
-          <div class="field-hint mono">
-            {t("mrL2RoundPlan", {
-              total: plan.totalFiles,
-              review: plan.reviewFiles,
-              reused: plan.reusedFiles,
-            })}
-          </div>
-        )}
-        {mrReviewSession?.isIncremental && (
-          <div class="field-hint">{t("mrIncrementalScopeHint")}</div>
-        )}
-        <div class="mr-popover-section-label">{t("mrPopoverEnginesTitle")}</div>
-        {engineEntries.length === 0 ? (
-          <div class="field-hint">{t("mrPopoverNoActiveEngines")}</div>
-        ) : (
-          <div class="mr-popover-engine-list">
-            {engineEntries.map((eng) => {
-              const roundTotal = eng.roundTotalFiles;
-              const roundDone = eng.roundReviewedFiles ?? 0;
-              const roundRemaining = roundTotal === undefined ? 0 : Math.max(0, roundTotal - roundDone);
-              const reused = eng.reusedFiles ?? 0;
-              const hasProgress =
-                Boolean(eng.totalFiles && eng.totalFiles > 0) &&
-                (eng.status === "running" || eng.status === "done" || (eng.doneFiles ?? 0) > 0);
-              const pct =
-                eng.status === "done"
-                  ? 100
-                  : eng.totalFiles && eng.totalFiles > 0
-                    ? Math.min(100, Math.round(((eng.doneFiles ?? 0) / eng.totalFiles) * 100))
-                    : 0;
-              const waitingForPlanner = planner?.type === "planner_start" || planner?.type === "planner_error";
-              const label = waitingForPlanner && (eng.status === "pending" || eng.status === "error")
-                ? t("plannerWaitingEngine")
-                : eng.status !== "pending"
-                ? formatEngineStatusLabel(eng, t)
-                : !mrReviewSession?.running
-                  ? t(allReused && configData?.config.mode === "cross_review" ? "mrEngineReused" : "mrEngineIdle")
-                  : t(isFunnelL1Running ? "mrEngineWaitingPrefilter" : "mrEngineWaitingSchedule");
-              return (
-                <div key={eng.engineId} class="mr-popover-engine-row">
-                  <div class="mr-popover-engine-top">
-                    <div class="mr-popover-engine-main">
-                      <strong>{eng.engineName}</strong>
-                      {eng.model && <span class="badge mono">{eng.model}</span>}
-                      <span
-                        class={`badge ${
-                          eng.status === "running"
-                            ? "custom"
-                            : eng.status === "done"
-                              ? "enabled"
-                              : eng.status === "error" && !waitingForPlanner
-                                ? "danger"
-                                : eng.status === "skipped"
-                                  ? "mr-engine-skipped-badge"
-                                  : ""
-                        }`}
-                      >
-                        {eng.status === "running" && (
-                          <span class="mr-mini-spinner" aria-hidden="true" />
-                        )}{" "}
-                        {label}
-                      </span>
-                    </div>
-                    <div class="mr-popover-engine-meta">
-                      {eng.findingsCount > 0 && <span class="badge custom">{eng.findingsCount}</span>}
-                      {eng.riskCounts &&
-                        (eng.riskCounts.high > 0 ||
-                          eng.riskCounts.medium > 0 ||
-                          eng.riskCounts.low > 0 ||
-                          (eng.riskCounts.unknown ?? 0) > 0) && (
-                          <span class="mr-engine-risk-counts">
-                            {eng.riskCounts.high > 0 && (
-                              <span
-                                class="mr-risk-pill mr-risk-pill-p0 mono"
-                                title={t("mrRiskTitleP0")}
-                              >
-                                {t("mrRiskBadgeP0")} {eng.riskCounts.high}
-                              </span>
-                            )}
-                            {eng.riskCounts.medium > 0 && (
-                              <span
-                                class="mr-risk-pill mr-risk-pill-p1 mono"
-                                title={t("mrRiskTitleP1")}
-                              >
-                                {t("mrRiskBadgeP1")} {eng.riskCounts.medium}
-                              </span>
-                            )}
-                            {eng.riskCounts.low > 0 && (
-                              <span
-                                class="mr-risk-pill mr-risk-pill-p2 mono"
-                                title={t("mrRiskTitleP2")}
-                              >
-                                {t("mrRiskBadgeP2")} {eng.riskCounts.low}
-                              </span>
-                            )}
-                            {(eng.riskCounts.unknown ?? 0) > 0 && (
-                              <span
-                                class="mr-risk-pill mr-risk-pill-unknown mono"
-                                title={t("mrRiskTitleUnknown")}
-                              >
-                                {t("mrRiskBadgeUnknown")} {eng.riskCounts.unknown}
-                              </span>
-                            )}
-                          </span>
-                        )}
-                      {hasProgress && eng.totalFiles !== undefined && (
-                        <span class="field-hint mono">
-                          {eng.doneFiles ?? 0}/{eng.totalFiles}
+        {activeFunnelStageTab === "deep" && <>
+          {plan && (
+            <div class="field-hint mono">
+              {t("mrL2RoundPlan", {
+                total: plan.totalFiles,
+                review: plan.reviewFiles,
+                reused: plan.reusedFiles,
+              })}
+            </div>
+          )}
+          {mrReviewSession?.isIncremental && (
+            <div class="field-hint">{t("mrIncrementalScopeHint")}</div>
+          )}
+          <div class="mr-popover-section-label">{t("mrPopoverEnginesTitle")}</div>
+          {engineEntries.length === 0 ? (
+            <div class="field-hint">{t("mrPopoverNoActiveEngines")}</div>
+          ) : (
+            <div class="mr-popover-engine-list">
+              {engineEntries.map((eng) => {
+                const roundTotal = eng.roundTotalFiles;
+                const roundDone = eng.roundReviewedFiles ?? 0;
+                const roundRemaining = roundTotal === undefined ? 0 : Math.max(0, roundTotal - roundDone);
+                const reused = eng.reusedFiles ?? 0;
+                const hasProgress =
+                  Boolean(eng.totalFiles && eng.totalFiles > 0) &&
+                  (eng.status === "running" || eng.status === "done" || (eng.doneFiles ?? 0) > 0);
+                const pct =
+                  eng.status === "done"
+                    ? 100
+                    : eng.totalFiles && eng.totalFiles > 0
+                      ? Math.min(100, Math.round(((eng.doneFiles ?? 0) / eng.totalFiles) * 100))
+                      : 0;
+                const waitingForPlanner = planner?.type === "planner_start" || planner?.type === "planner_error";
+                const label = waitingForPlanner && (eng.status === "pending" || eng.status === "error")
+                  ? t("plannerWaitingEngine")
+                  : eng.status !== "pending"
+                  ? formatEngineStatusLabel(eng, t)
+                  : !mrReviewSession?.running
+                    ? t(allReused && configData?.config.mode === "cross_review" ? "mrEngineReused" : "mrEngineIdle")
+                    : t(isFunnelL1Running ? "mrEngineWaitingPrefilter" : "mrEngineWaitingSchedule");
+                return (
+                  <div key={eng.engineId} class="mr-popover-engine-row">
+                    <div class="mr-popover-engine-top">
+                      <div class="mr-popover-engine-main">
+                        <strong>{eng.engineName}</strong>
+                        {eng.model && <span class="badge mono">{eng.model}</span>}
+                        <span
+                          class={`badge ${
+                            eng.status === "running"
+                              ? "custom"
+                              : eng.status === "done"
+                                ? "enabled"
+                                : eng.status === "error" && !waitingForPlanner
+                                  ? "danger"
+                                  : eng.status === "skipped"
+                                    ? "mr-engine-skipped-badge"
+                                    : ""
+                          }`}
+                        >
+                          {eng.status === "running" && (
+                            <span class="mr-mini-spinner" aria-hidden="true" />
+                          )}{" "}
+                          {label}
                         </span>
-                      )}
-                      {eng.status === "running" &&
-                        eng.clusterIndex !== undefined &&
-                        eng.totalClusters !== undefined &&
-                        eng.totalClusters > 0 && (
+                      </div>
+                      <div class="mr-popover-engine-meta">
+                        {eng.findingsCount > 0 && <span class="badge custom">{eng.findingsCount}</span>}
+                        {eng.riskCounts &&
+                          (eng.riskCounts.high > 0 ||
+                            eng.riskCounts.medium > 0 ||
+                            eng.riskCounts.low > 0 ||
+                            (eng.riskCounts.unknown ?? 0) > 0) && (
+                            <span class="mr-engine-risk-counts">
+                              {eng.riskCounts.high > 0 && (
+                                <span
+                                  class="mr-risk-pill mr-risk-pill-p0 mono"
+                                  title={t("mrRiskTitleP0")}
+                                >
+                                  {t("mrRiskBadgeP0")} {eng.riskCounts.high}
+                                </span>
+                              )}
+                              {eng.riskCounts.medium > 0 && (
+                                <span
+                                  class="mr-risk-pill mr-risk-pill-p1 mono"
+                                  title={t("mrRiskTitleP1")}
+                                >
+                                  {t("mrRiskBadgeP1")} {eng.riskCounts.medium}
+                                </span>
+                              )}
+                              {eng.riskCounts.low > 0 && (
+                                <span
+                                  class="mr-risk-pill mr-risk-pill-p2 mono"
+                                  title={t("mrRiskTitleP2")}
+                                >
+                                  {t("mrRiskBadgeP2")} {eng.riskCounts.low}
+                                </span>
+                              )}
+                              {(eng.riskCounts.unknown ?? 0) > 0 && (
+                                <span
+                                  class="mr-risk-pill mr-risk-pill-unknown mono"
+                                  title={t("mrRiskTitleUnknown")}
+                                >
+                                  {t("mrRiskBadgeUnknown")} {eng.riskCounts.unknown}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        {hasProgress && eng.totalFiles !== undefined && (
                           <span class="field-hint mono">
-                            {t("mrEngineBatchProgress", {
-                              index: eng.clusterIndex,
-                              total: eng.totalClusters,
-                            })}
+                            {eng.doneFiles ?? 0}/{eng.totalFiles}
                           </span>
                         )}
-                      {eng.currentPath && eng.status === "running" && (
-                        <span class="field-hint mono" title={eng.currentPath}>
-                          {basenameOfPath(eng.currentPath)}
-                        </span>
-                      )}
+                        {eng.status === "running" &&
+                          eng.clusterIndex !== undefined &&
+                          eng.totalClusters !== undefined &&
+                          eng.totalClusters > 0 && (
+                            <span class="field-hint mono">
+                              {t("mrEngineBatchProgress", {
+                                index: eng.clusterIndex,
+                                total: eng.totalClusters,
+                              })}
+                            </span>
+                          )}
+                        {eng.currentPath && eng.status === "running" && (
+                          <span class="field-hint mono" title={eng.currentPath}>
+                            {basenameOfPath(eng.currentPath)}
+                          </span>
+                        )}
+                      </div>
                     </div>
+                    {hasProgress && (eng.status === "running" || eng.status === "done") && (
+                      <div class="mr-progress-track">
+                        <div
+                          class={`mr-progress-fill ${eng.status === "done" ? "is-done" : ""}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                    )}
+                    {(roundTotal !== undefined || reused > 0) && (
+                      <div class="field-hint mono">
+                        {roundTotal === undefined
+                          ? t("mrRoundReusedOnly", { reused })
+                          : t("mrRoundEngineProgress", {
+                              reviewed: roundDone,
+                              remaining: roundRemaining,
+                              reused,
+                            })}
+                      </div>
+                    )}
+                    {eng.status === "skipped" && eng.message && (
+                      <div class="mr-engine-skipped-msg" title={eng.message}>
+                        {eng.message}
+                      </div>
+                    )}
+                    {(!waitingForPlanner && (eng.retryPending || canRetryMrEngine(store, eng.engineId))) && (
+                      <button type="button" class="btn btn-sm" disabled={eng.retryPending}
+                        onClick={() => onRetryEngine(eng.engineId)}>
+                        {t(eng.retryPending ? "mrEngineRetryPending" : "mrEngineRetry")}
+                      </button>
+                    )}
+                    {eng.retryError && (
+                      <div class="field-error mr-engine-error-msg">{eng.retryError}</div>
+                    )}
+                    {eng.error && (
+                      <span class="field-error mr-engine-error-msg" title={eng.error}>
+                        {eng.error}
+                      </span>
+                    )}
                   </div>
-                  {hasProgress && (eng.status === "running" || eng.status === "done") && (
-                    <div class="mr-progress-track">
-                      <div
-                        class={`mr-progress-fill ${eng.status === "done" ? "is-done" : ""}`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  )}
-                  {(roundTotal !== undefined || reused > 0) && (
-                    <div class="field-hint mono">
-                      {roundTotal === undefined
-                        ? t("mrRoundReusedOnly", { reused })
-                        : t("mrRoundEngineProgress", {
-                            reviewed: roundDone,
-                            remaining: roundRemaining,
-                            reused,
-                          })}
-                    </div>
-                  )}
-                  {eng.status === "skipped" && eng.message && (
-                    <div class="mr-engine-skipped-msg" title={eng.message}>
-                      {eng.message}
-                    </div>
-                  )}
-                  {(!waitingForPlanner && (eng.retryPending || canRetryMrEngine(store, eng.engineId))) && (
-                    <button type="button" class="btn btn-sm" disabled={eng.retryPending}
-                      onClick={() => onRetryEngine(eng.engineId)}>
-                      {t(eng.retryPending ? "mrEngineRetryPending" : "mrEngineRetry")}
-                    </button>
-                  )}
-                  {eng.retryError && (
-                    <div class="field-error mr-engine-error-msg">{eng.retryError}</div>
-                  )}
-                  {eng.error && (
-                    <span class="field-error mr-engine-error-msg" title={eng.error}>
-                      {eng.error}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                );
+              })}
+            </div>
+          )}
 
-        {(mrReviewSession?.synthesisError || mrReviewSession?.streamError) && (
+        </>}
+        {activeFunnelStageTab === liveTab && mrReviewSession?.streamError &&
+          planner?.type !== "planner_error" && !mrReviewSession.synthesisError && (
           <div class="notice error mr-engine-error-msg">
-            {mrReviewSession.synthesisError || mrReviewSession.streamError}
+            {mrReviewSession.streamError}
           </div>
         )}
-        {!mrReviewSession?.running && canResumeReview && reviewProgress && (
+        {activeFunnelStageTab === "deep" && !mrReviewSession?.running && canResumeReview && reviewProgress && (
           <div class="notice info mr-checkpoint-notice">
             {t("mrResumeCheckpointHint", {
               done: reviewProgress.reviewedPaths.length,
@@ -537,7 +552,7 @@ export function MrFunnelPopover({
             })}
           </div>
         )}
-        {showUpdateReview && (
+        {activeFunnelStageTab === "all" && showUpdateReview && (
           <div class="notice info mr-drift-notice" role="status">
             {driftSummaryText}
           </div>

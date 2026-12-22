@@ -57,7 +57,7 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
   onSelect: (path: string) => void;
   onRetry?: () => void;
 }) {
-  if (!state) return null;
+  if (!state) return <div class="mr-funnel-inspector">{t("plannerWaitingEngine")}</div>;
   if (state.type === "planner_start") {
     return <div id="mr-review-plan" class="mr-funnel-inspector" role="status"><strong>{t("plannerLabel")}</strong>
       <div class="field-hint">{t("plannerRunning", {
@@ -76,7 +76,7 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
   const tasks = state.plan.tasks;
   const active = new Set(Object.values(state.active));
   return (
-    <details class="mr-funnel-inspector" id="mr-review-plan">
+    <details class="mr-funnel-inspector" id="mr-review-plan" open>
       <summary style={{ cursor: "pointer" }}>{t("plannerBatches", { count: tasks.length })}</summary>
       <div style={{ maxHeight: "36vh", overflowY: "auto", overflowWrap: "anywhere" }}>
         {tasks.map(task => {
