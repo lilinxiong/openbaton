@@ -5,7 +5,7 @@ import type { SnapshotCacheEntry } from "../export/snapshot-cache.js";
 import { getCachedMrSnapshot } from "../export/snapshot-cache.js";
 import type { MrLocalRepoStatus } from "../types.js";
 import { buildGitExtraHeadersForAuth, buildGitLabBasicAuthHeader, runGitAsync, type GitProgress } from "./exec.js";
-import { safeGitFilterArgs } from "./filter-config.js";
+import { NO_GIT_CREDENTIAL_ARGS, nonInteractiveGitEnv, safeGitFilterArgs } from "./filter-config.js";
 import { expandHomeDir, findLocalRepo } from "./repo-discovery.js";
 
 import { initializeReviewRepo } from "./review-init.js";
@@ -27,7 +27,7 @@ const jobs = new WeakMap<SnapshotCacheEntry, { key: string; status: MrPreparatio
 const activeProjects = new Set<string>();
 
 async function git(args: string[], env?: NodeJS.ProcessEnv, onProgress?: (progress: GitProgress) => void): Promise<string> {
-  const result = await runGitAsync(args, { env, onProgress, timeoutMs: 30 * 60_000 });
+  const result = await runGitAsync([...NO_GIT_CREDENTIAL_ARGS, ...args], { env: nonInteractiveGitEnv(env), onProgress, timeoutMs: 30 * 60_000 });
   if (result.status !== 0) {
     // Keep remote URLs, server output and credentials out of the UI error.
     throw new Error(`git ${args.includes("clone") ? "clone" : args.includes("fetch") ? "fetch" : "checkout preparation"} failed${result.timedOut ? " (timed out)" : ""}`);
@@ -48,7 +48,7 @@ async function prepare(
   const httpsRemote = `https://${host}/${projectPath}.git`;
   const httpsHeader = platform === "gitlab" && cached.auth.token ? buildGitLabBasicAuthHeader(cached.auth.token) : buildGitExtraHeadersForAuth(platform, cached.auth)[0];
   const httpsArgs = httpsHeader ? [`--config-env=http.https://${host}/.extraHeader=BATON_MR_HTTP_HEADER`] : [];
-  const gitEnv = { ...(env ?? process.env), GIT_SSH_COMMAND: "ssh -o BatchMode=yes", GIT_LFS_SKIP_SMUDGE: "1", LC_ALL: "C" };
+  const gitEnv = { ...nonInteractiveGitEnv(env), GIT_SSH_COMMAND: "ssh -o BatchMode=yes", GIT_LFS_SKIP_SMUDGE: "1", LC_ALL: "C" };
   const httpsEnv = { ...gitEnv, BATON_MR_HTTP_HEADER: httpsHeader ?? "" };
   await git(["check-ref-format", `refs/heads/${branch}`], gitEnv);
   setStage("discover");
@@ -196,12 +196,11 @@ export function requestMrRepositoryPreparation(
       if (localRepoStatus.state !== "aligned" || !localRepoStatus.repoDir) {
         throw new Error("Local repository is not aligned with the MR head");
       }
-      const notes = await initializeReviewRepo(localRepoStatus.repoDir, gitEnv, setStage, onProgress,
-        cached.auth.token ? {
-          remoteUrl: `https://${host}/${projectPath}.git`,
-          username: cached.snapshot.platform === "gitlab" ? "oauth2" : "x-access-token",
-          token: cached.auth.token,
-        } : undefined);
+      const notes = await initializeReviewRepo(localRepoStatus.repoDir, gitEnv, setStage, onProgress, {
+        remoteUrl: `https://${host}/${projectPath}.git`,
+        username: cached.snapshot.platform === "gitlab" ? "oauth2" : "x-access-token",
+        token: cached.auth.token,
+      });
       const current = getCachedMrSnapshot(canonicalUrl, Date.now(), Number.POSITIVE_INFINITY);
       if (current && current.snapshot.head.sha === head.sha) {
         jobs.set(current, job);

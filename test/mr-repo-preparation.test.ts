@@ -270,7 +270,8 @@ it("uses transient LFS credentials only for the matching HTTPS origin and report
     const env = {
       ...process.env, HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
       GIT_CONFIG_COUNT: "0", GIT_EXEC_PATH: executables,
-      BATON_TEST_EXPECTED_REMOTE: remote, BATON_TEST_LFS_MARKER: path.join(root, "result"),
+      BATON_TEST_EXPECTED_REMOTE: remote, BATON_TEST_EXPECTED_ENDPOINT: remote + "/info/lfs", BATON_TEST_LFS_MARKER: path.join(root, "result"),
+      GIT_ASKPASS: path.join(root, "unavailable-askpass"), SSH_ASKPASS: path.join(root, "unavailable-ssh-askpass"),
     };
     const git = (...args: string[]) => {
       const result = runGit(["-C", repo, ...args], { env });
@@ -283,21 +284,42 @@ it("uses transient LFS credentials only for the matching HTTPS origin and report
     git("remote", "add", "origin", remote);
     const credentialStore = path.join(root, "credential-store");
     git("config", "credential.helper", `store --file=${credentialStore}`);
+    git("config", `credential.${remote}.helper`, `store --file=${credentialStore}`);
+    git("config", "core.askpass", path.join(root, "unavailable-askpass"));
+    git("config", "lfs.remote.autodetect", "true");
+    git("config", "lfs.remote.searchall", "true");
+    git("config", "remote.lfsdefault", "untrusted");
+    git("config", "lfs.skipdownloaderrors", "true");
     git("config", "lfs.url", "https://other.example.test/lfs");
     git("config", "remote.origin.lfsurl", "https://other.example.test/lfs");
     fs.writeFileSync(path.join(repo, ".gitattributes"), "*.dat filter=lfs\n");
+    fs.writeFileSync(path.join(repo, ".lfsconfig"), "[lfs]\n\turl = https://other.example.test/lfs\n");
     git("add", ".");
     git("commit", "-m", "fixture");
     fs.writeFileSync(path.join(executables, "git-lfs"), `#!/bin/sh
 set -eu
 [ "$1" = install ] && exit 0
 [ "$1" = pull ] && [ "$2" = origin ] || exit 1
+[ -z "\${GIT_ASKPASS:-}" ] && [ -z "\${SSH_ASKPASS:-}" ] && [ "$SSH_ASKPASS_REQUIRE" = never ]
+[ -z "$(git config --get core.askpass)" ]
+endpoint=$(git config --get lfs.url)
+expected="$BATON_TEST_EXPECTED_ENDPOINT"
+if [ "\${BATON_TEST_LFS_SSH_FAIL:-0}" = 1 ]; then
+  if [ "$endpoint" = "$expected" ]; then exit 1; fi
+  expected="$BATON_TEST_EXPECTED_REMOTE/info/lfs"
+fi
+[ "$endpoint" = "$expected" ]
+[ "$(git config --get remote.origin.lfsurl)" = "$expected" ]
+[ "$(git config --get lfs.remote.autodetect)" = false ]
+[ "$(git config --get lfs.remote.searchall)" = false ]
+[ "$(git config --get remote.lfsdefault)" = origin ]
+[ "$(git config --get lfs.skipdownloaderrors)" = false ]
 if [ -z "\${BATON_MR_LFS_TOKEN:-}" ]; then
+  [ -z "$(git config --get credential.helper)" ]
+  [ -z "$(git config --get credential.$BATON_TEST_EXPECTED_REMOTE.helper)" ]
   printf unauthenticated > "$BATON_TEST_LFS_MARKER"
   exit 0
 fi
-[ "$(git config --get lfs.url)" = "$BATON_TEST_EXPECTED_REMOTE/info/lfs" ]
-[ "$(git config --get remote.origin.lfsurl)" = "$BATON_TEST_EXPECTED_REMOTE/info/lfs" ]
 credentials=$(printf 'url=%s\\n\\n' "$BATON_TEST_EXPECTED_REMOTE" | git credential fill)
 case "$credentials" in *"password=$BATON_MR_LFS_TOKEN"*) ;; *) exit 1;; esac
 printf '%s\\n\\n' "$credentials" | git credential approve
@@ -314,9 +336,23 @@ printf authenticated > "$BATON_TEST_LFS_MARKER"
     assert.ok(!fs.readFileSync(path.join(repo, ".git", "config"), "utf8").includes(auth.token));
     assert.equal(fs.existsSync(credentialStore), false);
     await assert.rejects(initializeReviewRepo(repo, { ...env, BATON_TEST_LFS_FAIL: "1" }, undefined, undefined, auth), /Git LFS download failed/);
-    git("remote", "set-url", "origin", `https://${host}/another/project.git`);
-    await initializeReviewRepo(repo, env, undefined, undefined, auth);
+    await initializeReviewRepo(repo, env, undefined, undefined, { ...auth, token: undefined });
     assert.equal(fs.readFileSync(env.BATON_TEST_LFS_MARKER, "utf8"), "unauthenticated");
+    for (const sshRemote of [`git@${host}:group/project.git`, `ssh://git@${host}:2222/group/project.git`]) {
+      git("remote", "set-url", "origin", sshRemote);
+      await initializeReviewRepo(repo, { ...env, BATON_TEST_EXPECTED_ENDPOINT: sshRemote }, undefined, undefined, auth);
+      assert.equal(fs.readFileSync(env.BATON_TEST_LFS_MARKER, "utf8"), "unauthenticated");
+    }
+    const sshRemote = `git@${host}:group/project.git`;
+    git("remote", "set-url", "origin", sshRemote);
+    await initializeReviewRepo(repo, { ...env, BATON_TEST_EXPECTED_ENDPOINT: sshRemote, BATON_TEST_LFS_SSH_FAIL: "1" }, undefined, undefined, auth);
+    assert.equal(fs.readFileSync(env.BATON_TEST_LFS_MARKER, "utf8"), "authenticated");
+    git("remote", "set-url", "origin", remote);
+    git("config", "url.https://other.example.test/lfs.insteadOf", remote + "/info/lfs");
+    await assert.rejects(initializeReviewRepo(repo, env, undefined, undefined, auth), /endpoint is redirected/);
+    git("config", "--unset", "url.https://other.example.test/lfs.insteadOf");
+    git("remote", "set-url", "origin", `https://${host}/another/project.git`);
+    await assert.rejects(initializeReviewRepo(repo, env, undefined, undefined, auth), /origin does not match the MR project/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

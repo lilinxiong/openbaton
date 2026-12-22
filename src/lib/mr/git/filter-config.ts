@@ -1,5 +1,15 @@
 import { runGit } from "./exec.js";
 
+export const NO_GIT_CREDENTIAL_ARGS = ["-c", "credential.helper=", "-c", "core.askpass=", "-c", "credential.interactive=never"];
+
+/** No checkout-controlled helper should receive interactive credentials. */
+export function nonInteractiveGitEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const safe: NodeJS.ProcessEnv = { ...(env ?? process.env), SSH_ASKPASS_REQUIRE: "never" };
+  delete safe.GIT_ASKPASS;
+  delete safe.SSH_ASKPASS;
+  return safe;
+}
+
 /** Resolve effective filter names without reading the worktree or running filters. */
 export function safeGitFilterArgs(repoDir: string, env?: NodeJS.ProcessEnv): string[] {
   const config = runGit(["-C", repoDir, "config", "--includes", "--null", "--name-only", "--list"], {
@@ -19,6 +29,10 @@ export function safeGitFilterArgs(repoDir: string, env?: NodeJS.ProcessEnv): str
     if (match && match[1] !== "lfs") drivers.add(match[1]);
   }
   const args: string[] = [];
+  for (const key of new Set(keys.filter(key => /^credential\.[\s\S]+\.helper$/i.test(key)))) {
+    args.push("-c", `${key}=`);
+  }
+  args.push(...NO_GIT_CREDENTIAL_ARGS);
   for (const driver of drivers) {
     args.push("-c", `filter.${driver}.clean=`, "-c", `filter.${driver}.smudge=`,
       "-c", `filter.${driver}.process=`, "-c", `filter.${driver}.required=false`);

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { safeGitFilterArgs } from "./filter-config.js";
+import { nonInteractiveGitEnv, safeGitFilterArgs } from "./filter-config.js";
 import { redactProxyCredentials } from "../../proxy.js";
 import type { ResolvedHostAuth } from "../auth.js";
 import type { MrLocalRepoStatus, MrPlatform } from "../types.js";
@@ -61,7 +61,7 @@ export function inspectLocalRepoAlignment(
   try {
     const filterArgs = safeGitFilterArgs(repoDir, env);
     const statusRes = runGit(["-C", repoDir, "-c", "core.fsmonitor=false", ...filterArgs, "status", "--porcelain"], {
-      env,
+      env: nonInteractiveGitEnv(env),
       timeoutMs: 3000,
     });
     if (statusRes.status === 0) dirty = statusRes.stdout.trim().length > 0;
