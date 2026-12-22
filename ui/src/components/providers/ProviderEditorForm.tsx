@@ -103,7 +103,7 @@ export function ProviderEditorForm({
     );
   }
 
-  const proxyError = validateProviderProxy(draft.proxy, t);
+  const proxyError = validateProviderProxy(draft.proxy, t, draft.base_url);
   const supportsBal = providerSupportsBalanceUi(draft);
   const bal = balanceByProviderId[draft.id];
   const consoleUrl = bal?.consoleUrl || resolveConsoleUrlUi(draft, presets);

@@ -12,6 +12,7 @@ import {
   stripMrAuthEnv,
 } from "./env-proxy.js";
 import { extractApiResponseText, stripLeadingSseComments } from "./extractors.js";
+import { createIsolatedFetch } from "./isolated-fetch.js";
 import { postJsonViaCurl } from "./http.js";
 import type { InvokeReviewEngineOptions } from "./types.js";
 
@@ -203,7 +204,8 @@ export function createSdkFetch(params: {
     if (
       !fetchOverride &&
       effectiveProxy &&
-      (effectiveProxy.source !== "global" || hasProxyUrlFields(effectiveProxy))
+      effectiveProxy.source === "global" &&
+      hasProxyUrlFields(effectiveProxy)
     ) {
       const proxyEnv = applyProxyEnv(stripMrAuthEnv(baseEnv), effectiveProxy);
       const res = await postJsonViaCurl({
@@ -213,6 +215,7 @@ export function createSdkFetch(params: {
         ...(body !== undefined ? { body } : {}),
         env: proxyEnv,
         timeoutMs,
+        noBuffer: wantsStream,
         idleTimeoutMs: explicitIdleMs,
         totalTimeoutMs: explicitTotalMs,
         signal: externalSignal ?? init?.signal ?? undefined,
@@ -224,7 +227,8 @@ export function createSdkFetch(params: {
       return processBufferedSuccess(res.status, res.text);
     }
 
-    const doFetch = fetchOverride ?? globalThis.fetch;
+    const doFetch = fetchOverride ?? (effectiveProxy && effectiveProxy.source !== "global"
+      ? createIsolatedFetch(effectiveProxy) : globalThis.fetch);
     const controller = new AbortController();
     const idleTimeoutMs = resolveEffectiveIdleTimeoutMs(timeoutMs, explicitIdleMs);
     const totalTimeoutMs = resolveEffectiveTotalTimeoutMs(timeoutMs, explicitTotalMs, explicitIdleMs);

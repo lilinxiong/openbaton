@@ -79,8 +79,12 @@
     "ai": "^7.1.14",
     "diff": "^9.0.0",
     "hono": "^5.0.3",
+    "http-proxy-agent": "^9.1.0",
+    "https-proxy-agent": "^9.1.0",
+    "ipaddr.js": "^2.5.0",
     "picomatch": "^4.0.7",
     "smol-toml": "^1.9.1",
+    "socks-proxy-agent": "^10.1.0",
     "valibot": "^1.6.0",
     "yaml": "^2.9.1"
   }

@@ -85,11 +85,29 @@ function buildProviderSummaries(
   );
 }
 
+function assertExpectedProviderProxy(
+  id: string,
+  savedProvider: ApiProviderConfig | undefined,
+  body: Record<string, unknown> | null,
+): void {
+  if (body?.expected_proxy === undefined) return;
+  let expected: ApiProviderConfig["proxy"];
+  try {
+    expected = normalizeApiProviderConfig({ id, proxy: body.expected_proxy }, id).proxy;
+  } catch (error) {
+    throw new HttpError(400, error instanceof Error ? error.message : String(error));
+  }
+  if (!isDeepStrictEqual(expected, savedProvider?.proxy)) {
+    throw new HttpError(409, "Provider proxy changed. Reload and try again.");
+  }
+}
+
 function buildDraftProviderForProbe(
   id: string,
   savedProvider: ApiProviderConfig | undefined,
   body: Record<string, unknown> | null,
 ): ApiProviderConfig {
+  assertExpectedProviderProxy(id, savedProvider, body);
   if (!savedProvider && !body) {
     throw new HttpError(404, `Provider "${id}" not found`);
   }
@@ -223,6 +241,7 @@ export function createProvidersRouteHandler(
         const savedConfig = loadSavedConfigOptional(cwd, env);
         const baseConfig = savedConfig ?? normalizeConfig({});
         const current = baseConfig.providers?.[id];
+        assertExpectedProviderProxy(id, current, body);
         const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(baseConfig);
 
         let disclaimerAcceptedAt = current?.disclaimer_accepted_at ?? globalDisclaimer;

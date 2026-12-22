@@ -4,6 +4,7 @@ import type {
   ApiProviderStatus,
   SaveProviderRequest,
   UiCliProxy,
+  CliProxySettings,
   TranslateFn,
 } from "../../types";
 import { hasGlobalProxyUrl, validateProxyUrl } from "../ProxyFieldsForm";
@@ -13,6 +14,7 @@ import type { NormalizedPreset } from "./presets";
 export interface ProviderDraft {
   isNew: boolean;
   proxy: UiCliProxy;
+  proxyBaseline: { value: CliProxySettings | null };
   id: string;
   name: string;
   preset: ApiProviderPresetId;
@@ -72,6 +74,7 @@ export function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
   return {
     isNew: false,
     proxy: normalizeCliProxy(provider.proxy),
+    proxyBaseline: { value: provider.proxy ? { ...provider.proxy } : null },
     id: provider.id,
     name: provider.name,
     preset: provider.preset,
@@ -101,7 +104,15 @@ export function applySavedDraft(
   saved: ApiProviderStatus,
 ): ProviderDraft | null {
   // A different draft object means the user edited the form or changed selection during PUT.
-  return active === submitted ? draftFromStatus(saved) : active;
+  if (active === submitted) return draftFromStatus(saved);
+  // Keep concurrent UI edits, but advance the baseline after our own successful PUT.
+  if (active?.id === submitted.id && active.proxyBaseline === submitted.proxyBaseline) {
+    const expectedProxy = saved.proxy ?? null;
+    if (JSON.stringify(expectedProxy) !== JSON.stringify(active.proxyBaseline.value)) {
+      return { ...active, proxyBaseline: { value: expectedProxy } };
+    }
+  }
+  return active;
 }
 
 export function mergeFetchedModels(
@@ -147,6 +158,7 @@ export function draftFromPreset(
   return {
     isNew: true,
     proxy: normalizeCliProxy(undefined),
+    proxyBaseline: { value: null },
     id,
     name: preset.label,
     preset: preset.id,
@@ -169,7 +181,7 @@ export function draftFromPreset(
   };
 }
 
-export function validateProviderProxy(proxy: UiCliProxy, t: TranslateFn): string | null {
+export function validateProviderProxy(proxy: UiCliProxy, t: TranslateFn, baseUrl?: string): string | null {
   if (proxy.mode !== "custom") return null;
   if (!hasGlobalProxyUrl(proxy)) return t("providerProxyRequiredError");
   for (const [key, label] of [
@@ -180,6 +192,18 @@ export function validateProviderProxy(proxy: UiCliProxy, t: TranslateFn): string
     const error = validateProxyUrl(proxy[key], label, t);
     if (error) return error;
   }
+  if (baseUrl && !proxy.all_proxy.trim()) {
+    let scheme: string | undefined;
+    try {
+      scheme = new URL(baseUrl).protocol;
+    } catch {
+      // The base URL has its own validation.
+    }
+    if ((scheme === "https:" && !proxy.https_proxy.trim()) ||
+        (scheme === "http:" && !proxy.http_proxy.trim())) {
+      return t("providerProxySchemeRequiredError", { scheme: scheme.slice(0, -1).toUpperCase() });
+    }
+  }
   return null;
 }
 
@@ -188,6 +212,7 @@ export function buildSavePayload(
   extra?: Partial<SaveProviderRequest>,
 ): SaveProviderRequest {
   return {
+    expected_proxy: current.proxyBaseline.value,
     proxy: serializeCliProxyDraft(current.proxy),
     name: current.name.trim() || current.id.trim(),
     preset: current.preset,

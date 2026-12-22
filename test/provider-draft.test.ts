@@ -69,3 +69,28 @@ it("rejects custom proxy without a usable URL", () => {
   assert.equal(validateProviderProxy({ ...proxy, https_proxy: "http://127.0.0.1:8080" }, t), null);
   assert.equal(validateProviderProxy({ ...proxy, mode: "direct" }, t), null);
 });
+
+it("uses the original normalized proxy as a save precondition until the draft's own PUT succeeds", () => {
+  const original = { mode: "custom" as const, https_proxy: "http://localhost:8080" };
+  const draft = draftFromStatus({ ...saved, proxy: original });
+  const submitted = { ...draft, proxy: { ...draft.proxy, mode: "direct" as const } };
+  assert.deepEqual(buildSavePayload(submitted).expected_proxy, original);
+  const next = { ...saved, proxy: { mode: "direct" as const } };
+  const concurrentEdit = { ...submitted, name: "Edited" };
+  const updated = applySavedDraft(concurrentEdit, submitted, next)!;
+  assert.equal(updated.name, "Edited");
+  assert.deepEqual(buildSavePayload(updated).expected_proxy, next.proxy);
+  const reSelected = draftFromStatus({ ...saved, proxy: original });
+  assert.equal(applySavedDraft(reSelected, submitted, next), reSelected);
+  assert.equal(buildSavePayload(draftFromStatus(saved)).expected_proxy, null);
+  assert.equal(buildSavePayload(draftFromPreset(FALLBACK_PRESETS.custom, [])).expected_proxy, null);
+});
+
+it("checks proxy coverage against the endpoint scheme", () => {
+  const t = (key: string) => key;
+  const proxy = { ...draftFromStatus(saved).proxy, mode: "custom" as const, http_proxy: "http://127.0.0.1:8080" };
+  assert.equal(validateProviderProxy(proxy, t, "https://example.test"), "providerProxySchemeRequiredError");
+  assert.equal(validateProviderProxy(proxy, t, "http://example.test"), null);
+  assert.equal(validateProviderProxy({ ...proxy, all_proxy: "socks5://127.0.0.1:1080" }, t, "https://example.test"), null);
+  assert.equal(validateProviderProxy({ ...proxy, https_proxy: proxy.http_proxy }, t, "https://example.test"), null);
+});
