@@ -77,7 +77,7 @@ async function prepare(
       }
     }
     const dir = repoDir;
-    const filterArgs = safeGitFilterArgs(dir, gitEnv);
+    let filterArgs = safeGitFilterArgs(dir, gitEnv);
     const run = (args: string[], progress = false) => git(["-C", dir, ...filterArgs, ...args], gitEnv, progress ? onProgress : undefined);
     if (!temporary) {
       setStage("check");
@@ -118,6 +118,7 @@ async function prepare(
       const ancestor = await runGitAsync(["-C", dir, "merge-base", "--is-ancestor", `refs/heads/${branch}`, fetched], { env: gitEnv });
       if (ancestor.status !== 0) throw new Error("Local MR branch has commits that are absent from the MR head");
       await run(["switch", "--progress", "--no-guess", "--no-overwrite-ignore", branch], true);
+      filterArgs = safeGitFilterArgs(dir, gitEnv);
       setStage("rebase");
       // The ancestry check guarantees a fast-forward is sufficient. Unlike
       // rebase, merge can explicitly reject overwriting ignored local files.
