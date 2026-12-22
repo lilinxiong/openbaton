@@ -69,6 +69,8 @@ It is **not** a distributed user-facing runtime skill:
 9. **Code file size limit**: Any single code file (e.g., `.ts`, `.tsx`, `.js`, `.mjs`, `.css`) must not exceed 800 lines; split into cohesive, single-responsibility modules before exceeding the limit.
 10. **Use mature third-party libraries**: Check existing dependencies first, and use a suitable, mature, well-maintained third-party library whenever one is available. Do not write alternative implementations for capabilities provided by such libraries, including Markdown parsing and rendering. Limit custom code to integration; if no library fits, explain the concrete constraints that prevent its use.
 
+11. **Local app restarts**: Before relaunching OpenBaton, stop the previous app instance and verify it exited. Keep unrelated CLI tasks and review sessions running. Use a separate background browser for UI verification.
+
 ---
 
 ## 5. Repo-Local Skills Routing Table
