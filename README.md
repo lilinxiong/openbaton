@@ -247,6 +247,18 @@ baton ui --tab mr --mr <url>
   local `.md` review doc with a copyable **Agent Fix Prompt**, plus true
   cancellation, resumable checkpoints, and **Update Review** (incremental
   re-review on config drift while auto-pruning fixed issues).
+- **Incremental review across pushes.** The first review covers the whole MR.
+  When both commits are available locally, refresh compares the last completed
+  review HEAD with the current HEAD. Changed files are reviewed with their
+  current MR patches. Unchanged files reuse compatible results, even when patch
+  formatting changes. Without a local comparison, reuse requires matching patch
+  fingerprints. Missing results and configuration changes can trigger additional
+  work. The funnel separates files requiring review from fully reused files.
+  Cross-review starts all available engines with pending work together. The legacy
+  `mr.max_concurrency` setting no longer limits single-file or whole-MR reviews.
+  If an engine fails during whole-MR cross-review, choose **Retry** on its row
+  while other engines are running or after the run ends. The retry keeps successful
+  file results and only sends unfinished files to that engine.
 - **Authentication:** `OpenBaton.app` provides an in-app browser login window
   (`WKWebView` + `WKHTTPCookieStore`) that captures per-host SSO/session cookies
   into `~/.baton/mr-secrets.json` (`0o600`, never written to `config.toml`),

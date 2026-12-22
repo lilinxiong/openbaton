@@ -15,6 +15,8 @@ import {
 } from "./helpers.js";
 import { runHolisticEngineClusters } from "./holistic.js";
 import { computeSynthesisInputsHash } from "./merge.js";
+import { buildL2ReusePlan } from "./reuse-plan.js";
+import { runRetryableEngineWorkers } from "./retryable-workers.js";
 import type {
   ReviewableMrFile,
   ReviewMrOptions,
@@ -39,7 +41,10 @@ function recordEngineStageEvent(
   outcome: MrEngineStageOutcome,
   event: ReviewStreamEvent,
 ): void {
-  if (event.type === "engine_error") {
+  if (event.type === "engine_retry") {
+    outcome.failedEngines.delete(event.engineId);
+    outcome.skippedEngines.delete(event.engineId);
+  } else if (event.type === "engine_error") {
     outcome.failedEngines.set(event.engineId, event.error);
     outcome.skippedEngines.delete(event.engineId);
     outcome.succeededEngineIds.delete(event.engineId);
@@ -239,6 +244,10 @@ export async function* runMrLoadBalanceStage(params: {
     if (!hit) remaining.push(item);
   }
 
+  const plan = buildL2ReusePlan(reviewables, rotated, resultsByPath, true);
+  await emitEvent(plan);
+  yield plan;
+
   for (const engine of rotated) {
     if (remaining.length === 0) break;
     throwIfAborted(options.signal);
@@ -343,7 +352,6 @@ export async function* runMrCrossReviewStage(params: {
   targetEngines: readonly ResolvedReviewEngine[];
   reviewables: readonly ReviewableMrFile[];
   skippedFiles: readonly string[];
-  maxConcurrencySetting: number;
   ensureStageDir: () => string;
   timeoutMs: number;
   idleTimeoutMs: number;
@@ -358,7 +366,6 @@ export async function* runMrCrossReviewStage(params: {
     targetEngines,
     reviewables,
     skippedFiles,
-    maxConcurrencySetting,
     ensureStageDir,
     timeoutMs,
     idleTimeoutMs,
@@ -420,8 +427,8 @@ export async function* runMrCrossReviewStage(params: {
       continue;
     }
 
-    if (!engine.available) {
-      const msg = engine.unavailableReason ?? `Engine "${engine.id}" is unavailable`;
+    if (!engine.available || (options.retryEngineId && options.retryEngineId !== engine.id)) {
+      const msg = engine.unavailableReason ?? (engine.available ? "Review incomplete; retry this engine separately" : `Engine "${engine.id}" is unavailable`);
       const errEv: ReviewStreamEvent = {
         type: "engine_error",
         engineId: engine.id,
@@ -438,89 +445,50 @@ export async function* runMrCrossReviewStage(params: {
     activeEngines.push(engine);
   }
 
+  const plan = buildL2ReusePlan(reviewables, targetEngines, resultsByPath, false);
+  await emitEvent(plan);
+  yield plan;
+
   if (activeEngines.length > 0) {
-    const queue = new AsyncEventQueue<ReviewStreamEvent>();
-    const maxConcurrency = Math.max(
-      1,
-      Math.min(maxConcurrencySetting, activeEngines.length),
-    );
-    let nextIdx = 0;
-    let fatalAbortError: unknown = null;
-
-    const workers = Array.from({ length: maxConcurrency }, async () => {
-      while (true) {
-        if (options.signal?.aborted) {
-          fatalAbortError = makeAbortError(options.signal.reason);
-          return;
-        }
-        const idx = nextIdx;
-        nextIdx += 1;
-        if (idx >= activeEngines.length) return;
-
-        const engine = activeEngines[idx];
-        const dirty = dirtyByEngine.get(engine.id) ?? [];
+    const workers = runRetryableEngineWorkers({
+      engines: activeEngines,
+      options,
+      run: async (engine, pushEvent) => {
+        const dirty = (dirtyByEngine.get(engine.id) ?? []).filter((item) => {
+          const existing = resultsByPath.get(item.file.path)?.get(engine.id);
+          return !existing || Boolean(existing.error);
+        });
         let emittedEngineError = false;
         let emittedEngineSkipped = false;
         try {
-          const fileResults = await executeMrEngineRun({
-            engine,
-            dirtyFiles: dirty,
-            skippedFiles,
-            options,
-            ensureStageDir,
-            timeoutMs,
-            idleTimeoutMs,
-            totalTimeoutMs,
-            resultsByPath,
-            pushEvent: (ev) => queue.push(ev),
-            onEngineErrorFlag: () => {
-              emittedEngineError = true;
-            },
-            onEngineSkippedFlag: () => {
-              emittedEngineSkipped = true;
-            },
+          if (dirty.length > 0) await executeMrEngineRun({
+            engine, dirtyFiles: dirty, skippedFiles, options, ensureStageDir,
+            timeoutMs, idleTimeoutMs, totalTimeoutMs, resultsByPath, pushEvent,
+            onEngineErrorFlag: () => { emittedEngineError = true; },
+            onEngineSkippedFlag: () => { emittedEngineSkipped = true; },
           });
-          const combined = [...(resultsByEngineId.get(engine.id) ?? []), ...fileResults];
+          const combined = [...resultsByPath.values()].flatMap((perFile) => {
+            const result = perFile.get(engine.id);
+            return result ? [result] : [];
+          });
           resultsByEngineId.set(engine.id, combined);
           if (!emittedEngineError && !emittedEngineSkipped) {
-            queue.push({
-              type: "engine_done",
-              engineId: engine.id,
-              results: combined,
-            });
+            pushEvent({ type: "engine_done", engineId: engine.id, results: combined });
           }
         } catch (error) {
-          if (isAbortError(error)) {
-            fatalAbortError = error;
-            return;
-          }
-          const msg = error instanceof Error ? error.message : String(error);
-          if (!emittedEngineError) {
-            queue.push({
-              type: "engine_error",
-              engineId: engine.id,
-              engineName: engine.name,
-              error: msg,
-            });
-          }
+          if (isAbortError(error)) throw error;
+          if (!emittedEngineError) pushEvent({
+            type: "engine_error", engineId: engine.id, engineName: engine.name,
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
-      }
-    });
-
-    const allDone = Promise.all(workers).then(
-      () => {
-        if (fatalAbortError !== null) queue.fail(fatalAbortError);
-        else queue.finish();
       },
-      (err) => queue.fail(err),
-    );
-
-    for await (const ev of queue) {
+    });
+    for await (const ev of workers) {
       recordEngineStageEvent(outcome, ev);
       await emitEvent(ev);
       yield ev;
     }
-    await allDone;
   }
 
   return outcome;

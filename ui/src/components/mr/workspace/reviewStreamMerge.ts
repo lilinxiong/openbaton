@@ -101,15 +101,16 @@ export function markEngineFileDone(
   ctx: ReviewStreamReducerContext,
   engineId: string,
   filePath: string,
-  opts?: { currentPath?: string; engineName?: string; model?: string },
+  opts?: { currentPath?: string; engineName?: string; model?: string; reused?: boolean },
 ) {
   const doneSet = ctx.donePathsByEngine.get(engineId) ?? new Set<string>();
+  const isNew = !doneSet.has(filePath);
   doneSet.add(filePath);
   ctx.donePathsByEngine.set(engineId, doneSet);
 
   const sess = store.mrReviewSession.peek();
   if (!sess) return;
-  const existing = sess.engines[engineId] ?? {
+  const existing: MrSessionEngineProgress = sess.engines[engineId] ?? {
     engineId,
     engineName: opts?.engineName || ctx.engineNameById.get(engineId) || engineId,
     model: opts?.model,
@@ -125,6 +126,8 @@ export function markEngineFileDone(
         ...existing,
         ...(opts?.currentPath ? { currentPath: opts.currentPath } : {}),
         doneFiles: Math.max(existing.doneFiles ?? 0, doneSet.size),
+        reusedFiles: (existing.reusedFiles ?? 0) + (isNew && opts?.reused ? 1 : 0),
+        roundReviewedFiles: (existing.roundReviewedFiles ?? 0) + (isNew && !opts?.reused ? 1 : 0),
       },
     },
   };

@@ -101,6 +101,15 @@ export function FunnelSynthesisTab({
           )}
       </div>
 
+      {(mrReviewSession?.synthesisReuseCount !== undefined ||
+        mrReviewSession?.synthesisNewCount !== undefined) && (
+        <div class="field-hint mono">
+          {t("mrRoundSynthesisProgress", {
+            reviewed: mrReviewSession.synthesisNewCount ?? 0,
+            reused: mrReviewSession.synthesisReuseCount ?? 0,
+          })}
+        </div>
+      )}
       <div class="mr-funnel-inspector-desc">
         {synthStatus === "running"
           ? t("mrFunnelSynthDescRunning", {

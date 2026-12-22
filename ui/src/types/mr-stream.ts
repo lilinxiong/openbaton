@@ -17,6 +17,8 @@ import type {
 
 export type MrLoadStreamEvent =
   | { type: "ping" }
+  | { type: "engine_retry"; engineId: string }
+  | { type: "l2_plan"; totalFiles: number; reusedFiles: number; reviewFiles: number; engines: Record<string, { reusedFiles: number; reviewFiles: number }> }
   | {
       type: "progress";
       stage: MrLoadStage;
@@ -66,6 +68,8 @@ export interface SynthesisConfirmationFailedEngine {
 
 export type ReviewStreamEvent =
   | { type: "ping" }
+  | { type: "engine_retry"; engineId: string }
+  | { type: "l2_plan"; totalFiles: number; reusedFiles: number; reviewFiles: number; engines: Record<string, { reusedFiles: number; reviewFiles: number }> }
   | {
       type: "funnel_stage";
       stage: "l0" | "l1_start" | "l1_progress" | "l1_done" | "l2_start";

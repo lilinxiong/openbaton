@@ -30,6 +30,7 @@ export interface MrHeaderBarProps {
     priorityPath?: string;
   }) => void;
   onStartSynthesisOnly?: () => void;
+  onRetryEngine: (engineId: string) => void;
   onNextRiskJump: () => void;
   onCopyMarkdownPath: () => void;
   onCopyAgentPrompt: () => void;
@@ -46,6 +47,7 @@ export function MrHeaderBar({
   onCancelReview,
   onStartHolisticReview,
   onStartSynthesisOnly,
+  onRetryEngine,
   onNextRiskJump,
   onCopyMarkdownPath,
   onCopyAgentPrompt,
@@ -351,6 +353,7 @@ export function MrHeaderBar({
                   onTogglePause={onTogglePause}
                   onCancelReview={onCancelReview}
                   onStartHolisticReview={onStartHolisticReview}
+                  onRetryEngine={onRetryEngine}
                   onStartSynthesisOnly={onStartSynthesisOnly}
                   onNextRiskJump={onNextRiskJump}
                 />

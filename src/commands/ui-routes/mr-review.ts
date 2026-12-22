@@ -49,7 +49,7 @@ export function registerMrReviewRoutes(
   let roundRobinCounter = 0;
   const activeReviewControllers = new Map<
     string,
-    { controller: AbortController; mrKey?: string }
+    { controller: AbortController; mrKey: string; retry?: (engineId: string) => boolean }
   >();
 
   app.post("/api/mr/comments", async (c) => {
@@ -202,6 +202,18 @@ export function registerMrReviewRoutes(
     }
   });
 
+  app.post("/api/mr/review/retry", async (c) => {
+    const body = await readOptionalJsonBodyFromContext(c);
+    const reviewId = requireNonEmptyString(body?.reviewId, "reviewId");
+    const engineId = requireNonEmptyString(body?.engineId, "engineId");
+    const entry = activeReviewControllers.get(reviewId);
+    if (!entry || entry.controller.signal.aborted || !entry.retry?.(engineId)) {
+      throw new HttpError(409, "Engine is no longer eligible for retry in this review");
+    }
+    return jsonResponse(c, 200, { ok: true });
+  });
+  disallowOtherMethods(app, "/api/mr/review/retry");
+
   app.post("/api/mr/review", async (c) => {
     if (isClosing?.()) {
       throw new HttpError(503, "Server is shutting down");
@@ -265,6 +277,12 @@ export function registerMrReviewRoutes(
         : crypto.randomUUID();
 
     const rawEngineIds = body.engineIds ?? body.engines;
+    const retryEngineId = body.retryEngineId === undefined
+      ? undefined : requireNonEmptyString(body.retryEngineId, "retryEngineId");
+    if (retryEngineId && (scope !== "mr" || isSynthesisOnly || isIncremental || body.force ||
+        body.forceSynthesis || body.resume || rawEngineIds || body.files || !body.headSha)) {
+      throw new HttpError(400, "Engine retry requires a whole MR and a specific HEAD");
+    }
     let engineIds: string[] | undefined;
     if (rawEngineIds !== undefined) {
       if (
@@ -374,6 +392,16 @@ export function registerMrReviewRoutes(
             { env },
             engineIds,
           );
+          if (retryEngineId) {
+            if (mrConfig.mode !== "cross_review" ||
+                !targetEngines.some(e => e.id === retryEngineId && e.available)) {
+              throw new HttpError(409, "Selected cross-review engine is unavailable");
+            }
+            if (!mrFiles.length || !headSha || store.getFileIndex(parsed.canonicalUrl)?.headSha !== headSha ||
+                [...activeReviewControllers.values()].some(entry => entry.mrKey === parsed.canonicalUrl)) {
+              throw new HttpError(409, "MR revision changed or review is still running");
+            }
+          }
           if (targetEngines.length === 0 && !isFunnelEnabled(mrConfig.funnel)) {
             throw new HttpError(400, "No review engines enabled");
           }
@@ -511,6 +539,7 @@ export function registerMrReviewRoutes(
       body.resume !== true &&
       !isIncremental
     ) {
+      store.clearSuccessfulReview(parsed.canonicalUrl);
       store.clearMrReviewProgress(parsed.canonicalUrl);
       store.deleteEngineReviews({ canonicalUrl: parsed.canonicalUrl });
       store.deleteSyntheses({ canonicalUrl: parsed.canonicalUrl });
@@ -608,6 +637,11 @@ export function registerMrReviewRoutes(
               skipTrivialMoves: body.skipTrivialMoves !== false,
               resume: !isIncremental && body.resume === true,
               incremental: isIncremental,
+              retryEngineId,
+              registerEngineRetry: (retry) => {
+                const entry = activeReviewControllers.get(reviewId);
+                if (entry?.controller === reviewController) entry.retry = retry ?? undefined;
+              },
               config: effectiveConfig,
               secrets: { env },
               store,

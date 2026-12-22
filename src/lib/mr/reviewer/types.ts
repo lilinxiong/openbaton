@@ -57,6 +57,8 @@ export interface BuildHunkBatchesOptions {
 }
 
 export type ReviewStreamEvent =
+  | { type: "engine_retry"; engineId: string }
+  | { type: "l2_plan"; totalFiles: number; reusedFiles: number; reviewFiles: number; engines: Record<string, { reusedFiles: number; reviewFiles: number }> }
   | { type: "engine_cached"; engineId: string; path?: string; result: EngineReviewResult }
   | {
       type: "engine_start";
@@ -265,6 +267,8 @@ export interface ReviewMrOptions {
   synthesisOnly?: boolean;
   resume?: boolean;
   incremental?: boolean;
+  retryEngineId?: string;
+  registerEngineRetry?: (retry: ((engineId: string) => boolean) | null) => void;
   roundRobinOffset?: number;
   signal?: AbortSignal;
   onEvent?: (event: ReviewStreamEvent) => void | Promise<void>;

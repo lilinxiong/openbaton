@@ -65,6 +65,43 @@ describe("MR engine risk counts with unknown/unverified pill", () => {
     );
   });
 
+  it("keeps a current-run plan separate from reused and newly reviewed files", () => {
+    const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
+    store.refs.activeReviewSeq = 1;
+    store.mrReviewSession.value = {
+      scope: "mr", running: true, paused: false, engines: {}, synthesizing: null,
+      synthesisError: null, reviewedFiles: 0, totalFiles: 3, streamError: null,
+    };
+    const ctx: ReviewStreamReducerContext = {
+      seq: 1, controller: new AbortController(), cfg: {} as MrConfigResponse,
+      isLoadBalance: false, targetSet: new Set(["a", "b", "c"]),
+      engineNameById: new Map(), engineKindById: new Map(),
+      seenFindingKeysByEngine: new Map(), donePathsByEngine: new Map(), synthesizedPaths: new Set(),
+    };
+    const result = {
+      engineId: "engine", engineName: "Engine", engineKind: "builtin-cli" as const,
+      model: "default", updatedAt: 1, items: [],
+    };
+    const emit = (event: Parameters<typeof applyMrReviewStreamEvent>[2]) =>
+      applyMrReviewStreamEvent(store, ctx, event);
+    emit({ type: "engine_cached", engineId: "engine", path: "a", result });
+    emit({ type: "engine_error", engineId: "unavailable", engineName: "Unavailable", error: "offline" });
+    emit({
+      type: "l2_plan", totalFiles: 3, reusedFiles: 1, reviewFiles: 2,
+      engines: { engine: { reusedFiles: 1, reviewFiles: 2 }, unavailable: { reusedFiles: 0, reviewFiles: 3 } },
+    });
+    assert.equal(store.mrReviewSession.value?.engines.unavailable.status, "error");
+    assert.equal(store.mrReviewSession.value?.engines.engine.status, "pending");
+    assert.deepEqual(store.mrReviewSession.value?.l2Plan, { totalFiles: 3, reusedFiles: 1, reviewFiles: 2 });
+    emit({ type: "engine_start", engineId: "engine", engineName: "Engine", model: "default", totalFiles: 2 });
+    emit({ type: "engine_file_done", engineId: "engine", path: "b", result });
+    emit({ type: "engine_file_done", engineId: "engine", path: "b", result });
+    const engine = store.mrReviewSession.value?.engines.engine;
+    assert.equal(engine?.roundTotalFiles, 2);
+    assert.equal(engine?.roundReviewedFiles, 1);
+    assert.equal(engine?.reusedFiles, 1);
+  });
+
   it("tracks unknown risk updates across review stream events", () => {
     const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
     const controller = new AbortController();

@@ -5,6 +5,7 @@ import {
   type ResolvedHostAuth,
 } from "../auth.js";
 import type { CliRunnerOverride, ReviewFetchLike } from "../engines.js";
+import { restoreSuccessfulReview } from "./review-baseline.js";
 import { runGitAsync } from "../git/exec.js";
 import { computeFileFingerprint, diffFileFingerprints } from "../fingerprint.js";
 import {
@@ -374,6 +375,12 @@ async function persistAndReconcileSnapshot(
       path: f.path,
       fingerprint: f.fingerprint!,
     }));
+    checkAborted(options?.signal);
+    restoreSuccessfulReview(
+      store, parsed.canonicalUrl, snapshot.head.sha, indexedFiles,
+      snapshot.localRepoStatus?.repoDir ?? null, options?.env, prevIndex?.headSha,
+      snapshot.base.sha, prevIndex?.baseSha,
+    );
     const retained = store.retainReadFilesByFingerprint(parsed.canonicalUrl, fingerprintEntries);
     store.retainReviewsByFingerprint(parsed.canonicalUrl, fingerprintEntries);
     store.retainTriagesByFingerprint(parsed.canonicalUrl, fingerprintEntries);

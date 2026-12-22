@@ -361,6 +361,7 @@ export function useMrLoader(params: {
               null);
 
         batch(() => {
+          const sameHead = store.snapshot.peek()?.head.sha === res.snapshot.head.sha;
           store.refs.lastLoadedState = res.state;
           store.snapshot.value = res.snapshot;
           store.fingerprints.value = res.fingerprints;
@@ -371,7 +372,7 @@ export function useMrLoader(params: {
           store.focusedCommentId.value =
             prevFocused && nextComments.some((c) => c.id === prevFocused) ? prevFocused : null;
           store.triageByPath.value = nextTriages;
-          store.funnelProgress.value = null;
+          if (!sameHead) store.funnelProgress.value = null;
           store.repoFound.value = res.repoFound;
           if (res.snapshot.localRepoStatus?.state !== "behind_or_diverged") {
             store.localSyncError.value = null;

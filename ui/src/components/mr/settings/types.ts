@@ -416,7 +416,6 @@ export function buildMrSettingsPayload(params: {
     mode: params.mode,
     synthesizer_enabled: params.synthesizerEnabled,
     synthesizer_engine_id: safeSynthesizerId,
-    max_concurrency: params.configData?.config.max_concurrency ?? 2,
     timeout_sec: params.configData?.config.timeout_sec ?? 90,
     diff_font_size: clampDiffFontSize(params.diffFontSize),
     ...(params.configData?.config.view_prefs

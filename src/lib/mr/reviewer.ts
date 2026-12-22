@@ -196,14 +196,16 @@ export async function* streamReviewMr(
   const totalTimeoutMs =
     timeoutMs < 10_000 ? timeoutMs : Math.max(timeoutMs * 4, 1_200_000);
 
+  let incomplete = false;
+  const incompleteEngines = new Set<string>();
   const emitEvent = async (event: ReviewStreamEvent) => {
-    if (options.onEvent) {
-      await options.onEvent(event);
-    }
+    if (event.type === "synthesis_awaiting_confirmation" || event.type === "synthesis_error") incomplete = true;
+    if (event.type === "engine_error" || event.type === "engine_skipped") incompleteEngines.add(event.engineId);
+    if (event.type === "engine_retry") incompleteEngines.delete(event.engineId);
+    await options.onEvent?.(event);
   };
 
-  const mrKey = options.canonicalUrl;
-  const headSha = options.headSha;
+  const { canonicalUrl: mrKey, headSha } = options;
   const isSynthesisOnly = options.synthesisOnly === true;
   const isResume = !isSynthesisOnly && options.resume === true;
   const isIncremental = !isSynthesisOnly && options.incremental === true && !isResume;
@@ -230,6 +232,7 @@ export async function* streamReviewMr(
     } else if (!options.signal?.aborted) {
       options.store.clearMrReviewProgress(mrKey);
       if (isFullForce) {
+        options.store.clearSuccessfulReview(mrKey);
         options.store.deleteEngineReviews({ canonicalUrl: mrKey });
         options.store.deleteSyntheses({ canonicalUrl: mrKey });
         options.store.retainTriagesByFingerprint(mrKey, []);
@@ -243,7 +246,6 @@ export async function* streamReviewMr(
   let syncedComments: MrReviewComment[] | undefined;
   let syncedMarkdownPath: string | undefined;
   let syncedPrunedCommentIds: string[] = [];
-
   const buildProgress = (status: MrReviewProgressStatus): MrReviewProgress => {
     const reviewedPaths = [...reviewedPathSet];
     const remainingCount =
@@ -326,7 +328,6 @@ export async function* streamReviewMr(
       }
       await emitEvent(event);
     };
-
     const ensureStageDir = (): string => {
       if (!stageDir) {
         stageDir = stageHolisticReviewDir(
@@ -579,7 +580,11 @@ export async function* streamReviewMr(
         };
 
         const trackAndEmitEvent = async (event: ReviewStreamEvent) => {
-          if (event.type === "engine_error") {
+          if (event.type === "engine_retry") {
+            erroredEngineIds.delete(event.engineId);
+            errorByEngineId.delete(event.engineId);
+            skippedEngineIds.delete(event.engineId);
+          } else if (event.type === "engine_error") {
             erroredEngineIds.add(event.engineId);
             errorByEngineId.set(event.engineId, event.error);
             skippedEngineIds.delete(event.engineId);
@@ -620,10 +625,7 @@ export async function* streamReviewMr(
           stageOutcome =
             mrConfig.mode === "load_balance"
               ? yield* runMrLoadBalanceStage(l2StageParams)
-              : yield* runMrCrossReviewStage({
-                  ...l2StageParams,
-                  maxConcurrencySetting: mrConfig.max_concurrency,
-                });
+              : yield* runMrCrossReviewStage(l2StageParams);
         }
 
         throwIfAborted(options.signal);
@@ -676,7 +678,7 @@ export async function* streamReviewMr(
         targetEngines.length > 0 &&
         l2Reviewables.length > 0 &&
         (erroredEngineIds.size > 0 || skippedEngineIds.size > 0) &&
-        reviewedPathSet.size < totalL2Files;
+        (options.retryEngineId !== undefined || reviewedPathSet.size < totalL2Files);
       if (reviewables.length === 0 || targetEngines.length > 0) {
         finalProgress = persistProgress(hasUnfinishedEngineError ? "error" : "completed");
       }
@@ -715,10 +717,8 @@ export async function* streamReviewMr(
       await emitEvent(commentsSyncedEv);
       yield commentsSyncedEv;
     }
-
     const currentSnapshot = buildCurrentMrReviewConfigSnapshot(
-      options.config,
-      options.secrets ?? (options.env ? { env: options.env } : undefined),
+      options.config, options.secrets ?? (options.env ? { env: options.env } : undefined),
     );
     const coversAllFiles =
       !targetPathSet || options.files.every((f) => targetPathSet.has(f.path));
@@ -734,6 +734,10 @@ export async function* streamReviewMr(
       flatEngines.push(...list);
     }
 
+    if (coversAllFiles && !isSynthesisOnly && !incomplete && incompleteEngines.size === 0 && !options.signal?.aborted &&
+        finalProgress?.status === "completed" && !options.engineIds?.length) {
+      options.store?.saveSuccessfulReview(mrKey, headSha);
+    }
     const doneEvent: ReviewStreamEvent = {
       type: "done",
       scope: "mr",
@@ -787,14 +791,10 @@ export async function* streamReviewMr(
   }
 }
 
-export async function reviewMr(
-  options: ReviewMrOptions,
-): Promise<ReviewMrOutput> {
+export async function reviewMr(options: ReviewMrOptions): Promise<ReviewMrOutput> {
   const iter = streamReviewMr(options);
-  while (true) {
+  for (;;) {
     const next = await iter.next();
-    if (next.done) {
-      return next.value;
-    }
+    if (next.done) return next.value;
   }
 }

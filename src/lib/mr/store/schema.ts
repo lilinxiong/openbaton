@@ -108,6 +108,12 @@ CREATE TABLE IF NOT EXISTS mr_file_triage (
 CREATE INDEX IF NOT EXISTS idx_mr_file_triage_url
   ON mr_file_triage (canonical_url);
 
+CREATE TABLE IF NOT EXISTS mr_successful_review (
+  canonical_url TEXT PRIMARY KEY,
+  head_sha TEXT NOT NULL,
+  state_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS mr_review_progress (
   mr_key TEXT PRIMARY KEY,
   head_sha TEXT NOT NULL,

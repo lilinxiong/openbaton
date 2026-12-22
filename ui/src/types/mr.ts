@@ -220,7 +220,6 @@ export interface MrConfig {
   mode: MrCollaborationMode;
   synthesizer_enabled: boolean;
   synthesizer_engine_id: string;
-  max_concurrency: number;
   timeout_sec: number;
   diff_font_size?: number;
   view_prefs?: MrViewPrefs;

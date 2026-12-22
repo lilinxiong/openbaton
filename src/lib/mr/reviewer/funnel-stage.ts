@@ -52,7 +52,12 @@ export async function* runMrFunnelStage(params: {
         fingerprint,
       });
       if (l0Entry) {
-        l0Triages.push(l0Entry);
+        // Both layers share a row. A pass-through L0 classification must not evict L1.
+        const keepL1 = !l0Entry.skipDeepCr && funnelConfig.l1_enabled &&
+          options.store?.getFileTriage(options.canonicalUrl, file.path, fingerprint)?.layer === "l1";
+        if (!keepL1) {
+          l0Triages.push(l0Entry);
+        }
         if (l0Entry.skipDeepCr) {
           l0Filtered += 1;
           skippedFiles.push(file.path);
