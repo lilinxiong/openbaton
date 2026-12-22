@@ -23,3 +23,12 @@ export function searchFiles(index: ReturnType<typeof prepareFileSearch>, query: 
     limit: 0,
   });
 }
+
+export function getFileSearchMetadata(file: MrFileDiff) {
+  return {
+    status: file.status,
+    tooltip: file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path,
+    plus: file.plus > 0 ? file.plus : undefined,
+    minus: file.minus > 0 ? file.minus : undefined,
+  };
+}

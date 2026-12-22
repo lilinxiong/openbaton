@@ -9,7 +9,7 @@ import {
   getRiskBadgeClass,
   type FileTreeNode,
 } from "./diffUtils";
-import { prepareFileSearch, searchFiles } from "./fileSearch";
+import { getFileSearchMetadata, prepareFileSearch, searchFiles } from "./fileSearch";
 import { FileSearchResults, type SearchRow } from "./FileSearchResults";
 import { useChangedLineSearch, type ChangeTarget } from "./useChangedLineSearch";
 import { FileTreeFilterBar } from "./FileTreeFilterBar";
@@ -370,6 +370,7 @@ export function FileTreeSidebar({
       const oldMatch = hit[2]?.score > Math.max(hit[0]?.score ?? 0, hit[1]?.score ?? 0);
       return {
         path, title: name,
+        metadata: getFileSearchMetadata(hit.obj.file),
         detail: oldMatch && oldPath ? oldPath : path,
         titleMatches: hit[1]?.indexes,
         detailMatches: oldMatch ? hit[2]?.indexes : hit[0]?.indexes,

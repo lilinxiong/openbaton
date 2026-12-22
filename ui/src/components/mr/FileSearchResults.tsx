@@ -1,12 +1,14 @@
 /** @jsxImportSource preact */
 import { Virtualizer, elementScroll, observeElementOffset, observeElementRect } from "@tanstack/virtual-core";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import type { getFileSearchMetadata } from "./fileSearch";
 import type { TranslateFn } from "../../types";
 
 export interface SearchRow {
   path: string;
   title: string;
   detail: string;
+  metadata?: ReturnType<typeof getFileSearchMetadata>;
   titleMatches?: readonly number[];
   detailMatches?: readonly number[];
   onSelect: () => void;
@@ -64,11 +66,18 @@ export function FileSearchResults({ rows, activeIndex, onActivate, searching, t 
       {virtualizer.getVirtualItems().map(item => { const row = rows[item.index]; return <button
         type="button" key={item.key} role="option" aria-selected={item.index === activeIndex}
         class={`mr-search-result ${item.index === activeIndex ? "active" : ""}`}
-        title={row.path} style={{ top: item.start }}
+        title={row.metadata?.tooltip ?? row.path} style={{ top: item.start }}
         onMouseDown={e => e.preventDefault()}
         onMouseMove={() => onActivate(item.index)}
         onClick={row.onSelect}>
-        <span class="mr-search-result-title mono"><HighlightedText text={row.title} indexes={row.titleMatches} /></span>
+        <span class="mr-search-result-heading">
+          {row.metadata && <span class={`mr-status-badge mr-status-${row.metadata.status.toLowerCase()}`}>{row.metadata.status}</span>}
+          <span class="mr-search-result-title mono"><HighlightedText text={row.title} indexes={row.titleMatches} /></span>
+          {row.metadata && <span class="mr-churn mono">
+            {row.metadata.plus !== undefined && <span class="mr-churn-plus">+{row.metadata.plus}</span>}
+            {row.metadata.minus !== undefined && <span class="mr-churn-minus">−{row.metadata.minus}</span>}
+          </span>}
+        </span>
         <span class="mr-search-result-detail mono"><HighlightedText text={row.detail} indexes={row.detailMatches} /></span>
       </button>; })}
     </div>
