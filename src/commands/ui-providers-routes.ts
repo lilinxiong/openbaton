@@ -85,11 +85,29 @@ function buildProviderSummaries(
   );
 }
 
+function assertExpectedProviderProxy(
+  id: string,
+  savedProvider: ApiProviderConfig | undefined,
+  body: Record<string, unknown> | null,
+): void {
+  if (body?.expected_proxy === undefined) return;
+  let expected: ApiProviderConfig["proxy"];
+  try {
+    expected = normalizeApiProviderConfig({ id, proxy: body.expected_proxy }, id).proxy;
+  } catch (error) {
+    throw new HttpError(400, error instanceof Error ? error.message : String(error));
+  }
+  if (!isDeepStrictEqual(expected, savedProvider?.proxy)) {
+    throw new HttpError(409, "Provider proxy changed. Reload and try again.");
+  }
+}
+
 function buildDraftProviderForProbe(
   id: string,
   savedProvider: ApiProviderConfig | undefined,
   body: Record<string, unknown> | null,
 ): ApiProviderConfig {
+  assertExpectedProviderProxy(id, savedProvider, body);
   if (!savedProvider && !body) {
     throw new HttpError(404, `Provider "${id}" not found`);
   }
@@ -111,6 +129,7 @@ function buildDraftProviderForProbe(
     ...(body?.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
     ...(body?.base_url !== undefined ? { base_url: body.base_url } : {}),
     ...(body?.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
+    ...(body?.proxy !== undefined ? { proxy: body.proxy } : {}),
   };
   try {
     return normalizeApiProviderConfig(merged, id);
@@ -222,6 +241,7 @@ export function createProvidersRouteHandler(
         const savedConfig = loadSavedConfigOptional(cwd, env);
         const baseConfig = savedConfig ?? normalizeConfig({});
         const current = baseConfig.providers?.[id];
+        assertExpectedProviderProxy(id, current, body);
         const globalDisclaimer = getGlobalThirdPartyDisclaimerAcceptedAt(baseConfig);
 
         let disclaimerAcceptedAt = current?.disclaimer_accepted_at ?? globalDisclaimer;
@@ -249,6 +269,7 @@ export function createProvidersRouteHandler(
           ...(body.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
           ...(body.base_url !== undefined ? { base_url: body.base_url } : {}),
           ...(body.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
+          ...(body.proxy !== undefined ? { proxy: body.proxy } : {}),
           ...(body.models !== undefined ? { models: body.models } : {}),
           ...(body.execution_models !== undefined
             ? { execution_models: body.execution_models }

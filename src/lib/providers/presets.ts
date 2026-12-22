@@ -297,6 +297,7 @@ export function summarizeProvider(
   return {
     ...provider,
     enabled: isProviderEnabled(provider),
+    ...(provider.proxy ? { proxy: { ...provider.proxy } } : {}),
     models: [...provider.models],
     execution_models: [...provider.execution_models],
     implementation_models: [...provider.implementation_models],

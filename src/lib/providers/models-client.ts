@@ -1,7 +1,7 @@
 import { isRecord } from "../../types.js";
 import type { ApiProviderConfig, ApiProviderProtocol } from "../config.js";
 import { httpJsonRequest } from "../mr/engines.js";
-import { resolveEffectiveProxyFromParts } from "../proxy.js";
+import { resolveProviderEffectiveProxy } from "../proxy.js";
 import {
   DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS,
   redactProviderSecret,
@@ -59,7 +59,7 @@ function extractModelsFromPayload(
  * Fetch available model IDs from a provider's live `/models` endpoint.
  */
 export async function fetchProviderModels(
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "anthropic_auth">,
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy" | "anthropic_auth">,
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<string[]> {
@@ -94,7 +94,7 @@ export async function fetchProviderModels(
   }
 
   const url = `${baseUrl}/models`;
-  const effectiveProxy = resolveEffectiveProxyFromParts(opts.config?.proxy, undefined);
+  const effectiveProxy = resolveProviderEffectiveProxy(opts.config?.proxy, provider.proxy);
   const { status, text } = await httpJsonRequest({
     method: "GET",
     url,
@@ -131,7 +131,7 @@ export async function fetchProviderModels(
  * Probe connectivity and credentials for a provider via its `/models` endpoint.
  */
 export async function testProviderConnection(
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "anthropic_auth">,
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy" | "anthropic_auth">,
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<ProviderConnectionTestResult> {

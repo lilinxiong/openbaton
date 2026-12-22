@@ -1,7 +1,7 @@
 import { isRecord } from "../../types.js";
 import type { ApiProviderConfig } from "../config.js";
 import { httpJsonRequest } from "../mr/engines.js";
-import { resolveEffectiveProxyFromParts } from "../proxy.js";
+import { resolveProviderEffectiveProxy } from "../proxy.js";
 import {
   DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS,
   detectBalanceProviderKind,
@@ -93,7 +93,7 @@ function buildKimiQuotaFromDetail(name: string, detail: Record<string, unknown>)
 }
 
 export interface FetchProviderBalanceOptions extends ProviderRequestOptions {
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url">;
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy">;
   apiKey: string;
 }
 
@@ -160,7 +160,7 @@ export async function fetchProviderBalance(
     url = `https://${host}/v1/platform/balance`;
   }
 
-  const effectiveProxy = resolveEffectiveProxyFromParts(options.config?.proxy, undefined);
+  const effectiveProxy = resolveProviderEffectiveProxy(options.config?.proxy, provider.proxy);
 
   try {
     const { status, text } = await httpJsonRequest({

@@ -1,7 +1,7 @@
 import { isRecord } from "../../types.js";
 import type { ApiProviderConfig } from "../config.js";
 import { httpJsonRequest } from "../mr/engines.js";
-import { resolveEffectiveProxyFromParts } from "../proxy.js";
+import { resolveProviderEffectiveProxy } from "../proxy.js";
 import {
   extractUrlHost,
   hostMatchesDomain,
@@ -83,7 +83,7 @@ function detectQuotaProviderKind(
  * Unsupported providers and MiMo console-only responses return cleanly without errors.
  */
 export async function fetchProviderQuota(
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url">,
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy">,
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<ProviderQuotaInfo> {
@@ -139,7 +139,7 @@ export async function fetchProviderQuota(
 
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const normalizedBaseUrl = /\/v1$/i.test(cleanBase) ? cleanBase : `${cleanBase}/v1`;
-  const effectiveProxy = resolveEffectiveProxyFromParts(opts.config?.proxy, undefined);
+  const effectiveProxy = resolveProviderEffectiveProxy(opts.config?.proxy, provider.proxy);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_QUOTA_REQUEST_TIMEOUT_MS;
 
   if (kind === "mimo") {

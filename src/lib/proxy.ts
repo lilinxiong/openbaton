@@ -1,3 +1,4 @@
+import ipaddr from "ipaddr.js";
 import type { CliId } from "../adapters/contract.js";
 import { isRecord, type UnknownRecord } from "../types.js";
 
@@ -235,6 +236,55 @@ export function resolveEffectiveProxyFromParts(
   if (!globalProxy || globalProxy.enabled !== true) return null;
   const fields = cleanActiveFields(globalProxy);
   return hasProxyFields(fields) ? { source: "global", ...fields } : null;
+}
+
+/** Resolve a provider override, requiring an explicit proxy URL in custom mode. */
+export function resolveProviderEffectiveProxy(
+  globalProxy?: GlobalProxySettings | null,
+  providerProxy?: CliProxySettings | null,
+): EffectiveProxy | null {
+  if (providerProxy?.mode === "custom" && !hasProxyUrlFields(providerProxy)) {
+    throw new Error("Custom provider proxy requires at least one proxy URL");
+  }
+  return resolveEffectiveProxyFromParts(globalProxy, providerProxy);
+}
+
+/** Match the explicitly configured bypass list, including wildcard, domain suffix, port and CIDR. */
+function matchesNoProxy(url: URL, noProxy?: string): boolean {
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  for (const raw of noProxy?.split(/[\s,]+/) ?? []) {
+    const entry = raw.toLowerCase();
+    if (!entry) continue;
+    if (entry === "*") return true;
+    if (entry.includes("/")) {
+      try {
+        const [network, prefix] = ipaddr.parseCIDR(entry);
+        const address = ipaddr.parse(hostname);
+        if (address.kind() === network.kind() && address.match(network, prefix)) return true;
+      } catch {
+        // A non-IP target cannot match a CIDR entry.
+      }
+      continue;
+    }
+    const match = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(entry);
+    if (!match) {
+      if (hostname === entry) return true;
+      continue;
+    }
+    if (match[2] && match[2] !== port) continue;
+    const host = match[1].replace(/^\*?\.|^\[|\]$/g, "");
+    if (hostname === host || (!ipaddr.isValid(host) && hostname.endsWith(`.${host}`))) return true;
+  }
+  return false;
+}
+
+/** Resolve custom provider proxy routing without access to process environment or global settings. */
+export function resolveCustomProxyUrl(url: URL, proxy: ProxySettings): URL | null {
+  if (matchesNoProxy(url, proxy.no_proxy)) return null;
+  const value = (url.protocol === "https:" ? proxy.https_proxy : proxy.http_proxy) || proxy.all_proxy;
+  if (!value) throw new Error(`Custom provider proxy has no applicable URL for ${url.protocol}`);
+  return new URL(validateProxyUrl(value));
 }
 
 export function resolveEffectiveProxy(

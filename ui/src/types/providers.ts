@@ -1,3 +1,4 @@
+import type { CliProxySettings } from "./core";
 import type { UpdateCodeRabbitAddHostRequest } from "./plugins";
 
 export type ApiProviderProtocol = "openai-compatible" | "anthropic" | "gemini";
@@ -19,6 +20,7 @@ export type ApiProviderWorkMode =
   | "triage";
 
 export interface ApiProviderConfig {
+  proxy?: CliProxySettings;
   id: string;
   name: string;
   preset: ApiProviderPresetId;
@@ -93,6 +95,8 @@ export interface ProviderBalanceResult {
 }
 
 export interface FetchProviderBalanceRequest {
+  proxy?: CliProxySettings;
+  expected_proxy?: CliProxySettings | null;
   apiKey?: string;
   base_url?: string;
   protocol?: ApiProviderProtocol;
@@ -136,6 +140,8 @@ export interface ProvidersListResponse {
 }
 
 export interface SaveProviderRequest {
+  proxy?: CliProxySettings;
+  expected_proxy?: CliProxySettings | null;
   name?: string;
   preset?: ApiProviderPresetId;
   protocol?: ApiProviderProtocol;
@@ -159,6 +165,8 @@ export interface SaveProviderResponse {
 }
 
 export interface FetchProviderModelsRequest {
+  proxy?: CliProxySettings;
+  expected_proxy?: CliProxySettings | null;
   save?: boolean;
   apiKey?: string;
   base_url?: string;
@@ -175,6 +183,8 @@ export interface FetchProviderModelsResponse {
 }
 
 export interface TestProviderConnectionRequest {
+  proxy?: CliProxySettings;
+  expected_proxy?: CliProxySettings | null;
   apiKey?: string;
   base_url?: string;
   protocol?: ApiProviderProtocol;

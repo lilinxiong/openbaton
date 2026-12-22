@@ -15,6 +15,7 @@ import {
   resolveEffectiveTotalTimeoutMs,
   stripMrAuthEnv,
 } from "./env-proxy.js";
+import { createIsolatedFetch } from "./isolated-fetch.js";
 import { stripLeadingSseComments } from "./extractors.js";
 import type { ReviewFetchLike } from "./types.js";
 
@@ -22,7 +23,7 @@ function escapeCurlConfigValue(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll(/[\r\n]/g, " ");
 }
 
-/** Execute an HTTP GET/POST JSON or streaming request via `curl` when global proxy is active. */
+/** Execute an HTTP GET/POST JSON or streaming request via `curl` with an isolated proxy environment. */
 export async function postJsonViaCurl(options: {
   method?: "GET" | "POST";
   url: string;
@@ -34,7 +35,12 @@ export async function postJsonViaCurl(options: {
   totalTimeoutMs?: number;
   signal?: AbortSignal;
   onRawChunk?: (chunk: string) => void;
+  noBuffer?: boolean;
 }): Promise<{ status: number; text: string }> {
+  const url = new URL(options.url);
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Unsupported API URL protocol");
+  }
   const curlBin = resolveCurlBinary(options.env);
   if (!curlBin) {
     throw new Error("Proxy HTTP request requires curl in PATH");
@@ -72,8 +78,12 @@ export async function postJsonViaCurl(options: {
   try {
     return await new Promise<{ status: number; text: string }>((resolve, reject) => {
       const curlArgs = [
+        "-q",
         "-sS",
-        ...(options.onRawChunk ? ["-N"] : []),
+        "--globoff",
+        "--proto",
+        "=http,https",
+        ...(options.onRawChunk || options.noBuffer ? ["-N"] : []),
         "--max-time",
         String(Math.max(1, Math.ceil(totalTimeoutMs / 1000))),
         "--config",
@@ -193,7 +203,7 @@ export async function postJsonViaCurl(options: {
   }
 }
 
-/** Perform an HTTP JSON/streaming request via `fetch` or `curl` (for global proxy configs). */
+/** Perform an HTTP JSON/streaming request via `fetch` or `curl` (for configured proxy modes). */
 export async function httpJsonRequest(options: {
   method?: "GET" | "POST";
   url: string;
@@ -234,7 +244,8 @@ export async function httpJsonRequest(options: {
     return { ...res, contentType: "" };
   }
 
-  const doFetch = options.fetchOverride ?? globalThis.fetch;
+  const doFetch = options.fetchOverride ?? (options.effectiveProxy && options.effectiveProxy.source !== "global"
+    ? createIsolatedFetch(options.effectiveProxy) : globalThis.fetch);
   const controller = new AbortController();
   const idleTimeoutMs = resolveEffectiveIdleTimeoutMs(options.timeoutMs, options.idleTimeoutMs);
   const totalTimeoutMs = resolveEffectiveTotalTimeoutMs(

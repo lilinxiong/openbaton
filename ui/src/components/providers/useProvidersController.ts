@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
+  ApiHttpError,
   acceptGlobalThirdPartyDisclaimer,
   deleteProvider,
   fetchProviderBalance,
@@ -23,6 +24,7 @@ import {
   draftFromStatus,
   mergeFetchedModels,
   normalizeProvidersCollection,
+  validateProviderProxy,
   type ProviderDraft,
 } from "./draftHelpers";
 import {
@@ -92,8 +94,13 @@ export function useProvidersController({
       }
       void Promise.allSettled(
         targets.map(async (p) => {
-          const res = await fetchProviderBalance(token, p.id);
-          setBalanceByProviderId((prev) => ({ ...prev, [p.id]: res }));
+          try {
+            const res = await fetchProviderBalance(token, p.id, { expected_proxy: p.proxy ?? null });
+            setBalanceByProviderId((prev) => ({ ...prev, [p.id]: res }));
+          } catch {
+            // A later selection may retry using a refreshed provider status.
+            autoFetchedBalanceIdsRef.current.delete(p.id);
+          }
         }),
       );
     },
@@ -181,7 +188,7 @@ export function useProvidersController({
       prev && !prev.isNew && prev.id === provider.id ? { ...prev, enabled: nextEnabled } : prev,
     );
     try {
-      const res = await saveProvider(token, provider.id, { enabled: nextEnabled });
+      const res = await saveProvider(token, provider.id, { enabled: nextEnabled, expected_proxy: provider.proxy ?? null });
       const saved = res.provider;
       setProviders((prev) => {
         const next = prev.map((p) => (p.id === saved.id ? saved : p));
@@ -194,9 +201,6 @@ export function useProvidersController({
           : prev,
       );
     } catch (err) {
-      const errText = t("providerToggleFailedMsg", {
-        err: err instanceof Error ? err.message : String(err),
-      });
       setProviders((prev) => {
         const reverted = prev.map((p) =>
           p.id === provider.id ? { ...p, enabled: prevEnabled } : p,
@@ -207,6 +211,7 @@ export function useProvidersController({
       setDraft((prev) =>
         prev && !prev.isNew && prev.id === provider.id ? { ...prev, enabled: prevEnabled } : prev,
       );
+      const errText = t("providerToggleFailedMsg", { err: await providerRequestError(err) });
       setToggleError(errText);
       onBanner?.("error", errText);
     } finally {
@@ -218,6 +223,21 @@ export function useProvidersController({
     }
   };
 
+  const providerRequestError = async (err: unknown): Promise<string> => {
+    if (err instanceof ApiHttpError && err.status === 409) {
+      try {
+        const res = await fetchProviders(token);
+        const list = normalizeProvidersCollection(res.providers);
+        setProviders(list);
+        onProvidersChanged?.(list);
+      } catch {
+        // Keep the current draft and allow the user to reload from the server.
+      }
+      return t("providerConflictError");
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
+
   const persistDraft = async (
     current: ProviderDraft,
     extra?: Partial<SaveProviderRequest>,
@@ -227,6 +247,8 @@ export function useProvidersController({
     if (!cleanId || !cleanUrl) {
       throw new Error(t("providerValidationError"));
     }
+    const proxyError = validateProviderProxy(current.proxy, t, current.base_url);
+    if (proxyError) throw new Error(proxyError);
     const res = await saveProvider(token, cleanId, buildSavePayload(current, extra));
     const saved = res.provider;
     setProviders((prev) => {
@@ -258,10 +280,11 @@ export function useProvidersController({
         triggerBackgroundBalanceFetch([saved]);
       }
     } catch (err) {
+      const errText = await providerRequestError(err);
       setStatusNotice({
         type: "error",
         text: t("providerSaveFailedMsg", {
-          err: err instanceof Error ? err.message : String(err),
+          err: errText,
         }),
       });
     } finally {
@@ -279,6 +302,8 @@ export function useProvidersController({
         base_url: saved.base_url,
         protocol: saved.protocol,
         anthropic_auth: saved.anthropic_auth,
+        proxy: saved.proxy,
+        expected_proxy: saved.proxy ?? null,
         model: saved.triage_models[0] || saved.review_models[0] || saved.models[0],
       });
       if (res.balance) {
@@ -302,10 +327,11 @@ export function useProvidersController({
         });
       }
     } catch (err) {
+      const errText = await providerRequestError(err);
       setStatusNotice({
         type: "error",
         text: t("providerTestConnFailed", {
-          err: err instanceof Error ? err.message : String(err),
+          err: errText,
         }),
       });
     } finally {
@@ -316,7 +342,7 @@ export function useProvidersController({
   const handleRefreshBalance = async () => {
     if (!draft || balanceLoadingId === draft.id) return;
     const targetId = draft.id.trim();
-    if (!targetId) return;
+    if (!targetId || validateProviderProxy(draft.proxy, t, draft.base_url)) return;
     setBalanceLoadingId(targetId);
     try {
       const res = await fetchProviderBalance(token, targetId, {
@@ -324,9 +350,12 @@ export function useProvidersController({
         base_url: draft.base_url.trim(),
         protocol: draft.protocol,
         preset: draft.preset,
+        proxy: buildSavePayload(draft).proxy,
+        expected_proxy: draft.proxyBaseline.value,
       });
       setBalanceByProviderId((prev) => ({ ...prev, [targetId]: res }));
     } catch (err) {
+      const errText = await providerRequestError(err);
       setBalanceByProviderId((prev) => ({
         ...prev,
         [targetId]: {
@@ -334,7 +363,7 @@ export function useProvidersController({
           ok: false,
           consoleUrl: resolveConsoleUrlUi(draft, presets),
           fetchedAt: new Date().toISOString(),
-          error: err instanceof Error ? err.message : String(err),
+          error: errText,
         },
       }));
     } finally {
@@ -353,6 +382,8 @@ export function useProvidersController({
         base_url: saved.base_url,
         protocol: saved.protocol,
         anthropic_auth: saved.anthropic_auth,
+        proxy: saved.proxy,
+        expected_proxy: saved.proxy ?? null,
       });
       if (res.provider) {
         setProviders((prev) => {
@@ -370,10 +401,11 @@ export function useProvidersController({
         }),
       });
     } catch (err) {
+      const errText = await providerRequestError(err);
       setStatusNotice({
         type: "error",
         text: t("providerFetchModelsFailed", {
-          err: err instanceof Error ? err.message : String(err),
+          err: errText,
         }),
       });
     } finally {

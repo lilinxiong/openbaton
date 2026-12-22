@@ -185,9 +185,9 @@ baton config --ui
   in `~/.baton/mr-secrets.json`), test connections, fetch models, assign
   priority-ordered models across 5 work modes (`execution`, `implementation`,
   `investigation`, `review`, `triage`), toggle providers globally, and check
-  live balance/quota (DeepSeek, Kimi, Xiaomi MiMo).
+  live balance/quota (DeepSeek, Kimi, Xiaomi MiMo). Each provider can inherit the global proxy (default), configure a custom proxy, or force a direct connection for its API requests. Custom mode requires a proxy URL matching the endpoint scheme (HTTP or HTTPS), or ALL Proxy. The optional NO_PROXY field specifies destinations that bypass the proxy.
   For Custom Anthropic gateways, include the version in the base URL (e.g. `https://example.com/anthropic/v1`). Baton appends `/models` or `/messages`. Authentication defaults to `x-api-key`. For Bearer gateways select `Authorization: Bearer` (`anthropic_auth = "bearer"`) and enter the raw token in API Key.
-  **Rollback to 3.0** — Stop the current UI and run every 3.0 command with a separate home (e.g. `HOME="$HOME/baton-3.0" /path/to/3.0/baton init`). Version 3.0 drops `anthropic_auth` when saving. Resume the newer CLI with the original home.
+  **Rollback to 3.1 or earlier** — Older releases ignore provider-specific proxy settings and may drop them when saving. Stop the current UI and run every older-release command with a separate home (e.g. `HOME="$HOME/baton-3.1" /path/to/3.1/baton init`). Version 3.0 also drops `anthropic_auth` when saving. Resume the newer CLI with the original home.
 - **Plugins (`--tab plugins`):** manage external AI code review plugins—currently
   **CodeRabbit Review** (`coderabbit --agent`)—including CLI install, update,
   doctor, uninstall, OAuth / API key sign-in and account switching, disclaimer
