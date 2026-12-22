@@ -127,6 +127,7 @@ export const zhCNMr: Record<string, string> = {
   mrEngineStatusCancelled: "已取消",
   mrEngineStatusSkipped: "已跳过",
   mrEngineBatchProgress: "批次 {index}/{total}",
+  mrExpandContext: "展开更多 {count} 行未修改内容",
   mrHunkLabel: "Hunk #{index}",
   mrSettingsTitle: "Code Review 审阅设置",
   mrSettingsSubtitle: "配置多引擎交叉审阅、最终汇总器、本地仓库目录与代码托管平台登录态。",

@@ -194,6 +194,18 @@ export function prepareMr(
   });
 }
 
+export function fetchMrFileContext(
+  token: string,
+  body: { canonicalUrl: string; baseSha: string; headSha: string; path: string },
+  signal?: AbortSignal,
+): Promise<{ oldLines: string[]; newLines: string[] }> {
+  return apiFetch(token, "/api/mr/file-context", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
 export function markMrFileRead(
   token: string,
   body: { canonicalUrl: string; path: string; fingerprint: string; read: boolean },

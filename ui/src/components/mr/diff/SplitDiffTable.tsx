@@ -47,6 +47,7 @@ function getSplitSideState(
   const lineNum = side === "old" ? line?.oldLine ?? null : line?.newLine ?? null;
   const canComment =
     line !== null &&
+    !line.expandedContext &&
     lineNum !== null &&
     (side === "old"
       ? line.type === "del" || line.type === "context"
@@ -143,6 +144,7 @@ function SplitHalfCells({
       </td>
       <td
         class={`mr-code mr-diff-code ${lineClass}`}
+        data-context-anchor={line && !line.expandedContext && lineNum !== null ? `${side}-${lineNum}` : undefined}
         data-change-old={side === "old" && line?.type === "del" ? lineNum ?? undefined : undefined}
         data-change-new={side === "new" && line?.type === "add" ? lineNum ?? undefined : undefined}
       >

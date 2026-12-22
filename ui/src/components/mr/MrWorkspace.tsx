@@ -201,6 +201,9 @@ export function MrWorkspace({
   const loadingMr = store.loadingMr.value;
   const loadingProgress = store.loadingProgress.value;
   const selectedFile = store.selectedFile.value;
+  const preparation = store.preparation.value;
+  const contextReady = preparation?.state === "ready" ||
+    (!preparation && store.repoFound.value && snapshot?.source !== "remote-api");
   const pointerFilesByPath = store.pointerFilesByPath.value;
   const readPaths = store.readPaths.value;
   const lfsStates = store.lfsStates.value;
@@ -295,6 +298,12 @@ export function MrWorkspace({
                 <div class="mr-diff-pane">
                   <DiffViewer
                     file={selectedFile}
+                    fileContextRequest={contextReady && snapshot ? {
+                      token,
+                      canonicalUrl: snapshot.canonicalUrl,
+                      baseSha: snapshot.base.sha,
+                      headSha: snapshot.head.sha,
+                    } : null}
                     pointerFile={
                       selectedFile ? (pointerFilesByPath[selectedFile.path] ?? null) : null
                     }

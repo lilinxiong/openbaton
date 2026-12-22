@@ -275,6 +275,28 @@
       box-sizing: border-box;
       border-radius: 0;
     }
+    .mr-context-expand {
+      display: block;
+      width: 100%;
+      padding: 5px 10px;
+      border: 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--accent);
+      font-size: 11px;
+      text-align: left;
+      cursor: pointer;
+    }
+    .mr-context-expand:hover {
+      background: var(--diff-hunk-bg);
+    }
+    .mr-diff-viewer.is-unified.is-nowrap .mr-context-expand {
+      position: sticky;
+      left: 0;
+      width: var(--mr-diff-viewport-w, 100%);
+      box-sizing: border-box;
+    }
     .mr-hunk-header-left {
       display: flex;
       align-items: center;

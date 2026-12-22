@@ -208,6 +208,7 @@ export function useSplitDiffScroll(params: UseSplitDiffScrollParams) {
     diffBodyRef,
     splitDockedScrollRef,
     splitScrollMetrics,
+    measureViewportAndSplit,
     handleSplitHalfScroll,
     handleDockedScrollbarScroll,
     handleSplitWheel,

@@ -85,9 +85,9 @@ export function UnifiedDiffTable({
             const lineComments = unifiedLineComments[idx] ?? [];
             const lineFindings = unifiedLineFindings[idx] ?? [];
             const targetSide: "old" | "new" | null =
-              line.type === "del" && line.oldLine !== null
+              !line.expandedContext && line.type === "del" && line.oldLine !== null
                 ? "old"
-                : (line.type === "add" || line.type === "context") && line.newLine !== null
+                : !line.expandedContext && (line.type === "add" || line.type === "context") && line.newLine !== null
                   ? "new"
                   : null;
             const targetLineNum =
@@ -133,6 +133,7 @@ export function UnifiedDiffTable({
                   <td class="mr-sign">{prefix}</td>
                   <td
                     class="mr-code mr-diff-code"
+                    data-context-anchor={!line.expandedContext ? line.newLine !== null ? `new-${line.newLine}` : line.oldLine !== null ? `old-${line.oldLine}` : undefined : undefined}
                     data-change-old={line.type === "del" ? line.oldLine ?? undefined : undefined}
                     data-change-new={line.type === "add" ? line.newLine ?? undefined : undefined}
                   >

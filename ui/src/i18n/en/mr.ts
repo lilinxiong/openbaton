@@ -127,6 +127,7 @@ export const enMr: Record<string, string> = {
   mrEngineStatusCancelled: "Cancelled",
   mrEngineStatusSkipped: "Skipped",
   mrEngineBatchProgress: "Batch {index}/{total}",
+  mrExpandContext: "Show {count} more unchanged lines",
   mrHunkLabel: "Hunk #{index}",
   mrSettingsTitle: "Code Review Settings",
   mrSettingsSubtitle: "Configure multi-engine cross-review, final synthesizer, local workspace directories, and host sessions.",
