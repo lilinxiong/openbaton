@@ -508,7 +508,20 @@ describe("Global API Providers quota route & enabled toggle", () => {
         throw new Error(`Disabled provider kimi should never be called (${url})`);
       }
       const bodyStr = String(init?.body ?? "");
-      const parsedBody = JSON.parse(bodyStr || "{}") as { stream?: boolean };
+      const parsedBody = JSON.parse(bodyStr || "{}") as { stream?: boolean; response_format?: { type: string } };
+      const fileReview = JSON.stringify({
+        items: [{ hunk: 1, risk: "low", reason: "DeepSeek file ok", suggestion: "None" }],
+      });
+      if (parsedBody.stream && parsedBody.response_format?.type === "json_object") {
+        const sse = [
+          `data: ${JSON.stringify({ choices: [{ delta: { content: fileReview }, finish_reason: "stop" }] })}`,
+          "data: [DONE]\n",
+        ].join("\n\n");
+        return new Response(sse, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
       if (parsedBody.stream) {
         const sse = [
           `data: ${JSON.stringify({
@@ -555,9 +568,7 @@ describe("Global API Providers quota route & enabled toggle", () => {
           choices: [
             {
               message: {
-                content: JSON.stringify({
-                  items: [{ hunk: 1, risk: "low", reason: "DeepSeek file ok", suggestion: "None" }],
-                }),
+                content: fileReview,
               },
             },
           ],
@@ -676,6 +687,7 @@ describe("Global API Providers quota route & enabled toggle", () => {
     assert.equal(sfOut.engines[0].engineId, "provider:deepseek");
     assert.equal(sfOut.synthesis, null);
     assert.equal(sfEvents.some((e) => e.type === "engine_error"), false);
+    assert.ok(sfEvents.some(e => e.type === "token_speed" && e.stage === "review" && e.done));
     assert.equal(sfEvents.some((e) => e.type === "synthesis_error"), false);
     assert.ok(home);
   });
