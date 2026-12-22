@@ -56,7 +56,7 @@ export function inspectLocalRepoAlignment(
   const localHeadSha =
     headRes.status === 0 && headRes.stdout.trim() ? headRes.stdout.trim() : undefined;
 
-  const statusRes = runGit(["-C", repoDir, "status", "--porcelain"], {
+  const statusRes = runGit(["-C", repoDir, "-c", "core.fsmonitor=false", "status", "--porcelain"], {
     env,
     timeoutMs: 3000,
   });

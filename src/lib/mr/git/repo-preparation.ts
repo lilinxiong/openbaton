@@ -182,9 +182,11 @@ export function requestMrRepositoryPreparation(
       if (!Number.isSafeInteger(configCount) || configCount < 0) {
         throw new Error("Invalid Git configuration environment");
       }
-      gitEnv.GIT_CONFIG_COUNT = String(configCount + 1);
+      gitEnv.GIT_CONFIG_COUNT = String(configCount + 2);
       gitEnv[`GIT_CONFIG_KEY_${configCount}`] = "core.hooksPath";
       gitEnv[`GIT_CONFIG_VALUE_${configCount}`] = hooksDir;
+      gitEnv[`GIT_CONFIG_KEY_${configCount + 1}`] = "core.fsmonitor";
+      gitEnv[`GIT_CONFIG_VALUE_${configCount + 1}`] = "false";
       const localRepoStatus = await prepare(cached, workspaces, setStage, onProgress, gitEnv);
       if (localRepoStatus.state !== "aligned" || !localRepoStatus.repoDir) {
         throw new Error("Local repository is not aligned with the MR head");

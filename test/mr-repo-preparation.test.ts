@@ -84,6 +84,7 @@ it("clones the SSH MR in the configured workspace and updates the cached reposit
     assert.equal(checkoutGit("switch", "feature").status, 0);
     assert.equal(fs.readFileSync(hookMarker, "utf8"), "ran");
     fs.unlinkSync(hookMarker);
+    assert.equal(checkoutGit("config", "core.fsmonitor", path.join(hookDirectory, "post-checkout")).status, 0);
     git("switch", "feature");
     fs.writeFileSync(path.join(origin, "README.md"), "# Repo\n## Setup\nmake init\n## Other\nignored");
     git("add", ".");
@@ -98,6 +99,7 @@ it("clones the SSH MR in the configured workspace and updates the cached reposit
     assert.equal(entry.repoDir, updated.repoDir);
     assert.equal(fs.existsSync(hookMarker), false);
     assert.equal(checkoutGit("config", "--local", "--get", "core.hooksPath").stdout.trim(), hookDirectory);
+    assert.equal(checkoutGit("config", "--local", "--get", "core.fsmonitor").stdout.trim(), path.join(hookDirectory, "post-checkout"));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
