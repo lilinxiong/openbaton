@@ -59,3 +59,28 @@ describe("Remote-first MR preparation", () => {
     expect(store.repoFound.value).toBe(true);
   });
 });
+
+import { renderPrepareMarkdown, splitPrepareNote } from "../ui/src/components/mr/workspace/prepareNotesMarkdown";
+
+describe("Repository preparation notes Markdown", () => {
+  test("renders the README heading and pins repository-relative links", () => {
+    const note = splitPrepareNote("README.md\n## Environments/Setup\nSee [.claude/skills/project-env-setup/SKILL.md](.claude/skills/project-env-setup/SKILL.md)")!;
+    expect(note.filename).toBe("README.md");
+    const html = renderPrepareMarkdown(note.markdown, snapshot, note.filename);
+    expect(html).toContain("<h2>Environments/Setup</h2>");
+    expect(html).toContain('href="https://example.com/org/project/-/blob/head/.claude/skills/project-env-setup/SKILL.md"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(renderPrepareMarkdown(note.markdown, { ...snapshot, platform: "github" }, note.filename)).toContain("/project/blob/head/");
+    expect(splitPrepareNote("⚠ git lfs pull origin failed")).toBeNull();
+  });
+
+  test("escapes HTML, prevents unsafe links and does not load images", () => {
+    const html = renderPrepareMarkdown('<script>alert(1)</script>\n\n[bad](javascript:alert%281%29) [data](data:text/html;base64,abc) [protocol](//evil.test) ![logo](https://evil.test/logo.png)\n\n[external](https://example.org/a)', snapshot, "README.md");
+    expect(html).toContain("&lt;script&gt;");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain('href="javascript:');
+    expect(html).not.toContain('href="data:');
+    expect(html).not.toContain('href="//evil.test');
+    expect(html).toContain('href="https://example.org/a"');
+  });
+});

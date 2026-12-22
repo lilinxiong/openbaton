@@ -4,6 +4,7 @@ import { isNativeAuthBridgeAvailable } from "../../../api";
 import type { MrAuthRequiredErrorPayload, TranslateFn } from "../../../types";
 import { formatLoadStageLabel } from "./helpers";
 import { useMrStore } from "./mrSignals";
+import { renderPrepareMarkdown, splitPrepareNote } from "./prepareNotesMarkdown";
 
 export interface MrTopBannersProps {
   t: TranslateFn;
@@ -81,9 +82,19 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
       )}
 
       {snapshot && preparation?.state === "ready" && Boolean(preparation.notes?.length) && (
-        <details class="notice mr-top-banner">
+        <details class="notice mr-top-banner mr-prepare-notes">
           <summary>{t("mrPrepareRepoNotes")}</summary>
-          <ul>{preparation.notes?.map((note, index) => <li key={index}>{note}</li>)}</ul>
+          {preparation.notes?.map((note, index) => {
+            const readme = splitPrepareNote(note);
+            return readme ? (
+              <section class="mr-prepare-readme" key={index}>
+                <div class="mr-prepare-filename">{readme.filename}</div>
+                <div class="mr-prepare-markdown" dangerouslySetInnerHTML={{
+                  __html: renderPrepareMarkdown(readme.markdown, snapshot, readme.filename),
+                }} />
+              </section>
+            ) : <p class="mr-prepare-warning" key={index}>{note}</p>;
+          })}
         </details>
       )}
 

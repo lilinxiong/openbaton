@@ -143,7 +143,7 @@ baton mr [url] [--browser PATH] [--port PORT] [--foreground] [--server-only] [--
 baton ui --tab mr --mr <url>
 ```
 
-- **专用审阅工作区**。将 `mr.workspace_dirs` 设为审阅专用目录。打开 MR 时先核对远端版本，展示缓存或远端改动。后台复用匹配的仓库，找不到时优先通过 SSH 克隆到第一个目录。工作区干净且没有分叉提交时，自动切到源分支并 rebase 到已核对的 MR 提交，拉取 Git LFS 文件，并以纯文本展示 README 中的初始化说明。刷新可获取新提交。留空可关闭自动准备。
+- **专用审阅工作区**。将 `mr.workspace_dirs` 设为审阅专用目录。打开 MR 时先核对远端版本，展示缓存或远端改动。后台复用匹配的仓库，找不到时优先通过 SSH 克隆到第一个目录。工作区干净且没有分叉提交时，自动切到源分支并 rebase 到已核对的 MR 提交，拉取 Git LFS 文件，并渲染 README 中的 Markdown 初始化说明，不自动执行项目脚本。刷新可获取新提交。留空可关闭自动准备。
 - **GitLab 与 GitHub 工作台**：兼容 GitLab MR（`gitlab.com` 与自建实例）及 GitHub PR（`github.com` 与 GitHub Enterprise），支持渐进式 NDJSON 加载、可选本地 git 仓库匹配（精确 diff、按需 LFS 展开与 `git pull --rebase` 分支对齐）、树形/平铺文件列表、Split/Unified 双视图与行内高亮、Diff 字号调节（`11–22px`）、10 项自定义快捷键，以及持久化到 `~/.baton/mr-review.sqlite` 的 SHA-256 增量刷新与断点缓存。
 - **风险筛选、评论与断点续审**：提供 `P0`/`P1`/`P2` 风险角标与筛选（`全部` / `有风险` / `无风险`）、**下一风险**跳转、行级/Hunk/文件评论与一键采纳 AI 发现（自动同步至本地 `.md` 审阅文档并支持复制 **Agent 修复 Prompt**），支持真实取消审阅、断点继续审阅以及配置漂移检测后的**更新审阅**（增量复用已有结果并自动清理已修复问题）。
 - **鉴权方式**：`OpenBaton.app` 提供内置浏览器登录窗口（`WKWebView` + `WKHTTPCookieStore`），按域名捕获 SSO/会话 Cookie 并以 `0o600` 权限保存在 `~/.baton/mr-secrets.json`（绝不写入 `config.toml`），同时支持回退到 `gh`、`glab` 或环境变量 token。

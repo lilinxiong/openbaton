@@ -1,14 +1,19 @@
+import MarkdownIt from "markdown-it";
 import { runGitAsync } from "./exec.js";
 
 // Treat repository documentation as untrusted text, never as shell input.
 export function setupNotes(file: string, text: string): string[] {
-  const lines = text.split(/\r?\n/);
-  const start = lines.findIndex(line =>
-    /^#{1,6}\s+.*(?:\b(?:init(?:ialization)?|setup|set up|getting started|quick start|install(?:ation)?|bootstrap)\b|初始化|快速开始|环境搭建|环境配置|安装)/i.test(line));
-  if (start < 0) return [];
-  const level = lines[start].match(/^#+/)![0].length;
-  const end = lines.findIndex((line, i) => i > start && (line.match(/^#+(?=\s)/)?.[0].length ?? Infinity) <= level);
-  return [file + "\n" + lines.slice(start, end < 0 ? undefined : end).join("\n").trim().slice(0, 1800)];
+  const tokens = new MarkdownIt({ html: false }).parse(text.slice(0, 128_000), {});
+  const headings = tokens.flatMap((token, index) => {
+    if (token.type !== "heading_open" || !token.map || token.level !== 0) return [];
+    return [{ line: token.map[0], level: Number(token.tag.slice(1)), title: tokens[index + 1]?.content ?? "" }];
+  });
+  const start = headings.find(h =>
+    /\b(?:init(?:ialization)?|setup|set up|getting started|quick start|install(?:ation)?|bootstrap)\b|初始化|快速开始|环境搭建|环境配置|安装/i.test(h.title));
+  if (!start) return [];
+  const end = headings.find(h => h.line > start.line && h.level <= start.level);
+  const section = text.split(/\r\n?|\n/).slice(start.line, end?.line).join("\n").trim();
+  return [file + "\n" + section.slice(0, 1800)];
 }
 
 export async function initializeReviewRepo(cwd: string, env?: NodeJS.ProcessEnv): Promise<string[]> {

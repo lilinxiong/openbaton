@@ -63,6 +63,7 @@
   "devDependencies": {
     "@preact/signals": "^2.12.0",
     "@types/diff": "^7.0.2",
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.2.0",
     "@types/picomatch": "^4.0.3",
     "gitdiff-parser": "^0.3.1",
@@ -82,6 +83,7 @@
     "http-proxy-agent": "^9.1.0",
     "https-proxy-agent": "^9.1.0",
     "ipaddr.js": "^2.5.0",
+    "markdown-it": "^15.2.0",
     "picomatch": "^4.0.7",
     "smol-toml": "^1.9.1",
     "socks-proxy-agent": "^10.1.0",
