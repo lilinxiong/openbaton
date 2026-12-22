@@ -156,9 +156,9 @@ export function formatLoadStageLabel(progress: MrLoadProgressState | null, t: Tr
   }
 }
 
-export function copyTextFallback(text: string): boolean {
+export function copyTextFallback(text: string, useClipboard = true): boolean {
   try {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    if (useClipboard && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text);
       return true;
     }

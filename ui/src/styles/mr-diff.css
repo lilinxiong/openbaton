@@ -50,24 +50,79 @@
       flex-shrink: 0;
       white-space: nowrap;
     }
-    .mr-diff-file-path {
+    .mr-diff-file-paths {
+      min-width: 0;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .mr-copyable-file-path {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
       font-size: 13px;
       font-weight: 600;
       color: var(--text-primary);
+    }
+    .mr-diff-file-path {
+      display: flex;
       min-width: 0;
       flex: 0 1 auto;
       white-space: nowrap;
+      user-select: text;
+    }
+    .mr-diff-file-dir {
+      min-width: 0;
+      flex: 0 1 auto;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mr-diff-file-basename {
+      min-width: 0;
+      max-width: 100%;
+      flex: 0 0 auto;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .mr-diff-rename-info {
       font-size: 11.5px;
+      font-weight: 400;
       color: var(--text-muted);
-      min-width: 0;
-      flex: 0 1 auto;
+    }
+    .mr-diff-rename-prefix {
+      flex-shrink: 0;
       white-space: nowrap;
+    }
+    .mr-copy-file-path-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      width: 22px;
+      height: 22px;
+      padding: 2px;
+      border: 1px solid transparent;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+    .mr-copy-file-path-btn:hover,
+    .mr-copy-file-path-btn:focus-visible {
+      border-color: var(--border);
+      color: var(--text-primary);
+    }
+    .mr-copy-file-path-btn.is-success { color: var(--success); }
+    .mr-copy-file-path-btn.is-error { color: var(--danger); }
+    .mr-file-path-copy-status {
+      position: absolute;
+      width: 1px;
+      height: 1px;
       overflow: hidden;
-      text-overflow: ellipsis;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
     .mr-diff-toolbar {
       display: flex;
@@ -136,12 +191,15 @@
       min-width: 0;
       overflow-y: auto;
       overflow-x: hidden;
-      padding: 12px 14px 28px;
+      padding: 0 14px 28px;
       display: block;
     }
     .mr-diff-viewer.is-unified.is-nowrap .mr-diff-body {
       overflow-x: auto;
-      padding: 12px 0 28px;
+      padding: 0 0 28px;
+    }
+    .mr-diff-body > :first-child {
+      margin-top: 12px;
     }
     .mr-diff-body > * + *,
     .mr-unified-canvas > * + * {
@@ -184,8 +242,6 @@
       z-index: 4;
       background: var(--diff-hunk-bg);
       border-bottom: 1px solid var(--border);
-      border-top-left-radius: calc(var(--radius-md) - 1px);
-      border-top-right-radius: calc(var(--radius-md) - 1px);
       padding: 4px 10px;
       font-size: 12px;
       color: var(--text-secondary);
