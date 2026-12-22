@@ -511,6 +511,7 @@ export function registerMrReviewRoutes(
       body.resume !== true &&
       !isIncremental
     ) {
+      store.clearSuccessfulReview(parsed.canonicalUrl);
       store.clearMrReviewProgress(parsed.canonicalUrl);
       store.deleteEngineReviews({ canonicalUrl: parsed.canonicalUrl });
       store.deleteSyntheses({ canonicalUrl: parsed.canonicalUrl });

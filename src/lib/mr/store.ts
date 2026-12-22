@@ -308,6 +308,34 @@ export class MrStore {
     this.reviewRepo.clearMrReviewProgress(mrKey);
   }
 
+  getSuccessfulReview(canonicalUrl: string): {
+    headSha: string;
+    state: Pick<MrStateSnapshot, "engineReviews" | "syntheses" | "fileTriages"> & {
+      files: Array<{ path: string; fingerprint?: string }>;
+    };
+  } | null {
+    const row = this.db.prepare("SELECT head_sha, state_json FROM mr_successful_review WHERE canonical_url = ?")
+      .get(canonicalUrl) as { head_sha: string; state_json: string } | undefined;
+    return row ? { headSha: row.head_sha, state: JSON.parse(row.state_json) } : null;
+  }
+
+  clearSuccessfulReview(canonicalUrl: string): void {
+    this.db.prepare("DELETE FROM mr_successful_review WHERE canonical_url = ?").run(canonicalUrl);
+  }
+
+  saveSuccessfulReview(canonicalUrl: string, headSha: string): void {
+    const index = this.getFileIndex(canonicalUrl);
+    if (index?.headSha !== headSha) return;
+    const state = {
+      files: index.files.map(({ path, fingerprint }) => ({ path, fingerprint })),
+      engineReviews: this.listEngineReviews({ canonicalUrl }),
+      syntheses: this.listSyntheses({ canonicalUrl }),
+      fileTriages: this.listFileTriages(canonicalUrl),
+    };
+    this.db.prepare("INSERT OR REPLACE INTO mr_successful_review (canonical_url, head_sha, state_json) VALUES (?, ?, ?)")
+      .run(canonicalUrl, headSha, JSON.stringify(state));
+  }
+
   getMrStateSnapshot(canonicalUrl: string): MrStateSnapshot {
     return {
       history: this.getHistory(canonicalUrl),
@@ -330,6 +358,7 @@ export class MrStore {
       this.db.prepare("DELETE FROM mr_comments WHERE canonical_url = ?").run(canonicalUrl);
       this.db.prepare("DELETE FROM mr_file_triage WHERE canonical_url = ?").run(canonicalUrl);
       this.db.prepare("DELETE FROM mr_review_progress WHERE mr_key = ?").run(canonicalUrl);
+      this.db.prepare("DELETE FROM mr_successful_review WHERE canonical_url = ?").run(canonicalUrl);
       this.db
         .prepare("DELETE FROM mr_review_config_snapshots WHERE canonical_url = ?")
         .run(canonicalUrl);

@@ -295,41 +295,30 @@ export async function* streamReviewMrFile(
 
   if (cacheMissEngines.length > 0) {
     const queue = new AsyncEventQueue<ReviewStreamEvent>();
-    const maxConcurrency = Math.max(
-      1,
-      Math.min(mrConfig.max_concurrency, cacheMissEngines.length),
-    );
-    let nextIndex = 0;
     let fatalAbortError: unknown = null;
 
-    const workers = Array.from({ length: maxConcurrency }, async () => {
-      while (true) {
-        if (options.signal?.aborted) {
-          fatalAbortError = makeAbortError(options.signal.reason);
-          return;
-        }
-        const idx = nextIndex;
-        nextIndex += 1;
-        if (idx >= cacheMissEngines.length) return;
+    const workers = cacheMissEngines.map(async (engine) => {
+      if (options.signal?.aborted) {
+        fatalAbortError = makeAbortError(options.signal.reason);
+        return;
+      }
 
-        const engine = cacheMissEngines[idx];
-        const outcome = await executeSingleFileEngine({
-          engine,
-          options,
-          isLfs,
-          timeoutMs,
-          ensureContextAndBatches,
-          getSharedContextMeta: () => sharedContextMeta,
-          setSharedContextMeta: (meta) => {
-            sharedContextMeta = meta;
-          },
-          resultsByEngineId,
-          pushEvent: (ev) => queue.push(ev),
-        });
-        if (outcome.abortedError !== undefined) {
-          fatalAbortError = outcome.abortedError;
-          return;
-        }
+      const outcome = await executeSingleFileEngine({
+        engine,
+        options,
+        isLfs,
+        timeoutMs,
+        ensureContextAndBatches,
+        getSharedContextMeta: () => sharedContextMeta,
+        setSharedContextMeta: (meta) => {
+          sharedContextMeta = meta;
+        },
+        resultsByEngineId,
+        pushEvent: (ev) => queue.push(ev),
+      });
+      if (outcome.abortedError !== undefined) {
+        fatalAbortError = outcome.abortedError;
+        return;
       }
     });
 

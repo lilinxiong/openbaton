@@ -196,10 +196,11 @@ export async function* streamReviewMr(
   const totalTimeoutMs =
     timeoutMs < 10_000 ? timeoutMs : Math.max(timeoutMs * 4, 1_200_000);
 
+  let incomplete = false;
   const emitEvent = async (event: ReviewStreamEvent) => {
-    if (options.onEvent) {
-      await options.onEvent(event);
-    }
+    if (event.type === "synthesis_awaiting_confirmation" || event.type === "synthesis_error" ||
+        event.type === "engine_error" || event.type === "engine_skipped") incomplete = true;
+    await options.onEvent?.(event);
   };
 
   const mrKey = options.canonicalUrl;
@@ -230,6 +231,7 @@ export async function* streamReviewMr(
     } else if (!options.signal?.aborted) {
       options.store.clearMrReviewProgress(mrKey);
       if (isFullForce) {
+        options.store.clearSuccessfulReview(mrKey);
         options.store.deleteEngineReviews({ canonicalUrl: mrKey });
         options.store.deleteSyntheses({ canonicalUrl: mrKey });
         options.store.retainTriagesByFingerprint(mrKey, []);
@@ -620,10 +622,7 @@ export async function* streamReviewMr(
           stageOutcome =
             mrConfig.mode === "load_balance"
               ? yield* runMrLoadBalanceStage(l2StageParams)
-              : yield* runMrCrossReviewStage({
-                  ...l2StageParams,
-                  maxConcurrencySetting: mrConfig.max_concurrency,
-                });
+              : yield* runMrCrossReviewStage(l2StageParams);
         }
 
         throwIfAborted(options.signal);
@@ -734,6 +733,10 @@ export async function* streamReviewMr(
       flatEngines.push(...list);
     }
 
+    if (coversAllFiles && !isSynthesisOnly && !incomplete && !options.signal?.aborted &&
+        finalProgress?.status === "completed" && !options.engineIds?.length) {
+      options.store?.saveSuccessfulReview(mrKey, headSha);
+    }
     const doneEvent: ReviewStreamEvent = {
       type: "done",
       scope: "mr",
@@ -787,14 +790,10 @@ export async function* streamReviewMr(
   }
 }
 
-export async function reviewMr(
-  options: ReviewMrOptions,
-): Promise<ReviewMrOutput> {
+export async function reviewMr(options: ReviewMrOptions): Promise<ReviewMrOutput> {
   const iter = streamReviewMr(options);
-  while (true) {
+  for (;;) {
     const next = await iter.next();
-    if (next.done) {
-      return next.value;
-    }
+    if (next.done) return next.value;
   }
 }

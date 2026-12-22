@@ -5,7 +5,7 @@ import type { MrViewPrefsLocal } from "../viewPrefs";
 import { FunnelDeepReviewTab } from "./FunnelDeepReviewTab";
 import { FunnelPrefilterTab } from "./FunnelPrefilterTab";
 import { FunnelSynthesisTab } from "./FunnelSynthesisTab";
-import { basenameOfPath } from "./helpers";
+import { basenameOfPath, isFileReviewCovered } from "./helpers";
 import { canRunWholeMrReview, useMrStore } from "./mrSignals";
 import { formatEngineStatusLabel, useFunnelPopoverStats } from "./useFunnelPopoverStats";
 
@@ -75,6 +75,15 @@ export function MrFunnelPopover({
     showUpdateReview,
     driftSummaryText,
   } = useFunnelPopoverStats({ store, snapshot, t, onUpdateViewPref });
+
+  const enabledIds = enabledEngines.map(e => e.id);
+  const allReused = !mrReviewSession && store.refreshSummary.value && !showUpdateReview &&
+    enabledIds.length > 0 && reviewableCount > 0 && funnelInspection.l2Files.every(file =>
+      isFileReviewCovered(store.reviewsByPath.value[file.path], enabledIds,
+        configData?.config.mode === "load_balance", false));
+  const plan = mrReviewSession?.l2Plan ?? (allReused
+    ? { totalFiles: reviewableCount, reviewFiles: 0, reusedFiles: reviewableCount }
+    : null);
 
   const selectFileFromPopover = (filePath: string) => {
     batch(() => {
@@ -307,12 +316,37 @@ export function MrFunnelPopover({
           </div>
         )}
 
+        {isFunnelL1Running && funnelProgress?.l1CachedCount !== undefined && (
+          <div class="field-hint mono">
+            {t("mrFunnelL1Counts", {
+              input: funnelProgress.l1InputCount ?? 0,
+              cached: funnelProgress.l1CachedCount,
+              analyzed: funnelProgress.l1AnalyzedCount ?? 0,
+            })}
+          </div>
+        )}
+        {plan && (
+          <div class="field-hint mono">
+            {t("mrL2RoundPlan", {
+              total: plan.totalFiles,
+              review: plan.reviewFiles,
+              reused: plan.reusedFiles,
+            })}
+          </div>
+        )}
+        {mrReviewSession?.isIncremental && (
+          <div class="field-hint">{t("mrIncrementalScopeHint")}</div>
+        )}
         <div class="mr-popover-section-label">{t("mrPopoverEnginesTitle")}</div>
         {engineEntries.length === 0 ? (
           <div class="field-hint">{t("mrPopoverNoActiveEngines")}</div>
         ) : (
           <div class="mr-popover-engine-list">
             {engineEntries.map((eng) => {
+              const roundTotal = eng.roundTotalFiles;
+              const roundDone = eng.roundReviewedFiles ?? 0;
+              const roundRemaining = roundTotal === undefined ? 0 : Math.max(0, roundTotal - roundDone);
+              const reused = eng.reusedFiles ?? 0;
               const hasProgress =
                 Boolean(eng.totalFiles && eng.totalFiles > 0) &&
                 (eng.status === "running" || eng.status === "done" || (eng.doneFiles ?? 0) > 0);
@@ -322,16 +356,12 @@ export function MrFunnelPopover({
                   : eng.totalFiles && eng.totalFiles > 0
                     ? Math.min(100, Math.round(((eng.doneFiles ?? 0) / eng.totalFiles) * 100))
                     : 0;
-              const selectFileFromPopover = (filePath: string) => {
-    batch(() => {
-      store.selectedPath.value = filePath;
-      store.focusedCommentId.value = null;
-      store.activePopover.value = null;
-      store.subView.value = "review";
-    });
-  };
-
-  return (
+              const label = eng.status !== "pending"
+                ? formatEngineStatusLabel(eng, t)
+                : !mrReviewSession?.running
+                  ? t(allReused && configData?.config.mode === "cross_review" ? "mrEngineReused" : "mrEngineIdle")
+                  : t(isFunnelL1Running ? "mrEngineWaitingPrefilter" : "mrEngineWaitingSchedule");
+              return (
                 <div key={eng.engineId} class="mr-popover-engine-row">
                   <div class="mr-popover-engine-top">
                     <div class="mr-popover-engine-main">
@@ -353,7 +383,7 @@ export function MrFunnelPopover({
                         {eng.status === "running" && (
                           <span class="mr-mini-spinner" aria-hidden="true" />
                         )}{" "}
-                        {formatEngineStatusLabel(eng, t)}
+                        {label}
                       </span>
                     </div>
                     <div class="mr-popover-engine-meta">
@@ -427,6 +457,17 @@ export function MrFunnelPopover({
                         class={`mr-progress-fill ${eng.status === "done" ? "is-done" : ""}`}
                         style={{ width: `${pct}%` }}
                       />
+                    </div>
+                  )}
+                  {(roundTotal !== undefined || reused > 0) && (
+                    <div class="field-hint mono">
+                      {roundTotal === undefined
+                        ? t("mrRoundReusedOnly", { reused })
+                        : t("mrRoundEngineProgress", {
+                            reviewed: roundDone,
+                            remaining: roundRemaining,
+                            reused,
+                          })}
                     </div>
                   )}
                   {eng.status === "skipped" && eng.message && (

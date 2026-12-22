@@ -198,6 +198,15 @@ describe("MR incremental update review, config snapshot/drift, and comment clean
       synthesizerEngineId: "provider:ds",
     });
 
+    // L0 recognizes documentation, but it remains eligible for L1 under these settings.
+    for (const cfg of [cfg1, cfg2]) {
+      cfg.mr!.funnel!.filter_categories = ["rename_or_move", "generated_or_noise"];
+    }
+    const reviewFiles: MrFileDiff[] = [...files, {
+      path: "README.md", oldPath: "README.md", status: "M", plus: 1, minus: 0,
+      patch: "@@ -1 +1,2 @@\n # Project\n+Usage",
+    }];
+
     const snap1 = buildCurrentMrReviewConfigSnapshot(cfg1, secrets);
     const snap2 = buildCurrentMrReviewConfigSnapshot(cfg2, secrets);
     const drift = computeMrReviewDrift(snap1, snap2);
@@ -274,7 +283,7 @@ describe("MR incremental update review, config snapshot/drift, and comment clean
           canonicalUrl: mrUrl,
           baseSha: "base-707",
           headSha: "head-707",
-          files,
+          files: reviewFiles,
           config: cfg1,
           secrets,
           store,
@@ -293,7 +302,7 @@ describe("MR incremental update review, config snapshot/drift, and comment clean
           canonicalUrl: mrUrl,
           baseSha: "base-707",
           headSha: "head-707",
-          files,
+          files: reviewFiles,
           incremental: true,
           config: cfg2,
           secrets,
@@ -313,6 +322,22 @@ describe("MR incremental update review, config snapshot/drift, and comment clean
           (e) => e.type === "engine_cached" && e.engineId === "provider:ds",
         ),
       );
+      const plan = events.find((event) => event.type === "l2_plan");
+      assert.ok(plan);
+      assert.equal(plan.reusedFiles, 0);
+      assert.equal(plan.reviewFiles, plan.totalFiles);
+      assert.deepEqual(plan.engines["provider:ds"], { reusedFiles: plan.totalFiles, reviewFiles: 0 });
+      assert.deepEqual(plan.engines["provider:kimi"], { reusedFiles: 0, reviewFiles: plan.totalFiles });
+      calls.length = 0;
+      const repeated = await collectStream(streamReviewMr({
+        canonicalUrl: mrUrl, baseSha: "base-707", headSha: "head-707", files: reviewFiles,
+        incremental: true, config: cfg2, secrets, store, env, fetchOverride: fakeFetch,
+      }));
+      assert.equal(calls.length, 0);
+      const repeatedPlan = repeated.events.find((event) => event.type === "l2_plan");
+      assert.ok(repeatedPlan);
+      assert.equal(repeatedPlan.reusedFiles, repeatedPlan.totalFiles);
+      assert.equal(repeatedPlan.reviewFiles, 0);
       const savedSnap = store.getMrReviewConfigSnapshot(mrUrl);
       assert.deepEqual(
         savedSnap?.engines.map((e) => e.id),

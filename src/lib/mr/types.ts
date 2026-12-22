@@ -230,6 +230,7 @@ export interface MrConfig {
   mode: MrCollaborationMode;
   synthesizer_enabled: boolean;
   synthesizer_engine_id: string;
+  /** @deprecated Retained for configuration compatibility. Cross-review starts all eligible engines. */
   max_concurrency: number;
   timeout_sec: number;
   diff_font_size?: number;

@@ -5,6 +5,7 @@ import type {
   SynthesizedReviewResult,
 } from "../../../types";
 import type { MrWorkspaceStore } from "./mrSignals";
+import type { MrSessionEngineProgress } from "./types";
 import {
   applyCommentsSyncedEvent,
   applyDoneEvent,
@@ -33,6 +34,34 @@ export function applyMrReviewStreamEvent(
       applyFunnelStageEvent(store, ev);
       return;
 
+    case "l2_plan": {
+      const sess = store.mrReviewSession.peek();
+      if (!sess) return;
+      const engines = { ...sess.engines };
+      for (const [id, counts] of Object.entries(ev.engines)) {
+        const existing = engines[id];
+        engines[id] = {
+          ...existing,
+          engineId: id,
+          engineName: existing?.engineName ?? ctx.engineNameById.get(id) ?? id,
+          findingsCount: existing?.findingsCount ?? 0,
+          status: existing?.status === "error" || existing?.status === "skipped" || existing?.status === "done"
+            ? existing.status
+            : counts.reviewFiles === 0 && !ctx.isLoadBalance ? "done" : "pending",
+          roundTotalFiles: counts.reviewFiles,
+          reusedFiles: counts.reusedFiles,
+          totalFiles: counts.reviewFiles + counts.reusedFiles,
+          doneFiles: counts.reusedFiles,
+        };
+      }
+      store.mrReviewSession.value = {
+        ...sess,
+        engines,
+        l2Plan: { totalFiles: ev.totalFiles, reusedFiles: ev.reusedFiles, reviewFiles: ev.reviewFiles },
+      };
+      return;
+    }
+
     case "engine_start": {
       const sess = store.mrReviewSession.peek();
       if (!sess) return;
@@ -49,6 +78,7 @@ export function applyMrReviewStreamEvent(
         engines: {
           ...sess.engines,
           [ev.engineId]: {
+            ...existing,
             engineId: ev.engineId,
             engineName: ev.engineName || existing?.engineName || ev.engineId,
             model: ev.model || existing?.model,
@@ -56,6 +86,7 @@ export function applyMrReviewStreamEvent(
             findingsCount: existing?.findingsCount ?? 0,
             riskCounts: existing?.riskCounts ?? { high: 0, medium: 0, low: 0, unknown: 0 },
             totalFiles,
+            roundTotalFiles: reportedTotal,
             doneFiles: Math.max(existing?.doneFiles ?? 0, cachedSoFar),
           },
         },
@@ -66,7 +97,7 @@ export function applyMrReviewStreamEvent(
     case "engine_progress": {
       const sess = store.mrReviewSession.peek();
       if (!sess) return;
-      const existing = sess.engines[ev.engineId] ?? {
+      const existing: MrSessionEngineProgress = sess.engines[ev.engineId] ?? {
         engineId: ev.engineId,
         engineName: ev.engineName || ctx.engineNameById.get(ev.engineId) || ev.engineId,
         model: ev.model,
@@ -89,8 +120,8 @@ export function applyMrReviewStreamEvent(
               ev.path ?? ev.currentPath ?? firstClusterPath ?? existing.currentPath,
             clusterIndex: ev.clusterIndex ?? existing.clusterIndex,
             totalClusters: ev.totalClusters ?? existing.totalClusters,
-            doneFiles: ev.done ?? existing.doneFiles,
-            totalFiles: ev.total ?? existing.totalFiles,
+            doneFiles: existing.roundTotalFiles !== undefined ? existing.doneFiles : ev.done ?? existing.doneFiles,
+            totalFiles: existing.roundTotalFiles !== undefined ? existing.totalFiles : ev.total ?? existing.totalFiles,
             findingsCount: ev.findingsCount ?? existing.findingsCount,
             message: ev.message ?? existing.message,
           },
@@ -161,6 +192,7 @@ export function applyMrReviewStreamEvent(
           markEngineFileDone(store, ctx, ev.engineId, targetPath, {
             engineName: ev.result.engineName,
             model: ev.result.model,
+            reused: true,
           });
         }
       });
@@ -179,7 +211,7 @@ export function applyMrReviewStreamEvent(
           ev.result,
           ev.result.error ? "error" : "done",
         );
-        markEngineFileDone(store, ctx, ev.engineId, targetPath, {
+        if (!ev.result.error) markEngineFileDone(store, ctx, ev.engineId, targetPath, {
           currentPath: targetPath,
           engineName: ev.engineName ?? ev.result.engineName,
           model: ev.model ?? ev.result.model,
@@ -424,6 +456,14 @@ export function applyMrReviewStreamEvent(
           },
         };
         markPathReviewedInProgress(store, targetPath);
+        const session = store.mrReviewSession.peek();
+        if (session) {
+          store.mrReviewSession.value = {
+            ...session,
+            synthesisReuseCount: (session.synthesisReuseCount ?? 0) + (ev.type === "synthesis_cached" ? 1 : 0),
+            synthesisNewCount: (session.synthesisNewCount ?? 0) + (ev.type === "synthesis_file_done" ? 1 : 0),
+          };
+        }
         if (ev.type === "synthesis_file_done") {
           const sess = store.mrReviewSession.peek();
           if (sess?.synthesizing) {

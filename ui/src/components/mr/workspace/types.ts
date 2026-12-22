@@ -70,6 +70,9 @@ export interface MrSessionEngineProgress {
   currentPath?: string;
   doneFiles?: number;
   totalFiles?: number;
+  reusedFiles?: number;
+  roundReviewedFiles?: number;
+  roundTotalFiles?: number;
   clusterIndex?: number;
   totalClusters?: number;
   message?: string;
@@ -104,6 +107,9 @@ export interface MrReviewSessionState {
     cachedFiles?: number;
     cleanFiles?: number;
   } | null;
+  l2Plan?: { totalFiles: number; reusedFiles: number; reviewFiles: number };
+  synthesisReuseCount?: number;
+  synthesisNewCount?: number;
   synthesisError: string | null;
   synthesisPendingConfirmation?: SynthesisPendingConfirmation | null;
   summary?: string;

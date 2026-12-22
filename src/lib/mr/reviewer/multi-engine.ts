@@ -15,6 +15,7 @@ import {
 } from "./helpers.js";
 import { runHolisticEngineClusters } from "./holistic.js";
 import { computeSynthesisInputsHash } from "./merge.js";
+import { buildL2ReusePlan } from "./reuse-plan.js";
 import type {
   ReviewableMrFile,
   ReviewMrOptions,
@@ -239,6 +240,10 @@ export async function* runMrLoadBalanceStage(params: {
     if (!hit) remaining.push(item);
   }
 
+  const plan = buildL2ReusePlan(reviewables, rotated, resultsByPath, true);
+  await emitEvent(plan);
+  yield plan;
+
   for (const engine of rotated) {
     if (remaining.length === 0) break;
     throwIfAborted(options.signal);
@@ -343,7 +348,6 @@ export async function* runMrCrossReviewStage(params: {
   targetEngines: readonly ResolvedReviewEngine[];
   reviewables: readonly ReviewableMrFile[];
   skippedFiles: readonly string[];
-  maxConcurrencySetting: number;
   ensureStageDir: () => string;
   timeoutMs: number;
   idleTimeoutMs: number;
@@ -358,7 +362,6 @@ export async function* runMrCrossReviewStage(params: {
     targetEngines,
     reviewables,
     skippedFiles,
-    maxConcurrencySetting,
     ensureStageDir,
     timeoutMs,
     idleTimeoutMs,
@@ -438,71 +441,64 @@ export async function* runMrCrossReviewStage(params: {
     activeEngines.push(engine);
   }
 
+  const plan = buildL2ReusePlan(reviewables, targetEngines, resultsByPath, false);
+  await emitEvent(plan);
+  yield plan;
+
   if (activeEngines.length > 0) {
     const queue = new AsyncEventQueue<ReviewStreamEvent>();
-    const maxConcurrency = Math.max(
-      1,
-      Math.min(maxConcurrencySetting, activeEngines.length),
-    );
-    let nextIdx = 0;
     let fatalAbortError: unknown = null;
 
-    const workers = Array.from({ length: maxConcurrency }, async () => {
-      while (true) {
-        if (options.signal?.aborted) {
-          fatalAbortError = makeAbortError(options.signal.reason);
+    const workers = activeEngines.map(async (engine) => {
+      if (options.signal?.aborted) {
+        fatalAbortError = makeAbortError(options.signal.reason);
+        return;
+      }
+
+      const dirty = dirtyByEngine.get(engine.id) ?? [];
+      let emittedEngineError = false;
+      let emittedEngineSkipped = false;
+      try {
+        const fileResults = await executeMrEngineRun({
+          engine,
+          dirtyFiles: dirty,
+          skippedFiles,
+          options,
+          ensureStageDir,
+          timeoutMs,
+          idleTimeoutMs,
+          totalTimeoutMs,
+          resultsByPath,
+          pushEvent: (ev) => queue.push(ev),
+          onEngineErrorFlag: () => {
+            emittedEngineError = true;
+          },
+          onEngineSkippedFlag: () => {
+            emittedEngineSkipped = true;
+          },
+        });
+        const combined = [...(resultsByEngineId.get(engine.id) ?? []), ...fileResults];
+        resultsByEngineId.set(engine.id, combined);
+        if (!emittedEngineError && !emittedEngineSkipped) {
+          queue.push({
+            type: "engine_done",
+            engineId: engine.id,
+            results: combined,
+          });
+        }
+      } catch (error) {
+        if (isAbortError(error)) {
+          fatalAbortError = error;
           return;
         }
-        const idx = nextIdx;
-        nextIdx += 1;
-        if (idx >= activeEngines.length) return;
-
-        const engine = activeEngines[idx];
-        const dirty = dirtyByEngine.get(engine.id) ?? [];
-        let emittedEngineError = false;
-        let emittedEngineSkipped = false;
-        try {
-          const fileResults = await executeMrEngineRun({
-            engine,
-            dirtyFiles: dirty,
-            skippedFiles,
-            options,
-            ensureStageDir,
-            timeoutMs,
-            idleTimeoutMs,
-            totalTimeoutMs,
-            resultsByPath,
-            pushEvent: (ev) => queue.push(ev),
-            onEngineErrorFlag: () => {
-              emittedEngineError = true;
-            },
-            onEngineSkippedFlag: () => {
-              emittedEngineSkipped = true;
-            },
+        const msg = error instanceof Error ? error.message : String(error);
+        if (!emittedEngineError) {
+          queue.push({
+            type: "engine_error",
+            engineId: engine.id,
+            engineName: engine.name,
+            error: msg,
           });
-          const combined = [...(resultsByEngineId.get(engine.id) ?? []), ...fileResults];
-          resultsByEngineId.set(engine.id, combined);
-          if (!emittedEngineError && !emittedEngineSkipped) {
-            queue.push({
-              type: "engine_done",
-              engineId: engine.id,
-              results: combined,
-            });
-          }
-        } catch (error) {
-          if (isAbortError(error)) {
-            fatalAbortError = error;
-            return;
-          }
-          const msg = error instanceof Error ? error.message : String(error);
-          if (!emittedEngineError) {
-            queue.push({
-              type: "engine_error",
-              engineId: engine.id,
-              engineName: engine.name,
-              error: msg,
-            });
-          }
         }
       }
     });
