@@ -1,7 +1,4 @@
     /* Plugins View & CodeRabbit Management */
-    .plugins-view {
-      max-width: 960px;
-    }
     .plugin-card {
       display: flex;
       flex-direction: column;
@@ -433,4 +430,91 @@
       display: flex;
       flex-direction: column;
       gap: 4px;
+    }
+
+    .plugins-view .plugin-management-grid,
+    .plugins-view .plugin-quota-panel {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 16px;
+    }
+    .plugins-view .plugin-header-main,
+    .plugins-view .plugin-account-group {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .plugins-view .plugin-account-group {
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .plugins-view .plugin-account-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .plugins-view .plugin-account-status .field-label {
+      margin-bottom: 0;
+    }
+    .plugins-view .plugin-card {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .plugins-view .plugin-card .badge {
+      max-width: 100%;
+      white-space: normal;
+    }
+    .plugins-view .plugin-action-bar .btn {
+      white-space: normal;
+    }
+    .plugins-view .plugin-quota-panel {
+      padding: 14px 0 0;
+      border-radius: 0;
+      border: 0;
+      border-top: 1px solid var(--border);
+      background: transparent;
+    }
+    .plugins-view .plugin-quota-meta {
+      flex: 1 1 0;
+      align-items: flex-start;
+      flex-direction: column;
+    }
+    .plugins-view .plugin-batch-text,
+    .plugins-view .plugin-terminal-header-right {
+      min-width: 0;
+    }
+    .plugins-view .plugin-batch-text .toggle {
+      white-space: normal;
+    }
+    .plugins-view .plugin-inline-panel .form-grid {
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+    }
+    @container (min-width: 720px) {
+      .plugins-view .plugin-management-grid:has(.plugin-account-group),
+      .plugins-view .plugin-quota-panel {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 20px;
+      }
+      .plugins-view .plugin-account-group,
+      .plugins-view .plugin-batch-row {
+        border-top: 0;
+        padding-top: 0;
+        border-left: 1px solid var(--border);
+        padding-left: 20px;
+      }
+    }
+    .plugin-location {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+    .plugin-location summary {
+      cursor: pointer;
+      color: var(--accent);
+    }
+    .plugin-location code {
+      display: block;
+      margin-top: 6px;
+      user-select: text;
     }

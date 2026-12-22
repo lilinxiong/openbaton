@@ -313,16 +313,11 @@ export function PluginsView({
   const installSourceText = status ? installSourceLabel(status.installSource, t) : "";
 
   return (
-    <div class="content-container plugins-view" id="plugins-view">
-      {/* Page Header Card */}
-      <div class="card">
-        <div class="card-header" style={{ marginBottom: 0 }}>
-          <div>
-            <h2 class="card-title">{t("pluginsTitle")}</h2>
-            <div class="card-subtitle">{t("pluginsSlimSubtitle")}</div>
-          </div>
-        </div>
-      </div>
+    <div class="management-page plugins-view" id="plugins-view">
+      <header class="management-heading">
+        <h1>{t("pluginsTitle")}</h1>
+        <p>{t("pluginsSlimSubtitle")}</p>
+      </header>
 
       {loadError && (
         <div class="notice error" role="alert">
@@ -340,10 +335,10 @@ export function PluginsView({
       {/* CodeRabbit Review Plugin Card (Pure Lifecycle Management) */}
       <div class="card plugin-card" id="plugin-card-coderabbit">
         {/* Header & Status Pills */}
-        <div class="card-header">
+        <div class="plugin-management-grid">
           <div class="plugin-header-main">
             <div class="plugin-title-row">
-              <h3 class="card-title">{t("pluginCodeRabbitTitle")}</h3>
+              <h2 class="card-title">{t("pluginCodeRabbitTitle")}</h2>
               <span
                 class={`badge ${installed ? "enabled" : "warn"}`}
                 id="coderabbit-install-badge"
@@ -360,142 +355,150 @@ export function PluginsView({
                   {installSourceText}
                 </span>
               )}
-              {installed && (
+            </div>
+            <div class="card-subtitle">{t("pluginCodeRabbitSubtitle")}</div>
+            {installed && status?.binaryPath && (
+              <details class="plugin-location">
+                <summary>{t("pluginBinaryPathLabel")}</summary>
+                <code>{status.binaryPath}</code>
+              </details>
+            )}
+
+            {/* Lifecycle Action Bar */}
+            <div class="plugin-action-bar" id="coderabbit-action-bar">
+              {!installed ? (
+                <button
+                  type="button"
+                  class="btn btn-primary"
+                  id="btn-coderabbit-install"
+                  disabled={loading || isJobRunning}
+                  onClick={() => void triggerAction("install")}
+                >
+                  {t("pluginInstallBtn")}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    id="btn-coderabbit-update"
+                    disabled={isJobRunning}
+                    onClick={() => void triggerAction("update")}
+                  >
+                    {t("pluginUpdateBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    id="btn-coderabbit-doctor"
+                    disabled={isJobRunning}
+                    onClick={() => void triggerAction("doctor")}
+                  >
+                    {t("pluginDoctorBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    id="btn-coderabbit-uninstall-toggle"
+                    disabled={isJobRunning}
+                    onClick={() => setShowUninstallConfirm((v) => !v)}
+                  >
+                    {t("pluginUninstallBtn")}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+          {installed && (
+            <div class="plugin-account-group">
+              <div class="plugin-account-status">
+                <span class="field-label">{t("pluginAccountTitle")}</span>
                 <span
                   class={`badge ${authInfo?.authenticated ? "enabled" : "warn"}`}
                   id="coderabbit-auth-badge"
                 >
                   {authSummaryText}
                 </span>
-              )}
-            </div>
-            <div class="card-subtitle">{t("pluginCodeRabbitSubtitle")}</div>
-            {installed && status?.binaryPath && (
-              <div class="field-hint mono" style={{ marginTop: "4px" }}>
-                {t("pluginBinaryPathLabel")}: {status.binaryPath}
               </div>
-            )}
-          </div>
-        </div>
-
-        {/* Lifecycle Action Bar */}
-        <div class="plugin-action-bar" id="coderabbit-action-bar">
-          {!installed ? (
-            <button
-              type="button"
-              class="btn btn-primary"
-              id="btn-coderabbit-install"
-              disabled={loading || isJobRunning}
-              onClick={() => void triggerAction("install")}
-            >
-              {t("pluginInstallBtn")}
-            </button>
-          ) : (
-            <>
-              <button
-                type="button"
-                class="btn btn-sm"
-                id="btn-coderabbit-update"
-                disabled={isJobRunning}
-                onClick={() => void triggerAction("update")}
-              >
-                {t("pluginUpdateBtn")}
-              </button>
-              <button
-                type="button"
-                class="btn btn-sm"
-                id="btn-coderabbit-doctor"
-                disabled={isJobRunning}
-                onClick={() => void triggerAction("doctor")}
-              >
-                {t("pluginDoctorBtn")}
-              </button>
-              {authInfo?.authenticated ? (
-                <div class="plugin-account-menu-wrap" ref={accountMenuRef}>
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    id="btn-coderabbit-switch-account"
-                    aria-haspopup="menu"
-                    aria-expanded={showAccountMenu}
-                    disabled={isJobRunning}
-                    onClick={() => setShowAccountMenu((v) => !v)}
-                  >
-                    {t("pluginSwitchAccountBtn")} ▾
-                  </button>
-                  {showAccountMenu && !isJobRunning && (
-                    <div class="plugin-account-popover" role="menu" id="coderabbit-account-menu">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="plugin-account-menu-item"
-                        id="btn-coderabbit-relogin-oauth"
-                        onClick={() => {
-                          setShowAccountMenu(false);
-                          void triggerAction("auth_login");
-                        }}
-                      >
-                        {t("pluginReloginOAuthBtn")}
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="plugin-account-menu-item"
-                        id="btn-coderabbit-switch-apikey"
-                        onClick={() => {
-                          setShowAccountMenu(false);
-                          setShowApiKeyForm((v) => !v);
-                        }}
-                      >
-                        {t("pluginSwitchApiKeyBtn")}
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="plugin-account-menu-item is-danger"
-                        id="btn-coderabbit-logout"
-                        onClick={() => {
-                          setShowAccountMenu(false);
-                          void triggerAction("auth_logout");
-                        }}
-                      >
-                        {t("pluginLogoutBtn")}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    class="btn btn-sm btn-primary"
-                    id="btn-coderabbit-login-oauth"
-                    disabled={isJobRunning}
-                    onClick={() => void triggerAction("auth_login")}
-                  >
-                    {t("pluginLoginOAuthBtn")}
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    id="btn-coderabbit-login-apikey-toggle"
-                    disabled={isJobRunning}
-                    onClick={() => setShowApiKeyForm((v) => !v)}
-                  >
-                    {t("pluginLoginApiKeyBtn")}
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                class="btn btn-sm btn-danger"
-                id="btn-coderabbit-uninstall-toggle"
-                disabled={isJobRunning}
-                onClick={() => setShowUninstallConfirm((v) => !v)}
-              >
-                {t("pluginUninstallBtn")}
-              </button>
-            </>
+              <div class="plugin-action-bar">
+                {authInfo?.authenticated ? (
+                  <div class="plugin-account-menu-wrap" ref={accountMenuRef}>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      id="btn-coderabbit-switch-account"
+                      aria-haspopup="menu"
+                      aria-expanded={showAccountMenu}
+                      disabled={isJobRunning}
+                      onClick={() => setShowAccountMenu((v) => !v)}
+                    >
+                      {t("pluginSwitchAccountBtn")} ▾
+                    </button>
+                    {showAccountMenu && !isJobRunning && (
+                      <div class="plugin-account-popover" role="menu" id="coderabbit-account-menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="plugin-account-menu-item"
+                          id="btn-coderabbit-relogin-oauth"
+                          onClick={() => {
+                            setShowAccountMenu(false);
+                            void triggerAction("auth_login");
+                          }}
+                        >
+                          {t("pluginReloginOAuthBtn")}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="plugin-account-menu-item"
+                          id="btn-coderabbit-switch-apikey"
+                          onClick={() => {
+                            setShowAccountMenu(false);
+                            setShowApiKeyForm((v) => !v);
+                          }}
+                        >
+                          {t("pluginSwitchApiKeyBtn")}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          class="plugin-account-menu-item is-danger"
+                          id="btn-coderabbit-logout"
+                          onClick={() => {
+                            setShowAccountMenu(false);
+                            void triggerAction("auth_logout");
+                          }}
+                        >
+                          {t("pluginLogoutBtn")}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-primary"
+                      id="btn-coderabbit-login-oauth"
+                      disabled={isJobRunning}
+                      onClick={() => void triggerAction("auth_login")}
+                    >
+                      {t("pluginLoginOAuthBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      id="btn-coderabbit-login-apikey-toggle"
+                      disabled={isJobRunning}
+                      onClick={() => setShowApiKeyForm((v) => !v)}
+                    >
+                      {t("pluginLoginApiKeyBtn")}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
           )}
         </div>
 

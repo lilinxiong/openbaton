@@ -1,14 +1,11 @@
     /* Global API Providers View */
-    .providers-view {
-      max-width: 1120px;
-    }
     .providers-workbench {
       display: grid;
-      grid-template-columns: 270px minmax(0, 1fr);
+      grid-template-columns: clamp(250px, 22%, 320px) minmax(0, 1fr);
       gap: 16px;
       align-items: start;
     }
-    @media (max-width: 860px) {
+    @container (max-width: 760px) {
       .providers-workbench {
         grid-template-columns: minmax(0, 1fr);
       }
@@ -93,9 +90,7 @@
       font-size: 13px;
       min-width: 0;
       flex: 1 1 auto;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
     }
     .provider-list-item-controls {
       display: inline-flex;
@@ -150,11 +145,17 @@
       margin-bottom: 14px;
       align-items: center;
     }
+    .provider-list-balance,
     .provider-list-item-meta {
       display: flex;
       align-items: center;
       gap: 4px;
       flex-wrap: wrap;
+    }
+    .provider-list-item-meta .badge {
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
     .provider-balance-pill {
       font-size: 11px;
@@ -188,7 +189,7 @@
       flex-direction: column;
       gap: 6px;
       flex: 1 1 260px;
-      min-width: 220px;
+      min-width: min(220px, 100%);
     }
     .provider-quota-row {
       display: flex;
@@ -342,11 +343,110 @@
     }
     .provider-workmodes-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
       gap: 10px;
     }
     .provider-mode-add-select {
       margin-top: 8px;
       padding: 5px 8px;
       font-size: 12px;
+    }
+
+    .providers-workbench > *,
+    .providers-detail-col > *,
+    .providers-detail-col .field,
+    .providers-detail-col .field input,
+    .providers-detail-col .field select,
+    .providers-detail-col .pool-box,
+    .providers-detail-col .pool-item-left {
+      min-width: 0;
+    }
+    .providers-detail-col .card-header {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .providers-detail-col .card-title,
+    .providers-detail-col .field-hint {
+      overflow-wrap: anywhere;
+    }
+    .providers-detail-col .header-actions {
+      width: 100%;
+      gap: 8px;
+    }
+    .provider-pool-model-info {
+      flex: 1 1 220px;
+      justify-content: space-between;
+    }
+    .provider-pool-model-info .model-id {
+      min-width: 0;
+    }
+    .provider-pool-row .catalog-item-pills {
+      flex-wrap: wrap;
+      justify-content: flex-start;
+    }
+    .provider-balance-actions {
+      flex-wrap: wrap;
+    }
+    @container (min-width: 1450px) {
+      .providers-detail-col {
+        display: grid;
+        grid-template-columns: minmax(400px, .9fr) minmax(0, 1.1fr);
+        align-items: start;
+      }
+      .providers-empty-detail {
+        grid-column: 1 / -1;
+      }
+    }
+    @container (max-width: 540px) {
+      .providers-detail-col .form-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .provider-pool-row .catalog-item-pills {
+        width: 100%;
+      }
+    }
+
+    .provider-picker {
+      width: min(400px, 92vw);
+      max-height: 82vh;
+      margin: auto;
+      padding: 0;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      overflow: auto;
+      overscroll-behavior: contain;
+    }
+    .provider-picker::backdrop {
+      background: rgba(0, 0, 0, .45);
+    }
+    .provider-picker-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 14px;
+    }
+    .provider-picker .providers-sidebar-card {
+      border: none;
+      box-shadow: none;
+    }
+    .providers-detail-col .select {
+      min-height: 34px;
+    }
+    .provider-connection-toggle {
+      width: 100%;
+    }
+    #provider-connection-fields[hidden] {
+      display: none;
+    }
+    .provider-connection-toggle + #provider-connection-fields,
+    #provider-config-card .provider-balance-strip {
+      margin-top: 12px;
     }
