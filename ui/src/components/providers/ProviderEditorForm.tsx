@@ -615,7 +615,7 @@ export function ProviderEditorForm({
             {filteredPoolModels.map((modelId) => (
               <div key={modelId} class="provider-pool-row">
                 <div class="provider-pool-model-info">
-                  <span class="mono model-id">{modelId}</span>
+                  <span class="mono model-id" title={modelId}>{modelId}</span>
                   <button
                     type="button"
                     class="btn btn-icon btn-danger"
@@ -632,6 +632,7 @@ export function ProviderEditorForm({
                       <button
                         key={wm.mode}
                         type="button"
+                        aria-pressed={added}
                         class={`pool-quick-pill ${added ? "added" : ""}`}
                         onClick={() => onToggleModeModel(wm.poolKey, modelId)}
                       >
