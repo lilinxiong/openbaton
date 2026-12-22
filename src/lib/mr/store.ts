@@ -311,6 +311,7 @@ export class MrStore {
   getSuccessfulReview(canonicalUrl: string): {
     headSha: string;
     state: Pick<MrStateSnapshot, "engineReviews" | "syntheses" | "fileTriages"> & {
+      baseSha?: string;
       files: Array<{ path: string; fingerprint?: string }>;
     };
   } | null {
@@ -327,6 +328,7 @@ export class MrStore {
     const index = this.getFileIndex(canonicalUrl);
     if (index?.headSha !== headSha) return;
     const state = {
+      baseSha: index.baseSha,
       files: index.files.map(({ path, fingerprint }) => ({ path, fingerprint })),
       engineReviews: this.listEngineReviews({ canonicalUrl }),
       syntheses: this.listSyntheses({ canonicalUrl }),

@@ -14,12 +14,22 @@ function groupByPath<T extends { path: string }>(rows: T[]): Map<string, T[]> {
 /** Restore only results from the last successful round, never a partially reviewed revision. */
 export function restoreSuccessfulReview(
   store: MrStore, canonicalUrl: string, headSha: string, files: MrFileIndexEntry[],
-  repoDir: string | null, env?: NodeJS.ProcessEnv, previousHead = store.getFileIndex(canonicalUrl)?.headSha,
+  repoDir: string | null, env?: NodeJS.ProcessEnv,
+  previousHead = store.getFileIndex(canonicalUrl)?.headSha,
+  baseSha = store.getFileIndex(canonicalUrl)?.baseSha,
+  previousBase = store.getFileIndex(canonicalUrl)?.baseSha,
 ): void {
   const baseline = store.getSuccessfulReview(canonicalUrl);
   if (!baseline) return;
   const changed = getHeadChangedPaths(repoDir, baseline.headSha, headSha, env);
   if (!changed) return;
+  const baselineBase = baseline.state.baseSha;
+  const baseChanges = baseSha && baselineBase
+    ? baseSha === baselineBase ? new Set<string>() : getHeadChangedPaths(repoDir, baselineBase, baseSha, env)
+    : null;
+  const intermediateBaseChanges = previousBase && baseSha && previousBase !== baseSha
+    ? getHeadChangedPaths(repoDir, previousBase, baseSha, env)
+    : null;
   // A cancelled intermediate review may have written results under identical patch
   // fingerprints. Discard those rows when returning to the last completed tree.
   const intermediateChanges = previousHead && previousHead !== baseline.headSha && previousHead !== headSha
@@ -37,9 +47,11 @@ export function restoreSuccessfulReview(
   const currentTriageKeys = new Set(store.listFileTriages(canonicalUrl).map(triageKey));
   for (const file of files) {
     const prior = previous.get(file.path);
-    const needsReview = changed.has(file.path) || changed.has(file.oldPath);
-    const dropIntermediate = intermediateChanges?.has(file.path);
-    if (previousHead !== headSha && (needsReview || dropIntermediate)) {
+    const needsReview = changed.has(file.path) || changed.has(file.oldPath) ||
+      baseChanges?.has(file.path) || baseChanges?.has(file.oldPath);
+    const dropIntermediate = intermediateChanges?.has(file.path) || intermediateChanges?.has(file.oldPath) ||
+      intermediateBaseChanges?.has(file.path) || intermediateBaseChanges?.has(file.oldPath);
+    if ((previousHead !== headSha || previousBase !== baseSha) && (needsReview || dropIntermediate)) {
       store.deleteEngineReviews({ canonicalUrl, path: file.path });
       store.deleteSyntheses({ canonicalUrl, path: file.path });
       store.deleteFileTriages({ canonicalUrl, paths: [file.path] });
@@ -47,7 +59,7 @@ export function restoreSuccessfulReview(
     if (needsReview || !prior) continue;
     const fingerprint = file.fingerprint!;
     const previousFingerprint = prior.fingerprint;
-    if (!previousFingerprint) continue;
+    if (!previousFingerprint || (!baseChanges && fingerprint !== previousFingerprint)) continue;
     for (const row of engineRows.get(file.path) ?? []) {
       if (row.fingerprint !== previousFingerprint || row.result.error) continue;
       if (!dropIntermediate && currentEngineKeys.has(engineKey({ ...row, fingerprint }))) continue;

@@ -379,6 +379,7 @@ async function persistAndReconcileSnapshot(
     restoreSuccessfulReview(
       store, parsed.canonicalUrl, snapshot.head.sha, indexedFiles,
       snapshot.localRepoStatus?.repoDir ?? null, options?.env, prevIndex?.headSha,
+      snapshot.base.sha, prevIndex?.baseSha,
     );
     const retained = store.retainReadFilesByFingerprint(parsed.canonicalUrl, fingerprintEntries);
     store.retainReviewsByFingerprint(parsed.canonicalUrl, fingerprintEntries);

@@ -48,8 +48,20 @@ it("restores the successful baseline after an incomplete revision without copyin
     store.retainReviewsByFingerprint(url, next.map(f => ({path: f.path, fingerprint: f.fingerprint!})));
     save(b, next);
     review("changed", "same", "intermediate");
-    restoreSuccessfulReview(store, url, a, first, root);
+    restoreSuccessfulReview(store, url, a, first, root, env, b, a, b);
     assert.equal(store.listEngineReviews({ canonicalUrl: url, path: "changed" })[0].model, "baseline");
+    // The head stays unchanged, but a base-side change requires a fresh review.
+    save(a, first);
+    const rebased = [file("stable", "rebased-stable"), file("changed", "rebased-changed")];
+    restoreSuccessfulReview(store, url, a, rebased, root, env, a, b, a);
+    assert.equal(store.listEngineReviews({ canonicalUrl: url, path: "stable", fingerprint: "rebased-stable" })[0].model, "baseline");
+    assert.equal(store.listEngineReviews({ canonicalUrl: url, path: "changed" }).length, 0);
+    // Without base commits, only an exact fingerprint may be restored.
+    const missingBase = "f".repeat(40);
+    restoreSuccessfulReview(store, url, a, rebased, root, env, a, missingBase, a);
+    assert.equal(store.listEngineReviews({ canonicalUrl: url, path: "changed" }).length, 0);
+    restoreSuccessfulReview(store, url, a, first, root, env, a, missingBase, a);
+    assert.equal(store.listEngineReviews({ canonicalUrl: url, path: "changed", fingerprint: "same" })[0].model, "baseline");
     store.clearSuccessfulReview(url);
     assert.equal(store.getSuccessfulReview(url), null);
   } finally {
