@@ -143,6 +143,7 @@ baton mr [url] [--browser PATH] [--port PORT] [--foreground] [--server-only] [--
 baton ui --tab mr --mr <url>
 ```
 
+- **展开上下文**。本地具备新旧两个版本的源码时，双栏和单栏默认在每个改动块上下各显示最多 10 行未修改的代码。可继续向上或向下每次展开 10 行。文件标题栏可分别复制当前路径和重命名前的路径。
 - **搜索当前改动**。按 `/` 搜索文件名、驼峰缩写和路径。用空格分隔多个关键词时，路径需同时包含各词。切到「变更行」可搜索已加载 Diff 中的新增和删除行，最多显示前 2,000 条。按 ↑/↓ 选择，Enter 打开匹配项，Esc 恢复目录树。
 - **专用审阅工作区**。将 `mr.workspace_dirs` 设为审阅专用目录。打开 MR 时先核对远端版本，展示缓存或远端改动。后台复用匹配的仓库，找不到时优先通过 SSH 克隆到第一个目录。工作区干净且没有分叉提交时，自动切到源分支并 rebase 到已核对的 MR 提交，拉取 Git LFS 文件，并渲染 README 中的 Markdown 初始化说明，不自动执行项目脚本。刷新可获取新提交。留空可关闭自动准备。
 - **GitLab 与 GitHub 工作台**：兼容 GitLab MR（`gitlab.com` 与自建实例）及 GitHub PR（`github.com` 与 GitHub Enterprise），支持渐进式 NDJSON 加载、可选本地 git 仓库匹配（精确 diff、按需 LFS 展开与 `git pull --rebase` 分支对齐）、树形/平铺文件列表、Split/Unified 双视图与行内高亮、Diff 字号调节（`11–22px`）、10 项自定义快捷键，以及持久化到 `~/.baton/mr-review.sqlite` 的 SHA-256 增量刷新与断点缓存。

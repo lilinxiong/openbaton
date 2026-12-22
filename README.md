@@ -232,6 +232,9 @@ baton ui --tab mr --mr <url>
   without local-only commits onto the verified MR head, pulls Git LFS files, and
   renders README setup instructions with Markdown without executing scripts. Refresh to pick up new commits.
   Leave the list empty to disable automatic preparation.
+- **Expand surrounding code.** When both revisions are available locally, Split and
+  Unified views show up to ten unchanged lines before and after each change block.
+  Expand either end in ten-line steps. Copy the current or previous path from the file header.
 - **Search the current diff.** Press `/` for fuzzy filenames, initials and paths.
   Separate terms with spaces to require each term in a path. Switch to Changes to
   search added and deleted lines in loaded patches. Use ↑/↓ and Enter to open
