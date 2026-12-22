@@ -1,3 +1,4 @@
+import { assertExpectedProviderProxy, buildDraftProviderForProbe } from "./ui-provider-draft.js";
 import { isDeepStrictEqual } from "node:util";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
@@ -86,71 +87,17 @@ function buildProviderSummaries(
   );
 }
 
-function assertExpectedProviderProxy(
-  id: string,
-  savedProvider: ApiProviderConfig | undefined,
-  body: Record<string, unknown> | null,
-): void {
-  if (body?.expected_proxy === undefined) return;
-  let expected: ApiProviderConfig["proxy"];
-  try {
-    expected = normalizeApiProviderConfig({ id, proxy: body.expected_proxy }, id).proxy;
-  } catch (error) {
-    throw new HttpError(400, error instanceof Error ? error.message : String(error));
-  }
-  if (!isDeepStrictEqual(expected, savedProvider?.proxy)) {
-    throw new HttpError(409, "Provider proxy changed. Reload and try again.");
-  }
-}
-
-function buildDraftProviderForProbe(
-  id: string,
-  savedProvider: ApiProviderConfig | undefined,
-  body: Record<string, unknown> | null,
-): ApiProviderConfig {
-  assertExpectedProviderProxy(id, savedProvider, body);
-  if (!savedProvider && !body) {
-    throw new HttpError(404, `Provider "${id}" not found`);
-  }
-  if (!savedProvider && body) {
-    const hasEndpointHint =
-      body.preset !== undefined ||
-      body.protocol !== undefined ||
-      body.base_url !== undefined ||
-      body.baseUrl !== undefined;
-    if (!hasEndpointHint) {
-      throw new HttpError(404, `Provider "${id}" not found`);
-    }
-  }
-  const merged = {
-    ...(savedProvider ?? { id }),
-    ...(body?.name !== undefined ? { name: body.name } : {}),
-    ...(body?.preset !== undefined ? { preset: body.preset } : {}),
-    ...(body?.protocol !== undefined ? { protocol: body.protocol } : {}),
-    ...(body?.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
-    ...(body?.agent_runtime !== undefined ? { agent_runtime: body.agent_runtime } : {}),
-    ...(body?.base_url !== undefined ? { base_url: body.base_url } : {}),
-    ...(body?.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
-    ...(body?.proxy !== undefined ? { proxy: body.proxy } : {}),
-  };
-  try {
-    return normalizeApiProviderConfig(merged, id);
-  } catch (error) {
-    throw new HttpError(400, error instanceof Error ? error.message : String(error));
-  }
-}
-
 /** Creates the HTTP route handler for all `/api/providers*` endpoints. */
 export function createProvidersRouteHandler(
   options: CreateProvidersRouteHandlerOptions,
 ) {
   const { cwd, env, fetchOverride } = options;
-
   return async function handleProvidersApiRoute(
     pathname: string,
     method: string,
     req: IncomingMessage,
     res: ServerResponse,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     if (pathname !== "/api/providers" && !pathname.startsWith("/api/providers/")) {
       return false;
@@ -220,7 +167,6 @@ export function createProvidersRouteHandler(
       throw new HttpError(404, "Not found");
     }
     const id = decodeProviderId(segments[0]);
-
     if (segments.length === 1) {
       if (method === "PUT") {
         const body = await readOptionalJsonBody(req);
@@ -273,6 +219,7 @@ export function createProvidersRouteHandler(
           ...(body.base_url !== undefined ? { base_url: body.base_url } : {}),
           ...(body.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
           ...(body.proxy !== undefined ? { proxy: body.proxy } : {}),
+          ...(body.max_concurrency !== undefined ? { max_concurrency: body.max_concurrency } : {}),
           ...(body.models !== undefined ? { models: body.models } : {}),
           ...(body.execution_models !== undefined
             ? { execution_models: body.execution_models }
@@ -399,6 +346,7 @@ export function createProvidersRouteHandler(
         catalog = await fetchProviderCatalog(effectiveProvider, apiKey, {
           config: savedConfig ?? undefined,
           env,
+          signal,
           fetchOverride,
         });
       } catch (error) {
@@ -464,12 +412,13 @@ export function createProvidersRouteHandler(
         }
         const { probeAgent } = await import("../lib/providers/agent-probe.js");
         const model = typeof body.agent_model === "string" ? body.agent_model.trim() : "";
-        sendJson(res, 200, await probeAgent(savedProvider, apiKey, model, savedConfig));
+        sendJson(res, 200, await probeAgent(savedProvider, apiKey, model, savedConfig, undefined, { env, signal }));
         return true;
       }
       const result = await testProviderConnection(effectiveProvider, apiKey, {
         config: savedConfig ?? undefined,
         env,
+        signal,
         fetchOverride,
       });
       let balance: ProviderBalanceResult | undefined;
@@ -480,6 +429,7 @@ export function createProvidersRouteHandler(
             apiKey,
             config: savedConfig ?? undefined,
             env,
+            signal,
             fetchOverride,
           });
         } catch {
@@ -513,6 +463,7 @@ export function createProvidersRouteHandler(
         apiKey,
         config: savedConfig ?? undefined,
         env,
+        signal,
         fetchOverride,
       });
       sendJson(res, 200, result);
@@ -559,6 +510,7 @@ export function createProvidersRouteHandler(
       const quota = await fetchProviderQuota(effectiveProvider, apiKey, {
         config: savedConfig ?? undefined,
         env,
+        signal,
         fetchOverride,
       });
       sendJson(res, 200, {

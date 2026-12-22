@@ -6,6 +6,7 @@ import type {
   TranslateFn,
 } from "../../types";
 import {
+  DEFAULT_PROVIDER_CONCURRENCY,
   formatCurrencyAmount,
   formatQuotaWindowShortLabel,
   quotaSeverityClass,
@@ -152,6 +153,9 @@ export function ProviderSidebarList({
                   <div class="provider-list-item-meta">
                     <span class="badge mono">{p.id}</span>
                     <span class="badge">{p.protocol}</span>
+                    <span class="badge provider-concurrency-badge" title={t("providerConcurrencyHint")}>
+                      {t("providerConcurrencyBadge", { count: p.max_concurrency ?? DEFAULT_PROVIDER_CONCURRENCY })}
+                    </span>
                     {p.proxy?.mode === "custom" && <span class="badge custom">{t("badgeCustomProxy")}</span>}
                     {p.proxy?.mode === "direct" && <span class="badge direct">{t("badgeDirect")}</span>}
                     {!isEnabled ? (

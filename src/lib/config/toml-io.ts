@@ -166,6 +166,7 @@ function serializeProvidersConfig(
           }
         : {}),
       ...(provider.enabled === false ? { enabled: false } : {}),
+      ...(provider.max_concurrency !== undefined ? { max_concurrency: provider.max_concurrency } : {}),
       models: [...provider.models],
       execution_models: [...provider.execution_models],
       implementation_models: [...provider.implementation_models],

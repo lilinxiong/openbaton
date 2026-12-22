@@ -1,3 +1,4 @@
+import { withProviderSlot } from "../../providers/concurrency.js";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
@@ -183,13 +184,31 @@ function sleepWithAbort(delayMs: number, signal?: AbortSignal): Promise<void> {
 export async function invokeApiKeyEngine(
   options: InvokeReviewEngineOptions,
 ): Promise<InvokeReviewEngineResult> {
-  const { engine, config, secrets, systemPrompt, userPrompt, jsonSchema } = options;
+  const { engine, config } = options;
   const providerId =
     "providerId" in engine && typeof engine.providerId === "string" && engine.providerId.trim()
       ? engine.providerId.trim()
       : engine.id.startsWith("provider:")
         ? engine.id.slice("provider:".length)
         : undefined;
+  const invoke = () => {
+    options.onProviderReady?.();
+    return invokeApiKeyEngineUnlocked(options, providerId);
+  };
+  if (!providerId) return invoke();
+  return withProviderSlot({
+    providerId,
+    limit: config.providers?.[providerId]?.max_concurrency,
+    signal: options.signal,
+    env: options.env,
+  }, invoke);
+}
+
+async function invokeApiKeyEngineUnlocked(
+  options: InvokeReviewEngineOptions,
+  providerId: string | undefined,
+): Promise<InvokeReviewEngineResult> {
+  const { engine, config, secrets, systemPrompt, userPrompt, jsonSchema } = options;
   if (providerId) {
     const provider = config.providers?.[providerId];
     if (!provider) {

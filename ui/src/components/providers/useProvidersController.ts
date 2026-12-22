@@ -25,6 +25,7 @@ import {
   draftFromStatus,
   mergeFetchedModels,
   normalizeProvidersCollection,
+  parseProviderConcurrency,
   validateProviderProxy,
   type ProviderDraft,
 } from "./draftHelpers";
@@ -247,6 +248,9 @@ export function useProvidersController({
     const cleanUrl = current.base_url.trim();
     if (!cleanId || !cleanUrl) {
       throw new Error(t("providerValidationError"));
+    }
+    if (parseProviderConcurrency(current.max_concurrency) === undefined) {
+      throw new Error(t("providerConcurrencyError"));
     }
     const proxyError = validateProviderProxy(current.proxy, t, current.base_url);
     if (proxyError) throw new Error(proxyError);

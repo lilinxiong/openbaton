@@ -79,17 +79,24 @@ export async function invokeReviewEngine(
   if (!options.onTokenSpeed) return dispatchReviewEngine(options);
   const meter = createTokenSpeedMeter(options.onTokenSpeed);
   let sampled = false;
-  meter.reset();
+  // Queued requests do not appear as active model calls.
+  let started = options.engine.kind === "builtin-cli" || options.engine.kind === "local-cli";
+  if (started) meter.reset();
   try {
     return await dispatchReviewEngine({
       ...options,
+      onProviderReady: () => {
+        started = true;
+        meter.reset();
+        options.onProviderReady?.();
+      },
       onAttemptStart: () => { sampled = false; meter.reset(); options.onAttemptStart?.(); },
       onTextChunk: chunk => { if (!sampled) meter.text(chunk); options.onTextChunk?.(chunk); },
       onMeterText: chunk => { sampled = true; meter.text(chunk); },
       onOutputUsage: (tokens, reasoning) => { meter.usage(tokens, reasoning); options.onOutputUsage?.(tokens, reasoning); },
     });
   } finally {
-    meter.finish();
+    if (started) meter.finish();
   }
 }
 

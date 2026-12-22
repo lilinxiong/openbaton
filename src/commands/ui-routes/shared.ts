@@ -21,6 +21,7 @@ export type NodeRouteHandler = (
   method: string,
   req: IncomingMessage,
   res: ServerResponse,
+  signal?: AbortSignal,
 ) => Promise<boolean>;
 
 export function createUiHonoApp(): Hono<UiHonoEnv> {
@@ -338,7 +339,7 @@ export function bridgeNodeRouteHandler(handler: NodeRouteHandler): MiddlewareHan
       },
     } as unknown as ServerResponse;
 
-    const handled = await handler(c.req.path, c.req.method.toUpperCase(), fakeReq, fakeRes);
+    const handled = await handler(c.req.path, c.req.method.toUpperCase(), fakeReq, fakeRes, c.req.raw.signal);
     if (!handled) {
       return await next();
     }

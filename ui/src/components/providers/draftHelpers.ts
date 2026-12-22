@@ -23,6 +23,7 @@ export interface ProviderDraft {
   agent_runtime?: ApiProviderStatus["agent_runtime"];
   anthropic_auth?: ApiProviderStatus["anthropic_auth"];
   base_url: string;
+  max_concurrency: string;
   models: string[];
   execution_models: string[];
   implementation_models: string[];
@@ -84,6 +85,7 @@ export function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
     agent_runtime: provider.agent_runtime,
     anthropic_auth: provider.anthropic_auth,
     base_url: provider.base_url,
+    max_concurrency: String(provider.max_concurrency ?? DEFAULT_PROVIDER_CONCURRENCY),
     models: [...(provider.models ?? [])],
     execution_models: [...(provider.execution_models ?? [])],
     implementation_models: [...(provider.implementation_models ?? [])],
@@ -168,6 +170,7 @@ export function draftFromPreset(
     preset: preset.id,
     protocol: preset.protocol,
     base_url: preset.baseUrl,
+    max_concurrency: String(DEFAULT_PROVIDER_CONCURRENCY),
     models,
     execution_models: primary ? [primary] : [],
     implementation_models: primary ? [primary] : [],
@@ -183,6 +186,13 @@ export function draftFromPreset(
     mr_enabled: false,
     allowed_hosts: [],
   };
+}
+
+export const DEFAULT_PROVIDER_CONCURRENCY = 3;
+
+export function parseProviderConcurrency(value: string): number | undefined {
+  const parsed = Number(value);
+  return /^\d+$/.test(value) && Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
 export function validateProviderProxy(proxy: UiCliProxy, t: TranslateFn, baseUrl?: string): string | null {
@@ -224,6 +234,7 @@ export function buildSavePayload(
     agent_runtime: current.agent_runtime ?? "",
     ...(current.protocol === "anthropic" ? { anthropic_auth: current.anthropic_auth ?? "x-api-key" } : {}),
     base_url: current.base_url.trim(),
+    max_concurrency: parseProviderConcurrency(current.max_concurrency),
     models: current.models,
     execution_models: current.execution_models,
     implementation_models: current.implementation_models,

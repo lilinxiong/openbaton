@@ -1,3 +1,4 @@
+import { withProviderSlot } from "./concurrency.js";
 import { parseModelLimits, type ModelLimits } from "./model-limit-cache.js";
 import { isRecord } from "../../types.js";
 import type { ApiProviderConfig, ApiProviderProtocol } from "../config.js";
@@ -60,7 +61,7 @@ function extractModelsFromPayload(
  * Fetch available model IDs from a provider's live `/models` endpoint.
  */
 export async function fetchProviderModels(
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy" | "anthropic_auth">,
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy" | "anthropic_auth" | "max_concurrency">,
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<string[]> {
@@ -104,7 +105,12 @@ export async function fetchProviderCatalog(
 
   const url = `${baseUrl}/models`;
   const effectiveProxy = resolveProviderEffectiveProxy(opts.config?.proxy, provider.proxy);
-  const { status, text } = await httpJsonRequest({
+  const { status, text } = await withProviderSlot({
+    providerId: provider.id,
+    limit: (opts.config?.providers?.[provider.id] ?? provider).max_concurrency,
+    env: opts.env,
+    signal: opts.signal,
+  }, () => httpJsonRequest({
     method: "GET",
     url,
     headers,
@@ -113,7 +119,7 @@ export async function fetchProviderCatalog(
     timeoutMs: opts.timeoutMs ?? DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS,
     signal: opts.signal,
     fetchOverride: opts.fetchOverride,
-  });
+  }));
 
   if (status < 200 || status >= 300) {
     const snippet = redactProviderSecret(text.trim().slice(0, 400), cleanKey);
@@ -140,7 +146,7 @@ export async function fetchProviderCatalog(
  * Probe connectivity and credentials for a provider via its `/models` endpoint.
  */
 export async function testProviderConnection(
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy" | "anthropic_auth">,
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy" | "anthropic_auth" | "max_concurrency">,
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<ProviderConnectionTestResult> {

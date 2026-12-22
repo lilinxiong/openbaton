@@ -1,3 +1,4 @@
+import { withProviderSlot } from "./concurrency.js";
 import { isRecord } from "../../types.js";
 import type { ApiProviderConfig } from "../config.js";
 import { httpJsonRequest } from "../mr/engines.js";
@@ -83,7 +84,7 @@ function detectQuotaProviderKind(
  * Unsupported providers and MiMo console-only responses return cleanly without errors.
  */
 export async function fetchProviderQuota(
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy">,
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy" | "max_concurrency">,
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<ProviderQuotaInfo> {
@@ -145,7 +146,12 @@ export async function fetchProviderQuota(
   if (kind === "mimo") {
     const mimoConsole = consoleUrl || MIMO_CONSOLE_URL;
     try {
-      const { status, text } = await httpJsonRequest({
+      const { status, text } = await withProviderSlot({
+        providerId: provider.id,
+        limit: (opts.config?.providers?.[provider.id] ?? provider).max_concurrency,
+        env: opts.env,
+        signal: opts.signal,
+      }, () => httpJsonRequest({
         method: "GET",
         url: `${normalizedBaseUrl}/platform/token_plan`,
         headers: {
@@ -157,7 +163,7 @@ export async function fetchProviderQuota(
         timeoutMs,
         signal: opts.signal,
         fetchOverride: opts.fetchOverride,
-      });
+      }));
 
       if (status === 200) {
         const parsed = JSON.parse(text) as unknown;
@@ -218,7 +224,12 @@ export async function fetchProviderQuota(
   const quotaKind: "balance" | "usage" = kind === "kimi-coding" ? "usage" : "balance";
 
   try {
-    const { status, text } = await httpJsonRequest({
+    const { status, text } = await withProviderSlot({
+      providerId: provider.id,
+      limit: (opts.config?.providers?.[provider.id] ?? provider).max_concurrency,
+      env: opts.env,
+      signal: opts.signal,
+    }, () => httpJsonRequest({
       method: "GET",
       url,
       headers: {
@@ -230,7 +241,7 @@ export async function fetchProviderQuota(
       timeoutMs,
       signal: opts.signal,
       fetchOverride: opts.fetchOverride,
-    });
+    }));
 
     if (status < 200 || status >= 300) {
       const snippet = redactProviderSecret(text.trim().slice(0, 400), cleanKey);

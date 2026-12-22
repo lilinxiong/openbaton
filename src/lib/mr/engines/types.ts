@@ -182,6 +182,7 @@ export interface InvokeReviewEngineOptions {
   onTextChunk?: (chunk: string) => void;
   onAttemptStart?: () => void;
   onMeterText?: (chunk: string) => void;
+  onProviderReady?: () => void;
   onTokenSpeed?: (sample: TokenSpeedSample) => void;
   onOutputUsage?: (outputTokens: number, reasoningTokens?: number) => void;
   onActivity?: () => void;

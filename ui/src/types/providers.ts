@@ -28,6 +28,7 @@ export interface ApiProviderConfig {
   agent_runtime?: "codex" | "claude" | "google";
   anthropic_auth?: "x-api-key" | "bearer";
   base_url: string;
+  max_concurrency?: number;
   models: string[];
   execution_models: string[];
   implementation_models: string[];
@@ -149,6 +150,7 @@ export interface SaveProviderRequest {
   agent_runtime?: ApiProviderConfig["agent_runtime"] | "";
   anthropic_auth?: ApiProviderConfig["anthropic_auth"];
   base_url?: string;
+  max_concurrency?: number;
   models?: string[];
   execution_models?: string[];
   implementation_models?: string[];

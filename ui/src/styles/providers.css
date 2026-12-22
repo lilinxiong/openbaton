@@ -157,6 +157,16 @@
       white-space: normal;
       overflow-wrap: anywhere;
     }
+    .provider-concurrency-badge {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+    }
+    .provider-concurrency-field {
+      margin-bottom: 14px;
+    }
+    .provider-concurrency-field .input {
+      max-width: 160px;
+    }
     .provider-balance-pill {
       font-size: 11px;
       font-weight: 600;

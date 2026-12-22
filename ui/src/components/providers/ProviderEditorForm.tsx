@@ -14,6 +14,7 @@ import type {
 import {
   formatCurrencyAmount,
   quotaSeverityClass,
+  parseProviderConcurrency,
   validateProviderProxy,
   type ProviderDraft,
 } from "./draftHelpers";
@@ -108,7 +109,8 @@ export function ProviderEditorForm({
   }
 
   const proxyError = validateProviderProxy(draft.proxy, t, draft.base_url);
-  const collapsible = compact && !draft.isNew && !proxyError && statusNotice?.type !== "error" && !!draft.id.trim() && !!draft.base_url.trim();
+  const invalidConcurrency = parseProviderConcurrency(draft.max_concurrency) === undefined;
+  const collapsible = compact && !draft.isNew && !proxyError && !invalidConcurrency && statusNotice?.type !== "error" && !!draft.id.trim() && !!draft.base_url.trim();
   const supportsBal = providerSupportsBalanceUi(draft);
   const bal = balanceByProviderId[draft.id];
   const consoleUrl = bal?.consoleUrl || resolveConsoleUrlUi(draft, presets);
@@ -180,7 +182,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm"
               id="btn-provider-test-conn"
-              disabled={testing || fetchingModels || saving || Boolean(proxyError) || !draft.base_url.trim()}
+              disabled={testing || fetchingModels || saving || Boolean(proxyError) || invalidConcurrency || !draft.base_url.trim()}
               onClick={() => onTestConnection()}
             >
               {testing ? t("providerTestingConnBtn") : t("providerTestConnBtn")}
@@ -189,7 +191,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm"
               id="btn-provider-fetch-models"
-              disabled={fetchingModels || testing || saving || Boolean(proxyError) || !draft.base_url.trim()}
+              disabled={fetchingModels || testing || saving || Boolean(proxyError) || invalidConcurrency || !draft.base_url.trim()}
               onClick={onFetchModels}
             >
               {fetchingModels ? t("providerFetchingModelsBtn") : t("providerFetchModelsBtn")}
@@ -198,7 +200,7 @@ export function ProviderEditorForm({
               type="button"
               class="btn btn-sm btn-primary"
               id="btn-provider-save"
-              disabled={saving || fetchingModels || Boolean(proxyError) || !draft.id.trim() || !draft.base_url.trim()}
+              disabled={saving || fetchingModels || Boolean(proxyError) || invalidConcurrency || !draft.id.trim() || !draft.base_url.trim()}
               onClick={onSave}
             >
               {saving ? t("providerSavingBtn") : t("providerSaveBtn")}
@@ -246,6 +248,18 @@ export function ProviderEditorForm({
           </div>
         )}
 
+        <div class="field provider-concurrency-field">
+          <label class="field-label" htmlFor="input-provider-concurrency">{t("providerConcurrencyLabel")}</label>
+          <input class="input" id="input-provider-concurrency" type="text" inputMode="numeric"
+            value={draft.max_concurrency} aria-invalid={invalidConcurrency}
+            aria-describedby="provider-concurrency-hint"
+            onInput={(e) => {
+              const value = e.currentTarget.value;
+              setDraft((prev) => prev ? { ...prev, max_concurrency: value } : prev);
+            }}
+          />
+          <div class="field-hint" id="provider-concurrency-hint">{t(invalidConcurrency ? "providerConcurrencyError" : "providerConcurrencyHint")}</div>
+        </div>
         {collapsible && (
           <button type="button" class="btn btn-sm provider-connection-toggle"
             aria-expanded={showConnection} aria-controls="provider-connection-fields"
@@ -348,7 +362,7 @@ export function ProviderEditorForm({
             t={t}
             draft={draft}
             setDraft={setDraft}
-            busy={testing || fetchingModels || saving || Boolean(proxyError) || !draft.base_url.trim()}
+            busy={testing || fetchingModels || saving || Boolean(proxyError) || invalidConcurrency || !draft.base_url.trim()}
             onTest={onTestConnection}
           />
           <div class="field full">

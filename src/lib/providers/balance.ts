@@ -1,3 +1,4 @@
+import { withProviderSlot } from "./concurrency.js";
 import { isRecord } from "../../types.js";
 import type { ApiProviderConfig } from "../config.js";
 import { httpJsonRequest } from "../mr/engines.js";
@@ -93,7 +94,7 @@ function buildKimiQuotaFromDetail(name: string, detail: Record<string, unknown>)
 }
 
 export interface FetchProviderBalanceOptions extends ProviderRequestOptions {
-  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy">;
+  provider: Pick<ApiProviderConfig, "id" | "preset" | "protocol" | "base_url" | "proxy" | "max_concurrency">;
   apiKey: string;
 }
 
@@ -163,7 +164,12 @@ export async function fetchProviderBalance(
   const effectiveProxy = resolveProviderEffectiveProxy(options.config?.proxy, provider.proxy);
 
   try {
-    const { status, text } = await httpJsonRequest({
+    const { status, text } = await withProviderSlot({
+      providerId: provider.id,
+      limit: (options.config?.providers?.[provider.id] ?? provider).max_concurrency,
+      env: options.env,
+      signal: options.signal,
+    }, () => httpJsonRequest({
       method: "GET",
       url,
       headers: {
@@ -175,7 +181,7 @@ export async function fetchProviderBalance(
       timeoutMs: options.timeoutMs ?? DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS,
       signal: options.signal,
       fetchOverride: options.fetchOverride,
-    });
+    }));
 
     if (status < 200 || status >= 300) {
       const snippet = redactProviderSecret(text.trim().slice(0, 400), cleanKey);

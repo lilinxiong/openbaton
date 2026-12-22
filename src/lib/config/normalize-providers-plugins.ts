@@ -200,6 +200,11 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
     nullableField(v.boolean(`providers.${id}.enabled must be a boolean`)),
     raw.enabled,
   );
+  const maxConcurrency = raw.max_concurrency;
+  if (maxConcurrency !== undefined &&
+      (typeof maxConcurrency !== "number" || !Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1)) {
+    throw new Error(`providers.${id}.max_concurrency must be a positive safe integer`);
+  }
   const mr_enabled = parseWith(
     v.optional(v.boolean(`providers.${id}.mr_enabled must be a boolean`)),
     raw.mr_enabled,
@@ -239,6 +244,7 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
     base_url,
     ...(proxy ? { proxy } : {}),
     ...(enabled === false ? { enabled: false } : {}),
+    ...(typeof maxConcurrency === "number" ? { max_concurrency: maxConcurrency } : {}),
     ...modelLists,
     ...(disclaimer_accepted_at ? { disclaimer_accepted_at } : {}),
     ...(typeof mr_enabled === "boolean" ? { mr_enabled } : {}),

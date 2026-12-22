@@ -1,3 +1,4 @@
+import { withProviderSlot } from "./concurrency.js";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -10,14 +11,22 @@ import type { ApiProviderConfig, Config } from "../config.js";
 import { resolveProviderEffectiveProxy } from "../proxy.js";
 
 export async function probeAgent(provider: ApiProviderConfig, apiKey: string, model: string,
-  config?: Config, runner?: AgentRunner) {
+  config?: Config, runner?: AgentRunner, opts: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {}) {
+  return withProviderSlot({
+    providerId: provider.id, limit: provider.max_concurrency, env: opts.env, signal: opts.signal,
+  }, () => probeAgentUnlocked(provider, apiKey, model, config, runner, opts.signal));
+}
+
+async function probeAgentUnlocked(provider: ApiProviderConfig, apiKey: string, model: string,
+  config?: Config, runner?: AgentRunner, externalSignal?: AbortSignal) {
   const start = Date.now();
   const fail = (error: string) => ({ ok: false, error, message: error, latencyMs: Date.now() - start });
   const runtime = provider.agent_runtime;
   if (!runtime || !model || !apiKey || !provider.base_url) return fail("Select a runtime, model, endpoint and API key.");
   const proxy = resolveProviderEffectiveProxy(config?.proxy, provider.proxy);
   if (proxy && proxy.source !== "direct") return fail("Agent runtimes require a direct provider connection.");
-  const signal = AbortSignal.timeout(60_000);
+  const timeout = AbortSignal.timeout(60_000);
+  const signal = externalSignal ? AbortSignal.any([timeout, externalSignal]) : timeout;
   const repoDir = await mkdtemp(join(tmpdir(), "baton-agent-probe-"));
   const git = async (...args: string[]) => (await promisify(execFile)("git", args, {
     cwd: repoDir, signal, env: { PATH: process.env.PATH, HOME: repoDir, GIT_CONFIG_NOSYSTEM: "1" },

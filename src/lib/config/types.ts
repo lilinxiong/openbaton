@@ -88,6 +88,7 @@ export interface ApiProviderConfig {
   base_url: string;
   proxy?: CliProxySettings;
   enabled?: boolean;
+  max_concurrency?: number;
   models: string[];
   execution_models: string[];
   implementation_models: string[];
