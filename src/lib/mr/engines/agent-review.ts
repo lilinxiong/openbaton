@@ -9,8 +9,9 @@ export async function invokeAgentReview(
   fields: Pick<AgentRequest, "model" | "baseUrl" | "apiKey" | "authMode"> & { timeoutMs: number },
 ) {
   const { timeoutMs, ...connection } = fields;
-  const deadline = AbortSignal.timeout(options.totalTimeoutMs || timeoutMs);
-  const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
+  const deadline = options.disableTimeouts ? undefined : AbortSignal.timeout(options.totalTimeoutMs || timeoutMs);
+  const signal = deadline && options.signal ? AbortSignal.any([deadline, options.signal])
+    : deadline ?? options.signal ?? new AbortController().signal;
   signal.throwIfAborted();
   const { repoDir, headSha, baseSha } = options;
   const server = repoDir && headSha && baseSha

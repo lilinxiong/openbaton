@@ -132,6 +132,7 @@ export interface CliRunRequest {
   stdin: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
+  disableTimeouts?: boolean;
   idleTimeoutMs?: number;
   totalTimeoutMs?: number;
   cwd?: string;
@@ -170,6 +171,7 @@ export interface InvokeReviewEngineOptions {
   userPrompt: string;
   jsonSchema: Record<string, unknown>;
   timeoutMs?: number;
+  disableTimeouts?: boolean;
   idleTimeoutMs?: number;
   totalTimeoutMs?: number;
   cwd?: string;

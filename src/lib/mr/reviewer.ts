@@ -376,7 +376,7 @@ export async function* streamReviewMr(
         resultsByEngineId.set(engId, list);
       }
       totalL2Files = reviewables.length;
-      stageOptions = { ...stageOptions, reviewPlan: yield* runPlannerStage({ options: stageOptions, funnelConfig, reviewables, timeoutMs, emitEvent }) };
+      stageOptions = { ...stageOptions, reviewPlan: yield* runPlannerStage({ options: stageOptions, funnelConfig, reviewables, emitEvent }) };
       if (reviewables.length > 0 && synthesisEnabledForRun) {
         syntheses = yield* runSynthesis();
       }

@@ -374,7 +374,7 @@ export async function* runMrFunnelStage(params: {
     yield event;
     throw new Error(error);
   }
-  const plan = yield* runPlannerStage({ options, funnelConfig, reviewables, triages: [...l0Triages, ...l1Triages], timeoutMs, emitEvent });
+  const plan = yield* runPlannerStage({ options, funnelConfig, reviewables, triages: [...l0Triages, ...l1Triages], emitEvent });
   const l2StartEv: ReviewStreamEvent = {
     type: "funnel_stage",
     stage: "l2_start",

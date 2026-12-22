@@ -9,27 +9,24 @@ import type { FileTriageEntry, MrFunnelConfig } from "../types.js";
 import { AsyncEventQueue, isAbortError, throwIfAborted } from "./helpers.js";
 import type { ReviewableMrFile, ReviewMrOptions, ReviewStreamEvent } from "./types.js";
 import { HOLISTIC_CLUSTER_DIFF_BUDGET } from "./types.js";
-import { createPlannerDeadline, PLANNER_IDLE_MS, PLANNER_TOTAL_MS } from "./planner-deadline.js";
 
 export async function* runPlannerStage(params: {
   options: ReviewMrOptions;
   funnelConfig: MrFunnelConfig;
   reviewables: readonly ReviewableMrFile[];
   triages?: readonly FileTriageEntry[];
-  timeoutMs: number;
   emitEvent: (event: ReviewStreamEvent) => Promise<void>;
 }): AsyncGenerator<ReviewStreamEvent, ReviewPlan | undefined, void> {
   const { options, funnelConfig, reviewables, emitEvent } = params;
   if (!funnelConfig.planner_enabled || reviewables.length === 0) return undefined;
-  const limit = createPlannerDeadline(options.signal);
-  const { signal, deadline } = limit;
+  const controller = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   const activity = new AsyncEventQueue<ReviewStreamEvent>();
   const finishActivity = () => activity.finish();
   signal.addEventListener("abort", finishActivity, { once: true });
   let lastEventAt = 0;
   const onActivity = () => {
     if (signal.aborted) return;
-    limit.activity();
     if (Date.now() - lastEventAt >= 1_000) {
       lastEventAt = Date.now();
       activity.push({ type: "planner_activity" });
@@ -88,7 +85,7 @@ export async function* runPlannerStage(params: {
         engine, strictModel: true, config: options.config, secrets: options.secrets,
         systemPrompt: request.systemPrompt,
         userPrompt: request.prompt, jsonSchema: request.schema,
-        timeoutMs: PLANNER_TOTAL_MS, idleTimeoutMs: PLANNER_IDLE_MS, totalTimeoutMs: PLANNER_TOTAL_MS, onActivity, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
+        disableTimeouts: true, onActivity, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
         baseSha: options.baseSha, headSha: options.headSha, outputMode: "json", signal: request.signal,
         env: options.env, cliRunnerOverride: options.cliRunnerOverride, fetchOverride: options.fetchOverride,
       })).parsed,
@@ -110,15 +107,14 @@ export async function* runPlannerStage(params: {
     return plan;
   } catch (error) {
     throwIfAborted(options.signal);
-    if (deadline.aborted) error = deadline.reason;
-    else if (isAbortError(error)) throw error;
+    if (isAbortError(error)) throw error;
     const event: ReviewStreamEvent = { type: "planner_error", error: error instanceof Error ? error.message : String(error) };
     await emitEvent(event);
     yield event;
     throw error;
   } finally {
     signal.removeEventListener("abort", finishActivity);
-    limit.close();
+    controller.abort();
     activity.finish();
   }
 }

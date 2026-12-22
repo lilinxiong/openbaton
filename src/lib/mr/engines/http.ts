@@ -31,6 +31,7 @@ export async function postJsonViaCurl(options: {
   body?: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
+  disableTimeouts?: boolean;
   idleTimeoutMs?: number;
   totalTimeoutMs?: number;
   signal?: AbortSignal;
@@ -84,8 +85,7 @@ export async function postJsonViaCurl(options: {
         "--proto",
         "=http,https",
         ...(options.onRawChunk || options.noBuffer ? ["-N"] : []),
-        "--max-time",
-        String(Math.max(1, Math.ceil(totalTimeoutMs / 1000))),
+        ...(!options.disableTimeouts ? ["--max-time", String(Math.max(1, Math.ceil(totalTimeoutMs / 1000)))] : []),
         "--config",
         cfgFile,
         ...(hasBody ? ["--data-binary", "@-"] : []),
@@ -117,7 +117,7 @@ export async function postJsonViaCurl(options: {
       };
 
       const resetIdle = () => {
-        if (settled) return;
+        if (settled || options.disableTimeouts) return;
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
           if (!child.killed) child.kill("SIGTERM");
@@ -135,7 +135,7 @@ export async function postJsonViaCurl(options: {
       };
 
       resetIdle();
-      totalTimer = setTimeout(() => {
+      if (!options.disableTimeouts) totalTimer = setTimeout(() => {
         if (!child.killed) child.kill("SIGTERM");
         if (!settled) {
           settled = true;

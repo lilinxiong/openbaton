@@ -145,6 +145,7 @@ export function createSdkFetch(params: {
   effectiveProxy: EffectiveProxy | null;
   baseEnv: NodeJS.ProcessEnv;
   timeoutMs: number;
+  disableTimeouts?: boolean;
   idleTimeoutMs?: number;
   totalTimeoutMs?: number;
   externalSignal?: AbortSignal;
@@ -159,6 +160,7 @@ export function createSdkFetch(params: {
     effectiveProxy,
     baseEnv,
     timeoutMs,
+    disableTimeouts,
     idleTimeoutMs: explicitIdleMs,
     totalTimeoutMs: explicitTotalMs,
     externalSignal,
@@ -242,6 +244,7 @@ export function createSdkFetch(params: {
         timeoutMs,
         noBuffer: wantsStream,
         onRawChunk: onActivity ? reportActivity : undefined,
+        disableTimeouts,
         idleTimeoutMs: explicitIdleMs,
         totalTimeoutMs: explicitTotalMs,
         signal: externalSignal ?? init?.signal ?? undefined,
@@ -254,7 +257,7 @@ export function createSdkFetch(params: {
     }
 
     const doFetch = fetchOverride ?? (effectiveProxy && effectiveProxy.source !== "global"
-      ? createIsolatedFetch(effectiveProxy) : globalThis.fetch);
+      ? createIsolatedFetch(effectiveProxy) : disableTimeouts ? createIsolatedFetch({ source: "direct" }) : globalThis.fetch);
     const controller = new AbortController();
     const idleTimeoutMs = resolveEffectiveIdleTimeoutMs(timeoutMs, explicitIdleMs);
     const totalTimeoutMs = resolveEffectiveTotalTimeoutMs(timeoutMs, explicitTotalMs, explicitIdleMs);
@@ -271,6 +274,7 @@ export function createSdkFetch(params: {
     };
 
     const resetIdle = () => {
+      if (disableTimeouts) return;
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         timedOutMessage = `API request timed out after ${idleTimeoutMs}ms`;
@@ -289,7 +293,7 @@ export function createSdkFetch(params: {
     }
 
     resetIdle();
-    const totalTimer = setTimeout(() => {
+    const totalTimer = disableTimeouts ? undefined : setTimeout(() => {
       timedOutMessage = `API request timed out after ${totalTimeoutMs}ms`;
       controller.abort(new Error(timedOutMessage));
     }, totalTimeoutMs);

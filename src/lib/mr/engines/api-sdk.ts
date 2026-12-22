@@ -266,6 +266,7 @@ export async function invokeApiKeyEngine(
       effectiveProxy,
       baseEnv: options.env ?? process.env,
       timeoutMs,
+      disableTimeouts: options.disableTimeouts,
       idleTimeoutMs: options.idleTimeoutMs,
       totalTimeoutMs: options.totalTimeoutMs,
       externalSignal: options.signal,

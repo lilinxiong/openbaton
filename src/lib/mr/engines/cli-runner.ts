@@ -107,7 +107,7 @@ export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
     };
 
     const resetIdleTimer = () => {
-      if (settled || killRequested) return;
+      if (settled || killRequested || req.disableTimeouts) return;
       if (idleTimer) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         if (timedOutMessage) return;
@@ -132,7 +132,7 @@ export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
     };
 
     resetIdleTimer();
-    totalTimer = setTimeout(() => {
+    if (!req.disableTimeouts) totalTimer = setTimeout(() => {
       if (timedOutMessage) return;
       timedOutMessage = `${req.cli} timed out after ${totalTimeoutMs}ms`;
       killChild();

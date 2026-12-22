@@ -293,7 +293,7 @@ Refreshing a saved provider’s models also records reported token limits. For m
 
 The L1-B settings show the built-in planning instructions. Edit them to customize grouping, or restore the default. File coverage, dependency validation and the output schema remain enforced.
 
-Planning stops after 3 minutes without model or tool activity, or 20 minutes overall. If planning fails, choose **Retry planning** in the review funnel to reuse the pre-filter cache and continue deep review. If the cache is incomplete or outdated, choose **Update review** first.
+OpenBaton displays elapsed time and recent activity during planning. You can cancel manually. OpenBaton imposes no idle or total planning deadline. If planning fails, choose **Retry planning** in the review funnel to reuse the pre-filter cache and continue deep review. If the cache is incomplete or outdated, choose **Update review** first.
 
 In MR settings, enable L1 triage and review planning. Select the lightweight extraction model and the planning provider/model separately. L1 reads all patch segments for uncached files and keeps uncertain files for deep review. The planner groups related changes by contract, callers, priority and dependencies. L2 and synthesis share the resulting batches. Updates reuse eligible file results. Unchanged callers supply context for regressions introduced by changed lines.
 
