@@ -15,6 +15,7 @@ export interface L1TriageOption {
 export interface FunnelConfigSectionProps {
   t: TranslateFn;
   planner: PlannerDraft;
+  defaultPlannerPrompt: string;
   onPlannerChange: (value: PlannerDraft) => void;
   funnelL0Enabled: boolean;
   funnelL1Enabled: boolean;
@@ -36,6 +37,7 @@ export interface FunnelConfigSectionProps {
 export function FunnelConfigSection({
   t,
   planner,
+  defaultPlannerPrompt,
   onPlannerChange,
   funnelL0Enabled,
   funnelL1Enabled,
@@ -221,8 +223,16 @@ export function FunnelConfigSection({
               <div class="pref-row mr-funnel-custom-prompt-row">
                 <label class="pref-row-label" htmlFor="textarea-funnel-planner">{t("plannerPrompt")}</label>
                 <textarea id="textarea-funnel-planner" class="mr-funnel-custom-prompt-textarea"
-                  rows={3} value={planner.prompt}
+                  rows={10} value={planner.prompt}
+                  onBlur={() => {
+                    if (!planner.prompt.trim()) onPlannerChange({ ...planner, prompt: defaultPlannerPrompt });
+                  }}
                   onInput={(e) => onPlannerChange({ ...planner, prompt: e.currentTarget.value })} />
+                <button type="button" class="btn btn-ghost"
+                  disabled={planner.prompt === defaultPlannerPrompt}
+                  onClick={() => onPlannerChange({ ...planner, prompt: defaultPlannerPrompt })}>
+                  {t("plannerResetPrompt")}
+                </button>
               </div>
             </>
           )}

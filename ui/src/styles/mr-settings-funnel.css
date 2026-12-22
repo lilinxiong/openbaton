@@ -495,11 +495,6 @@
       gap: 4px;
       flex-shrink: 0;
     }
-    .mr-funnel-source-badge.is-ai {
-      border-color: var(--info-border);
-      background: var(--info-bg);
-      color: var(--accent);
-    }
     .mr-funnel-inspector-desc {
       font-size: 11.5px;
       color: var(--text-secondary);

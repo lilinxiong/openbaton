@@ -215,20 +215,10 @@ export function basenameOfPath(filePath: string): string {
 export function computeFunnelInspection(
   snapshot: MrSnapshot | null,
   triageByPath: ReadonlyMap<string, FileTriageEntry>,
-  t: TranslateFn,
 ) {
   const files = snapshot?.files ?? [];
-  const l0Files: Array<{
-    file: MrFileDiff;
-    triage?: FileTriageEntry;
-    bucket: string;
-    reason: string;
-  }> = [];
-  const l1Files: Array<{
-    file: MrFileDiff;
-    triage?: FileTriageEntry;
-    reason: string;
-  }> = [];
+  const l0Files: MrFileDiff[] = [];
+  const l1Files: MrFileDiff[] = [];
   const l2Files: MrFileDiff[] = [];
   const l0BucketCounts = new Map<string, number>();
   const l1CategoryCounts = new Map<string, number>();
@@ -251,20 +241,11 @@ export function computeFunnelInspection(
                   ? "no_hunk"
                   : "rule";
       l0BucketCounts.set(bucket, (l0BucketCounts.get(bucket) ?? 0) + 1);
-      l0Files.push({
-        file,
-        triage,
-        bucket,
-        reason: triage?.reason || triage?.summary || t(`mrFunnelL0Bucket_${bucket}`),
-      });
+      l0Files.push(file);
     } else if (stage === "l1") {
       const cat = triage?.category || "generated_or_noise";
       l1CategoryCounts.set(cat, (l1CategoryCounts.get(cat) ?? 0) + 1);
-      l1Files.push({
-        file,
-        triage,
-        reason: triage?.reason || triage?.summary || "",
-      });
+      l1Files.push(file);
     } else {
       l2Files.push(file);
     }
@@ -287,37 +268,12 @@ export function computeFunnelInspection(
       count,
     }));
 
-  const l1PreviewItems = l1Files.map((item) => ({
-    file: item.file,
-    layer: "l1" as const,
-    source: "ai" as const,
-    category: item.triage?.category,
-    categoryLabel: item.triage?.category
-      ? t(`mrFunnelCat_${item.triage.category}`)
-      : undefined,
-    reason: item.reason,
-  }));
-
-  const l0PreviewItems = l0Files.map((item) => ({
-    file: item.file,
-    layer: "l0" as const,
-    source: "rule" as const,
-    category: item.triage?.category,
-    categoryLabel: t(`mrFunnelL0Bucket_${item.bucket}`),
-    reason: item.reason,
-  }));
-
-  const prefilterFiles = [...l1PreviewItems, ...l0PreviewItems];
-
   return {
     l0Files,
     l1Files,
     l2Files,
     l0Breakdown,
     l1Breakdown,
-    l0PreviewItems,
-    l1PreviewItems,
-    prefilterFiles,
   };
 }
 

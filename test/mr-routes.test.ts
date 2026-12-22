@@ -1,3 +1,4 @@
+import { DEFAULT_PLANNER_PROMPT } from "../src/lib/mr/planner/prompt.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -89,6 +90,7 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     });
     assert.equal(initialRes.status, 200);
     const initialBody = (await initialRes.json()) as {
+      defaultPlannerPrompt: string;
       config: { enabled: boolean; mode: string; max_concurrency: number };
       engines: Array<{
         id: string;
@@ -102,6 +104,7 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
       authSessions: unknown[];
       history: unknown[];
     };
+    assert.equal(initialBody.defaultPlannerPrompt, DEFAULT_PLANNER_PROMPT);
     assert.equal(initialBody.config.enabled, false);
     assert.equal(initialBody.config.mode, "cross_review");
     assert.equal((initialBody.config as { diff_font_size?: number }).diff_font_size, 13);
@@ -308,6 +311,23 @@ describe("MR HTTP API routes (/api/mr/*)", () => {
     };
     assert.deepEqual(resetShortcutsJson.config.shortcuts, DEFAULT_MR_SHORTCUTS);
     assert.deepEqual(loadConfig(cwd, { env }).mr?.shortcuts, DEFAULT_MR_SHORTCUTS);
+
+    // The default is supplied separately, never persisted as a user override.
+    for (const prompt of ["按调用链分组", undefined]) {
+      const headers = { "Content-Type": "application/json", "X-Baton-Token": ui.token };
+      const save = await fetch(`${ui.origin}/api/mr/config`, {
+        method: "PUT", headers,
+        body: JSON.stringify({ mr: { funnel: { planner_enabled: true, planner_custom_prompt: prompt } } }),
+      });
+      assert.equal(save.status, 200);
+      const reloaded = await fetch(`${ui.origin}/api/mr/config`, { headers });
+      const data = await reloaded.json() as {
+        defaultPlannerPrompt: string; config: { funnel: { planner_custom_prompt?: string } };
+      };
+      assert.equal(data.defaultPlannerPrompt, DEFAULT_PLANNER_PROMPT);
+      assert.equal(data.config.funnel.planner_custom_prompt, prompt);
+      assert.equal(loadConfig(cwd, { env }).mr?.funnel?.planner_custom_prompt, prompt);
+    }
   });
 
   it("exposes localCliPresets and persists local-cli engines with cliAvailable checks via /api/mr/config", async () => {

@@ -1,5 +1,5 @@
 import { batch } from "@preact/signals";
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo } from "preact/hooks";
 import type {
   MrSnapshot,
   ReviewHunkItem,
@@ -268,30 +268,14 @@ export function useFunnelPopoverStats(params: {
   }, [riskByPath]);
 
   const funnelInspection = useMemo(
-    () => computeFunnelInspection(snapshot, triageByPath, t),
-    [snapshot, triageByPath, t],
+    () => computeFunnelInspection(snapshot, triageByPath),
+    [snapshot, triageByPath],
   );
 
   const scopedReadCount = useMemo(
     () => funnelInspection.l2Files.filter((f) => readPaths.has(f.path)).length,
     [funnelInspection.l2Files, readPaths],
   );
-
-  const userPickedSubtabRef = useRef(false);
-  const [prefilterSubtab, setPrefilterSubtab] = useState<"l1" | "l0" | "all">(() =>
-    funnelInspection.l1Files.length > 0 ? "l1" : "all",
-  );
-
-  useEffect(() => {
-    if (!userPickedSubtabRef.current && funnelInspection.l1Files.length > 0) {
-      setPrefilterSubtab("l1");
-    }
-  }, [funnelInspection.l1Files.length]);
-
-  const selectPrefilterSubtab = useCallback((next: "l1" | "l0" | "all") => {
-    userPickedSubtabRef.current = true;
-    setPrefilterSubtab(next);
-  }, []);
 
   const resolvedL1Diagnostics = useMemo(
     () =>
@@ -333,13 +317,6 @@ export function useFunnelPopoverStats(params: {
   );
 
   const reviewableCount = funnelStats.deepCrFiles;
-  const displayedPrefilterFiles =
-    prefilterSubtab === "l1"
-      ? funnelInspection.l1PreviewItems
-      : prefilterSubtab === "l0"
-        ? funnelInspection.l0PreviewItems
-        : funnelInspection.prefilterFiles;
-
   const showCancelledResume = Boolean(
     !mrReviewSession?.running &&
       ((canResumeReview && reviewProgress) ||
@@ -389,12 +366,9 @@ export function useFunnelPopoverStats(params: {
     fileRiskCounts,
     funnelInspection,
     scopedReadCount,
-    prefilterSubtab,
-    selectPrefilterSubtab,
     resolvedL1Diagnostics,
     applySidebarStageFilter,
     reviewableCount,
-    displayedPrefilterFiles,
     showCancelledResume,
     hasReviewedFiles,
     resumeRemaining,

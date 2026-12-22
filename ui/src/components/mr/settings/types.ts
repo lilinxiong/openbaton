@@ -276,12 +276,12 @@ export interface PlannerDraft {
   prompt: string;
 }
 
-export function plannerDraft(funnel?: MrFunnelConfig): PlannerDraft {
+export function plannerDraft(funnel?: MrFunnelConfig, defaultPrompt = ""): PlannerDraft {
   return {
     enabled: Boolean(funnel?.planner_enabled),
     providerId: funnel?.planner_provider_id ?? "",
     model: funnel?.planner_model ?? "",
-    prompt: funnel?.planner_custom_prompt ?? "",
+    prompt: funnel?.planner_custom_prompt?.trim() ? funnel.planner_custom_prompt : defaultPrompt,
   };
 }
 
@@ -333,12 +333,13 @@ export function isMrSettingsDirty(params: {
   if (JSON.stringify(params.workspaceDirs) !== JSON.stringify(cfg.workspace_dirs ?? [])) {
     return true;
   }
-  const savedPlanner = plannerDraft(funnel);
+  const defaultPrompt = params.configData.defaultPlannerPrompt ?? "";
+  const savedPlanner = plannerDraft(funnel, defaultPrompt);
   const planner = params.planner;
   if (planner && (planner.enabled !== savedPlanner.enabled ||
       planner.providerId !== savedPlanner.providerId ||
       planner.model.trim() !== savedPlanner.model.trim() ||
-      planner.prompt.trim() !== savedPlanner.prompt.trim())) return true;
+      (planner.prompt.trim() || defaultPrompt.trim()) !== savedPlanner.prompt.trim())) return true;
   if (params.funnelL0Enabled !== (funnel?.l0_enabled !== false)) return true;
   if (params.funnelL1Enabled !== Boolean(funnel?.l1_enabled)) return true;
   if (params.funnelL1ProviderId !== (funnel?.l1_provider_id ?? "")) return true;
@@ -428,7 +429,9 @@ export function buildMrSettingsPayload(params: {
       planner_enabled: params.planner.enabled,
       ...(params.planner.providerId && { planner_provider_id: params.planner.providerId }),
       ...(params.planner.model.trim() && { planner_model: params.planner.model.trim() }),
-      ...(params.planner.prompt.trim() && { planner_custom_prompt: params.planner.prompt.trim() }),
+      ...(params.planner.prompt.trim() && params.planner.prompt.trim() !== params.configData?.defaultPlannerPrompt?.trim() && {
+        planner_custom_prompt: params.planner.prompt.trim(),
+      }),
     }),
     l0_enabled: params.funnelL0Enabled,
     l1_enabled: params.funnelL1Enabled,

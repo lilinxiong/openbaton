@@ -1,3 +1,4 @@
+import { resolvePlannerPrompt } from "../planner/prompt.js";
 import crypto from "node:crypto";
 import { isRecord } from "../../../types.js";
 import {
@@ -217,7 +218,7 @@ export function buildCurrentMrReviewConfigSnapshot(
       ? resolveProviderModelForMode(plannerProvider, "triage", funnelConfig.planner_model)
       : funnelConfig.planner_model,
     enabled: plannerProvider?.enabled !== false,
-    prompt: funnelConfig.planner_custom_prompt?.trim(),
+    prompt: resolvePlannerPrompt(funnelConfig.planner_custom_prompt),
   })) : undefined;
 
   const mode = mrConfig.mode === "load_balance" ? "load_balance" : "cross_review";

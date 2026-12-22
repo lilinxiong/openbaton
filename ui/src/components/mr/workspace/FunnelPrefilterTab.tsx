@@ -12,11 +12,7 @@ export interface FunnelPrefilterTabProps {
   l1Filtered: number;
   funnelInspection: FunnelInspectionResult;
   resolvedL1Diagnostics: MrResolvedL1Diagnostics;
-  prefilterSubtab: "l1" | "l0" | "all";
-  displayedPrefilterFiles: FunnelInspectionResult["prefilterFiles"];
-  onSelectSubtab: (subtab: "l1" | "l0" | "all") => void;
   onGoToSettings: () => void;
-  onSelectFile: (filePath: string) => void;
   onApplySidebarStageFilter: (stage: FunnelStageFilter) => void;
 }
 
@@ -26,11 +22,7 @@ export function FunnelPrefilterTab({
   l1Filtered,
   funnelInspection,
   resolvedL1Diagnostics,
-  prefilterSubtab,
-  displayedPrefilterFiles,
-  onSelectSubtab,
   onGoToSettings,
-  onSelectFile,
   onApplySidebarStageFilter,
 }: FunnelPrefilterTabProps) {
   const progressPct =
@@ -150,71 +142,9 @@ export function FunnelPrefilterTab({
         )}
       </div>
 
-      {funnelInspection.prefilterFiles.length > 0 && (
-        <div class="mr-funnel-subtabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={prefilterSubtab === "l1"}
-            class={`mr-chip ${prefilterSubtab === "l1" ? "active" : ""}`}
-            onClick={() => onSelectSubtab("l1")}
-          >
-            {t("mrFunnelSubtabL1", { count: funnelInspection.l1Files.length })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={prefilterSubtab === "l0"}
-            class={`mr-chip ${prefilterSubtab === "l0" ? "active" : ""}`}
-            onClick={() => onSelectSubtab("l0")}
-          >
-            {t("mrFunnelSubtabL0", { count: funnelInspection.l0Files.length })}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={prefilterSubtab === "all"}
-            class={`mr-chip ${prefilterSubtab === "all" ? "active" : ""}`}
-            onClick={() => onSelectSubtab("all")}
-          >
-            {t("mrFunnelSubtabAll", { count: funnelInspection.prefilterFiles.length })}
-          </button>
-        </div>
-      )}
-
-      {displayedPrefilterFiles.length === 0 ? (
-        <div class="mr-funnel-inspector-empty">{t("mrFunnelPrefilterEmpty")}</div>
-      ) : (
-        <div class="mr-funnel-file-list">
-          {displayedPrefilterFiles.map((item) => (
-            <button
-              key={item.file.path}
-              type="button"
-              class="mr-funnel-file-row"
-              onClick={() => onSelectFile(item.file.path)}
-            >
-              <div class="mr-funnel-file-row-top">
-                <span class="mr-funnel-file-path mono">{item.file.path}</span>
-                <span class="mr-funnel-file-badges">
-                  <span
-                    class={`badge mr-funnel-source-badge ${
-                      item.source === "ai" ? "is-ai" : "is-rule"
-                    }`}
-                  >
-                    {item.source === "ai" ? t("mrFunnelSourceAi") : t("mrFunnelSourceRule")}
-                  </span>
-                  {item.categoryLabel && (
-                    <span class={`badge${item.category === "custom_exclusion" ? " custom" : ""}`}>
-                      {item.categoryLabel}
-                    </span>
-                  )}
-                </span>
-              </div>
-              {item.reason && <span class="mr-funnel-file-reason">{item.reason}</span>}
-            </button>
-          ))}
-        </div>
-      )}
+      <div class="mr-funnel-inspector-chips">
+        <span class="badge mono">{t("mrFunnelFilteredTotal", { count: l0Filtered + l1Filtered })}</span>
+      </div>
 
       <div class="mr-funnel-inspector-footer">
         {funnelInspection.l1Files.length > 0 && (

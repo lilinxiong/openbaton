@@ -412,6 +412,7 @@ export interface MrReviewDriftSummary {
 }
 
 export interface MrConfigResponse {
+  defaultPlannerPrompt?: string;
   config: MrConfig;
   engines: ResolvedEngineSummary[];
   presets: Record<MrApiEnginePreset, ApiEnginePresetMeta>;

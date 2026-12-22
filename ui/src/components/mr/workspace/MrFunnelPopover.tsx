@@ -67,12 +67,9 @@ export function MrFunnelPopover({
     fileRiskCounts,
     funnelInspection,
     scopedReadCount,
-    prefilterSubtab,
-    selectPrefilterSubtab,
     resolvedL1Diagnostics,
     applySidebarStageFilter,
     reviewableCount,
-    displayedPrefilterFiles,
     showCancelledResume,
     hasReviewedFiles,
     resumeRemaining,
@@ -281,16 +278,12 @@ export function MrFunnelPopover({
             l1Filtered={funnelStats.l1Filtered}
             funnelInspection={funnelInspection}
             resolvedL1Diagnostics={resolvedL1Diagnostics}
-            prefilterSubtab={prefilterSubtab}
-            displayedPrefilterFiles={displayedPrefilterFiles}
-            onSelectSubtab={selectPrefilterSubtab}
             onGoToSettings={() => {
               batch(() => {
                 store.activePopover.value = null;
                 store.subView.value = "settings";
               });
             }}
-            onSelectFile={selectFileFromPopover}
             onApplySidebarStageFilter={applySidebarStageFilter}
           />
         )}

@@ -134,7 +134,7 @@ export function useMrSettingsState({
     const nextFunnelL1Model = funnel?.l1_model ?? "";
     const nextFunnelCustomPrompt = funnel?.custom_prompt ?? "";
 
-    setPlanner(plannerDraft(funnel));
+    setPlanner(plannerDraft(funnel, configData.defaultPlannerPrompt));
     setFunnelL0Enabled(funnel?.l0_enabled !== false);
     setFunnelL1Enabled(Boolean(funnel?.l1_enabled));
     setFunnelL1ProviderId(funnel?.l1_provider_id ?? "");
@@ -171,7 +171,7 @@ export function useMrSettingsState({
     );
     hydrateCloudAndSessionsFromConfig(configData);
     markConfigHydratedRef.current({
-      planner: plannerDraft(funnel),
+      planner: plannerDraft(funnel, configData.defaultPlannerPrompt),
       funnelL1Model: nextFunnelL1Model,
       funnelCustomPrompt: nextFunnelCustomPrompt,
       diffFontSize: nextDiffFontSize,

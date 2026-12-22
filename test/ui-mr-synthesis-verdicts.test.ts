@@ -372,6 +372,20 @@ describe("MR synthesis verdicts UI logic and i18n", () => {
     );
   });
 
+  it("shows prefilter counts and sidebar actions without listing filtered files", () => {
+    const tab = fs.readFileSync(
+      path.join(UI_ROOT, "components/mr/workspace/FunnelPrefilterTab.tsx"),
+      "utf8",
+    );
+    assert.ok(tab.includes("mrFunnelFilteredTotal"));
+    assert.ok(tab.includes("mrFunnelL1RunningDetail"));
+    assert.ok(tab.includes("mrFunnelFilterOnlyL1"));
+    assert.ok(tab.includes("mrFunnelFilterSidebarPrefilter"));
+    assert.ok(!tab.includes("mr-funnel-file-list"));
+    assert.ok(!tab.includes("onSelectFile"));
+    assert.ok(!tab.includes("displayedPrefilterFiles"));
+  });
+
   it("wires FunnelSynthesisTab verdict filter, clickable rows, and diff-card verdict styles", () => {
     const funnelTabSrc = fs.readFileSync(
       path.join(UI_ROOT, "components/mr/workspace/FunnelSynthesisTab.tsx"),

@@ -60,6 +60,22 @@ test("L1-B round trips independently of disabled L1-A and participates in autosa
   assert.equal(isMrSettingsDirty(saved), false);
   assert.equal(isMrSettingsDirty({ ...saved, planner: plannerDraft() }), true);
   assert.equal(buildMrSettingsPayload({ ...saved, planner: plannerDraft() }).funnel?.planner_model, undefined);
+  const defaultPlannerPrompt = "Built-in planning instructions";
+  const defaults = { ...saved, configData: { ...saved.configData, defaultPlannerPrompt } };
+  assert.equal(plannerDraft(config.funnel, defaultPlannerPrompt).prompt, "group");
+  const reset = { ...plannerDraft(config.funnel), prompt: defaultPlannerPrompt };
+  const resetConfig = buildMrSettingsPayload({ ...defaults, planner: reset });
+  assert.equal(resetConfig.funnel?.planner_custom_prompt, undefined);
+  assert.equal(isMrSettingsDirty({ ...defaults, planner: reset }), true);
+  const resetSaved = { ...defaults, configData: { ...defaults.configData, config: resetConfig } };
+  assert.equal(plannerDraft(resetConfig.funnel, defaultPlannerPrompt).prompt, defaultPlannerPrompt);
+  assert.equal(isMrSettingsDirty({ ...resetSaved, planner: reset }), false);
+  assert.equal(isMrSettingsDirty({ ...resetSaved, planner: { ...reset, prompt: " " } }), false);
+  assert.equal(buildMrSettingsPayload({ ...resetSaved, planner: { ...reset, prompt: " " } }).funnel?.planner_custom_prompt, undefined);
+  const edited = { ...reset, prompt: `${defaultPlannerPrompt}\nExtra instruction` };
+  assert.equal(isMrSettingsDirty({ ...resetSaved, planner: edited }), true);
+  assert.equal(buildMrSettingsPayload({ ...resetSaved, planner: edited }).funnel?.planner_custom_prompt, edited.prompt);
+
 });
 
 test("planner drift triggers review even if triage is off", () => {

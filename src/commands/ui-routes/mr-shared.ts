@@ -1,3 +1,4 @@
+import { DEFAULT_PLANNER_PROMPT } from "../../lib/mr/planner/prompt.js";
 import fs from "node:fs";
 import {
   CONFIG_SCHEMA_VERSION,
@@ -85,6 +86,7 @@ export interface ResolvedEngineSummary {
 }
 
 export interface MrConfigResponse {
+  defaultPlannerPrompt: string;
   config: MrConfig;
   engines: ResolvedEngineSummary[];
   presets: Record<MrApiEnginePreset, ApiEnginePresetMeta>;
@@ -248,6 +250,7 @@ export async function buildMrConfigPayload(
   );
 
   return {
+    defaultPlannerPrompt: DEFAULT_PLANNER_PROMPT,
     config: mrConfig,
     engines,
     presets: API_ENGINE_PRESETS,

@@ -182,3 +182,27 @@ test("only verified external callers can become context and never a primary", as
   expect(plan.tasks.flatMap(task => task.contextPaths)).toContain(external);
   expect(plan.tasks.flatMap(task => task.primaryPaths)).not.toContain(external);
 });
+
+test("the visible planning policy is replaceable while the JSON contract stays fixed", async () => {
+  const { DEFAULT_PLANNER_PROMPT } = await import("../src/lib/mr/planner/prompt.js");
+  const prompts: string[] = [];
+  const run = (planningPrompt?: string, previous?: Awaited<ReturnType<typeof runReviewPlanner>>) =>
+    runReviewPlanner({
+      ...defaults, planningPrompt,
+      cache: { get: () => previous, getPrevious: () => previous, set: () => {} },
+      invoke: async request => {
+        prompts.push(request.systemPrompt);
+        return defaults.invoke(request);
+      },
+    });
+  const initial = await run();
+  expect(prompts[0]).toContain(DEFAULT_PLANNER_PROMPT);
+  const custom = await run("只按模块分批", initial);
+  expect(prompts[1]).toContain("只按模块分批");
+  expect(prompts[1]).not.toContain(DEFAULT_PLANNER_PROMPT);
+  expect(prompts[1]).toContain("Return valid JSON");
+  expect(custom.inputHash).not.toBe(initial.inputHash);
+  const reset = await run("  ", custom);
+  expect(reset.inputHash).toBe(initial.inputHash);
+  expect(prompts[2]).toBe(prompts[0]);
+});

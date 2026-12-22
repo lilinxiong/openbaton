@@ -1,3 +1,4 @@
+import { resolvePlannerPrompt } from "../planner/prompt.js";
 import { createHash } from "node:crypto";
 import { snapshotText } from "../../agent/snapshot.js";
 import { computeFileFingerprint } from "../fingerprint.js";
@@ -38,8 +39,9 @@ export async function* runPlannerStage(params: {
     if (resolved.model !== model) throw new Error("Review planner provider did not resolve the requested model");
     const triageByPath = new Map(params.triages?.map(t => [t.path, t]) ?? []);
     const engine = resolved.engine;
+    const planningPrompt = resolvePlannerPrompt(funnelConfig.planner_custom_prompt);
     const cacheScope = createHash("sha256").update(JSON.stringify([
-      options.canonicalUrl, providerId, model, funnelConfig.planner_custom_prompt,
+      options.canonicalUrl, providerId, model, planningPrompt,
       engine.kind, engine.protocol, engine.baseUrl, engine.cli, engine.command, engine.args,
       engine.providerId ? options.config.providers?.[engine.providerId]?.agent_runtime : undefined,
     ])).digest("hex");
@@ -54,6 +56,7 @@ export async function* runPlannerStage(params: {
       validateContext: async path => (await snapshotText(options, path, 1)) !== undefined,
       contextFiles: options.files.map(file => file.path),
       contextFingerprints: Object.fromEntries(options.files.map(file => [file.path, computeFileFingerprint(options.canonicalUrl, file)])),
+      planningPrompt,
       budgetTokens: HOLISTIC_CLUSTER_DIFF_BUDGET / 4,
       cacheScope,
       cache: options.store ? {
@@ -67,7 +70,7 @@ export async function* runPlannerStage(params: {
       signal: options.signal,
       invoke: async request => (await invokeReviewEngine({
         engine, strictModel: true, config: options.config, secrets: options.secrets,
-        systemPrompt: request.systemPrompt + (funnelConfig.planner_custom_prompt ? `\n${funnelConfig.planner_custom_prompt}` : ""),
+        systemPrompt: request.systemPrompt,
         userPrompt: request.prompt, jsonSchema: request.schema,
         timeoutMs, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
         baseSha: options.baseSha, headSha: options.headSha, outputMode: "json", signal: request.signal,
