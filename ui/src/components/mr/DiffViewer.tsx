@@ -1,6 +1,6 @@
 /** @jsxImportSource preact */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { DEFAULT_MR_SHORTCUTS } from "./shortcuts";
+import { DEFAULT_MR_SHORTCUTS, formatShortcutLabel } from "./shortcuts";
 import {
   buildSplitDiffRows,
   classifyMoveFile,
@@ -349,9 +349,13 @@ export function DiffViewer({
             <button
               type="button"
               class="mr-context-expand"
+              data-context-direction="before"
               onClick={() => expandContext(hunk.index, "before", context.beforeRemaining)}
             >
-              ↑ {t("mrExpandContext", { count: Math.min(CONTEXT_STEP, context.beforeRemaining) })}
+              <span>↑ {t("mrExpandContext", { count: Math.min(CONTEXT_STEP, context.beforeRemaining) })}</span>
+              {activeShortcuts.expand_context_before && (
+                <kbd>{formatShortcutLabel(activeShortcuts.expand_context_before)}</kbd>
+              )}
             </button>
           )}
           {diffMode === "unified" ? (
@@ -390,9 +394,13 @@ export function DiffViewer({
             <button
               type="button"
               class="mr-context-expand"
+              data-context-direction="after"
               onClick={() => expandContext(hunk.index, "after", context.afterRemaining)}
             >
-              ↓ {t("mrExpandContext", { count: Math.min(CONTEXT_STEP, context.afterRemaining) })}
+              <span>↓ {t("mrExpandContext", { count: Math.min(CONTEXT_STEP, context.afterRemaining) })}</span>
+              {activeShortcuts.expand_context_after && (
+                <kbd>{formatShortcutLabel(activeShortcuts.expand_context_after)}</kbd>
+              )}
             </button>
           )}
 

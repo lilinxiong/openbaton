@@ -301,6 +301,8 @@ export const enMr: Record<string, string> = {
   mrShortcutAction_font_increase: "Increase Diff Font Size",
   mrShortcutAction_font_decrease: "Decrease Diff Font Size",
   mrShortcutAction_font_reset: "Reset Diff Font Size",
+  mrShortcutAction_expand_context_before: "Expand Unchanged Lines Above",
+  mrShortcutAction_expand_context_after: "Expand Unchanged Lines Below",
   mrShortcutAction_save_comment: "Save Comment",
   mrDisabledProvidersNotice: "Globally disabled providers (skipped automatically in L1 triage, L2 Deep CR, and synthesis): {names}",
   mrFunnelL1ProviderDisabledNotice: "Selected L1 triage provider \"{name}\" is globally disabled and L1 will be skipped; re-enable it in Providers or pick another option.",

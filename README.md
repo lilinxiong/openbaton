@@ -223,7 +223,7 @@ baton ui --tab mr --mr <url>
   featuring progressive NDJSON loading, optional local git matching (exact
   diffs, on-demand LFS expansion, and `git pull --rebase` branch alignment),
   Tree/Flat file explorer, Split/Unified diff with intraline highlights, diff
-  font size controls (`11–22px`), 10 customizable shortcuts, and SHA-256
+  font size controls (`11–22px`), 12 customizable shortcuts, and SHA-256
   incremental refresh & checkpoints persisted in `~/.baton/mr-review.sqlite`.
 - **Dedicated review workspace.** Set `mr.workspace_dirs` to directories reserved for reviews.
   Opening an MR checks the remote revision and displays cached or remote changes first.
@@ -236,7 +236,7 @@ baton ui --tab mr --mr <url>
   Leave the list empty to disable automatic preparation.
 - **Expand surrounding code.** When both revisions are available locally, Split and
   Unified views show up to ten unchanged lines before and after each change block.
-  Expand either end in ten-line steps. Copy the current or previous path from the file header.
+  Expand either end in ten-line steps using the buttons or `U` / `D` for the nearest visible upper / lower button. Copy the current or previous path from the file header.
 - **Search the current diff.** Press `/` for fuzzy filenames, initials and paths.
   Separate terms with spaces to require each term in a path. Switch to Changes to
   search added and deleted lines in loaded patches. Use ↑/↓ and Enter to open

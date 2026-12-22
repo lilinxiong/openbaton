@@ -301,6 +301,8 @@ export const zhCNMr: Record<string, string> = {
   mrShortcutAction_font_increase: "放大 Diff 字号",
   mrShortcutAction_font_decrease: "缩小 Diff 字号",
   mrShortcutAction_font_reset: "重置 Diff 字号",
+  mrShortcutAction_expand_context_before: "展开上方未修改内容",
+  mrShortcutAction_expand_context_after: "展开下方未修改内容",
   mrShortcutAction_save_comment: "保存评论",
   mrDisabledProvidersNotice: "以下全局供应商已停用，将在 L1 预筛、L2 深度 CR 及综合阶段自动跳过：{names}",
   mrFunnelL1ProviderDisabledNotice: "当前选中的 L1 分诊供应商「{name}」已全局停用，L1 将自动跳过；请在「模型供应商」重新启用或更换其他引擎。",

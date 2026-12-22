@@ -10,6 +10,8 @@ export const MR_SHORTCUT_ACTIONS = [
   "font_increase",
   "font_decrease",
   "font_reset",
+  "expand_context_before",
+  "expand_context_after",
   "save_comment",
 ] as const satisfies readonly MrShortcutAction[];
 
@@ -23,6 +25,8 @@ export const DEFAULT_MR_SHORTCUTS: MrShortcutsConfig = {
   font_increase: "Mod+=",
   font_decrease: "Mod+-",
   font_reset: "Mod+0",
+  expand_context_before: "u",
+  expand_context_after: "d",
   save_comment: "Mod+Enter",
 };
 

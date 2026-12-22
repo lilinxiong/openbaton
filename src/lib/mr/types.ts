@@ -203,6 +203,8 @@ export type MrShortcutAction =
   | "font_increase"
   | "font_decrease"
   | "font_reset"
+  | "expand_context_before"
+  | "expand_context_after"
   | "save_comment";
 
 export type MrShortcutsConfig = Record<MrShortcutAction, string>;
