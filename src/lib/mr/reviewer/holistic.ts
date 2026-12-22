@@ -299,6 +299,7 @@ export async function runHolisticEngineClusters(options: {
   });
 
   const fileResults: EngineReviewResult[] = [];
+  const omittedPaths: string[] = [];
 
   for (let cIdx = 0; cIdx < clusters.length; cIdx += 1) {
     throwIfAborted(signal);
@@ -382,7 +383,7 @@ export async function runHolisticEngineClusters(options: {
         } else if (ev.type === "file_reviewed") {
           const matched = matchClusterFile(ev.path, cluster.files);
           if (!matched) continue;
-          finalizeFile(matched, ev.summary, ev.risk);
+          finalizeFile(matched, ev.summary?.trim() || "引擎已完成文件审阅，未提供摘要", ev.risk);
         }
       }
     };
@@ -426,9 +427,18 @@ export async function runHolisticEngineClusters(options: {
       );
     }
     for (const item of cluster.files) {
-      finalizeFile(item);
+      if (finalizedPaths.has(item.file.path)) continue;
+      if (findingsByPath.get(item.file.path)?.length) {
+        finalizeFile(item);
+      } else {
+        omittedPaths.push(item.file.path);
+      }
     }
   }
 
+  if (omittedPaths.length > 0) {
+    const examples = omittedPaths.slice(0, 5).join(", ");
+    throw new Error(`Engine "${engine.name}" omitted review results for ${omittedPaths.length} files: ${examples}`);
+  }
   return fileResults;
 }

@@ -468,12 +468,9 @@ describe("MR review cancel, checkpoint persistence, and resumable review", () =>
                   choices: [
                     {
                       message: {
-                        content: `${JSON.stringify({
-                          type: "file_reviewed",
-                          path: "src/a.ts",
-                          risk: "none",
-                          summary: "ok",
-                        })}\n`,
+                        content: ["src/a.ts", "src/b.ts"].map(path =>
+                          JSON.stringify({ type: "file_reviewed", path, risk: "none", summary: "ok" }),
+                        ).join("\n") + "\n",
                       },
                     },
                   ],
