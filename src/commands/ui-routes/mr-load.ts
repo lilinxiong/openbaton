@@ -10,6 +10,7 @@ import {
   type MrLoadMetaInfo,
   type MrLoadProgressInfo,
 } from "../../lib/mr/export.js";
+import { readMrFileContext } from "../../lib/mr/git/file-context.js";
 import { requestMrRepositoryPreparation } from "../../lib/mr/git/repo-preparation.js";
 import { computeFileFingerprint } from "../../lib/mr/fingerprint.js";
 import {
@@ -317,6 +318,34 @@ export function registerMrLoadRoutes(
     return jsonResponse(c, 200, preparation);
   });
   disallowOtherMethods(app, "/api/mr/prepare");
+
+  app.post("/api/mr/file-context", async (c) => {
+    if (isClosing?.()) throw new HttpError(503, "Server is shutting down");
+    const body = await readOptionalJsonBodyFromContext(c);
+    if (!body) throw new HttpError(400, "Invalid request body: expected JSON object");
+    const parsed = safeParseMrUrl(requireNonEmptyString(body.canonicalUrl, "canonicalUrl"));
+    const baseSha = requireNonEmptyString(body.baseSha, "baseSha");
+    const headSha = requireNonEmptyString(body.headSha, "headSha");
+    // Git filenames may contain leading or trailing spaces. Keep exact identity.
+    if (typeof body.path !== "string" || !body.path.length) {
+      throw new HttpError(400, "path must be a non-empty string");
+    }
+    const cached = getCachedMrSnapshot(parsed.canonicalUrl);
+    if (!cached || cached.snapshot.base.sha !== baseSha || cached.snapshot.head.sha !== headSha) {
+      throw new HttpError(409, "MR snapshot has changed or expired; reload before expanding context");
+    }
+    if (!cached.snapshot.files.some((file) => file.path === body.path)) {
+      throw new HttpError(404, "File is not part of this MR");
+    }
+    if (!cached.repoDir) throw new HttpError(409, "Local MR repository is unavailable");
+    try {
+      const context = await readMrFileContext(cached, body.path, env);
+      return jsonResponse(c, 200, context);
+    } catch {
+      throw new HttpError(422, "Local file context is unavailable or unsupported");
+    }
+  });
+  disallowOtherMethods(app, "/api/mr/file-context");
 
   app.post("/api/mr/read", async (c) => {
     const body = await readOptionalJsonBodyFromContext(c);
