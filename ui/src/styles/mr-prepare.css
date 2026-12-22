@@ -33,6 +33,10 @@
       justify-content: flex-start;
       flex-wrap: wrap;
     }
+    .mr-prepare-completed > span {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
     .mr-prepare-progress-text {
       display: flex;
       flex-wrap: wrap;
