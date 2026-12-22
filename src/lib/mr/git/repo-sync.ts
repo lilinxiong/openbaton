@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { safeGitFilterArgs } from "./filter-config.js";
 import { redactProxyCredentials } from "../../proxy.js";
 import type { ResolvedHostAuth } from "../auth.js";
 import type { MrLocalRepoStatus, MrPlatform } from "../types.js";
@@ -56,11 +57,18 @@ export function inspectLocalRepoAlignment(
   const localHeadSha =
     headRes.status === 0 && headRes.stdout.trim() ? headRes.stdout.trim() : undefined;
 
-  const statusRes = runGit(["-C", repoDir, "-c", "core.fsmonitor=false", "status", "--porcelain"], {
-    env,
-    timeoutMs: 3000,
-  });
-  const dirty = statusRes.status === 0 ? statusRes.stdout.trim().length > 0 : undefined;
+  let dirty: boolean | undefined;
+  try {
+    const filterArgs = safeGitFilterArgs(repoDir, env);
+    const statusRes = runGit(["-C", repoDir, "-c", "core.fsmonitor=false", ...filterArgs, "status", "--porcelain"], {
+      env,
+      timeoutMs: 3000,
+    });
+    if (statusRes.status === 0) dirty = statusRes.stdout.trim().length > 0;
+  } catch {
+    // Do not report a clean checkout when the effective configuration cannot
+    // be inspected safely. Automatic preparation reports the actionable error.
+  }
 
   if (!sourceBranch || currentBranch !== sourceBranch) {
     return {

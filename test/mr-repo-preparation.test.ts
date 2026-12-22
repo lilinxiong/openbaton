@@ -5,6 +5,7 @@ import path from "node:path";
 import { it } from "bun:test";
 import { initializeReviewRepo, readmeNotes } from "../src/lib/mr/git/review-init.js";
 import { createGitProgressParser, runGit, type GitProgress } from "../src/lib/mr/git/exec.js";
+import { inspectLocalRepoAlignment } from "../src/lib/mr/git/repo-sync.js";
 import { requestMrRepositoryPreparation, type MrPreparationStatus } from "../src/lib/mr/git/repo-preparation.js";
 import { setCachedMrSnapshot, type SnapshotCacheEntry } from "../src/lib/mr/export/snapshot-cache.js";
 
@@ -316,6 +317,130 @@ printf authenticated > "$BATON_TEST_LFS_MARKER"
     git("remote", "set-url", "origin", `https://${host}/another/project.git`);
     await initializeReviewRepo(repo, env, undefined, undefined, auth);
     assert.equal(fs.readFileSync(env.BATON_TEST_LFS_MARKER, "utf8"), "unauthenticated");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+
+it("neutralizes configured external filter drivers during checkout and status without persisting overrides", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-preparation-filters-"));
+  try {
+    const workspace = path.join(root, "workspace");
+    const origin = path.join(root, "origin");
+    fs.mkdirSync(origin);
+    const env = { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: `git@${host}:group/project.git` };
+    const git = (...args: string[]) => {
+      const result = runGit(["-C", origin, ...args], { env });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git("init", "-b", "main");
+    git("config", "user.email", "fixture@example.test");
+    git("config", "user.name", "Fixture");
+    fs.writeFileSync(path.join(origin, ".gitattributes"), "*.txt filter=fixture\n");
+    fs.writeFileSync(path.join(origin, "data.txt"), "fixture content\n");
+    git("add", ".");
+    git("commit", "-m", "fixture");
+    git("switch", "-c", "feature");
+    git("update-ref", "refs/merge-requests/1/head", "HEAD");
+    const sha = git("rev-parse", "HEAD");
+    git("switch", "main");
+    // An unavailable required filter fails normal checkout if invoked. A
+    // transiently neutralized filter must allow safe pass-through instead.
+    const missing = "baton-fixture-filter-not-installed";
+    const filterEnv = { ...env, GIT_CONFIG_COUNT: "5", GIT_CONFIG_KEY_1: "filter.fixture.clean", GIT_CONFIG_VALUE_1: missing,
+      GIT_CONFIG_KEY_2: "filter.fixture.smudge", GIT_CONFIG_VALUE_2: missing,
+      GIT_CONFIG_KEY_3: "filter.fixture.process", GIT_CONFIG_VALUE_3: missing,
+      GIT_CONFIG_KEY_4: "filter.fixture.required", GIT_CONFIG_VALUE_4: "true" };
+    const entry = cached(sha);
+    setCachedMrSnapshot(url, entry);
+    const result = await waitForJob(() => requestMrRepositoryPreparation(entry, [workspace], filterEnv));
+    assert.equal(result.state, "ready", result.error);
+    assert.equal(fs.readFileSync(path.join(entry.repoDir!, "data.txt"), "utf8"), "fixture content\n");
+    assert.equal(inspectLocalRepoAlignment({ repoDir: entry.repoDir, sourceBranch: "feature", remoteHeadSha: sha, env: filterEnv }).dirty, false);
+    const checkoutGit = (...args: string[]) => runGit(["-C", entry.repoDir!, ...args], { env });
+    assert.notEqual(checkoutGit("config", "--local", "--get", "filter.fixture.process").status, 0);
+    assert.equal(checkoutGit("remote", "set-url", "origin", `https://${host}/group/project.git`).status, 0);
+    assert.equal(checkoutGit("config", "--local", "filter.fixture.process", missing).status, 0);
+    assert.equal(checkoutGit("config", "--local", "filter.fixture.required", "true").status, 0);
+    git("switch", "feature");
+    fs.writeFileSync(path.join(origin, "data.txt"), "updated content\n");
+    git("commit", "-am", "update");
+    git("update-ref", "refs/merge-requests/1/head", "HEAD");
+    const updated = cached(git("rev-parse", "HEAD"));
+    setCachedMrSnapshot(url, updated);
+    const next = await waitForJob(() => requestMrRepositoryPreparation(updated, [workspace], env));
+    assert.equal(next.state, "ready", next.error);
+    assert.equal(fs.readFileSync(path.join(updated.repoDir!, "data.txt"), "utf8"), "updated content\n");
+    assert.equal(checkoutGit("config", "--local", "--get", "filter.fixture.process").stdout.trim(), missing);
+    assert.equal(checkoutGit("config", "--local", "--get", "filter.fixture.required").stdout.trim(), "true");
+    assert.equal(inspectLocalRepoAlignment({ repoDir: updated.repoDir, sourceBranch: "feature", remoteHeadSha: updated.snapshot.head.sha, env }).dirty, false);
+    // A branch-dependent include can introduce a new driver after discovery.
+    const includeFile = path.join(root, "conditional-config");
+    fs.writeFileSync(includeFile, "[filter \"conditional\"]\n\trequired = true\n");
+    assert.equal(checkoutGit("config", "includeIf.onbranch:feature.path", includeFile).status, 0);
+    const conditional = cached(updated.snapshot.head.sha);
+    setCachedMrSnapshot(url, conditional);
+    const rejected = await waitForJob(() => requestMrRepositoryPreparation(conditional, [workspace], env));
+    assert.equal(rejected.state, "error");
+    assert.match(rejected.error!, /Branch-dependent Git config includes/);
+    assert.equal(inspectLocalRepoAlignment({ repoDir: updated.repoDir, sourceBranch: "feature", env }).dirty, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("hydrates standard Git LFS files and safely recognizes them as clean even with custom filter overrides", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-preparation-lfs-filters-"));
+  try {
+    const workspace = path.join(root, "workspace");
+    const origin = path.join(root, "origin");
+    fs.mkdirSync(origin);
+    const env = { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: `git@${host}:group/project.git` };
+    if (runGit(["lfs", "version"], { env }).status !== 0) return;
+    const git = (...args: string[]) => {
+      const result = runGit(["-C", origin, ...args], { env });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git("init", "-b", "main");
+    git("config", "user.email", "fixture@example.test");
+    git("config", "user.name", "Fixture");
+    git("lfs", "install", "--local", "--skip-repo");
+    git("lfs", "track", "*.dat");
+    const content = "LFS fixture content\n";
+    fs.writeFileSync(path.join(origin, "data.dat"), content);
+    git("add", ".");
+    git("commit", "-m", "LFS fixture");
+    git("switch", "-c", "feature");
+    git("update-ref", "refs/merge-requests/1/head", "HEAD");
+    const sha = git("rev-parse", "HEAD");
+    git("switch", "main");
+    const entry = cached(sha);
+    setCachedMrSnapshot(url, entry);
+    const result = await waitForJob(() => requestMrRepositoryPreparation(entry, [workspace], env));
+    assert.equal(result.state, "ready", result.error);
+    assert.equal(fs.readFileSync(path.join(entry.repoDir!, "data.dat"), "utf8"), content);
+    const checkoutGit = (...args: string[]) => runGit(["-C", entry.repoDir!, ...args], { env });
+    assert.equal(checkoutGit("status", "--porcelain").stdout.trim(), "");
+    const alignment = () => inspectLocalRepoAlignment({ repoDir: entry.repoDir, sourceBranch: "feature", remoteHeadSha: sha, env });
+    assert.equal(alignment().dirty, false);
+    // The existing custom setting is deliberately unavailable, so this fixture
+    // never needs to execute a custom filter to verify that it is overridden.
+    const missing = "baton-lfs-filter-not-installed";
+    for (const key of ["clean", "smudge", "process"]) {
+      assert.equal(checkoutGit("config", "--local", `filter.lfs.${key}`, missing).status, 0);
+    }
+    assert.equal(alignment().dirty, false);
+    await initializeReviewRepo(entry.repoDir!, env);
+    assert.equal(fs.readFileSync(path.join(entry.repoDir!, "data.dat"), "utf8"), content);
+    assert.equal(alignment().dirty, false);
+    for (const key of ["clean", "smudge", "process"]) {
+      assert.equal(checkoutGit("config", "--local", "--get", `filter.lfs.${key}`).stdout.trim(), missing);
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

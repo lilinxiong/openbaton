@@ -5,6 +5,7 @@ import type { SnapshotCacheEntry } from "../export/snapshot-cache.js";
 import { getCachedMrSnapshot } from "../export/snapshot-cache.js";
 import type { MrLocalRepoStatus } from "../types.js";
 import { buildGitExtraHeadersForAuth, buildGitLabBasicAuthHeader, runGitAsync, type GitProgress } from "./exec.js";
+import { safeGitFilterArgs } from "./filter-config.js";
 import { expandHomeDir, findLocalRepo } from "./repo-discovery.js";
 
 import { initializeReviewRepo } from "./review-init.js";
@@ -76,7 +77,8 @@ async function prepare(
       }
     }
     const dir = repoDir;
-    const run = (args: string[], progress = false) => git(["-C", dir, ...args], gitEnv, progress ? onProgress : undefined);
+    const filterArgs = safeGitFilterArgs(dir, gitEnv);
+    const run = (args: string[], progress = false) => git(["-C", dir, ...filterArgs, ...args], gitEnv, progress ? onProgress : undefined);
     if (!temporary) {
       setStage("check");
       const status = await run(["status", "--porcelain", "--untracked-files=all"]);
@@ -96,7 +98,7 @@ async function prepare(
       await run(["fetch", "--progress", "--no-tags", "--", remote, ref], true);
     } catch {
       setStage("fetch");
-      await git(["-C", dir, ...httpsArgs, "fetch", "--progress", "--no-tags", "--", httpsRemote, ref], httpsEnv, onProgress);
+      await git(["-C", dir, ...filterArgs, ...httpsArgs, "fetch", "--progress", "--no-tags", "--", httpsRemote, ref], httpsEnv, onProgress);
     }
     const fetched = await run(["rev-parse", "FETCH_HEAD"]);
     if (fetched.toLowerCase() !== head.sha.toLowerCase()) throw new Error("MR head changed; reload before preparing");

@@ -1,3 +1,4 @@
+import { hasCustomLfsFilters, safeGitFilterArgs } from "./filter-config.js";
 import { runGitAsync, type GitProgress } from "./exec.js";
 
 const MAX_README_BYTES = 128 * 1024;
@@ -42,7 +43,8 @@ export async function initializeReviewRepo(
   onProgress?: (progress: GitProgress) => void,
   auth?: LfsAuthentication,
 ): Promise<string[]> {
-  const run = (args: string[], commandEnv = env) => runGitAsync(args, {
+  const filterArgs = safeGitFilterArgs(cwd, env);
+  const run = (args: string[], commandEnv = env, applyFilters = true) => runGitAsync(applyFilters ? [...filterArgs, ...args] : args, {
     cwd, env: { ...commandEnv, GIT_SSH_COMMAND: "ssh -o BatchMode=yes", LC_ALL: "C", GIT_LFS_FORCE_PROGRESS: "1" },
     timeoutMs: 15 * 60_000,
     onProgress,
@@ -58,7 +60,8 @@ export async function initializeReviewRepo(
   const lfs = await run(["grep", "-q", "-E", "filter=lfs([[:space:]]|$)", "HEAD", "--", ".gitattributes", ":(glob)**/.gitattributes"]);
   if (lfs.status === 0) {
     onStage?.("lfs");
-    if ((await run(["lfs", "install", "--local", "--skip-repo"])).status !== 0) {
+    if (!hasCustomLfsFilters(cwd, env) &&
+        (await run(["lfs", "install", "--local", "--skip-repo"], env, false)).status !== 0) {
       throw new Error("Git LFS initialization failed");
     }
     let pullArgs = ["lfs", "pull", "origin"];
