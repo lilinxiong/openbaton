@@ -661,7 +661,7 @@ export function applyMrReviewStreamEvent(
             running: false,
             synthesizing: null,
             streamError: ev.error,
-            engines: transitionActiveEnginesToError(sess.engines),
+            engines: store.reviewPlan.peek()?.type === "planner_error" ? sess.engines : transitionActiveEnginesToError(sess.engines),
           };
         }
         const snap = store.snapshot.peek();

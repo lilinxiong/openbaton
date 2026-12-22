@@ -136,6 +136,7 @@ export interface CliRunRequest {
   totalTimeoutMs?: number;
   cwd?: string;
   onStdoutChunk?: (chunk: string) => void;
+  onActivity?: () => void;
   signal?: AbortSignal;
   outputFile?: string;
   schemaFile?: string;
@@ -176,6 +177,7 @@ export interface InvokeReviewEngineOptions {
   canonicalUrl?: string;
   outputMode?: "json" | "ndjson";
   onTextChunk?: (chunk: string) => void;
+  onActivity?: () => void;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   cliRunnerOverride?: CliRunnerOverride;

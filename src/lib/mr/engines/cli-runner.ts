@@ -145,6 +145,7 @@ export function defaultCliRunner(req: CliRunRequest): Promise<CliRunResult> {
     child.stdout?.on("data", (chunk: Buffer | string) => {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       stdoutChunks.push(buf);
+      if (buf.toString("utf8").trim()) req.onActivity?.();
       resetIdleTimer();
       if (req.onStdoutChunk) {
         try {

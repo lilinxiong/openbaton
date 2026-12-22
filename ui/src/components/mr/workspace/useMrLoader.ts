@@ -185,6 +185,7 @@ export function useMrLoader(params: {
           store.refs.activeReviewSeq !== reviewSeq ||
           store.mrReviewSession.peek() ||
           !snapshot ||
+          store.reviewPlan.peek()?.type === "planner_error" ||
           !config?.config.enabled ||
           !config.config.auto_review ||
           store.reviewProgress.peek()?.status === "cancelled" ||
@@ -379,6 +380,13 @@ export function useMrLoader(params: {
           }
           if (res.reviewPlan && !store.reviewPlan.peek()) {
             store.reviewPlan.value = { type: "planner_done", active: {}, plan: res.reviewPlan };
+          }
+          // Older builds persisted completed triages but not planner failures.
+          if (!store.reviewPlan.peek() && latestConfig?.config.funnel?.planner_enabled &&
+              latestConfig.config.funnel.l1_enabled && !res.reviewProgress &&
+              res.snapshot.files.every(f => nextTriages.get(f.path)?.fingerprint === res.fingerprints[f.path]) &&
+              [...nextTriages.values()].some(entry => entry.layer === "l1" && !entry.skipDeepCr)) {
+            store.reviewPlan.value = { type: "planner_error", error: "" };
           }
           store.repoFound.value = res.repoFound;
           if (res.snapshot.localRepoStatus?.state !== "behind_or_diverged") {

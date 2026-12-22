@@ -150,6 +150,7 @@ export function createSdkFetch(params: {
   externalSignal?: AbortSignal;
   fetchOverride?: InvokeReviewEngineOptions["fetchOverride"];
   attemptState: AttemptFailureState;
+  onActivity?: () => void;
 }): typeof fetch {
   const {
     protocol,
@@ -163,9 +164,33 @@ export function createSdkFetch(params: {
     externalSignal,
     fetchOverride,
     attemptState,
+    onActivity,
   } = params;
 
   return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    // SSE keep-alive comments and ping/control records do not count as model activity.
+    let activityBuffer = "";
+    const reportActivity = (chunk: string) => {
+      if (!onActivity) return;
+      activityBuffer += chunk;
+      const lines = activityBuffer.split(/\r?\n/);
+      activityBuffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === "[DONE]") continue;
+        try {
+          const event = JSON.parse(data);
+          if (/^(ping|keepalive|message_start|message_stop|content_block_stop|response.created|response.in_progress)$/i.test(event.type ?? "")) continue;
+          if (event.choices && !event.choices.some(choice =>
+            choice.delta?.content || choice.delta?.reasoning_content || choice.delta?.tool_calls?.length)) continue;
+          if (event.type === "content_block_delta" && !event.delta?.text && !event.delta?.thinking && !event.delta?.partial_json) continue;
+          onActivity();
+        } catch {
+          // Ignore partial or malformed event records.
+        }
+      }
+    };
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     const headers = normalizeHeadersRecord(init?.headers);
     const body = normalizeOutgoingBody(protocol, init?.body);
@@ -216,6 +241,7 @@ export function createSdkFetch(params: {
         env: proxyEnv,
         timeoutMs,
         noBuffer: wantsStream,
+        onRawChunk: onActivity ? reportActivity : undefined,
         idleTimeoutMs: explicitIdleMs,
         totalTimeoutMs: explicitTotalMs,
         signal: externalSignal ?? init?.signal ?? undefined,
@@ -313,6 +339,7 @@ export function createSdkFetch(params: {
               }
               resetIdle();
               if (value) {
+                reportActivity(new TextDecoder().decode(value));
                 streamController.enqueue(value);
               }
             } catch (err) {
@@ -339,6 +366,8 @@ export function createSdkFetch(params: {
       }
 
       const text = await response.text();
+      if (/^(?:data:|event:|:)/.test(text.trimStart())) reportActivity(text);
+      else if (text.trim()) onActivity?.();
       clearTimers();
       return processBufferedSuccess(response.status, text, response.headers);
     } catch (error) {

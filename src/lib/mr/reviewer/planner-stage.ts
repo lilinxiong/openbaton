@@ -6,9 +6,10 @@ import { invokeReviewEngine } from "../engines.js";
 import { resolveL1TriageEngine } from "../funnel.js";
 import { runReviewPlanner, type ReviewPlan } from "../planner/index.js";
 import type { FileTriageEntry, MrFunnelConfig } from "../types.js";
-import { isAbortError, throwIfAborted } from "./helpers.js";
+import { AsyncEventQueue, isAbortError, throwIfAborted } from "./helpers.js";
 import type { ReviewableMrFile, ReviewMrOptions, ReviewStreamEvent } from "./types.js";
 import { HOLISTIC_CLUSTER_DIFF_BUDGET } from "./types.js";
+import { createPlannerDeadline, PLANNER_IDLE_MS, PLANNER_TOTAL_MS } from "./planner-deadline.js";
 
 export async function* runPlannerStage(params: {
   options: ReviewMrOptions;
@@ -18,8 +19,22 @@ export async function* runPlannerStage(params: {
   timeoutMs: number;
   emitEvent: (event: ReviewStreamEvent) => Promise<void>;
 }): AsyncGenerator<ReviewStreamEvent, ReviewPlan | undefined, void> {
-  const { options, funnelConfig, reviewables, timeoutMs, emitEvent } = params;
+  const { options, funnelConfig, reviewables, emitEvent } = params;
   if (!funnelConfig.planner_enabled || reviewables.length === 0) return undefined;
+  const limit = createPlannerDeadline(options.signal);
+  const { signal, deadline } = limit;
+  const activity = new AsyncEventQueue<ReviewStreamEvent>();
+  const finishActivity = () => activity.finish();
+  signal.addEventListener("abort", finishActivity, { once: true });
+  let lastEventAt = 0;
+  const onActivity = () => {
+    if (signal.aborted) return;
+    limit.activity();
+    if (Date.now() - lastEventAt >= 1_000) {
+      lastEventAt = Date.now();
+      activity.push({ type: "planner_activity" });
+    }
+  };
   try {
     throwIfAborted(options.signal);
     const providerId = funnelConfig.planner_provider_id?.trim();
@@ -28,6 +43,7 @@ export async function* runPlannerStage(params: {
     const start: ReviewStreamEvent = { type: "planner_start", totalFiles: reviewables.length, providerId, model };
     await emitEvent(start);
     yield start;
+
     const resolved = resolveL1TriageEngine({
       canonicalUrl: options.canonicalUrl,
       repoDir: options.repoDir,
@@ -45,7 +61,7 @@ export async function* runPlannerStage(params: {
       engine.kind, engine.protocol, engine.baseUrl, engine.cli, engine.command, engine.args,
       engine.providerId ? options.config.providers?.[engine.providerId]?.agent_runtime : undefined,
     ])).digest("hex");
-    const plan = await runReviewPlanner({
+    const pending = runReviewPlanner({
       files: reviewables.map(item => {
         const triage = triageByPath.get(item.file.path) ?? options.store?.getFileTriage(options.canonicalUrl, item.file.path, item.fingerprint);
         return { path: item.file.path, fingerprint: item.fingerprint, summary: triage?.summary, semantic: triage?.semantic,
@@ -67,26 +83,42 @@ export async function* runPlannerStage(params: {
         }),
       } : undefined,
       forceRefresh: options.forceRefresh,
-      signal: options.signal,
+      signal,
       invoke: async request => (await invokeReviewEngine({
         engine, strictModel: true, config: options.config, secrets: options.secrets,
         systemPrompt: request.systemPrompt,
         userPrompt: request.prompt, jsonSchema: request.schema,
-        timeoutMs, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
+        timeoutMs: PLANNER_TOTAL_MS, idleTimeoutMs: PLANNER_IDLE_MS, totalTimeoutMs: PLANNER_TOTAL_MS, onActivity, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
         baseSha: options.baseSha, headSha: options.headSha, outputMode: "json", signal: request.signal,
         env: options.env, cliRunnerOverride: options.cliRunnerOverride, fetchOverride: options.fetchOverride,
       })).parsed,
     });
+    // Attach rejection handling immediately while the generator streams activity.
+    const outcome = pending.then(plan => ({ plan }), error => ({ error })).finally(() => activity.finish());
+    for await (const event of activity) {
+      await emitEvent(event);
+      yield event;
+    }
+    signal.throwIfAborted();
+    const result = await outcome;
+    if ("error" in result) throw result.error;
+    signal.throwIfAborted();
+    const plan = result.plan;
     const done: ReviewStreamEvent = { type: "planner_done", plan: { inputHash: plan.inputHash, tasks: plan.tasks } };
     await emitEvent(done);
     yield done;
     return plan;
   } catch (error) {
-    if (isAbortError(error)) throw error;
     throwIfAborted(options.signal);
+    if (deadline.aborted) error = deadline.reason;
+    else if (isAbortError(error)) throw error;
     const event: ReviewStreamEvent = { type: "planner_error", error: error instanceof Error ? error.message : String(error) };
     await emitEvent(event);
     yield event;
     throw error;
+  } finally {
+    signal.removeEventListener("abort", finishActivity);
+    limit.close();
+    activity.finish();
   }
 }

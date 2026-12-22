@@ -50,6 +50,7 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
           model: request.model,
           systemPrompt: request.system,
           maxTurns: request.maxTurns,
+          includePartialMessages: Boolean(request.onActivity),
           tools: [],
           allowedTools: [...allowed],
           permissionMode: "dontAsk",
@@ -73,11 +74,32 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
       });
       for await (const message of session) {
         request.signal.throwIfAborted();
+        if (message.type === "stream_event") {
+          const event = message.event;
+          if (event.type === "content_block_delta") {
+            const delta = event.delta;
+            if ((delta.type === "text_delta" && delta.text) ||
+                (delta.type === "thinking_delta" && delta.thinking) ||
+                (delta.type === "input_json_delta" && delta.partial_json)) {
+              request.onActivity?.();
+            }
+          } else if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
+            request.onActivity?.();
+          }
+        } else if (message.type === "assistant" && message.message.content.some(block =>
+          (block.type === "text" && block.text) ||
+          (block.type === "thinking" && block.thinking) || block.type === "tool_use")) {
+          request.onActivity?.();
+        } else if (message.type === "user" && Array.isArray(message.message.content) &&
+            message.message.content.some((block: { type: string }) => block.type === "tool_result")) {
+          request.onActivity?.();
+        }
         if (message.type !== "result") continue;
         if (message.subtype !== "success" || message.is_error) {
           throw new Error(`Claude agent failed (${message.subtype})`);
         }
         if (!message.result.trim()) throw new Error("Claude agent returned an empty response");
+        request.onActivity?.();
         request.onText?.(message.result);
         return message.result;
       }

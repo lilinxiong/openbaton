@@ -73,6 +73,9 @@ export const runGoogle: AgentRunner = async (request) => {
     })) {
       signal.throwIfAborted();
       if (event.errorCode || event.errorMessage) throw new Error(`Google agent failed (${event.errorCode ?? "unknown"})`);
+      if (event.content?.parts?.some(part => part.text || part.functionCall || part.functionResponse)) {
+        request.onActivity?.();
+      }
       if (event.author !== agent.name || event.partial || !isFinalResponse(event)) continue;
       result = event.content?.parts?.filter(part => !part.thought).map(part => part.text ?? "").join("") ?? "";
     }

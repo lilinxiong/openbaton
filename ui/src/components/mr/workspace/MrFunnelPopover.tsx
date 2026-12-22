@@ -25,6 +25,7 @@ export interface MrFunnelPopoverProps {
     priorityPath?: string;
   }) => void;
   onStartSynthesisOnly?: () => void;
+  onRetryPlanner?: () => void;
   onRetryEngine: (engineId: string) => void;
   onNextRiskJump: () => void;
 }
@@ -38,10 +39,12 @@ export function MrFunnelPopover({
   onCancelReview,
   onStartHolisticReview,
   onStartSynthesisOnly,
+  onRetryPlanner,
   onRetryEngine,
   onNextRiskJump,
 }: MrFunnelPopoverProps) {
   const store = useMrStore();
+  const planner = store.reviewPlan.value;
   const {
     configData,
     readPaths,
@@ -179,6 +182,21 @@ export function MrFunnelPopover({
             </span>
           </button>
           <span class="mr-funnel-arrow">→</span>
+          {(planner || configData?.config.funnel?.planner_enabled) && <>
+            <button type="button" id="btn-funnel-stage-planner"
+              class={`mr-funnel-stage-pill ${planner?.type === "planner_start" ? "active" : ""}`}
+              disabled={!planner}
+              onClick={() => {
+                const panel = document.getElementById("mr-review-plan");
+                if (panel instanceof HTMLDetailsElement) panel.open = true;
+                panel?.scrollIntoView({ block: "nearest" });
+              }}>
+              {planner?.type === "planner_start" && <span class="mr-mini-spinner" aria-hidden="true" />}
+              {planner?.type === "planner_done" ? t("plannerBatches", { count: planner.plan.tasks.length })
+                : planner?.type === "planner_error" && planner.error ? t("plannerFailedStatus") : t("plannerLabel")}
+            </button>
+            <span class="mr-funnel-arrow">→</span>
+          </>}
           <button
             type="button"
             id="btn-funnel-stage-deep"
@@ -238,6 +256,7 @@ export function MrFunnelPopover({
             store.reviewsByPath.value[path], enabledIds, configData?.config.mode === "load_balance", false,
           )}
           onSelect={selectFileFromPopover}
+          onRetry={mrReviewSession?.running ? undefined : onRetryPlanner}
         />
 
         {activeFunnelStageTab === "all" && (
@@ -362,7 +381,10 @@ export function MrFunnelPopover({
                   : eng.totalFiles && eng.totalFiles > 0
                     ? Math.min(100, Math.round(((eng.doneFiles ?? 0) / eng.totalFiles) * 100))
                     : 0;
-              const label = eng.status !== "pending"
+              const waitingForPlanner = planner?.type === "planner_start" || planner?.type === "planner_error";
+              const label = waitingForPlanner && (eng.status === "pending" || eng.status === "error")
+                ? t("plannerWaitingEngine")
+                : eng.status !== "pending"
                 ? formatEngineStatusLabel(eng, t)
                 : !mrReviewSession?.running
                   ? t(allReused && configData?.config.mode === "cross_review" ? "mrEngineReused" : "mrEngineIdle")
@@ -379,7 +401,7 @@ export function MrFunnelPopover({
                             ? "custom"
                             : eng.status === "done"
                               ? "enabled"
-                              : eng.status === "error"
+                              : eng.status === "error" && !waitingForPlanner
                                 ? "danger"
                                 : eng.status === "skipped"
                                   ? "mr-engine-skipped-badge"
@@ -481,7 +503,7 @@ export function MrFunnelPopover({
                       {eng.message}
                     </div>
                   )}
-                  {(eng.retryPending || canRetryMrEngine(store, eng.engineId)) && (
+                  {(!waitingForPlanner && (eng.retryPending || canRetryMrEngine(store, eng.engineId))) && (
                     <button type="button" class="btn btn-sm" disabled={eng.retryPending}
                       onClick={() => onRetryEngine(eng.engineId)}>
                       {t(eng.retryPending ? "mrEngineRetryPending" : "mrEngineRetry")}

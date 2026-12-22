@@ -298,6 +298,7 @@ export interface StreamMrReviewRequest {
   file?: MrFileDiff;
   reviewId?: string;
   resume?: boolean;
+  retryPlanner?: boolean;
   retryEngineId?: string;
 }
 

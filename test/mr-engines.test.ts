@@ -103,6 +103,37 @@ describe("MR engine SSE keep-alive comment handling and transient retries", () =
     );
   });
 
+  it("reports only model SSE activity, including split records", async () => {
+    let activity = 0;
+    const chunks = [
+      ": keepalive\n\n",
+      'data: {"type":"ping"}\n\n',
+      'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n',
+      'data: {"choices":[{"delta":{"reasoning_content":"think',
+      '"}}]}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    const fetcher = createSdkFetch({
+      protocol: "openai-compatible",
+      model: "model",
+      wantsStream: true,
+      effectiveProxy: { source: "direct" },
+      baseEnv: {},
+      timeoutMs: 5000,
+      attemptState: {},
+      onActivity: () => activity++,
+      fetchOverride: async () => new Response(new ReadableStream({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+          controller.close();
+        },
+      }), { headers: { "content-type": "text/event-stream" } }),
+    });
+    const response = await fetcher("https://example.test");
+    await response.text();
+    assert.equal(activity, 1);
+  });
+
   it("createSdkFetch parses JSON after : PROCESSING for both stream and non-stream modes", async () => {
     const streamFetch = createSdkFetch({
       protocol: "openai-compatible",

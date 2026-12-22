@@ -127,7 +127,7 @@ export async function* runMrFunnelStage(params: {
   const rawL1ProviderId = funnelConfig.l1_provider_id?.trim();
 
   if (!funnelConfig.l1_enabled) {
-    if (!options.resume && options.store) {
+    if (!options.resume && !options.retryPlanner && options.store) {
       options.store.deleteFileTriages({
         canonicalUrl: options.canonicalUrl,
         layer: "l1",
@@ -231,6 +231,7 @@ export async function* runMrFunnelStage(params: {
         secrets: options.secrets,
         store: options.store,
         forceRefresh: options.forceRefresh,
+        cacheOnly: options.retryPlanner,
         timeoutMs,
         signal: options.signal,
         env: options.env,
@@ -365,6 +366,14 @@ export async function* runMrFunnelStage(params: {
     }
   }
 
+  if (options.retryPlanner && funnelConfig.l1_enabled && postL0Reviewables.length &&
+      (l1Status !== "completed" || l1CachedCount !== postL0Reviewables.length)) {
+    const error = l1Reason || "Pre-filter cache unavailable. Use Update review to refresh it.";
+    const event: ReviewStreamEvent = { type: "planner_error", error };
+    await emitEvent(event);
+    yield event;
+    throw new Error(error);
+  }
   const plan = yield* runPlannerStage({ options, funnelConfig, reviewables, triages: [...l0Triages, ...l1Triages], timeoutMs, emitEvent });
   const l2StartEv: ReviewStreamEvent = {
     type: "funnel_stage",

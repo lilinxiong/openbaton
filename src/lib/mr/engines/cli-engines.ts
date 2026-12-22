@@ -105,6 +105,7 @@ export async function invokeCodexCli(
         env: childEnv,
         timeoutMs,
         ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+        onActivity: options.onActivity,
         ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
         ...(workDir ? { cwd: workDir } : {}),
         ...(options.onTextChunk ? { onStdoutChunk: (chunk) => streamCollector.push(chunk) } : {}),
@@ -242,6 +243,7 @@ export async function invokeAgyCli(
         env: childEnv,
         timeoutMs,
         ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+        onActivity: options.onActivity,
         ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
         ...(workDir ? { cwd: workDir } : {}),
         ...(options.onTextChunk ? { onStdoutChunk: (chunk) => streamCollector.push(chunk) } : {}),
@@ -316,7 +318,7 @@ export async function invokeGeminiApiCli(
     options.timeoutMs ??
     (config.mr?.timeout_sec ? config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
   const isNdjson = options.outputMode === "ndjson";
-  const wantsStream = isNdjson || Boolean(options.onTextChunk);
+  const wantsStream = isNdjson || Boolean(options.onTextChunk || options.onActivity);
 
   const jsonBody = JSON.stringify({
     store: false,
@@ -355,6 +357,7 @@ export async function invokeGeminiApiCli(
     env: childEnv,
     timeoutMs,
     ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+    onActivity: options.onActivity,
     ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
     ...(options.cwd && fs.existsSync(options.cwd) ? { cwd: options.cwd } : {}),
     ...(wantsStream ? { onStdoutChunk: (chunk) => streamCollector.push(chunk) } : {}),
@@ -434,6 +437,7 @@ export async function invokeCustomLocalCli(
     env: childEnv,
     timeoutMs,
     ...(options.idleTimeoutMs !== undefined ? { idleTimeoutMs: options.idleTimeoutMs } : {}),
+    onActivity: options.onActivity,
     ...(options.totalTimeoutMs !== undefined ? { totalTimeoutMs: options.totalTimeoutMs } : {}),
     ...(options.cwd && fs.existsSync(options.cwd) ? { cwd: options.cwd } : {}),
     ...(options.onTextChunk

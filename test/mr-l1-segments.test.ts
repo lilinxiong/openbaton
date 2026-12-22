@@ -61,6 +61,8 @@ describe("planner L1 segment extraction", () => {
       expect(incomplete.triages[0].skipDeepCr).toBe(false);
       expect(incomplete.triages[0].semantic?.complete).toBe(false);
       const firstCalls = calls;
+      await expect(runFunnelL1Triage({ ...base, fetchOverride, cacheOnly: true })).rejects.toThrow("cache");
+      expect(calls).toBe(firstCalls);
       expect(firstCalls).toBeGreaterThan(2);
       seen.length = 0;
       omit = false;
@@ -71,7 +73,7 @@ describe("planner L1 segment extraction", () => {
       expect(completeCalls).toBeGreaterThan(1);
       expect(seen.join("")).toBe(patch);
       expect(firstCalls).toBe(completeCalls + 2);
-      const cached = await runFunnelL1Triage({ ...base, fetchOverride });
+      const cached = await runFunnelL1Triage({ ...base, fetchOverride, cacheOnly: true });
       expect(cached.triages[0].semantic).toEqual(complete.triages[0].semantic);
       expect(calls).toBe(firstCalls + completeCalls);
       provider.agent_runtime = "codex";

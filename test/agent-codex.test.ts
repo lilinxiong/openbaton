@@ -20,6 +20,7 @@ test("Codex isolates configuration and forwards only the complete final answer",
   let threadSettings: any;
   let streamedPrompt: string | undefined;
   const output: string[] = [];
+  let activities = 0;
   const runner = createCodexRunner((options) => {
     settings = options;
     return {
@@ -31,6 +32,9 @@ test("Codex isolates configuration and forwards only the complete final answer",
             return { events: (async function* () {
               yield { type: "item.completed", item: { id: "message-1", type: "agent_message", text: "Planning", phase: "commentary" } } as const;
               yield { type: "item.updated", item: { id: "message-2", type: "agent_message", text: "Fin" } } as const;
+              yield { type: "item.updated", item: { id: "message-2", type: "agent_message", text: "Fin" } } as const;
+              yield { type: "item.started", item: { id: "tool-1", type: "mcp_tool_call", server: "baton_review", tool: "read_diff", arguments: {}, status: "in_progress" } } as const;
+              yield { type: "item.completed", item: { id: "tool-1", type: "mcp_tool_call", server: "baton_review", tool: "read_diff", arguments: {}, status: "completed" } } as const;
               yield { type: "item.completed", item: { id: "message-2", type: "agent_message", text: "Final answer", phase: "final_answer" } } as const;
               yield { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, cache_write_input_tokens: 0, reasoning_output_tokens: 0, output_tokens: 3 } } as const;
             })() };
@@ -39,8 +43,9 @@ test("Codex isolates configuration and forwards only the complete final answer",
       },
     };
   });
-  expect(await runner({ ...request, onText: (chunk) => output.push(chunk) })).toBe("Final answer");
+  expect(await runner({ ...request, onText: (chunk) => output.push(chunk), onActivity: () => activities++ })).toBe("Final answer");
   expect(output).toEqual(["Final answer"]);
+  expect(activities).toBe(5);
   expect(threadSettings.model).toBe(request.model);
   expect(threadSettings.sandboxMode).toBe("read-only");
   expect(settings.config.features.shell_tool).toBe(false);

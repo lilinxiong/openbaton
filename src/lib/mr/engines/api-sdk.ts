@@ -248,7 +248,7 @@ export async function invokeApiKeyEngine(
   }
 
   const isNdjson = options.outputMode === "ndjson";
-  const wantsStream = isNdjson || Boolean(options.onTextChunk);
+  const wantsStream = isNdjson || Boolean(options.onTextChunk || options.onActivity);
   const outputSpec = createReviewOutputSpec(protocol, isNdjson, jsonSchema);
 
   const resolveAttemptTemperature = (tempMode?: OpenAiTemperatureCompatMode): number | undefined => {
@@ -271,6 +271,7 @@ export async function invokeApiKeyEngine(
       externalSignal: options.signal,
       fetchOverride: options.fetchOverride,
       attemptState,
+      onActivity: options.onActivity,
     });
 
     const languageModel = createLanguageModelForProtocol({

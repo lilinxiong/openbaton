@@ -59,6 +59,7 @@ export interface BuildHunkBatchesOptions {
 
 export type ReviewStreamEvent =
   | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
+  | { type: "planner_activity" }
   | { type: "planner_done"; plan: ReviewPlan }
   | { type: "planner_error"; error: string }
   | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }
@@ -281,6 +282,7 @@ export interface ReviewMrOptions {
   synthesisOnly?: boolean;
   resume?: boolean;
   incremental?: boolean;
+  retryPlanner?: boolean;
   retryEngineId?: string;
   registerEngineRetry?: (retry: ((engineId: string) => boolean) | null) => void;
   roundRobinOffset?: number;

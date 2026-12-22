@@ -7,6 +7,7 @@ export interface AgentRequest {
   prompt: string;
   signal: AbortSignal;
   mcp?: { url: string; token: string; tools: string[] };
+  onActivity?: () => void;
   onText?: (chunk: string) => void;
   maxTurns: number;
 }

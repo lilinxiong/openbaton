@@ -82,6 +82,7 @@ export interface ReviewPlan {
 
 export type ReviewStreamEvent =
   | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
+  | { type: "planner_activity" }
   | { type: "planner_done"; plan: ReviewPlan }
   | { type: "planner_error"; error: string }
   | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }

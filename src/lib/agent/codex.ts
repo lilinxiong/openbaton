@@ -76,6 +76,7 @@ export function createCodexRunner(createClient: (options: ConstructorParameters<
       let answer = "";
       let completed = false;
       let toolCalls = 0;
+      const activity = new Map<string, string>();
       for await (const event of events) {
         request.signal.throwIfAborted();
         if (event.type === "turn.failed") throw new Error(event.error.message);
@@ -92,6 +93,13 @@ export function createCodexRunner(createClient: (options: ConstructorParameters<
             if (event.type === "item.completed" && ++toolCalls >= request.maxTurns) {
               throw new Error("Codex review exceeded the review turn limit");
             }
+          }
+          const progress = item.type === "agent_message" || item.type === "reasoning"
+            ? item.text
+            : item.type === "mcp_tool_call" ? item.status : "";
+          if (progress && activity.get(item.id) !== progress) {
+            activity.set(item.id, progress);
+            request.onActivity?.();
           }
           if (event.type === "item.completed" && item.type === "agent_message" &&
               (!item.phase || item.phase === "final_answer")) {

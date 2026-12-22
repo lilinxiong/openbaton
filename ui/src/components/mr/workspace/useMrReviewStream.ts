@@ -85,7 +85,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
                 running: false,
                 synthesizing: null,
                 streamError: msg,
-                engines: transitionActiveEnginesToError(sess.engines),
+                engines: store.reviewPlan.peek()?.type === "planner_error" ? sess.engines : transitionActiveEnginesToError(sess.engines),
               };
             }
             const currProg = store.reviewProgress.peek();
@@ -215,7 +215,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
               ...(opts.retryEngineId ? { retryEngineId: opts.retryEngineId } : {}),
               ...(opts.incremental !== undefined ? { incremental: opts.incremental } : {}),
               ...(opts.resume !== undefined ? { resume: opts.resume } : {}),
-              ...(opts.targetPaths.length > 0 ? { paths: opts.targetPaths } : {}),
+              ...(opts.retryPlanner ? { retryPlanner: true } : opts.targetPaths.length > 0 ? { paths: opts.targetPaths } : {}),
             };
 
       dispatchMrReviewStream(ctx, requestBody, snap.head.sha);
@@ -348,7 +348,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   }, [store]);
 
   const startHolisticMrReview = useCallback(
-    (opts: { force?: boolean; resume?: boolean; incremental?: boolean; priorityPath?: string } = {}) => {
+    (opts: { retryPlanner?: boolean; force?: boolean; resume?: boolean; incremental?: boolean; priorityPath?: string } = {}) => {
       const snap = store.snapshot.peek();
       const cfg = store.configData.peek();
       if (!snap || !cfg) return;
@@ -363,6 +363,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         targetPaths: reviewablePaths,
         priorityPath: opts.priorityPath ?? store.selectedPath.peek() ?? undefined,
         force: opts.force,
+        retryPlanner: opts.retryPlanner,
         incremental: opts.incremental,
         resume: opts.resume,
       });

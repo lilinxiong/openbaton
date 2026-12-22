@@ -89,3 +89,46 @@ it("uses the plan for both deep review and synthesis, without rereviewing the ca
     store.close();
   }
 });
+
+it("retries a failed plan after reopening the store without calling L1-A twice", async () => {
+  const env = { ...process.env, HOME: makeTempDir() };
+  const config = makeTwoEngineConfig({ l1Enabled: true, synthesizerEnabled: false });
+  Object.assign(config.mr!.funnel!, { planner_enabled: true, planner_provider_id: "ds", planner_model: "deepseek-chat" });
+  setProviderApiKey("ds", "test-api-key", { env });
+  let store = await openMrStore({ env });
+  let extracted = 0;
+  const events: string[] = [];
+  async function run(retryPlanner: boolean) {
+    for await (const event of streamReviewMr({
+      canonicalUrl: mrIncrementalUrl, baseSha: "base", headSha: "head", files: [file("a.ts").file],
+      config, store, secrets: { env }, env, retryPlanner, incremental: true,
+      fetchOverride: async (_url, init) => {
+        const prompt = JSON.parse(JSON.parse(String(init?.body)).messages[1].content);
+        const answer = (value: unknown) => Response.json({ choices: [{ message: { content: JSON.stringify(value) } }] });
+        if (prompt.budgetTokens) return answer({ tasks: retryPlanner ? [task("a", ["a.ts"], 1)] : [] });
+        if (prompt.files[0].diffSnippet !== undefined) {
+          extracted++;
+          return answer({ files: [{ path: "a.ts", category: "real_code", priority: "medium", reason: "logic",
+            summary: "logic", symbols: [], relations: [], certain: true }] });
+        }
+        const content = JSON.stringify({ type: "file_reviewed", path: "a.ts", risk: "none", summary: "Reviewed" }) + "\n";
+        return new Response(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\ndata: [DONE]\n\n`,
+          { headers: { "Content-Type": "text/event-stream" } });
+      },
+    })) events.push(event.type === "funnel_stage" ? event.stage : event.type);
+  }
+  try {
+    await expect(run(false)).rejects.toThrow();
+    expect(events).toContain("planner_error");
+    expect(events).not.toContain("l2_start");
+    store.close();
+    store = await openMrStore({ env });
+    await run(true);
+    expect(extracted).toBe(1);
+    expect(events).toContain("planner_done");
+    expect(events).toContain("l2_start");
+    expect(store.getLatestReviewPlan(mrIncrementalUrl)?.tasks[0].primaryPaths).toEqual(["a.ts"]);
+  } finally {
+    store.close();
+  }
+});

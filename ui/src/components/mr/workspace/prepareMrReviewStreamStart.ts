@@ -16,6 +16,7 @@ export interface StartReviewStreamOptions {
   forceSynthesis?: boolean;
   incremental?: boolean;
   resume?: boolean;
+  retryPlanner?: boolean;
   retryEngineId?: string;
 }
 

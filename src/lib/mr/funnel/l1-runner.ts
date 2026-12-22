@@ -43,6 +43,7 @@ export interface RunFunnelL1TriageOptions {
   secrets?: MrSecretsData | MrSecretsTarget;
   store?: MrStore;
   forceRefresh?: boolean;
+  cacheOnly?: boolean;
   timeoutMs?: number;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
@@ -289,6 +290,9 @@ export async function runFunnelL1Triage(
 
   const inputCount = options.items.length;
   const cachedCount = inputCount - dirty.length;
+  if (options.cacheOnly && dirty.length) {
+    throw new Error("Pre-filter cache is incomplete or outdated. Use Update review to refresh it.");
+  }
 
   if (dirty.length === 0) {
     const first = options.items

@@ -279,6 +279,12 @@ export function registerMrReviewRoutes(
     const rawEngineIds = body.engineIds ?? body.engines;
     const retryEngineId = body.retryEngineId === undefined
       ? undefined : requireNonEmptyString(body.retryEngineId, "retryEngineId");
+    const retryPlanner = body.retryPlanner === true;
+    if (body.retryPlanner !== undefined && typeof body.retryPlanner !== "boolean" ||
+        retryPlanner && (scope !== "mr" || isSynthesisOnly || retryEngineId || body.force ||
+          body.forceSynthesis || body.resume || rawEngineIds || body.files || body.paths || !body.headSha || !body.baseSha)) {
+      throw new HttpError(400, "Planner retry requires a whole MR and a specific revision");
+    }
     if (retryEngineId && (scope !== "mr" || isSynthesisOnly || isIncremental || body.force ||
         body.forceSynthesis || body.resume || rawEngineIds || body.files || !body.headSha)) {
       throw new HttpError(400, "Engine retry requires a whole MR and a specific HEAD");
@@ -392,9 +398,13 @@ export function registerMrReviewRoutes(
             { env },
             engineIds,
           );
-          if (retryEngineId) {
-            if (mrConfig.mode !== "cross_review" ||
-                !targetEngines.some(e => e.id === retryEngineId && e.available)) {
+          if (retryPlanner && (!mrConfig.funnel?.planner_enabled ||
+              store.getFileIndex(parsed.canonicalUrl)?.baseSha !== baseSha)) {
+            throw new HttpError(409, "Planner disabled or MR base changed");
+          }
+          if (retryEngineId || retryPlanner) {
+            if (retryEngineId && (mrConfig.mode !== "cross_review" ||
+                !targetEngines.some(e => e.id === retryEngineId && e.available))) {
               throw new HttpError(409, "Selected cross-review engine is unavailable");
             }
             if (!mrFiles.length || !headSha || store.getFileIndex(parsed.canonicalUrl)?.headSha !== headSha ||
@@ -637,7 +647,7 @@ export function registerMrReviewRoutes(
               skipTrivialMoves: body.skipTrivialMoves !== false,
               resume: !isIncremental && body.resume === true,
               incremental: isIncremental,
-              retryEngineId,
+              retryEngineId, retryPlanner,
               registerEngineRetry: (retry) => {
                 const entry = activeReviewControllers.get(reviewId);
                 if (entry?.controller === reviewController) entry.retry = retry ?? undefined;

@@ -30,6 +30,7 @@ export interface MrHeaderBarProps {
     priorityPath?: string;
   }) => void;
   onStartSynthesisOnly?: () => void;
+  onRetryPlanner?: () => void;
   onRetryEngine: (engineId: string) => void;
   onNextRiskJump: () => void;
   onCopyMarkdownPath: () => void;
@@ -47,6 +48,7 @@ export function MrHeaderBar({
   onCancelReview,
   onStartHolisticReview,
   onStartSynthesisOnly,
+  onRetryPlanner,
   onRetryEngine,
   onNextRiskJump,
   onCopyMarkdownPath,
@@ -65,6 +67,9 @@ export function MrHeaderBar({
   const mrReviewSession = store.mrReviewSession.value;
   const reviewProgress = store.reviewProgress.value;
   const canResumeReview = store.canResumeReview.value;
+  const reviewPlan = store.reviewPlan.value;
+  const plannerRunning = reviewPlan?.type === "planner_start";
+  const plannerFailed = reviewPlan?.type === "planner_error";
   const funnelProgress = store.funnelProgress.value;
   const funnelStats = store.funnelStats.value;
   const reviewedCount = store.reviewedCount.value;
@@ -103,14 +108,14 @@ export function MrHeaderBar({
     mrReviewSession?.running && mrReviewSession.scope === "file",
   );
   const isFunnelL1Running =
-    Boolean(activeMrSession?.running) &&
+    !plannerRunning && Boolean(activeMrSession?.running) &&
     (!funnelProgress ||
       funnelProgress.stage === "l0" ||
       funnelProgress.stage === "l1_start" ||
       funnelProgress.stage === "l1_progress");
 
   const statusPillVariant =
-    isFunnelL1Running || isAnyReviewRunning || activeMrSession?.synthesizing
+    plannerFailed ? "is-error" : isFunnelL1Running || isAnyReviewRunning || activeMrSession?.synthesizing
       ? "is-running"
       : activeMrSession?.streamError
         ? "is-error"
@@ -124,7 +129,9 @@ export function MrHeaderBar({
                 ? "is-done"
                 : "";
 
-  const statusPillLabel = isFunnelL1Running
+  const statusPillLabel = plannerFailed ? t(reviewPlan.error ? "plannerFailedStatus" : "plannerMissingPlanStatus")
+    : plannerRunning ? t("plannerRunningStatus")
+    : isFunnelL1Running
     ? funnelProgress?.stage === "l1_progress" &&
       funnelProgress.l1Total !== undefined &&
       funnelProgress.l1Total > 0
@@ -353,6 +360,7 @@ export function MrHeaderBar({
                   onTogglePause={onTogglePause}
                   onCancelReview={onCancelReview}
                   onStartHolisticReview={onStartHolisticReview}
+                  onRetryPlanner={onRetryPlanner}
                   onRetryEngine={onRetryEngine}
                   onStartSynthesisOnly={onStartSynthesisOnly}
                   onNextRiskJump={onNextRiskJump}

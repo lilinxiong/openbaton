@@ -47,7 +47,10 @@ test("Google ADK only offers review tools and emits the final non-thought text",
     [{ text: "intermediate" }, { functionCall: { name: "lookup", args: {} } }],
     [{ thought: true, text: "private" }, { text: "final" }, { text: " answer" }],
   ]);
+  let activities = 0;
+  f.request.onActivity = () => activities++;
   expect(await runGoogle(f.request)).toBe("final answer");
+  expect(activities).toBeGreaterThanOrEqual(3);
   expect(f.chunks).toEqual(["final answer"]);
   const model = f.requests.filter(item => item.path !== "/mcp");
   expect(model).toHaveLength(2);

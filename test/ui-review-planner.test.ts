@@ -106,3 +106,20 @@ test("review plan renders primary and context files, dependencies, progress and 
   }
   assert.equal(nextReviewPlan(state, { type: "planner_error", error: "failed" })?.type, "planner_error");
 });
+
+test("planner records activity and keeps a retryable failure through stream termination", () => {
+  const start = nextReviewPlan(null, { type: "planner_start", totalFiles: 3, providerId: "provider", model: "model" });
+  assert.equal(start?.type, "planner_start");
+  const activity = nextReviewPlan(start, { type: "planner_activity" });
+  assert.ok(activity?.type === "planner_start" && activity.lastActivityAt! >= activity.startedAt);
+  const failed = nextReviewPlan(activity, { type: "planner_error", error: "timeout" });
+  const state = nextReviewPlan(failed, { type: "error", error: "timeout" });
+  assert.equal(state, failed);
+  for (const lang of ["en", "zh-CN"] as const) {
+    const t = createTranslator(lang);
+    const panel = ReviewPlanPanel({ state, t, covered: () => false, onSelect: () => {}, onRetry: () => {} });
+    const text = JSON.stringify(panel);
+    assert.ok(text.includes("timeout"));
+    assert.ok(text.includes(t("plannerRetry")));
+  }
+});

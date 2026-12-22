@@ -241,6 +241,11 @@ export function MrWorkspace({
           onTogglePause={reviewStream.handleTogglePause}
           onCancelReview={() => reviewStream.cancelActiveReview(t("mrReviewCancelledNotice"))}
           onStartHolisticReview={reviewStream.startHolisticMrReview}
+          onRetryPlanner={() => {
+            if (!store.mrReviewSession.peek()?.running && store.reviewPlan.peek()?.type === "planner_error") {
+              reviewStream.startHolisticMrReview({ retryPlanner: true, incremental: true });
+            }
+          }}
           onRetryEngine={(engineId) => void retryMrEngine(store, token, engineId, reviewStream.runReviewStream)}
           onStartSynthesisOnly={reviewStream.startSynthesisOnly}
           onNextRiskJump={handleNextRiskJump}

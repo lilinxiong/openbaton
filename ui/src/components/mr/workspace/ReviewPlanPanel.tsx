@@ -1,9 +1,11 @@
 /** @jsxImportSource preact */
 import type { ReviewStreamEvent, TranslateFn } from "../../../types";
+import { useEffect, useState } from "preact/hooks";
 import type { ReviewPlan } from "../../../types/mr-stream";
 
 type PlanState =
-  | Extract<ReviewStreamEvent, { type: "planner_start" | "planner_error" }>
+  | (Extract<ReviewStreamEvent, { type: "planner_start" }> & { startedAt: number; lastActivityAt?: number })
+  | Extract<ReviewStreamEvent, { type: "planner_error" }>
   | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string>; synthesis?: string }
   | null;
 
@@ -12,6 +14,9 @@ export type ReviewPlanState = PlanState;
 export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): PlanState {
   switch (event.type) {
     case "planner_start":
+      return { ...event, startedAt: Date.now() };
+    case "planner_activity":
+      return state?.type === "planner_start" ? { ...state, lastActivityAt: Date.now() } : state;
     case "planner_error":
       return event;
     case "planner_done":
@@ -45,20 +50,28 @@ export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): Plan
   return state;
 }
 
-export function ReviewPlanPanel({ state, t, covered, onSelect }: {
+export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
   state: PlanState;
   t: TranslateFn;
   covered: (path: string) => boolean;
   onSelect: (path: string) => void;
+  onRetry?: () => void;
 }) {
   if (!state) return null;
   if (state.type === "planner_start") {
-    return <div class="field-hint" role="status">{t("plannerRunning", {
+    return <div id="mr-review-plan" class="mr-funnel-inspector" role="status"><strong>{t("plannerLabel")}</strong>
+      <div class="field-hint">{t("plannerRunning", {
       count: state.totalFiles, provider: state.providerId, model: state.model,
-    })}</div>;
+    })}</div>
+      <PlannerElapsed state={state} t={t} />
+    </div>;
   }
   if (state.type === "planner_error") {
-    return <div class="notice warning" role="alert">{t("plannerError", { error: state.error })}</div>;
+    return <div id="mr-review-plan" class="notice warning" role="alert">
+      <strong>{t("plannerLabel")}</strong>
+      <div>{state.error ? t("plannerError", { error: state.error }) : t("plannerMissingPlan") }</div>
+      {onRetry && <button type="button" class="btn btn-sm" onClick={onRetry}>{t("plannerRetry")}</button>}
+    </div>;
   }
   const tasks = state.plan.tasks;
   const active = new Set(Object.values(state.active));
@@ -92,4 +105,20 @@ export function ReviewPlanPanel({ state, t, covered, onSelect }: {
       </div>
     </details>
   );
+}
+
+function PlannerElapsed({ state, t }: {
+  state: Extract<PlanState, { type: "planner_start" }>;
+  t: TranslateFn;
+}) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = (since: number) => Math.max(0, Math.floor((now - since) / 1000));
+  return <div class="field-hint">
+    {t("plannerElapsed", { seconds: seconds(state.startedAt) })}
+    {state.lastActivityAt !== undefined && " · " + t("plannerLastActivity", { seconds: seconds(state.lastActivityAt) })}
+  </div>;
 }
