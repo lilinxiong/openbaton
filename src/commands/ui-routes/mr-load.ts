@@ -10,6 +10,7 @@ import {
   type MrLoadMetaInfo,
   type MrLoadProgressInfo,
 } from "../../lib/mr/export.js";
+import { requestMrRepositoryPreparation } from "../../lib/mr/git/repo-preparation.js";
 import { computeFileFingerprint } from "../../lib/mr/fingerprint.js";
 import {
   findLocalRepo,
@@ -165,6 +166,9 @@ export function registerMrLoadRoutes(
     if (body.refresh !== undefined && typeof body.refresh !== "boolean") {
       throw new HttpError(400, "refresh must be a boolean");
     }
+    if (body.remoteFirst !== undefined && typeof body.remoteFirst !== "boolean") {
+      throw new HttpError(400, "remoteFirst must be a boolean");
+    }
     const parsed = safeParseMrUrl(rawUrl);
     const savedConfig = loadSavedConfigOptional(cwd, env);
     const acceptHeader = c.req.header("accept") ?? "";
@@ -175,6 +179,7 @@ export function registerMrLoadRoutes(
       try {
         const result = await loadMrSnapshot(rawUrl, {
           refresh: body.refresh === true,
+          remoteFirst: body.remoteFirst === true,
           workspaceDirs: savedConfig?.mr?.workspace_dirs ?? [],
           cwd,
           env,
@@ -212,6 +217,7 @@ export function registerMrLoadRoutes(
       run: async ({ write, signal }) => {
         const result = await loadMrSnapshot(rawUrl, {
           refresh: body.refresh === true,
+          remoteFirst: body.remoteFirst === true,
           workspaceDirs: savedConfig?.mr?.workspace_dirs ?? [],
           cwd,
           env,
@@ -294,6 +300,23 @@ export function registerMrLoadRoutes(
     });
   });
   disallowOtherMethods(app, "/api/mr/load");
+
+  app.post("/api/mr/prepare", async (c) => {
+    if (isClosing?.()) throw new HttpError(503, "Server is shutting down");
+    const body = await readOptionalJsonBodyFromContext(c);
+    if (!body) throw new HttpError(400, "Invalid request body: expected JSON object");
+    const parsed = safeParseMrUrl(requireNonEmptyString(body.canonicalUrl, "canonicalUrl"));
+    const headSha = requireNonEmptyString(body.headSha, "headSha");
+    const cached = getCachedMrSnapshot(parsed.canonicalUrl);
+    if (!cached || cached.snapshot.head.sha !== headSha) {
+      throw new HttpError(409, "MR snapshot has changed or expired; reload before preparing");
+    }
+    const config = loadSavedConfigOptional(cwd, env);
+    const preparation = requestMrRepositoryPreparation(cached, config?.mr?.workspace_dirs ?? [], env);
+    if (preparation.state === "preparing") cached.cachedAt = Date.now();
+    return jsonResponse(c, 200, preparation);
+  });
+  disallowOtherMethods(app, "/api/mr/prepare");
 
   app.post("/api/mr/read", async (c) => {
     const body = await readOptionalJsonBodyFromContext(c);

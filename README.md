@@ -225,6 +225,13 @@ baton ui --tab mr --mr <url>
   Tree/Flat file explorer, Split/Unified diff with intraline highlights, diff
   font size controls (`11–22px`), 10 customizable shortcuts, and SHA-256
   incremental refresh & checkpoints persisted in `~/.baton/mr-review.sqlite`.
+- **Dedicated review workspace.** Set `mr.workspace_dirs` to directories reserved for reviews.
+  Opening an MR checks the remote revision and displays cached or remote changes first.
+  In the background, OpenBaton reuses a matching repository or clones into the first
+  directory over SSH first. It switches to the source branch, rebases clean branches
+  without local-only commits onto the verified MR head, pulls Git LFS files, and
+  shows README setup instructions as text. Refresh to pick up new commits.
+  Leave the list empty to disable automatic preparation.
 - **Risk triage, comments & resumable runs:** includes `P0`/`P1`/`P2` risk
   badges and filters (`All` / `Risky` / `No Risk`), **Next Risk** jump,
   inline/hunk/file comments and one-click AI finding adoption auto-synced to a

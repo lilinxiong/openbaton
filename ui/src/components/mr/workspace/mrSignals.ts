@@ -7,6 +7,7 @@ import type {
   MrConfigResponse,
   MrFileDiff,
   MrLoadResponse,
+  MrPrepareResponse,
   MrRefreshStats,
   MrReviewComment,
   MrReviewConfigSnapshot,
@@ -45,6 +46,7 @@ import type {
 
 export interface MrWorkspaceRuntimeRefs {
   loadAbort: AbortController | null;
+  prepareAbort: AbortController | null;
   loadRequestSeq: number;
   activeLoadTargetUrl: string | null;
   lastLoadedState: MrLoadResponse["state"] | null;
@@ -73,6 +75,7 @@ export interface MrWorkspaceStore {
   snapshot: Signal<MrSnapshot | null>;
   fingerprints: Signal<Record<string, string>>;
   repoFound: Signal<boolean>;
+  preparation: Signal<MrPrepareResponse | null>;
   refreshSummary: Signal<MrRefreshStats | null>;
   readPaths: Signal<Set<string>>;
   pointerFilesByPath: Signal<Record<string, MrFileDiff>>;
@@ -174,6 +177,7 @@ export function createMrWorkspaceStore(
   const snapshot = signal<MrSnapshot | null>(null);
   const fingerprints = signal<Record<string, string>>({});
   const repoFound = signal<boolean>(false);
+  const preparation = signal<MrPrepareResponse | null>(null);
   const refreshSummary = signal<MrRefreshStats | null>(null);
   const readPaths = signal<Set<string>>(new Set());
   const pointerFilesByPath = signal<Record<string, MrFileDiff>>({});
@@ -476,6 +480,7 @@ export function createMrWorkspaceStore(
 
   const refs: MrWorkspaceRuntimeRefs = {
     loadAbort: null,
+    prepareAbort: null,
     loadRequestSeq: 0,
     activeLoadTargetUrl: null,
     lastLoadedState: null,
@@ -504,6 +509,7 @@ export function createMrWorkspaceStore(
     snapshot,
     fingerprints,
     repoFound,
+    preparation,
     refreshSummary,
     readPaths,
     pointerFilesByPath,

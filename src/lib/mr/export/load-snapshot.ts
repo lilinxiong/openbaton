@@ -99,6 +99,7 @@ export interface MrRefreshStats {
 
 export interface LoadMrSnapshotOptions {
   refresh?: boolean;
+  remoteFirst?: boolean;
   workspaceDirs?: string[];
   cwd?: string;
   homeDir?: string;
@@ -229,9 +230,14 @@ async function tryLoadFromCache(
   ttlMs: number,
   options?: LoadMrSnapshotOptions,
 ): Promise<LoadMrSnapshotResult | null> {
-  const cached = getCachedMrSnapshot(canonicalUrl, nowMs, ttlMs);
-  if (!cached) return null;
+  let cached = getCachedMrSnapshot(canonicalUrl, nowMs, ttlMs);
+  if (!cached || (options?.remoteFirst && cached.snapshot.source !== "remote-api")) return null;
 
+  // Defer local inspection to preparation, even for a cache hit on a large checkout.
+  if (options?.remoteFirst) {
+    cached = { ...cached, repoDir: null };
+    setCachedMrSnapshot(canonicalUrl, cached);
+  }
   const freshLocalRepoStatus = inspectLocalRepoAlignment({
     repoDir: cached.repoDir,
     sourceBranch: cached.snapshot.head.ref,
@@ -473,7 +479,7 @@ export async function loadMrSnapshot(
   const nowMs = options?.nowMs ?? Date.now();
   const ttlMs = options?.ttlMs ?? MR_SNAPSHOT_CACHE_TTL_MS;
 
-  if (!options?.refresh) {
+  if (!options?.refresh && !options?.remoteFirst) {
     const cachedResult = await tryLoadFromCache(parsed.canonicalUrl, nowMs, ttlMs, options);
     if (cachedResult) return cachedResult;
   }
@@ -515,6 +521,16 @@ export async function loadMrSnapshot(
       : null;
   const meta = (gitlabMeta ?? githubMeta)!;
 
+  // A cached diff is reusable only while both ends still match the remote MR.
+  if (options?.remoteFirst && !options.refresh) {
+    const cached = getCachedMrSnapshot(parsed.canonicalUrl, nowMs, ttlMs);
+    if (cached && cached.snapshot.head.sha === meta.head.sha &&
+        cached.snapshot.head.ref === meta.head.ref && cached.snapshot.base.sha === meta.base.sha) {
+      const result = await tryLoadFromCache(parsed.canonicalUrl, nowMs, ttlMs, options);
+      if (result) return result;
+    }
+  }
+
   checkAborted(options?.signal);
   options?.onProgress?.({
     stage: "local_repo",
@@ -522,7 +538,7 @@ export async function loadMrSnapshot(
   });
 
   const workspaceDirs = resolveConfiguredWorkspaceDirs(options);
-  const repoDir = findLocalRepo(
+  const repoDir = options?.remoteFirst ? null : findLocalRepo(
     parsed.host,
     parsed.projectPath,
     workspaceDirs,
@@ -536,7 +552,7 @@ export async function loadMrSnapshot(
 
   checkAborted(options?.signal);
   const initialSource: MrSnapshot["source"] =
-    repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api";
+    !options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api";
   options?.onMeta?.({
     url: url.trim(),
     canonicalUrl: parsed.canonicalUrl,
@@ -556,7 +572,7 @@ export async function loadMrSnapshot(
   let source: MrSnapshot["source"] = "remote-api";
   let effectiveBaseSha = meta.base.sha;
 
-  if (repoDir && meta.base.sha && meta.head.sha) {
+  if (!options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha) {
     checkAborted(options?.signal);
     options?.onProgress?.({
       stage: "fetching_refs",

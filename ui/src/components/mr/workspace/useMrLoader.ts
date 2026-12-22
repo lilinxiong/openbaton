@@ -18,6 +18,7 @@ import type {
 import type { FileReviewRuntimeState } from "../DiffViewer";
 import { hydrateReviewsFromLoadResponse, isSameMrUrl } from "./helpers";
 import type { MrWorkspaceStore } from "./mrSignals";
+import { startMrPreparation } from "./mrPreparation";
 import { useMrLfsAndSync } from "./useMrLfsAndSync";
 
 export function useMrLoader(params: {
@@ -116,6 +117,11 @@ export function useMrLoader(params: {
       const isDifferentMr = !refresh && !isSameMr;
 
       const seq = ++store.refs.loadRequestSeq;
+      const prepareLocal = Boolean(store.configData.peek()?.config.workspace_dirs?.length);
+      const remoteFirst = !refresh && prepareLocal;
+      store.refs.prepareAbort?.abort();
+      store.refs.prepareAbort = null;
+      store.preparation.value = null;
       if (store.refs.loadAbort) {
         store.refs.loadAbort.abort();
         store.refs.loadAbort = null;
@@ -173,6 +179,7 @@ export function useMrLoader(params: {
       try {
         const res: MrLoadResponse = await streamLoadMr(token, trimmed, {
           refresh,
+          remoteFirst,
           signal: controller.signal,
           onEvent: (ev) => {
             if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
@@ -334,6 +341,10 @@ export function useMrLoader(params: {
           store.selectedPath.value = nextSelected;
         });
 
+        if (prepareLocal) {
+          startMrPreparation(store, token, res.snapshot, seq);
+        }
+
         if (
           latestConfig?.config.enabled &&
           latestConfig.config.auto_review &&
@@ -412,6 +423,8 @@ export function useMrLoader(params: {
       }
     });
   }, [store, refreshConfig, initialMrUrl, executeLoadMr]);
+
+  useEffect(() => () => store.refs.prepareAbort?.abort(), [store]);
 
   const lfsAndSync = useMrLfsAndSync({
     store,

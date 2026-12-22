@@ -20,6 +20,7 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
   const localSyncKey = store.localSyncKey.value;
   const localSyncBusy = store.localSyncBusy.value;
   const localSyncError = store.localSyncError.value;
+  const preparation = store.preparation.value;
   const configData = store.configData.value;
   const enabledEngines = store.enabledEngines.value;
   const mrReviewSession = store.mrReviewSession.value;
@@ -62,6 +63,28 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
             />
           </div>
         </div>
+      )}
+
+      {snapshot && preparation?.state === "preparing" && (
+        <div class="notice mr-top-banner" role="status" aria-live="polite">
+          <span class="mr-mini-spinner" aria-hidden="true" />
+          <span>{t("mrPreparingRepo")}</span>
+        </div>
+      )}
+      {snapshot && preparation?.state === "error" && (
+        <div class="notice error mr-top-banner" role="status">
+          <span>{t("mrPrepareRepoError", { err: preparation.error ?? "" })}</span>
+          <button type="button" class="btn btn-sm" onClick={() => {
+            store.preparation.value = null;
+          }}>{t("dismiss")}</button>
+        </div>
+      )}
+
+      {snapshot && preparation?.state === "ready" && Boolean(preparation.notes?.length) && (
+        <details class="notice mr-top-banner">
+          <summary>{t("mrPrepareRepoNotes")}</summary>
+          <ul>{preparation.notes?.map((note, index) => <li key={index}>{note}</li>)}</ul>
+        </details>
       )}
 
       {showLocalSyncBar && snapshot?.localRepoStatus && (

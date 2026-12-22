@@ -38,6 +38,13 @@ export interface MrLocalRepoStatus {
   aheadCount?: number;
 }
 
+export interface MrPrepareResponse {
+  notes?: string[];
+  state: "preparing" | "ready" | "error" | "disabled";
+  localRepoStatus?: MrLocalRepoStatus;
+  error?: string;
+}
+
 export interface MrSnapshot {
   url: string;
   canonicalUrl: string;
