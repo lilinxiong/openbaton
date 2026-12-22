@@ -5,6 +5,7 @@ import {
   type ResolvedHostAuth,
 } from "../auth.js";
 import type { CliRunnerOverride, ReviewFetchLike } from "../engines.js";
+import { runGitAsync } from "../git/exec.js";
 import { computeFileFingerprint, diffFileFingerprints } from "../fingerprint.js";
 import {
   collectLocalGitDiff,
@@ -24,6 +25,7 @@ import type { MrSecretsTarget } from "../secrets.js";
 import {
   openMrStore,
   type MrFileIndexEntry,
+  type MrFileIndexRecord,
   type MrStore,
   type MrStoreTarget,
 } from "../store.js";
@@ -69,6 +71,7 @@ export interface MrLoadMetaInfo {
   title: string;
   webUrl: string;
   base: MrCommitRef;
+  providerBaseSha?: string;
   head: MrCommitRef;
   repoFound: boolean;
   source: MrSnapshot["source"];
@@ -274,6 +277,7 @@ async function tryLoadFromCache(
     title: freshSnapshot.title,
     webUrl: freshSnapshot.webUrl,
     base: freshSnapshot.base,
+    providerBaseSha: freshSnapshot.providerBaseSha,
     head: freshSnapshot.head,
     repoFound: Boolean(cached.repoDir),
     source: freshSnapshot.source,
@@ -444,6 +448,8 @@ async function persistAndReconcileSnapshot(
     store.saveFileIndex({
       canonicalUrl: parsed.canonicalUrl,
       baseSha: snapshot.base.sha,
+      providerBaseSha: snapshot.providerBaseSha,
+      source: snapshot.source,
       headSha: snapshot.head.sha,
       files: indexedFiles,
       updatedAt: nowMs,
@@ -471,6 +477,22 @@ async function persistAndReconcileSnapshot(
       store.close();
     }
   }
+}
+
+async function matchesLegacyGitHubMergeBase(
+  previous: MrFileIndexRecord, parsed: ParsedMrUrl, providerBaseSha: string,
+  workspaceDirs: string[], options?: LoadMrSnapshotOptions,
+): Promise<boolean> {
+  const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+  if (![previous.baseSha, previous.headSha, providerBaseSha].every(value => sha.test(value))) return false;
+  const repoDir = findLocalRepo(parsed.host, parsed.projectPath, workspaceDirs, options?.cwd, {
+    env: options?.env, headSha: previous.headSha,
+  });
+  if (!repoDir) return false;
+  const result = await runGitAsync(["-C", repoDir, "--no-replace-objects", "merge-base", providerBaseSha, previous.headSha], {
+    env: { ...(options?.env ?? process.env), GIT_NO_LAZY_FETCH: "1" }, timeoutMs: 5_000,
+  });
+  return result.status === 0 && result.stdout.trim() === previous.baseSha;
 }
 
 /**
@@ -544,7 +566,8 @@ export async function loadMrSnapshot(
   if (options?.remoteFirst && !options.refresh) {
     const cached = getCachedMrSnapshot(parsed.canonicalUrl, nowMs, ttlMs);
     if (cached && meta.head.sha && meta.base.sha && cached.snapshot.head.sha === meta.head.sha &&
-        cached.snapshot.head.ref === meta.head.ref && cached.snapshot.base.sha === meta.base.sha) {
+        cached.snapshot.head.ref === meta.head.ref &&
+        (cached.snapshot.providerBaseSha ?? cached.snapshot.base.sha) === meta.base.sha) {
       cached.auth = auth;
       const result = await tryLoadFromCache(parsed.canonicalUrl, nowMs, ttlMs, options);
       if (result) return result;
@@ -576,22 +599,30 @@ export async function loadMrSnapshot(
   }
   // On reopening a previously refreshed MR, keep the exact local patches.
   // Replacing them with truncated provider diffs would discard read/review state.
-  let indexed: MrFileDiff[] | undefined;
+  let indexed: MrFileIndexRecord | undefined;
   if (options?.remoteFirst && !options.refresh && options.persist !== false &&
       meta.base.sha && meta.head.sha) {
     const store = options.store ?? await openMrStore(resolveStoreTarget(options));
     try {
       const previous = store.getFileIndex(parsed.canonicalUrl);
-      if (previous?.baseSha === meta.base.sha && previous.headSha === meta.head.sha &&
-          previous.files.length && previous.files.every(file => typeof file.patch === "string")) {
-        indexed = previous.files.map(({ fingerprint, ...file }) => file);
+      if (previous?.headSha === meta.head.sha &&
+          (previous.files.length || previous.source) && previous.files.every(file => typeof file.patch === "string")) {
+        if ((previous.providerBaseSha ?? previous.baseSha) === meta.base.sha) {
+          indexed = previous;
+        } else if (parsed.platform === "github" && !previous.providerBaseSha &&
+            await matchesLegacyGitHubMergeBase(previous, parsed, meta.base.sha, workspaceDirs, options)) {
+          // Older exact GitHub indexes only stored the merge base. Verify it
+          // locally before reusing and backfilling the provider target revision.
+          indexed = { ...previous, source: "hybrid" };
+        }
       }
     } finally {
       if (!options.store) store.close();
     }
   }
-  const initialSource: MrSnapshot["source"] =
-    !options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api";
+  checkAborted(options?.signal);
+  const initialSource: MrSnapshot["source"] = indexed?.source ??
+    (!options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api");
   const emitMeta = (baseSha: string, source: MrSnapshot["source"]) => options?.onMeta?.({
     url: url.trim(),
     canonicalUrl: parsed.canonicalUrl,
@@ -602,16 +633,17 @@ export async function loadMrSnapshot(
     title: meta.title,
     webUrl: meta.webUrl,
     base: { ...meta.base, sha: baseSha },
+    providerBaseSha: meta.base.sha,
     head: meta.head,
     repoFound: Boolean(repoDir),
     source,
   });
-  if (!guardedHydration) emitMeta(meta.base.sha, initialSource);
+  if (!guardedHydration) emitMeta(indexed?.baseSha ?? meta.base.sha, initialSource);
 
-  let files: MrFileDiff[] | null = indexed ?? null;
-  if (indexed) await emitFilesInChunks(parsed.canonicalUrl, indexed, options);
-  let source: MrSnapshot["source"] = "remote-api";
-  let effectiveBaseSha = meta.base.sha;
+  let files: MrFileDiff[] | null = indexed?.files.map(({ fingerprint, ...file }) => file) ?? null;
+  if (files) await emitFilesInChunks(parsed.canonicalUrl, files, options);
+  let source: MrSnapshot["source"] = indexed?.source ?? "remote-api";
+  let effectiveBaseSha = indexed?.baseSha ?? meta.base.sha;
 
   if (!options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha) {
     checkAborted(options?.signal);
@@ -695,6 +727,7 @@ export async function loadMrSnapshot(
       ...meta.base,
       sha: effectiveBaseSha,
     },
+    providerBaseSha: meta.base.sha,
     head: meta.head,
     files,
     fetchedAt: nowMs,

@@ -213,7 +213,7 @@ export function useMrLoader(params: {
           refresh,
           remoteFirst,
           expectedHeadSha: hydratePreview?.head.sha,
-          expectedBaseSha: hydratePreview?.base.sha,
+          expectedBaseSha: hydratePreview?.providerBaseSha ?? hydratePreview?.base.sha,
           signal: controller.signal,
           onEvent: (ev) => {
             if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
@@ -248,6 +248,7 @@ export function useMrLoader(params: {
                     title: ev.meta.title,
                     webUrl: ev.meta.webUrl,
                     base: ev.meta.base,
+                    providerBaseSha: ev.meta.providerBaseSha,
                     head: ev.meta.head,
                     files: [],
                     fetchedAt: Date.now(),

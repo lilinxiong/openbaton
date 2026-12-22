@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS mr_read_files (
 CREATE TABLE IF NOT EXISTS mr_file_index (
   canonical_url TEXT PRIMARY KEY,
   base_sha TEXT NOT NULL,
+  provider_base_sha TEXT,
+  source TEXT,
   head_sha TEXT NOT NULL,
   files_json TEXT NOT NULL,
   updated_at INTEGER NOT NULL
@@ -147,6 +149,10 @@ export function initMrStoreSchema(db: SqliteBackend): void {
     { name: "head_sha", type: "TEXT" },
     { name: "file_fingerprint", type: "TEXT" },
     { name: "source_engine_id", type: "TEXT" },
+  ]);
+  ensureTableColumns(db, "mr_file_index", [
+    { name: "provider_base_sha", type: "TEXT" },
+    { name: "source", type: "TEXT" },
   ]);
   ensureTableColumns(db, "mr_engine_reviews", [{ name: "prompt_hash", type: "TEXT" }]);
   ensureTableColumns(db, "mr_file_triage", [{ name: "prompt_version", type: "TEXT" }]);

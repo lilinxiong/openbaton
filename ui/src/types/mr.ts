@@ -61,6 +61,7 @@ export interface MrSnapshot {
   title: string;
   webUrl: string;
   base: MrCommitRef;
+  providerBaseSha?: string;
   head: MrCommitRef;
   files: MrFileDiff[];
   fetchedAt: number;
@@ -453,6 +454,7 @@ export interface MrLoadMeta {
   title: string;
   webUrl: string;
   base: MrCommitRef;
+  providerBaseSha?: string;
   head: MrCommitRef;
   repoFound: boolean;
   source: MrSnapshot["source"];
