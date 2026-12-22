@@ -189,7 +189,12 @@ export function requestMrRepositoryPreparation(
       if (localRepoStatus.state !== "aligned" || !localRepoStatus.repoDir) {
         throw new Error("Local repository is not aligned with the MR head");
       }
-      const notes = await initializeReviewRepo(localRepoStatus.repoDir, gitEnv, setStage, onProgress);
+      const notes = await initializeReviewRepo(localRepoStatus.repoDir, gitEnv, setStage, onProgress,
+        cached.auth.token ? {
+          remoteUrl: `https://${host}/${projectPath}.git`,
+          username: cached.snapshot.platform === "gitlab" ? "oauth2" : "x-access-token",
+          token: cached.auth.token,
+        } : undefined);
       const current = getCachedMrSnapshot(canonicalUrl, Date.now(), Number.POSITIVE_INFINITY);
       if (current && current.snapshot.head.sha === head.sha) {
         jobs.set(current, job);

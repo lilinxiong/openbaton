@@ -10,13 +10,40 @@ export function readmeNotes(file: string, text: string): string[] {
   return [file + "\n" + bounded + "\n\n[README truncated at 128 KiB]"];
 }
 
+interface LfsAuthentication {
+  remoteUrl: string;
+  username: string;
+  token: string;
+}
+
+// Git LFS includes GIT_* environment variables in diagnostic logs. Keep the
+// secret in a separate variable and supply it only through the credential pipe.
+const LFS_CREDENTIAL_HELPER = `!f() {
+  [ "$1" = get ] || return 0
+  protocol= host= remote_path=
+  while IFS= read -r line && [ -n "$line" ]; do
+    case "$line" in
+      protocol=*) protocol=\${line#protocol=} ;;
+      host=*) host=\${line#host=} ;;
+      path=*) remote_path=\${line#path=} ;;
+    esac
+  done
+  [ "$protocol" = https ] && [ "$host" = "$BATON_MR_LFS_HOST" ] || return 0
+  case "$remote_path" in
+    "$BATON_MR_LFS_PATH"|"$BATON_MR_LFS_PATH.git"|"$BATON_MR_LFS_PATH.git/info/lfs"|"$BATON_MR_LFS_PATH.git/info/lfs/"*) ;;
+    *) return 0 ;;
+  esac
+  printf 'username=%s\\npassword=%s\\n' "$BATON_MR_LFS_USERNAME" "$BATON_MR_LFS_TOKEN"
+}; f`;
+
 export async function initializeReviewRepo(
   cwd: string, env: NodeJS.ProcessEnv,
   onStage?: (stage: "readme" | "lfs") => void,
   onProgress?: (progress: GitProgress) => void,
+  auth?: LfsAuthentication,
 ): Promise<string[]> {
-  const run = (args: string[]) => runGitAsync(args, {
-    cwd, env: { ...env, GIT_SSH_COMMAND: "ssh -o BatchMode=yes", LC_ALL: "C", GIT_LFS_FORCE_PROGRESS: "1" },
+  const run = (args: string[], commandEnv = env) => runGitAsync(args, {
+    cwd, env: { ...commandEnv, GIT_SSH_COMMAND: "ssh -o BatchMode=yes", LC_ALL: "C", GIT_LFS_FORCE_PROGRESS: "1" },
     timeoutMs: 15 * 60_000,
     onProgress,
   });
@@ -31,11 +58,41 @@ export async function initializeReviewRepo(
   const lfs = await run(["grep", "-q", "-E", "filter=lfs([[:space:]]|$)", "HEAD", "--", ".gitattributes", ":(glob)**/.gitattributes"]);
   if (lfs.status === 0) {
     onStage?.("lfs");
-    for (const args of [["lfs", "install", "--local", "--skip-repo"], ["lfs", "pull", "origin"]]) {
-      if ((await run(args)).status !== 0) {
-        notes.push("⚠ git " + args.join(" ") + " failed");
-        break;
+    if ((await run(["lfs", "install", "--local", "--skip-repo"])).status !== 0) {
+      throw new Error("Git LFS initialization failed");
+    }
+    let pullArgs = ["lfs", "pull", "origin"];
+    let pullEnv = env;
+    if (auth && !/[\r\n\0]/.test(auth.token)) {
+      const origin = await run(["remote", "get-url", "origin"]);
+      const repoUrl = auth.remoteUrl.replace(/\.git$/, "");
+      if (origin.status === 0 && [repoUrl, `${repoUrl}.git`].includes(origin.stdout.trim())) {
+        const endpoint = `${repoUrl}.git/info/lfs`;
+        const parsed = new URL(repoUrl);
+        // Keep repository-supplied endpoint overrides away from the MR token.
+        // Reset inherited helpers to prevent recording the token in credential stores.
+        pullArgs = [
+          "-c", `lfs.url=${endpoint}`,
+          "-c", `remote.origin.lfsurl=${endpoint}`,
+          "-c", "credential.helper=",
+          "-c", "credential.useHttpPath=true",
+          "-c", `credential.${repoUrl}.helper=${LFS_CREDENTIAL_HELPER}`,
+          "-c", `credential.${repoUrl}.git.helper=${LFS_CREDENTIAL_HELPER}`,
+          ...pullArgs,
+        ];
+        pullEnv = {
+          ...env,
+          BATON_MR_LFS_HOST: parsed.host,
+          BATON_MR_LFS_PATH: parsed.pathname.slice(1),
+          BATON_MR_LFS_USERNAME: auth.username,
+          BATON_MR_LFS_TOKEN: auth.token,
+          GIT_TRACE: "0", GIT_TRANSFER_TRACE: "0", GIT_CURL_VERBOSE: "0",
+          GIT_TRACE_CURL: "0", GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0",
+        };
       }
+    }
+    if ((await run(pullArgs, pullEnv)).status !== 0) {
+      throw new Error("Git LFS download failed");
     }
   }
   return notes;

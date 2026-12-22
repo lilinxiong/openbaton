@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { it } from "bun:test";
-import { readmeNotes } from "../src/lib/mr/git/review-init.js";
+import { initializeReviewRepo, readmeNotes } from "../src/lib/mr/git/review-init.js";
 import { createGitProgressParser, runGit, type GitProgress } from "../src/lib/mr/git/exec.js";
 import { requestMrRepositoryPreparation, type MrPreparationStatus } from "../src/lib/mr/git/repo-preparation.js";
 import { setCachedMrSnapshot, type SnapshotCacheEntry } from "../src/lib/mr/export/snapshot-cache.js";
@@ -239,4 +239,68 @@ it("preserves README text without setup headings and bounds large documents at v
   const long = "a".repeat(128 * 1024 - 1) + "中" + "more content";
   const [note] = readmeNotes("README.md", long);
   assert.equal(note, "README.md\n" + "a".repeat(128 * 1024 - 1) + "\n\n[README truncated at 128 KiB]");
+});
+
+
+it("uses transient LFS credentials only for the matching HTTPS origin and reports pull failures", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-lfs-auth-"));
+  try {
+    const repo = path.join(root, "repo");
+    const executables = path.join(root, "bin");
+    fs.mkdirSync(repo);
+    fs.mkdirSync(executables);
+    const remote = `https://${host}/group/project.git`;
+    const env = {
+      ...process.env, HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_COUNT: "0", GIT_EXEC_PATH: executables,
+      BATON_TEST_EXPECTED_REMOTE: remote, BATON_TEST_LFS_MARKER: path.join(root, "result"),
+    };
+    const git = (...args: string[]) => {
+      const result = runGit(["-C", repo, ...args], { env });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git("init", "-b", "main");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.test");
+    git("remote", "add", "origin", remote);
+    const credentialStore = path.join(root, "credential-store");
+    git("config", "credential.helper", `store --file=${credentialStore}`);
+    git("config", "lfs.url", "https://other.example.test/lfs");
+    git("config", "remote.origin.lfsurl", "https://other.example.test/lfs");
+    fs.writeFileSync(path.join(repo, ".gitattributes"), "*.dat filter=lfs\n");
+    git("add", ".");
+    git("commit", "-m", "fixture");
+    fs.writeFileSync(path.join(executables, "git-lfs"), `#!/bin/sh
+set -eu
+[ "$1" = install ] && exit 0
+[ "$1" = pull ] && [ "$2" = origin ] || exit 1
+if [ -z "\${BATON_MR_LFS_TOKEN:-}" ]; then
+  printf unauthenticated > "$BATON_TEST_LFS_MARKER"
+  exit 0
+fi
+[ "$(git config --get lfs.url)" = "$BATON_TEST_EXPECTED_REMOTE/info/lfs" ]
+[ "$(git config --get remote.origin.lfsurl)" = "$BATON_TEST_EXPECTED_REMOTE/info/lfs" ]
+credentials=$(printf 'url=%s\\n\\n' "$BATON_TEST_EXPECTED_REMOTE" | git credential fill)
+case "$credentials" in *"password=$BATON_MR_LFS_TOKEN"*) ;; *) exit 1;; esac
+printf '%s\\n\\n' "$credentials" | git credential approve
+if printf 'url=https://other.example.test/lfs\\n\\n' | git credential fill >/dev/null 2>&1; then exit 1; fi
+if printf 'url=https://${host}/another/project.git\\n\\n' | git credential fill >/dev/null 2>&1; then exit 1; fi
+case "\${GIT_CONFIG_PARAMETERS:-}" in *"$BATON_MR_LFS_TOKEN"*) exit 1;; esac
+printf authenticated > "$BATON_TEST_LFS_MARKER"
+[ "\${BATON_TEST_LFS_FAIL:-0}" = 0 ]
+`, { mode: 0o700 });
+    const auth = { remoteUrl: remote, username: "oauth2", token: "fixture-lfs-token" };
+    await initializeReviewRepo(repo, env, undefined, undefined, auth);
+    assert.equal(fs.readFileSync(env.BATON_TEST_LFS_MARKER, "utf8"), "authenticated");
+    assert.equal(git("config", "--local", "--get", "lfs.url"), "https://other.example.test/lfs");
+    assert.ok(!fs.readFileSync(path.join(repo, ".git", "config"), "utf8").includes(auth.token));
+    assert.equal(fs.existsSync(credentialStore), false);
+    await assert.rejects(initializeReviewRepo(repo, { ...env, BATON_TEST_LFS_FAIL: "1" }, undefined, undefined, auth), /Git LFS download failed/);
+    git("remote", "set-url", "origin", `https://${host}/another/project.git`);
+    await initializeReviewRepo(repo, env, undefined, undefined, auth);
+    assert.equal(fs.readFileSync(env.BATON_TEST_LFS_MARKER, "utf8"), "unauthenticated");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
