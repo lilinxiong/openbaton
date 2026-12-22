@@ -7,7 +7,7 @@ type PlannerActivity = Extract<ReviewStreamEvent, { type: "planner_activity" }>;
 
 type PlanState =
   | (Extract<ReviewStreamEvent, { type: "planner_start" }>
-      & Pick<PlannerActivity, "phase" | "outputChars">
+      & Pick<PlannerActivity, "phase" | "outputChars" | "outputTokensPerSecond" | "outputSpeedEstimated">
       & { startedAt: number; lastActivityAt?: number })
   | Extract<ReviewStreamEvent, { type: "planner_error" }>
   | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string>; synthesis?: string }
@@ -25,7 +25,10 @@ export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): Plan
         ...state,
         phase: event.phase ?? state.phase,
         outputChars: event.outputChars ?? state.outputChars,
-        lastActivityAt: event.lastResponseAt ?? (event.phase ? state.lastActivityAt : Date.now()),
+        outputTokensPerSecond: event.outputTokensPerSecond === undefined ? state.outputTokensPerSecond : event.outputTokensPerSecond,
+        outputSpeedEstimated: event.outputSpeedEstimated ?? state.outputSpeedEstimated,
+        lastActivityAt: event.phase === "waiting" ? event.lastResponseAt
+          : event.lastResponseAt ?? (event.phase ? state.lastActivityAt : Date.now()),
       };
     case "planner_error":
       return event;
@@ -76,6 +79,11 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
       <div>{t(state.phase === "generating" ? "plannerGenerating" : state.phase === "validating" ? "plannerValidating" : "plannerWaitingResponse")}</div>
       <progress style={{ width: "100%" }} aria-label={t("plannerLabel")} />
       <div class="field-hint">{t("plannerOutputChars", { count: state.outputChars ?? 0 })}</div>
+      {state.outputTokensPerSecond != null && Number.isFinite(state.outputTokensPerSecond)
+        && state.outputTokensPerSecond > 0 && state.outputTokensPerSecond <= 10_000 &&
+        <div class="field-hint">{t(state.outputSpeedEstimated ? "plannerEstimatedOutputSpeed" : "plannerOutputSpeed", {
+          count: state.outputTokensPerSecond,
+        })}</div>}
       <PlannerElapsed key={state.startedAt} state={state} t={t} />
     </div>;
   }

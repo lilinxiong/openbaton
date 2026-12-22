@@ -179,6 +179,8 @@ export interface InvokeReviewEngineOptions {
   canonicalUrl?: string;
   outputMode?: "json" | "ndjson";
   onTextChunk?: (chunk: string) => void;
+  onAttemptStart?: () => void;
+  onOutputUsage?: (outputTokens: number, reasoningTokens?: number) => void;
   onActivity?: () => void;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;

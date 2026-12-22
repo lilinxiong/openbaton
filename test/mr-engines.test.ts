@@ -253,6 +253,38 @@ describe("MR engine SSE keep-alive comment handling and transient retries", () =
     assert.deepEqual(result.parsed, { ok: true });
   });
 
+
+  it("reports streaming usage and separates API attempts", async () => {
+    const attempts: number[] = [];
+    const usage: [number, number | undefined][] = [];
+    const chunks: string[] = [];
+    let calls = 0;
+    const response = await invokeApiKeyEngine({
+      engine: makeMimoEngine(), config: makeTestConfig(),
+      secrets: { engineApiKeys: { mimo: "test-key" }, hostCookies: {}, hostTokens: {} },
+      systemPrompt: "sys", userPrompt: "usr",
+      jsonSchema: { type: "object", properties: { ok: { type: "boolean" } } },
+      onAttemptStart: () => attempts.push(calls),
+      onTextChunk: chunk => chunks.push(chunk),
+      onOutputUsage: (output, reasoning) => usage.push([output, reasoning]),
+      fetchOverride: async () => {
+        calls++;
+        if (calls === 1) return new Response("Unavailable", { status: 503 });
+        const event = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+        return new Response([
+          event({ choices: [{ index: 0, delta: { content: '{"ok":' } }] }),
+          event({ choices: [{ index: 0, delta: { content: 'true}' }, finish_reason: "stop" }] }),
+          event({ choices: [], usage: { prompt_tokens: 2, completion_tokens: 15, total_tokens: 17, completion_tokens_details: { reasoning_tokens: 5 } } }),
+          "data: [DONE]\n\n",
+        ].join(""), { headers: { "Content-Type": "text/event-stream" } });
+      },
+    });
+    assert.deepEqual(response.parsed, { ok: true });
+    assert.deepEqual(attempts, [0, 1]);
+    assert.deepEqual(chunks, ['{"ok":', 'true}']);
+    assert.deepEqual(usage, [[15, 5]]);
+  });
+
   it("invokeApiKeyEngine preserves HTTP 400 temperature retry", async () => {
     clearOpenAiTemperatureCompatCache();
     const seenTemperatures: Array<unknown> = [];

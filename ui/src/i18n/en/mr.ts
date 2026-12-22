@@ -329,6 +329,8 @@ export const enMr: Record<string, string> = {
   plannerGenerating: "Generating plan",
   plannerValidating: "Validating plan",
   plannerOutputChars: "Output characters: {count}",
+  plannerOutputSpeed: "Output speed: {count} tok/s",
+  plannerEstimatedOutputSpeed: "Output speed: ≈{count} tok/s",
   plannerElapsed: "Elapsed {seconds}s",
   plannerLastActivity: "Last response {seconds}s ago",
   plannerRunning: "Planning {count} files · {provider} / {model}",

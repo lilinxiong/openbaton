@@ -58,6 +58,7 @@ it("counts a JSON response when the CLI returns only stdout", async () => {
   for await (const _ of stream) {}
   expect(events.filter(event => event.type === "planner_activity").map(event => event.outputChars))
     .toEqual([0, stdout.length, stdout.length]);
+  expect(events.filter(event => event.type === "planner_activity").every(event => event.outputTokensPerSecond === null)).toBe(true);
 });
 
 it("cancels a pending planner without emitting queued activity or completion", async () => {
@@ -74,4 +75,23 @@ it("cancels a pending planner without emitting queued activity or completion", a
   controller.abort();
   await expect(stream.next()).rejects.toMatchObject({ name: "AbortError" });
   expect(events.map(event => event.type)).toEqual(["planner_start", "planner_activity", "planner_activity"]);
+});
+
+
+it("estimates decode throughput from spaced output chunks, excluding the initial wait", async () => {
+  const { stream, events } = stage(async request => {
+    await Bun.sleep(300);
+    request.onStdoutChunk?.(stdout.slice(0, 5));
+    await Bun.sleep(150);
+    request.onStdoutChunk?.(stdout.slice(5));
+    return result;
+  });
+  for await (const _ of stream) {}
+  const activities = events.filter(event => event.type === "planner_activity");
+  expect(activities[0].outputTokensPerSecond).toBeNull();
+  expect(activities[1].outputTokensPerSecond).toBeNull();
+  const final = activities.at(-1)!;
+  expect(final.outputSpeedEstimated).toBe(true);
+  expect(final.outputTokensPerSecond!).toBeGreaterThan(100);
+  expect(final.outputTokensPerSecond!).toBeLessThan(300);
 });

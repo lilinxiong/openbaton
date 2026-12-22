@@ -31,13 +31,25 @@ export async function* runPlannerStage(params: {
   let lastEventAt = 0;
   let lastResponseAt: number | undefined;
   let outputChars = 0;
+  let outputBytes = 0;
+  let firstOutputAt: number | undefined;
+  let latestOutputAt: number | undefined;
+  let measuredTokens: number | undefined;
+  const speed = () => {
+    if (firstOutputAt === undefined || latestOutputAt === undefined) return null;
+    const elapsed = latestOutputAt - firstOutputAt;
+    const rate = (measuredTokens ?? outputBytes / 4) * 1_000 / elapsed;
+    return elapsed >= 100 && Number.isFinite(rate) && rate > 0 && rate <= 10_000
+      ? Math.round(rate) || null : null;
+  };
   let phase: "waiting" | "generating" | "validating" = "waiting";
   const flush = () => {
     clearTimeout(trailing);
     trailing = undefined;
     if (signal.aborted) return;
     lastEventAt = Date.now();
-    activity.push({ type: "planner_activity", phase, outputChars, lastResponseAt });
+    activity.push({ type: "planner_activity", phase, outputChars, lastResponseAt,
+      outputTokensPerSecond: speed(), outputSpeedEstimated: measuredTokens === undefined });
   };
   const report = () => {
     if (signal.aborted || trailing) return;
@@ -54,10 +66,31 @@ export async function* runPlannerStage(params: {
     report();
   };
   const onTextChunk = (chunk: string) => {
+    if (!chunk) return;
     outputChars += chunk.length;
+    outputBytes += Buffer.byteLength(chunk);
+    latestOutputAt = performance.now();
+    firstOutputAt ??= latestOutputAt;
     lastResponseAt = Date.now();
     if (phase !== "generating") setPhase("generating");
     else report();
+  };
+  const resetOutput = () => {
+    outputChars = 0;
+    outputBytes = 0;
+    firstOutputAt = undefined;
+    latestOutputAt = undefined;
+    measuredTokens = undefined;
+    lastResponseAt = undefined;
+    setPhase("waiting");
+  };
+  const onOutputUsage = (outputTokens: number, reasoningTokens = 0) => {
+    if (!Number.isFinite(outputTokens) || !Number.isFinite(reasoningTokens) || reasoningTokens < 0) return;
+    const tokens = outputTokens - reasoningTokens;
+    if (firstOutputAt === undefined || latestOutputAt === firstOutputAt || !Number.isFinite(tokens) || tokens <= 0) return;
+    measuredTokens = tokens;
+    latestOutputAt = performance.now();
+    report();
   };
   try {
     throwIfAborted(options.signal);
@@ -110,17 +143,21 @@ export async function* runPlannerStage(params: {
       signal,
       onValidating: () => setPhase("validating"),
       invoke: async request => {
-        setPhase("waiting");
-        const before = outputChars;
+        resetOutput();
         const response = await invokeReviewEngine({
           engine, strictModel: true, config: options.config, secrets: options.secrets,
           systemPrompt: request.systemPrompt,
           userPrompt: request.prompt, jsonSchema: request.schema,
-          disableTimeouts: true, onActivity, onTextChunk, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
+          disableTimeouts: true, onActivity, onTextChunk, onOutputUsage, onAttemptStart: () => {
+            if (outputChars > 0 || lastResponseAt !== undefined) resetOutput();
+          }, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
           baseSha: options.baseSha, headSha: options.headSha, outputMode: "json", signal: request.signal,
           env: options.env, cliRunnerOverride: options.cliRunnerOverride, fetchOverride: options.fetchOverride,
         });
-        if (outputChars === before && response.rawText) onTextChunk(response.rawText);
+        if (outputChars === 0 && response.rawText) onTextChunk(response.rawText);
+        if (measuredTokens === undefined && firstOutputAt !== undefined && latestOutputAt !== firstOutputAt) {
+          latestOutputAt = performance.now();
+        }
         return response.parsed;
       },
     });

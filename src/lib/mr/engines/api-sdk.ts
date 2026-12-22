@@ -258,6 +258,7 @@ export async function invokeApiKeyEngine(
   };
 
   const executeAttempt = async (temperature: number | undefined): Promise<string> => {
+    options.onAttemptStart?.();
     const attemptState: AttemptFailureState = {};
     const sdkFetch = createSdkFetch({
       protocol,
@@ -305,6 +306,9 @@ export async function invokeApiKeyEngine(
               streamedText += part.text;
               options.onTextChunk?.(part.text);
             }
+          } else if (part.type === "finish") {
+            const { outputTokens, outputTokenDetails } = part.totalUsage;
+            if (outputTokens !== undefined) options.onOutputUsage?.(outputTokens, outputTokenDetails?.reasoningTokens);
           } else if (part.type === "error") {
             if (streamedText && isMissingFinishReasonStreamError(part.error)) {
               continue;

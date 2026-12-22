@@ -59,7 +59,7 @@ export interface BuildHunkBatchesOptions {
 
 export type ReviewStreamEvent =
   | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
-  | { type: "planner_activity"; phase?: "waiting" | "generating" | "validating"; outputChars?: number; lastResponseAt?: number }
+  | { type: "planner_activity"; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number }
   | { type: "planner_done"; plan: ReviewPlan }
   | { type: "planner_error"; error: string }
   | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }

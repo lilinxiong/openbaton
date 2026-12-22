@@ -157,3 +157,18 @@ test("funnel follows the current stage until an available tab is selected manual
   assert.equal(resolveFunnelTabs({ ...deep, manualTab: "planner", showPlannerStage: false }).activeTab, "deep");
   assert.equal(resolveFunnelTabs({ ...deep, manualTab: "synthesis", showSynthesisStage: false }).activeTab, "deep");
 });
+
+
+test("planner renders estimated and measured throughput and clears it when an attempt restarts", () => {
+  const start = nextReviewPlan(null, { type: "planner_start", totalFiles: 3, providerId: "provider", model: "model" });
+  const estimated = nextReviewPlan(start, { type: "planner_activity", phase: "generating", outputTokensPerSecond: 45, outputSpeedEstimated: true });
+  const measured = nextReviewPlan(estimated, { type: "planner_activity", phase: "validating", outputTokensPerSecond: 47, outputSpeedEstimated: false });
+  const reset = nextReviewPlan(measured, { type: "planner_activity", phase: "waiting", outputTokensPerSecond: null });
+  for (const lang of ["en", "zh-CN"] as const) {
+    const t = createTranslator(lang);
+    const render = (state: typeof start) => JSON.stringify(ReviewPlanPanel({ state, t, covered: () => false, onSelect: () => {} }));
+    assert.ok(render(estimated).includes(t("plannerEstimatedOutputSpeed", { count: 45 })));
+    assert.ok(render(measured).includes(t("plannerOutputSpeed", { count: 47 })));
+    assert.ok(!render(reset).includes("tok/s"));
+  }
+});
