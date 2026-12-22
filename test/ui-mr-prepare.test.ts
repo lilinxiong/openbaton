@@ -93,7 +93,7 @@ describe("Remote-first MR preparation", () => {
   });
 });
 
-import { renderPrepareMarkdown, splitPrepareNote } from "../ui/src/components/mr/workspace/prepareNotesMarkdown";
+import { isPrepareMarkdownFilename, isPrepareSetupHeading, renderPrepareMarkdown, splitPrepareNote } from "../ui/src/components/mr/workspace/prepareNotesMarkdown";
 
 describe("Repository preparation notes Markdown", () => {
   test("renders the README heading and pins repository-relative links", () => {
@@ -115,5 +115,21 @@ describe("Repository preparation notes Markdown", () => {
     expect(html).not.toContain('href="data:');
     expect(html).not.toContain('href="//evil.test');
     expect(html).toContain('href="https://example.org/a"');
+  });
+});
+
+describe("Full preparation README", () => {
+  test("retains preceding content and recognizes setup headings", () => {
+    const note = splitPrepareNote("README.md\n# Introduction\nProject introduction\n## Environments/Setup\nFollow the setup guide.\n## Usage\nUsage instructions")!;
+    const html = renderPrepareMarkdown(note.markdown, snapshot, note.filename);
+    expect(html).toContain("<h1>Introduction</h1>");
+    expect(html).toContain("<h2>Environments/Setup</h2>");
+    expect(html).toContain("<h2>Usage</h2>");
+    expect(isPrepareSetupHeading("Introduction")).toBe(false);
+    expect(isPrepareSetupHeading("Environments/Setup")).toBe(true);
+    expect(isPrepareSetupHeading("快速开始")).toBe(true);
+    expect(isPrepareMarkdownFilename("README.md")).toBe(true);
+    expect(isPrepareMarkdownFilename("README.txt")).toBe(false);
+    expect(isPrepareMarkdownFilename("README.rst")).toBe(false);
   });
 });

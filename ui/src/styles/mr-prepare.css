@@ -14,13 +14,19 @@
       color: var(--text-muted);
     }
     .mr-prepare-notes-body {
-      max-height: min(42vh, 340px);
+      max-height: min(26vh, 220px);
       min-width: 0;
-      overflow: auto;
+      overflow-y: auto;
+      overflow-x: hidden;
       overscroll-behavior: contain;
       margin-top: 8px;
       padding-right: 8px;
       scrollbar-gutter: stable;
+      scrollbar-width: auto;
+      scrollbar-color: var(--border-strong) transparent;
+      -webkit-overflow-scrolling: touch;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
     }
     .mr-prepare-progress, .mr-prepare-completed {
       align-items: center;
@@ -63,3 +69,7 @@
       overflow: auto;
     }
 
+    .mr-prepare-plain-text {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }

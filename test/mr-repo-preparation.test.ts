@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { it } from "bun:test";
+import { readmeNotes } from "../src/lib/mr/git/review-init.js";
 import { createGitProgressParser, runGit, type GitProgress } from "../src/lib/mr/git/exec.js";
 import { requestMrRepositoryPreparation, type MrPreparationStatus } from "../src/lib/mr/git/repo-preparation.js";
 import { setCachedMrSnapshot, type SnapshotCacheEntry } from "../src/lib/mr/export/snapshot-cache.js";
@@ -93,7 +94,7 @@ it("clones the SSH MR in the configured workspace and updates the cached reposit
     const next = await waitForJob(() => requestMrRepositoryPreparation(updated, [workspace], hookEnv));
     assert.equal(next.state, "ready", next.error);
     assert.equal(next.localRepoStatus?.localHeadSha, updated.snapshot.head.sha);
-    assert.deepEqual(next.notes, ["README.md\n## Setup\nmake init"]);
+    assert.deepEqual(next.notes, ["README.md\n# Repo\n## Setup\nmake init\n## Other\nignored"]);
     assert.equal(entry.repoDir, updated.repoDir);
     assert.equal(fs.existsSync(hookMarker), false);
     assert.equal(checkoutGit("config", "--local", "--get", "core.hooksPath").stdout.trim(), hookDirectory);
@@ -229,4 +230,13 @@ it("parses numeric progress across chunk boundaries without forwarding raw Git o
     { percent: 33, progressKind: "lfs" },
     { percent: 100, progressKind: "checkout" },
   ]);
+});
+
+
+it("preserves README text without setup headings and bounds large documents at valid UTF-8 boundaries", () => {
+  const raw = "A plain-text README\nInstructions follow.\n";
+  assert.deepEqual(readmeNotes("README.txt", raw), ["README.txt\n" + raw]);
+  const long = "a".repeat(128 * 1024 - 1) + "中" + "more content";
+  const [note] = readmeNotes("README.md", long);
+  assert.equal(note, "README.md\n" + "a".repeat(128 * 1024 - 1) + "\n\n[README truncated at 128 KiB]");
 });

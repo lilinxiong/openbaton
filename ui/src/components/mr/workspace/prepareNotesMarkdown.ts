@@ -33,3 +33,11 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, renderer) => {
 export function renderPrepareMarkdown(source: string, snapshot: MrSnapshot, filename: string): string {
   return markdown.render(source, { snapshot, filename });
 }
+
+export function isPrepareSetupHeading(text: string): boolean {
+  return /(?:\b(?:init(?:ialization)?|setup|set up|getting started|quick start|install(?:ation)?|bootstrap)\b|初始化|快速开始|环境搭建|环境配置|安装)/i.test(text);
+}
+
+export function isPrepareMarkdownFilename(filename: string): boolean {
+  return /^readme(?:\.md)?$/i.test(filename);
+}
