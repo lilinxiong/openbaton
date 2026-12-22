@@ -1,4 +1,5 @@
 /** @jsxImportSource preact */
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { formatFetchedAt } from "../i18n";
 import type { ApiProviderStatus, BannerType, TranslateFn, UiLang } from "../types";
 import { normalizeProvidersCollection } from "./providers/draftHelpers";
@@ -25,90 +26,121 @@ export function ProvidersView({
 }: ProvidersViewProps) {
   const ctrl = useProvidersController({ token, t, onProvidersChanged, onBanner });
 
-  return (
-    <div class="content-container providers-view" id="providers-view">
-      <div class="card">
-        <div class="card-header" style={{ marginBottom: 0 }}>
-          <div>
-            <h2 class="card-title">{t("providersTitle")}</h2>
-            <div class="card-subtitle">{t("providersSubtitle")}</div>
-          </div>
-        </div>
-      </div>
+  const workbench = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLDialogElement>(null);
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    if (!workbench.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setCompact(entry.contentRect.width <= 760));
+    observer.observe(workbench.current);
+    return () => observer.disconnect();
+  }, []);
 
-      <div
-        class={`plugin-disclaimer-card${ctrl.hasAcceptedDisclaimer ? " is-accepted" : ""}`}
-        id="provider-disclaimer-card"
-      >
-        {ctrl.hasAcceptedDisclaimer ? (
-          <>
-            <div class="plugin-disclaimer-compact-row">
-              <span
-                class="plugin-disclaimer-compact-text"
-                id="provider-disclaimer-accepted-badge"
-              >
-                {t("providerDisclaimerAcceptedCompact", {
-                  time: formatFetchedAt(ctrl.disclaimerAcceptedAt, lang) || ctrl.disclaimerAcceptedAt,
-                })}
-              </span>
-              <button
-                type="button"
-                class="plugin-disclaimer-toggle-btn"
-                id="btn-provider-disclaimer-toggle"
-                aria-expanded={ctrl.disclaimerExpanded}
-                onClick={() => ctrl.setDisclaimerExpanded((v) => !v)}
-              >
-                [
-                {ctrl.disclaimerExpanded
-                  ? t("disclaimerHideDetailsBtn")
-                  : t("disclaimerShowDetailsBtn")}{" "}
-                {ctrl.disclaimerExpanded ? "▴" : "▾"}]
-              </button>
-            </div>
-            {ctrl.disclaimerExpanded && (
+  const sidebar = (
+    <ProviderSidebarList
+      t={t}
+      providers={ctrl.providers}
+      loading={ctrl.loading}
+      selectedId={ctrl.selectedId}
+      draft={ctrl.draft}
+      togglingIds={ctrl.togglingIds}
+      toggleError={ctrl.toggleError}
+      balanceByProviderId={ctrl.balanceByProviderId}
+      onDismissToggleError={() => ctrl.setToggleError(null)}
+      onSelectProvider={(provider) => {
+        ctrl.selectExistingProvider(provider);
+        picker.current?.close();
+      }}
+      onToggleEnabled={(provider, nextEnabled) => void ctrl.handleToggleProviderEnabled(provider, nextEnabled)}
+      onQuickAddPreset={(preset) => {
+        ctrl.handleQuickAddPreset(preset);
+        picker.current?.close();
+      }}
+    />
+  );
+
+  return (
+    <div class="management-page providers-view" id="providers-view">
+      <div class="providers-page-top">
+        <header class="management-heading">
+          <h1>{t("providersTitle")}</h1>
+          <p>{t("providersSubtitle")}</p>
+        </header>
+
+        <div
+          class={`plugin-disclaimer-card${ctrl.hasAcceptedDisclaimer ? " is-accepted" : ""}`}
+          id="provider-disclaimer-card"
+        >
+          {ctrl.hasAcceptedDisclaimer ? (
+            <>
+              <div class="plugin-disclaimer-compact-row">
+                <span
+                  class="plugin-disclaimer-compact-text"
+                  id="provider-disclaimer-accepted-badge"
+                >
+                  {t("providerDisclaimerAcceptedCompact", {
+                    time: formatFetchedAt(ctrl.disclaimerAcceptedAt, lang) || ctrl.disclaimerAcceptedAt,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  class="plugin-disclaimer-toggle-btn"
+                  id="btn-provider-disclaimer-toggle"
+                  aria-expanded={ctrl.disclaimerExpanded}
+                  onClick={() => ctrl.setDisclaimerExpanded((v) => !v)}
+                >
+                  [
+                  {ctrl.disclaimerExpanded
+                    ? t("disclaimerHideDetailsBtn")
+                    : t("disclaimerShowDetailsBtn")}{" "}
+                  {ctrl.disclaimerExpanded ? "▴" : "▾"}]
+                </button>
+              </div>
+              {ctrl.disclaimerExpanded && (
+                <ul class="plugin-disclaimer-list">
+                  <li>{t("providerDisclaimerP1")}</li>
+                  <li>{t("providerDisclaimerP2")}</li>
+                  <li>{t("providerDisclaimerP3")}</li>
+                </ul>
+              )}
+            </>
+          ) : (
+            <>
+              <div class="plugin-disclaimer-header">
+                <span class="dot warn" aria-hidden="true" />
+                <h4 class="plugin-section-title">{t("providerDisclaimerTitle")}</h4>
+              </div>
               <ul class="plugin-disclaimer-list">
                 <li>{t("providerDisclaimerP1")}</li>
                 <li>{t("providerDisclaimerP2")}</li>
                 <li>{t("providerDisclaimerP3")}</li>
               </ul>
-            )}
-          </>
-        ) : (
-          <>
-            <div class="plugin-disclaimer-header">
-              <span class="dot warn" aria-hidden="true" />
-              <h4 class="plugin-section-title">{t("providerDisclaimerTitle")}</h4>
-            </div>
-            <ul class="plugin-disclaimer-list">
-              <li>{t("providerDisclaimerP1")}</li>
-              <li>{t("providerDisclaimerP2")}</li>
-              <li>{t("providerDisclaimerP3")}</li>
-            </ul>
-            <div class="plugin-disclaimer-ack-row">
-              <label class="plugin-confirm-checkbox-row" htmlFor="chk-provider-disclaimer">
-                <input
-                  id="chk-provider-disclaimer"
-                  type="checkbox"
-                  checked={ctrl.disclaimerChecked}
-                  disabled={ctrl.saving}
-                  onChange={(e) =>
-                    ctrl.setDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
-                  }
-                />
-                <span>{t("providerDisclaimerCheckbox")}</span>
-              </label>
-              <button
-                type="button"
-                class="btn btn-sm btn-primary"
-                id="btn-provider-accept-disclaimer"
-                disabled={!ctrl.disclaimerChecked || ctrl.saving}
-                onClick={() => void ctrl.handleAcceptDisclaimer()}
-              >
-                {t("providerDisclaimerAcceptBtn")}
-              </button>
-            </div>
-          </>
-        )}
+              <div class="plugin-disclaimer-ack-row">
+                <label class="plugin-confirm-checkbox-row" htmlFor="chk-provider-disclaimer">
+                  <input
+                    id="chk-provider-disclaimer"
+                    type="checkbox"
+                    checked={ctrl.disclaimerChecked}
+                    disabled={ctrl.saving}
+                    onChange={(e) =>
+                      ctrl.setDisclaimerChecked((e.currentTarget as HTMLInputElement).checked)
+                    }
+                  />
+                  <span>{t("providerDisclaimerCheckbox")}</span>
+                </label>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-primary"
+                  id="btn-provider-accept-disclaimer"
+                  disabled={!ctrl.disclaimerChecked || ctrl.saving}
+                  onClick={() => void ctrl.handleAcceptDisclaimer()}
+                >
+                  {t("providerDisclaimerAcceptBtn")}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {ctrl.loadError && (
@@ -120,23 +152,31 @@ export function ProvidersView({
         </div>
       )}
 
-      <div class="providers-workbench">
-        <ProviderSidebarList
-          t={t}
-          providers={ctrl.providers}
-          loading={ctrl.loading}
-          selectedId={ctrl.selectedId}
-          draft={ctrl.draft}
-          togglingIds={ctrl.togglingIds}
-          toggleError={ctrl.toggleError}
-          balanceByProviderId={ctrl.balanceByProviderId}
-          onDismissToggleError={() => ctrl.setToggleError(null)}
-          onSelectProvider={ctrl.selectExistingProvider}
-          onToggleEnabled={(provider, nextEnabled) => void ctrl.handleToggleProviderEnabled(provider, nextEnabled)}
-          onQuickAddPreset={ctrl.handleQuickAddPreset}
-        />
+      <div class="providers-workbench" ref={workbench}>
+        {compact ? (
+          <>
+            <button type="button" class="btn provider-picker-trigger" aria-haspopup="dialog"
+              onClick={() => picker.current?.showModal()}>
+              {t("providersChoose")} ({ctrl.providers.length}) ▾
+            </button>
+            <dialog class="provider-picker" ref={picker} aria-label={t("providersChoose")}
+              onClick={(event) => {
+                if (event.target === event.currentTarget) picker.current?.close();
+              }}>
+              <div class="provider-picker-bar">
+                <strong>{t("providersChoose")}</strong>
+                <button class="btn btn-sm" type="button" onClick={() => picker.current?.close()}>
+                  {t("dismiss")}
+                </button>
+              </div>
+              {sidebar}
+            </dialog>
+          </>
+        ) : sidebar}
 
         <ProviderEditorForm
+          key={ctrl.selectedId ?? "new"}
+          compact={compact}
           lang={lang}
           t={t}
           providers={ctrl.providers}

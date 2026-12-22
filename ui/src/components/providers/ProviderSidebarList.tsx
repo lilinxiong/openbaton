@@ -90,32 +90,6 @@ export function ProviderSidebarList({
                   <div class="provider-list-item-top">
                     <strong class="provider-list-name">{p.name}</strong>
                     <span class="provider-list-item-controls">
-                      {cardQuotas.length > 1 ? (
-                        cardQuotas.map((q) => (
-                          <span
-                            key={q.name}
-                            class={`provider-balance-pill ${quotaSeverityClass(q.usedPercent)}`}
-                            title={`${q.name}: ${t("providerQuotaUsedPct", { pct: q.usedPercent })}`}
-                          >
-                            {`${formatQuotaWindowShortLabel(q.name)} ${q.usedPercent}%`}
-                          </span>
-                        ))
-                      ) : cardQuotas.length === 1 ? (
-                        <span
-                          class={`provider-balance-pill ${quotaSeverityClass(cardQuotas[0].usedPercent)}`}
-                          title={`${cardQuotas[0].name}: ${t("providerQuotaUsedPct", { pct: cardQuotas[0].usedPercent })}`}
-                        >
-                          {bal?.planCode
-                            ? `${bal.planCode.toLowerCase()} · ${cardQuotas[0].usedPercent}%`
-                            : t("providerQuotaUsedShort", { pct: cardQuotas[0].usedPercent })}
-                        </span>
-                      ) : primaryBal ? (
-                        <span
-                          class={`provider-balance-pill ${bal?.isAvailable === false ? "is-empty" : "is-ok"}`}
-                        >
-                          {formatCurrencyAmount(primaryBal.currency, primaryBal.totalBalance)}
-                        </span>
-                      ) : null}
                       <span
                         class={`dot ${p.hasApiKey ? "on" : "warn"}`}
                         title={
@@ -145,6 +119,36 @@ export function ProviderSidebarList({
                       </label>
                     </span>
                   </div>
+                  {(cardQuotas.length > 0 || primaryBal) && (
+                    <div class="provider-list-balance">
+                      {cardQuotas.length > 1 ? (
+                        cardQuotas.map((q) => (
+                          <span
+                            key={q.name}
+                            class={`provider-balance-pill ${quotaSeverityClass(q.usedPercent)}`}
+                            title={`${q.name}: ${t("providerQuotaUsedPct", { pct: q.usedPercent })}`}
+                          >
+                            {`${formatQuotaWindowShortLabel(q.name)} ${q.usedPercent}%`}
+                          </span>
+                        ))
+                      ) : cardQuotas.length === 1 ? (
+                        <span
+                          class={`provider-balance-pill ${quotaSeverityClass(cardQuotas[0].usedPercent)}`}
+                          title={`${cardQuotas[0].name}: ${t("providerQuotaUsedPct", { pct: cardQuotas[0].usedPercent })}`}
+                        >
+                          {bal?.planCode
+                            ? `${bal.planCode.toLowerCase()} · ${cardQuotas[0].usedPercent}%`
+                            : t("providerQuotaUsedShort", { pct: cardQuotas[0].usedPercent })}
+                        </span>
+                      ) : primaryBal ? (
+                        <span
+                          class={`provider-balance-pill ${bal?.isAvailable === false ? "is-empty" : "is-ok"}`}
+                        >
+                          {formatCurrencyAmount(primaryBal.currency, primaryBal.totalBalance)}
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
                   <div class="provider-list-item-meta">
                     <span class="badge mono">{p.id}</span>
                     <span class="badge">{p.protocol}</span>

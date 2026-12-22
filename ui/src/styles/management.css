@@ -1,0 +1,76 @@
+/* Size both management views from the space left by the app navigation. */
+.management-page {
+  container: management / inline-size;
+  width: 100%;
+  min-width: 0;
+  max-width: 1920px;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.management-heading h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+}
+
+.management-heading p {
+  margin: 5px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.management-page .plugin-disclaimer-compact-row {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 4px 10px;
+}
+
+.management-page .plugin-disclaimer-toggle-btn {
+  color: var(--accent);
+  font-size: 12px;
+  padding: 4px 6px;
+}
+
+.management-page .plugin-disclaimer-card.is-accepted {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.management-page .plugin-disclaimer-list {
+  max-width: 90ch;
+  overflow-wrap: anywhere;
+}
+
+.providers-page-top {
+  display: grid;
+  gap: 12px;
+}
+
+@container management (min-width: 860px) {
+  .providers-page-top:has(.is-accepted) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 24px;
+  }
+
+  .providers-page-top .is-accepted {
+    display: contents;
+  }
+
+  .providers-page-top .plugin-disclaimer-list {
+    grid-column: 1 / -1;
+  }
+}
+
+@container management (max-width: 760px) {
+  .management-heading p {
+    display: none;
+  }
+}

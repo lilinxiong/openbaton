@@ -1,6 +1,8 @@
 export const enProviders: Record<string, string> = {
   providersTitle: "Global API Providers",
-  providersSubtitle: "Configure third-party API providers, model pools, and 5 work-mode model allocations (execution / implementation / investigation / review / triage).",
+  providersSubtitle: "Manage provider connections, model pools and model priorities for each work mode.",
+  providerConnectionSettings: "Connection settings",
+  providersChoose: "Switch or add provider",
   providersListTitle: "Configured Providers",
   providersQuickAddTitle: "Quick-Add Preset",
   providersEmptyList: "No providers configured yet. Click a preset below to add one.",

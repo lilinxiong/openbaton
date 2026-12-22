@@ -1,5 +1,5 @@
 /** @jsxImportSource preact */
-import type { Dispatch, StateUpdater } from "preact/hooks";
+import { useState, type Dispatch, type StateUpdater } from "preact/hooks";
 import { ProxyFieldsForm } from "../ProxyFieldsForm";
 import { formatFetchedAt } from "../../i18n";
 import type {
@@ -25,6 +25,7 @@ import {
 } from "./presets";
 
 interface ProviderEditorFormProps {
+  compact?: boolean;
   lang: UiLang;
   t: TranslateFn;
   providers: ApiProviderStatus[];
@@ -60,6 +61,7 @@ interface ProviderEditorFormProps {
 }
 
 export function ProviderEditorForm({
+  compact,
   lang,
   t,
   providers,
@@ -93,6 +95,7 @@ export function ProviderEditorForm({
   onToggleModeModel,
   onMoveModeModel,
 }: ProviderEditorFormProps) {
+  const [showConnection, setShowConnection] = useState(false);
   if (!draft) {
     return (
       <div class="providers-detail-col">
@@ -104,6 +107,7 @@ export function ProviderEditorForm({
   }
 
   const proxyError = validateProviderProxy(draft.proxy, t, draft.base_url);
+  const collapsible = compact && !draft.isNew && !proxyError && statusNotice?.type !== "error" && !!draft.id.trim() && !!draft.base_url.trim();
   const supportsBal = providerSupportsBalanceUi(draft);
   const bal = balanceByProviderId[draft.id];
   const consoleUrl = bal?.consoleUrl || resolveConsoleUrlUi(draft, presets);
@@ -241,7 +245,15 @@ export function ProviderEditorForm({
           </div>
         )}
 
-        <div class="form-grid">
+        {collapsible && (
+          <button type="button" class="btn btn-sm provider-connection-toggle"
+            aria-expanded={showConnection} aria-controls="provider-connection-fields"
+            onClick={() => setShowConnection(!showConnection)}>
+            {t("providerConnectionSettings")} {showConnection ? "▴" : "▾"}
+          </button>
+        )}
+        <div class="form-grid" id="provider-connection-fields"
+          hidden={collapsible && !showConnection}>
           <div class="field">
             <label class="field-label" htmlFor="input-provider-id">
               {t("providerIdLabel")}
@@ -408,139 +420,139 @@ export function ProviderEditorForm({
               />
             )}
           </div>
-          <div class="field full">
-            <div class="provider-balance-strip" id="provider-balance-strip">
-              <div class="provider-balance-main">
-                <span class="field-label" style={{ marginBottom: 0 }}>
-                  {t("providerBalanceLabel")}:
-                </span>
-                {supportsBal ? (
-                  bal?.ok && bal.supported && bal.quotas && bal.quotas.length > 0 ? (
-                    <div class="provider-quota-list">
-                      {bal.quotas.map((q) => (
-                        <div key={q.name} class="provider-quota-row">
-                          <div class="provider-quota-row-head">
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                              {bal.planCode && (
-                                <span class="badge mono">{bal.planCode.toUpperCase()}</span>
-                              )}
-                              <strong>{q.name}</strong>
-                            </span>
-                            <span class="provider-balance-breakdown">
-                              {q.unit === "credits" && q.used !== undefined && q.limit !== undefined
-                                ? `${q.used.toLocaleString()} / ${q.limit.toLocaleString()} ${t("providerQuotaCreditsUnit")} · ${t("providerQuotaUsedPct", { pct: q.usedPercent })}`
-                                : t("providerQuotaUsedPct", { pct: q.usedPercent })}
-                              {q.resetsAt
-                                ? ` · ${t("providerQuotaResetsAt", { time: formatFetchedAt(q.resetsAt, lang) || q.resetsAt })}`
-                                : ""}
-                            </span>
-                          </div>
-                          <div class="provider-quota-bar">
-                            <div
-                              class={`provider-quota-fill ${quotaSeverityClass(q.usedPercent)}`}
-                              style={{ width: `${Math.min(100, Math.max(0, q.usedPercent))}%` }}
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : bal?.ok && bal.supported && bal.balances && bal.balances.length > 0 ? (
-                    <>
-                      {bal.balances.map((entry) => (
-                        <span
-                          key={entry.currency}
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "6px",
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <span class="provider-balance-amount">
-                            {formatCurrencyAmount(entry.currency, entry.totalBalance)}
+        </div>
+        <div class="field full">
+          <div class="provider-balance-strip" id="provider-balance-strip">
+            <div class="provider-balance-main">
+              <span class="field-label" style={{ marginBottom: 0 }}>
+                {t("providerBalanceLabel")}:
+              </span>
+              {supportsBal ? (
+                bal?.ok && bal.supported && bal.quotas && bal.quotas.length > 0 ? (
+                  <div class="provider-quota-list">
+                    {bal.quotas.map((q) => (
+                      <div key={q.name} class="provider-quota-row">
+                        <div class="provider-quota-row-head">
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                            {bal.planCode && (
+                              <span class="badge mono">{bal.planCode.toUpperCase()}</span>
+                            )}
+                            <strong>{q.name}</strong>
                           </span>
-                          {(entry.toppedUpBalance !== undefined ||
-                            entry.grantedBalance !== undefined) && (
-                            <span class="provider-balance-breakdown">
-                              (
-                              {[
-                                entry.toppedUpBalance !== undefined
-                                  ? t("providerBalanceToppedUp", {
-                                      amount: formatCurrencyAmount(
-                                        entry.currency,
-                                        entry.toppedUpBalance,
-                                      ),
-                                    })
-                                  : null,
-                                entry.grantedBalance !== undefined
-                                  ? t("providerBalanceGranted", {
-                                      amount: formatCurrencyAmount(
-                                        entry.currency,
-                                        entry.grantedBalance,
-                                      ),
-                                    })
-                                  : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                              )
-                            </span>
-                          )}
+                          <span class="provider-balance-breakdown">
+                            {q.unit === "credits" && q.used !== undefined && q.limit !== undefined
+                              ? `${q.used.toLocaleString()} / ${q.limit.toLocaleString()} ${t("providerQuotaCreditsUnit")} · ${t("providerQuotaUsedPct", { pct: q.usedPercent })}`
+                              : t("providerQuotaUsedPct", { pct: q.usedPercent })}
+                            {q.resetsAt
+                              ? ` · ${t("providerQuotaResetsAt", { time: formatFetchedAt(q.resetsAt, lang) || q.resetsAt })}`
+                              : ""}
+                          </span>
+                        </div>
+                        <div class="provider-quota-bar">
+                          <div
+                            class={`provider-quota-fill ${quotaSeverityClass(q.usedPercent)}`}
+                            style={{ width: `${Math.min(100, Math.max(0, q.usedPercent))}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : bal?.ok && bal.supported && bal.balances && bal.balances.length > 0 ? (
+                  <>
+                    {bal.balances.map((entry) => (
+                      <span
+                        key={entry.currency}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <span class="provider-balance-amount">
+                          {formatCurrencyAmount(entry.currency, entry.totalBalance)}
                         </span>
-                      ))}
-                      {bal.isAvailable === false && (
-                        <span class="badge warn">{t("providerBalanceUnavailable")}</span>
-                      )}
-                    </>
-                  ) : bal && !bal.ok ? (
-                    <span class="field-hint" style={{ color: "var(--danger)", margin: 0 }}>
-                      {bal.error}
-                    </span>
-                  ) : !hasKeyAvailable ? (
-                    <span class="field-hint" style={{ margin: 0 }}>
-                      {t("providerBalanceNeedKey")}
-                    </span>
-                  ) : (
-                    <span class="field-hint" style={{ margin: 0 }}>
-                      {isBalLoading
-                        ? t("providerBalanceRefreshingBtn")
-                        : t("providerBalanceNotFetched")}
-                    </span>
-                  )
+                        {(entry.toppedUpBalance !== undefined ||
+                          entry.grantedBalance !== undefined) && (
+                          <span class="provider-balance-breakdown">
+                            (
+                            {[
+                              entry.toppedUpBalance !== undefined
+                                ? t("providerBalanceToppedUp", {
+                                    amount: formatCurrencyAmount(
+                                      entry.currency,
+                                      entry.toppedUpBalance,
+                                    ),
+                                  })
+                                : null,
+                              entry.grantedBalance !== undefined
+                                ? t("providerBalanceGranted", {
+                                    amount: formatCurrencyAmount(
+                                      entry.currency,
+                                      entry.grantedBalance,
+                                    ),
+                                  })
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                            )
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                    {bal.isAvailable === false && (
+                      <span class="badge warn">{t("providerBalanceUnavailable")}</span>
+                    )}
+                  </>
+                ) : bal && !bal.ok ? (
+                  <span class="field-hint" style={{ color: "var(--danger)", margin: 0 }}>
+                    {bal.error}
+                  </span>
+                ) : !hasKeyAvailable ? (
+                  <span class="field-hint" style={{ margin: 0 }}>
+                    {t("providerBalanceNeedKey")}
+                  </span>
                 ) : (
                   <span class="field-hint" style={{ margin: 0 }}>
-                    {t("providerBalanceUnsupportedNote")}
-                  </span>
-                )}
-              </div>
-              <div class="provider-balance-actions">
-                {supportsBal && (
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    id="btn-provider-refresh-balance"
-                    disabled={isBalLoading || !hasKeyAvailable || Boolean(proxyError) || !draft.base_url.trim()}
-                    onClick={onRefreshBalance}
-                  >
                     {isBalLoading
                       ? t("providerBalanceRefreshingBtn")
-                      : t("providerBalanceRefreshBtn")}
-                  </button>
-                )}
-                {consoleUrl && (
-                  <a
-                    href={consoleUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="provider-console-link"
-                    id="link-provider-console"
-                  >
-                    {supportsBal
-                      ? t("providerBalanceConsoleLink")
-                      : t("providerBalanceOpenConsoleLink")}
-                  </a>
-                )}
-              </div>
+                      : t("providerBalanceNotFetched")}
+                  </span>
+                )
+              ) : (
+                <span class="field-hint" style={{ margin: 0 }}>
+                  {t("providerBalanceUnsupportedNote")}
+                </span>
+              )}
+            </div>
+            <div class="provider-balance-actions">
+              {supportsBal && (
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  id="btn-provider-refresh-balance"
+                  disabled={isBalLoading || !hasKeyAvailable || Boolean(proxyError) || !draft.base_url.trim()}
+                  onClick={onRefreshBalance}
+                >
+                  {isBalLoading
+                    ? t("providerBalanceRefreshingBtn")
+                    : t("providerBalanceRefreshBtn")}
+                </button>
+              )}
+              {consoleUrl && (
+                <a
+                  href={consoleUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="provider-console-link"
+                  id="link-provider-console"
+                >
+                  {supportsBal
+                    ? t("providerBalanceConsoleLink")
+                    : t("providerBalanceOpenConsoleLink")}
+                </a>
+              )}
             </div>
           </div>
         </div>
@@ -603,7 +615,7 @@ export function ProviderEditorForm({
             {filteredPoolModels.map((modelId) => (
               <div key={modelId} class="provider-pool-row">
                 <div class="provider-pool-model-info">
-                  <span class="mono model-id">{modelId}</span>
+                  <span class="mono model-id" title={modelId}>{modelId}</span>
                   <button
                     type="button"
                     class="btn btn-icon btn-danger"
@@ -620,6 +632,7 @@ export function ProviderEditorForm({
                       <button
                         key={wm.mode}
                         type="button"
+                        aria-pressed={added}
                         class={`pool-quick-pill ${added ? "added" : ""}`}
                         onClick={() => onToggleModeModel(wm.poolKey, modelId)}
                       >
