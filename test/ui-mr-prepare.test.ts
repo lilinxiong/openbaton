@@ -50,7 +50,7 @@ describe("Remote-first MR preparation", () => {
     expect(shouldDeferAutoReview(true, config(true, "api-key", "other"))).toBe(false);
   });
 
-  test("invokes the deferred callback only for a successful current preparation", async () => {
+  test("invokes the deferred callback for a current ready or disabled preparation", async () => {
     let resolve!: (response: Response) => void;
     globalThis.fetch = (() => new Promise<Response>((done) => { resolve = done; })) as typeof fetch;
     const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
@@ -67,10 +67,14 @@ describe("Remote-first MR preparation", () => {
     await Bun.sleep(0);
     expect(launches).toBe(1);
     start();
-    store.refs.loadRequestSeq++;
-    resolve(Response.json({ state: "ready" }));
+    resolve(Response.json({ state: "disabled" }));
     await Bun.sleep(0);
-    expect(launches).toBe(1);
+    expect(launches).toBe(2);
+    start();
+    store.refs.loadRequestSeq++;
+    resolve(Response.json({ state: "disabled" }));
+    await Bun.sleep(0);
+    expect(launches).toBe(2);
   });
 
   test("applies repository status and ignores a stale response", async () => {

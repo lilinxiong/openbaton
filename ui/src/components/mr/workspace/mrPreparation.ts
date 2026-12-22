@@ -17,7 +17,7 @@ export function startMrPreparation(
   token: string,
   snapshot: MrSnapshot,
   seq: number,
-  onReady?: () => void,
+  onComplete?: () => void,
 ): void {
   store.refs.prepareAbort?.abort();
   const controller = new AbortController();
@@ -42,7 +42,7 @@ export function startMrPreparation(
           if (current) store.snapshot.value = { ...current, localRepoStatus: result.localRepoStatus };
         }
       });
-      if (result.state === "ready" && isCurrent()) onReady?.();
+      if ((result.state === "ready" || result.state === "disabled") && isCurrent()) onComplete?.();
       if (result.state === "preparing") {
         const timer = setTimeout(() => {
           controller.signal.removeEventListener("abort", cancelTimer);

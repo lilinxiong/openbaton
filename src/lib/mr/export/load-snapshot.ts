@@ -231,7 +231,7 @@ async function tryLoadFromCache(
   options?: LoadMrSnapshotOptions,
 ): Promise<LoadMrSnapshotResult | null> {
   let cached = getCachedMrSnapshot(canonicalUrl, nowMs, ttlMs);
-  if (!cached || (options?.remoteFirst && cached.snapshot.source !== "remote-api")) return null;
+  if (!cached) return null;
 
   // Defer local inspection to preparation, even for a cache hit on a large checkout.
   if (options?.remoteFirst) {
@@ -524,8 +524,9 @@ export async function loadMrSnapshot(
   // A cached diff is reusable only while both ends still match the remote MR.
   if (options?.remoteFirst && !options.refresh) {
     const cached = getCachedMrSnapshot(parsed.canonicalUrl, nowMs, ttlMs);
-    if (cached && cached.snapshot.head.sha === meta.head.sha &&
+    if (cached && meta.head.sha && meta.base.sha && cached.snapshot.head.sha === meta.head.sha &&
         cached.snapshot.head.ref === meta.head.ref && cached.snapshot.base.sha === meta.base.sha) {
+      cached.auth = auth;
       const result = await tryLoadFromCache(parsed.canonicalUrl, nowMs, ttlMs, options);
       if (result) return result;
     }
@@ -551,6 +552,22 @@ export async function loadMrSnapshot(
   );
 
   checkAborted(options?.signal);
+  // On reopening a previously refreshed MR, keep the exact local patches.
+  // Replacing them with truncated provider diffs would discard read/review state.
+  let indexed: MrFileDiff[] | undefined;
+  if (options?.remoteFirst && !options.refresh && options.persist !== false &&
+      meta.base.sha && meta.head.sha) {
+    const store = options.store ?? await openMrStore(resolveStoreTarget(options));
+    try {
+      const previous = store.getFileIndex(parsed.canonicalUrl);
+      if (previous?.baseSha === meta.base.sha && previous.headSha === meta.head.sha &&
+          previous.files.length && previous.files.every(file => typeof file.patch === "string")) {
+        indexed = previous.files.map(({ fingerprint, ...file }) => file);
+      }
+    } finally {
+      if (!options.store) store.close();
+    }
+  }
   const initialSource: MrSnapshot["source"] =
     !options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api";
   options?.onMeta?.({
@@ -568,7 +585,8 @@ export async function loadMrSnapshot(
     source: initialSource,
   });
 
-  let files: MrFileDiff[] | null = null;
+  let files: MrFileDiff[] | null = indexed ?? null;
+  if (indexed) await emitFilesInChunks(parsed.canonicalUrl, indexed, options);
   let source: MrSnapshot["source"] = "remote-api";
   let effectiveBaseSha = meta.base.sha;
 
@@ -678,6 +696,6 @@ export async function loadMrSnapshot(
     repoDir,
     auth,
     refreshStats,
-    fromCache: false,
+    fromCache: Boolean(indexed),
   };
 }
