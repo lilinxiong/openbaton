@@ -131,7 +131,11 @@ export function UnifiedDiffTable({
                   </td>
                   <td class="mr-ln mr-diff-ln mr-ln-new">{line.newLine ?? ""}</td>
                   <td class="mr-sign">{prefix}</td>
-                  <td class="mr-code mr-diff-code">
+                  <td
+                    class="mr-code mr-diff-code"
+                    data-change-old={line.type === "del" ? line.oldLine ?? undefined : undefined}
+                    data-change-new={line.type === "add" ? line.newLine ?? undefined : undefined}
+                  >
                     {renderHighlightedSegments(segs, line.content, line.type)}
                   </td>
                 </tr>

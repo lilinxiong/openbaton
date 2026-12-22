@@ -9,6 +9,9 @@ import {
   getRiskBadgeClass,
   type FileTreeNode,
 } from "./diffUtils";
+import { prepareFileSearch, searchFiles } from "./fileSearch";
+import { FileSearchResults, type SearchRow } from "./FileSearchResults";
+import { useChangedLineSearch, type ChangeTarget } from "./useChangedLineSearch";
 import { FileTreeFilterBar } from "./FileTreeFilterBar";
 import {
   classifyFileFunnelStage,
@@ -60,6 +63,9 @@ export interface FileTreeSidebarProps {
   searchInputRef: RefObject<HTMLInputElement | null>;
   t: TranslateFn;
   onSelectFile: (filePath: string) => void;
+  onSelectChange?: (target: ChangeTarget) => void;
+  baseModel?: ReturnType<typeof filterAndSortMrFiles>;
+  onOrderedPathsChange?: (paths: string[]) => void;
   onToggleRead: (filePath: string) => void;
   onSearchChange: (query: string) => void;
   onUnreadOnlyChange: (val: boolean) => void;
@@ -71,7 +77,7 @@ export interface FileTreeSidebarProps {
   onSidebarWidthChange?: (width: number) => void;
 }
 
-const SEARCH_DEBOUNCE_MS = 150;
+
 
 interface FileTreeRowProps {
   file: MrFileDiff;
@@ -230,6 +236,9 @@ export function FileTreeSidebar({
   searchInputRef,
   t,
   onSelectFile,
+  onSelectChange,
+  baseModel,
+  onOrderedPathsChange,
   onToggleRead,
   onSearchChange,
   onUnreadOnlyChange,
@@ -247,7 +256,10 @@ export function FileTreeSidebar({
   const [selectedRiskLevels, setSelectedRiskLevels] = useState<Set<RiskLevelFilter>>(
     () => new Set(),
   );
-  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState<string>(searchQuery);
+  const [query, setQuery] = useState(searchQuery);
+  const [searchMode, setSearchMode] = useState<"files" | "changes">("files");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const isSearching = query.trim() !== "";
   const dragStateRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const onSidebarWidthChangeRef = useRef(onSidebarWidthChange);
   onSidebarWidthChangeRef.current = onSidebarWidthChange;
@@ -263,18 +275,7 @@ export function FileTreeSidebar({
     onToggleReadRef.current(filePath);
   }, []);
 
-  useEffect(() => {
-    if (searchQuery.trim() === "") {
-      setDebouncedSearchQuery((prev) => (prev === "" ? prev : ""));
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setDebouncedSearchQuery(searchQuery);
-    }, SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [searchQuery]);
-
-  const effectiveSearchQuery = searchQuery.trim() === "" ? "" : debouncedSearchQuery;
+  useEffect(() => setQuery(searchQuery), [searchQuery]);
 
   useEffect(() => {
     if (sidebarWidth === undefined || dragStateRef.current) return;
@@ -283,14 +284,14 @@ export function FileTreeSidebar({
 
   const scopeFiles = useMemo(
     () =>
-      selectScopeFiles({
+      baseModel?.scopeFiles ?? selectScopeFiles({
         files,
         hidePureMove,
         hideFunnelFiltered,
         funnelStageFilter,
         triageByPath,
       }),
-    [files, hidePureMove, hideFunnelFiltered, funnelStageFilter, triageByPath],
+    [baseModel, files, hidePureMove, hideFunnelFiltered, funnelStageFilter, triageByPath],
   );
 
   const riskStats = useMemo(
@@ -310,13 +311,13 @@ export function FileTreeSidebar({
     }
   }, [showRiskFilterBar, riskCategory, selectedRiskLevels.size]);
 
-  const { riskFilteredFiles, filtered, treeNodes, changedFiles, movedFiles } = useMemo(
+  const { riskFilteredFiles, filtered, treeNodes, changedFiles, movedFiles, orderedPaths } = useMemo(
     () =>
-      filterAndSortMrFiles({
+      (effectiveRiskCategory === "all" ? baseModel : undefined) ?? filterAndSortMrFiles({
         files,
         scopeFiles,
         readPaths,
-        searchQuery: effectiveSearchQuery,
+        searchQuery: "",
         unreadOnly,
         hidePureMove,
         hideFunnelFiltered,
@@ -332,7 +333,7 @@ export function FileTreeSidebar({
       files,
       scopeFiles,
       readPaths,
-      effectiveSearchQuery,
+      baseModel,
       unreadOnly,
       hidePureMove,
       hideFunnelFiltered,
@@ -346,6 +347,58 @@ export function FileTreeSidebar({
     ],
   );
 
+  useEffect(() => onOrderedPathsChange?.(orderedPaths), [orderedPaths, onOrderedPathsChange]);
+
+  const index = useMemo(() => prepareFileSearch(filtered), [filtered]);
+  const fileHits = useMemo(() => searchMode === "files" ? searchFiles(index, query) : [], [index, query, searchMode]);
+  const changed = useChangedLineSearch(filtered, searchMode === "changes" ? query.trim() : "");
+  const rows = useMemo<SearchRow[]>(() => {
+    if (searchMode === "changes") return changed.hits.map(hit => {
+      const start = hit.text.toLowerCase().indexOf(query.trim().toLowerCase());
+      return {
+        path: hit.path,
+        title: `${hit.path.split("/").pop() || hit.path}:${hit.lineNumber} ${hit.side === "new" ? "+" : "-"}`,
+        detail: hit.text,
+        detailMatches: start < 0 ? [] : Array.from({ length: query.trim().length }, (_, i) => start + i),
+        onSelect: () => onSelectChange?.(hit),
+      };
+    });
+    return fileHits.map(hit => {
+      const path = hit.obj.file.path;
+      const name = path.split("/").pop() || path;
+      const oldPath = hit.obj.file.oldPath;
+      const oldMatch = hit[2]?.score > Math.max(hit[0]?.score ?? 0, hit[1]?.score ?? 0);
+      return {
+        path, title: name,
+        detail: oldMatch && oldPath ? oldPath : path,
+        titleMatches: hit[1]?.indexes,
+        detailMatches: oldMatch ? hit[2]?.indexes : hit[0]?.indexes,
+        onSelect: () => handleSelectFile(path),
+      };
+    });
+  }, [searchMode, changed.hits, query, fileHits, handleSelectFile, onSelectChange]);
+  const treeScrollRef = useRef<HTMLDivElement>(null);
+  const savedTreeScroll = useRef(0);
+  useEffect(() => { if (!isSearching && treeScrollRef.current) treeScrollRef.current.scrollTop = savedTreeScroll.current; }, [isSearching]);
+  const updateQuery = (next: string) => {
+    if (!isSearching && next.trim()) savedTreeScroll.current = treeScrollRef.current?.scrollTop ?? 0;
+    setQuery(next);
+    setActiveIndex(0);
+  };
+  const handleSearchKey = (event: KeyboardEvent) => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      updateQuery("");
+      onSearchChange("");
+      searchInputRef.current?.blur();
+    } else if (isSearching && ["ArrowUp", "ArrowDown", "Enter"].includes(event.key)) {
+      event.preventDefault();
+      if (event.key === "Enter") rows[Math.min(activeIndex, rows.length - 1)]?.onSelect();
+      else setActiveIndex(current => Math.max(0, Math.min(rows.length - 1,
+        current + (event.key === "ArrowUp" ? -1 : 1))));
+    }
+  };
   const allDirPaths = useMemo(() => collectAllDirPaths(treeNodes), [treeNodes]);
   const activeScopeUnreadCount = useMemo(
     () => riskFilteredFiles.filter((f) => !readPaths.has(f.path)).length,
@@ -435,7 +488,6 @@ export function FileTreeSidebar({
   }, []);
 
   const fileListContent = useMemo(() => {
-    const isSearching = effectiveSearchQuery.trim() !== "";
     const renderFileRow = (file: MrFileDiff, label: string, depth: number, showDirHint = false) => (
       <FileTreeRow
         key={file.path}
@@ -461,7 +513,7 @@ export function FileTreeSidebar({
         if (node.type === "file") {
           return renderFileRow(node.file, node.name, depth, false);
         }
-        const isCollapsed = collapsedDirs.has(node.path) && !isSearching;
+        const isCollapsed = collapsedDirs.has(node.path);
         return (
           <div key={`dir:${node.path}`} class="mr-tree-dir-group">
             <button
@@ -483,8 +535,7 @@ export function FileTreeSidebar({
         <div class="mr-file-empty">
           {unreadOnly &&
           riskFilteredFiles.length > 0 &&
-          activeScopeUnreadCount === 0 &&
-          !isSearching
+          activeScopeUnreadCount === 0
             ? t("mrAllFilesRead")
             : t("mrFilesEmpty")}
         </div>
@@ -528,7 +579,6 @@ export function FileTreeSidebar({
     movedFiles,
     viewMode,
     collapsedDirs,
-    effectiveSearchQuery,
     selectedPath,
     readPaths,
     riskByPath,
@@ -561,13 +611,19 @@ export function FileTreeSidebar({
     filtered.length !== riskFilteredFiles.length
       ? `${baseSummary} · ${t("mrFilterSummaryShowing", { shown: filtered.length })}`
       : baseSummary;
+  const searchSummary = searchMode === "changes" && changed.total > rows.length
+    ? t("mrSearchPartial", { shown: rows.length, count: changed.total })
+    : t("mrSearchResultCount", { count: rows.length });
   const stagePillLabel = formatStagePillLabel(funnelStageFilter, t);
 
   return (
     <div class="mr-file-sidebar-wrap" style={{ width: `${width}px` }}>
       <div class="mr-file-sidebar">
         <FileTreeFilterBar
-          searchQuery={searchQuery}
+          searchQuery={query}
+          searchMode={searchMode}
+          onSearchModeChange={(mode) => { setSearchMode(mode); setActiveIndex(0); }}
+          onSearchKeyDown={handleSearchKey}
           unreadOnly={unreadOnly}
           hideFunnelFiltered={hideFunnelFiltered}
           funnelStageFilter={funnelStageFilter}
@@ -579,12 +635,12 @@ export function FileTreeSidebar({
           effectiveRiskCategory={effectiveRiskCategory}
           selectedRiskLevels={selectedRiskLevels}
           riskStats={riskStats}
-          summaryText={summaryText}
+          summaryText={isSearching ? `${baseSummary} · ${searchSummary}` : summaryText}
           stagePillLabel={stagePillLabel}
           hasDirs={allDirPaths.length > 0}
           searchInputRef={searchInputRef}
           t={t}
-          onSearchChange={onSearchChange}
+          onSearchChange={updateQuery}
           onUnreadOnlyChange={onUnreadOnlyChange}
           onHideFunnelFilteredChange={onHideFunnelFilteredChange}
           onFunnelStageFilterChange={onFunnelStageFilterChange}
@@ -596,9 +652,11 @@ export function FileTreeSidebar({
           onCollapseAll={collapseAll}
         />
 
-        <div class="mr-file-list" role="listbox" aria-label="Files">
+        <div ref={treeScrollRef} class="mr-file-list" role="listbox" aria-label="Files" style={isSearching ? { display: "none" } : undefined}>
           <div class="mr-file-active-area">{fileListContent}</div>
         </div>
+        {isSearching && <FileSearchResults rows={rows} searching={searchMode === "changes" && changed.searching}
+          activeIndex={Math.min(activeIndex, Math.max(0, rows.length - 1))} onActivate={setActiveIndex} t={t} />}
       </div>
 
       <div

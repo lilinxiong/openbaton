@@ -141,7 +141,13 @@ function SplitHalfCells({
         )}
         <span>{lineNum ?? ""}</span>
       </td>
-      <td class={`mr-code mr-diff-code ${lineClass}`}>{contentNode}</td>
+      <td
+        class={`mr-code mr-diff-code ${lineClass}`}
+        data-change-old={side === "old" && line?.type === "del" ? lineNum ?? undefined : undefined}
+        data-change-new={side === "new" && line?.type === "add" ? lineNum ?? undefined : undefined}
+      >
+        {contentNode}
+      </td>
     </>
   );
 }

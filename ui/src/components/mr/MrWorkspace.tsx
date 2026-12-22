@@ -191,6 +191,10 @@ export function MrWorkspace({
     store.infoNotice.value = t("mrNoNextRisk");
   }, [store, t]);
 
+  const onSearchTargetConsumed = useCallback((target: NonNullable<typeof store.searchTarget.value>) => {
+    if (store.searchTarget.peek() === target) store.searchTarget.value = null;
+  }, [store]);
+
   const subView = store.subView.value;
   const configData = store.configData.value;
   const snapshot = store.snapshot.value;
@@ -307,6 +311,8 @@ export function MrWorkspace({
                     enginePresetsById={store.enginePresetsById.value}
                     fileComments={store.selectedFileComments.value}
                     focusedCommentId={store.focusedCommentId.value}
+                    searchTarget={store.searchTarget.value}
+                    onSearchTargetConsumed={onSearchTargetConsumed}
                     aiEnabled={Boolean(configData?.config.enabled && enabledEngines.length > 0)}
                     synthesizerEnabled={Boolean(configData?.config.synthesizer_enabled)}
                     diffMode={store.diffMode.value}

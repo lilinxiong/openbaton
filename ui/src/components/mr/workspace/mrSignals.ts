@@ -31,6 +31,7 @@ import {
   type FileTreeViewMode,
   type FunnelStageFilter,
 } from "../FileTreeSidebar";
+import type { ChangeTarget } from "../useChangedLineSearch";
 import { resolveShortcuts } from "../shortcuts";
 import type { MrViewPrefsLocal } from "../viewPrefs";
 import { basenameOfPath, computeMrReviewDrift, countNonNoneItems } from "./helpers";
@@ -121,7 +122,10 @@ export interface MrWorkspaceStore {
   patSubmitting: Signal<boolean>;
   patError: Signal<string | null>;
 
+  baseFileModel: ReadonlySignal<ReturnType<typeof filterAndSortMrFiles> | undefined>;
   orderedPaths: ReadonlySignal<string[]>;
+  searchTarget: Signal<ChangeTarget | null>;
+  sidebarOrderedPaths: Signal<string[] | null>;
   riskByPath: ReadonlySignal<Map<string, ReviewRisk>>;
   reviewingPaths: ReadonlySignal<Set<string>>;
   totalFindingsCount: ReadonlySignal<number>;
@@ -223,13 +227,15 @@ export function createMrWorkspaceStore(
   const patSubmitting = signal<boolean>(false);
   const patError = signal<string | null>(null);
 
-  const orderedPaths = computed(() => {
+  const searchTarget = signal<ChangeTarget | null>(null);
+  const sidebarOrderedPaths = signal<string[] | null>(null);
+  const baseFileModel = computed(() => {
     const snap = snapshot.value;
-    if (!snap) return [];
+    if (!snap) return undefined;
     return filterAndSortMrFiles({
       files: snap.files,
       readPaths: readPaths.value,
-      searchQuery: searchQuery.value,
+      searchQuery: "",
       unreadOnly: unreadOnly.value,
       hidePureMove: hidePureMove.value,
       hideFunnelFiltered: hideFunnelFiltered.value,
@@ -237,8 +243,9 @@ export function createMrWorkspaceStore(
       triageByPath: triageByPath.value,
       sortByChurn: sortByChurn.value,
       viewMode: viewMode.value,
-    }).orderedPaths;
+    });
   });
+  const orderedPaths = computed(() => sidebarOrderedPaths.value ?? baseFileModel.value?.orderedPaths ?? []);
 
   const riskByPath = computed(() => {
     const map = new Map<string, ReviewRisk>();
@@ -549,6 +556,9 @@ export function createMrWorkspaceStore(
     patSubmitting,
     patError,
     orderedPaths,
+    baseFileModel,
+    searchTarget,
+    sidebarOrderedPaths,
     riskByPath,
     reviewingPaths,
     totalFindingsCount,

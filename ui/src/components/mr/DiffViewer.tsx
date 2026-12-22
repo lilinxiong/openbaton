@@ -1,5 +1,5 @@
 /** @jsxImportSource preact */
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useState } from "preact/hooks";
 import { DEFAULT_MR_SHORTCUTS } from "./shortcuts";
 import {
   buildSplitDiffRows,
@@ -19,6 +19,8 @@ import { FileAnnotationsSection } from "./diff/InlineFindingCard";
 import { SplitDiffTable } from "./diff/SplitDiffTable";
 import { UnifiedDiffTable } from "./diff/UnifiedDiffTable";
 import { useDiffComments } from "./diff/use-diff-comments";
+import { changeTargetSelector, findChangeTargetPage } from "./diff/change-target";
+import type { ChangeTarget } from "./useChangedLineSearch";
 import type { FileTriageEntry } from "../../types";
 import type {
   DiffViewMode,
@@ -28,6 +30,8 @@ import type {
 
 export interface DiffViewerProps extends BaseDiffViewerProps {
   fileTriage?: FileTriageEntry | null;
+  searchTarget?: ChangeTarget | null;
+  onSearchTargetConsumed?: (target: ChangeTarget) => void;
 }
 
 export type { DiffViewMode, FileReviewRuntimeState };
@@ -36,6 +40,8 @@ export function DiffViewer({
   file,
   pointerFile,
   fileTriage,
+  searchTarget,
+  onSearchTargetConsumed,
   isRead,
   lfsState,
   reviewState,
@@ -110,7 +116,7 @@ export function DiffViewer({
     composer,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setPage(1);
     setShowLfsPointerView(false);
   }, [file?.path, file?.lfs, file?.patch]);
@@ -159,6 +165,38 @@ export function DiffViewer({
     () => paginateDiffHunks(hunks, page, DEFAULT_DIFF_PAGE_LINES),
     [hunks, page],
   );
+
+  useEffect(() => {
+    if (!searchTarget || file?.path !== searchTarget.path) return;
+    if (showLfsPointerView) {
+      setShowLfsPointerView(false);
+      return;
+    }
+    const targetPage = findChangeTargetPage(hunks, searchTarget);
+    if (targetPage === null || (effectiveFile && isPureMoveFile(effectiveFile))) {
+      onSearchTargetConsumed?.(searchTarget);
+      return;
+    }
+    if (page !== targetPage) {
+      setPage(targetPage);
+      return;
+    }
+    // Wait until the diff tables are rendered and the file/page scroll resets have run.
+    const raf = window.requestAnimationFrame(() => {
+      const cell = diffBodyRef.current?.querySelector<HTMLElement>(changeTargetSelector(searchTarget));
+      if (cell) {
+        cell.scrollIntoView({ block: "center", inline: "nearest" });
+        cell.getAnimations?.().forEach((animation) => animation.cancel());
+        cell.animate?.(
+          [{ backgroundColor: "rgba(250, 180, 45, 0.55)" }, { backgroundColor: "transparent" }],
+          { duration: 1600, easing: "ease-out" },
+        );
+      }
+      onSearchTargetConsumed?.(searchTarget);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [searchTarget, file?.path, showLfsPointerView, hunks, effectiveFile, page, diffMode, wrapLines,
+    diffBodyRef, onSearchTargetConsumed]);
 
   if (!file || !effectiveFile) {
     return (

@@ -11,6 +11,9 @@ import type {
 
 export interface FileTreeFilterBarProps {
   searchQuery: string;
+  searchMode: "files" | "changes";
+  onSearchModeChange: (mode: "files" | "changes") => void;
+  onSearchKeyDown: (event: KeyboardEvent) => void;
   unreadOnly: boolean;
   hideFunnelFiltered: boolean;
   funnelStageFilter: FunnelStageFilter;
@@ -41,6 +44,9 @@ export interface FileTreeFilterBarProps {
 
 export function FileTreeFilterBar({
   searchQuery,
+  searchMode,
+  onSearchModeChange,
+  onSearchKeyDown,
   unreadOnly,
   hideFunnelFiltered,
   funnelStageFilter,
@@ -75,9 +81,16 @@ export function FileTreeFilterBar({
         type="search"
         class="input mr-file-search"
         value={searchQuery}
-        placeholder={t("mrSearchFilesPlaceholder")}
+        placeholder={t(searchMode === "files" ? "mrSearchFilesPlaceholder" : "mrSearchChangesPlaceholder")}
+        onKeyDown={onSearchKeyDown}
         onInput={(e) => onSearchChange((e.currentTarget as HTMLInputElement).value)}
       />
+      <div class="theme-segmented mr-view-seg" role="group" aria-label={t("mrSearchResults")}>
+        <button type="button" class={`theme-seg-btn ${searchMode === "files" ? "active" : ""}`}
+          onClick={() => onSearchModeChange("files")}>{t("mrSearchFiles")}</button>
+        <button type="button" class={`theme-seg-btn ${searchMode === "changes" ? "active" : ""}`}
+          onClick={() => onSearchModeChange("changes")}>{t("mrSearchChanges")}</button>
+      </div>
       <div class="mr-filter-chips">
         <button
           type="button"
