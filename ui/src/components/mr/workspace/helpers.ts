@@ -344,6 +344,11 @@ export function resolveL1Diagnostics(params: {
     total: funnelProgress?.l1Total,
     batchIndex: funnelProgress?.l1BatchIndex,
     totalBatches: funnelProgress?.l1TotalBatches,
+    requestsDone: funnelProgress?.l1RequestsDone,
+    requestsTotal: funnelProgress?.l1RequestsTotal,
+    inFlight: funnelProgress?.l1InFlight,
+    concurrency: funnelProgress?.l1Concurrency,
+    etaSeconds: funnelProgress?.l1EtaSeconds,
     reason,
   };
 }

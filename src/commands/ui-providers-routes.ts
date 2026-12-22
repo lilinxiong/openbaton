@@ -19,7 +19,6 @@ import {
 import {
   API_PROVIDER_PRESETS,
   fetchProviderBalance,
-  fetchProviderModels,
   fetchProviderQuota,
   providerSupportsBalance,
   resolveProviderConsoleUrl,
@@ -28,6 +27,8 @@ import {
   type ProviderBalanceResult,
   type ProviderSummary,
 } from "../lib/providers/registry.js";
+import { saveModelLimits } from "../lib/providers/model-limit-cache.js";
+import { fetchProviderCatalog } from "../lib/providers/models-client.js";
 import { redactProxyCredentials } from "../lib/proxy.js";
 import {
   HttpError,
@@ -393,9 +394,9 @@ export function createProvidersRouteHandler(
       }
 
       const startMs = Date.now();
-      let models: string[];
+      let catalog: Awaited<ReturnType<typeof fetchProviderCatalog>>;
       try {
-        models = await fetchProviderModels(effectiveProvider, apiKey, {
+        catalog = await fetchProviderCatalog(effectiveProvider, apiKey, {
           config: savedConfig ?? undefined,
           env,
           fetchOverride,
@@ -407,7 +408,7 @@ export function createProvidersRouteHandler(
         throw new HttpError(502, msg);
       }
       const latencyMs = Date.now() - startMs;
-
+      const { models, baseUrl, limits } = catalog;
       let updatedSummary: ProviderSummary | undefined;
       if (body?.save === true) {
         // Other requests may have updated the config or rotated the key during discovery.
@@ -428,6 +429,7 @@ export function createProvidersRouteHandler(
           ...latest,
           providers: { ...latest.providers, [id]: updatedProvider },
         }, { env });
+        saveModelLimits(id, baseUrl, limits, env);
         updatedSummary = summarizeProvider(updatedProvider, savedKey);
       }
 

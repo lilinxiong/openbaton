@@ -4,7 +4,7 @@ import { CONFIG_SCHEMA_VERSION } from "../src/lib/config.js";
 import { runFunnelL1Triage } from "../src/lib/mr/funnel.js";
 import { setProviderApiKey } from "../src/lib/mr/secrets.js";
 import { openMrStore } from "../src/lib/mr/store.js";
-import { groupSemanticInputs, parseSegmentTriage, splitTriagePatch } from "../src/lib/mr/funnel/l1-segments.js";
+import { parseSegmentTriage, splitTriagePatch } from "../src/lib/mr/funnel/l1-segments.js";
 import { isolatedEnv, registerProvidersFunnelTestCleanup } from "./helpers/batch-a-providers-funnel.js";
 
 registerProvidersFunnelTestCleanup();
@@ -34,7 +34,7 @@ describe("planner L1 segment extraction", () => {
     setProviderApiKey("mimo", "sk-test", { env });
     const store = await openMrStore({ env });
     const path = "src/example.ts";
-    const patch = "+".repeat(8001) + "tail";
+    const patch = "+".repeat(32001) + "tail";
     const base = {
       canonicalUrl: "https://github.com/org/repo/pull/101",
       items: [{ file: { path, oldPath: path, patch, status: "M", plus: 2, minus: 0 }, fingerprint: "fingerprint" }],
@@ -44,9 +44,13 @@ describe("planner L1 segment extraction", () => {
     };
     let calls = 0;
     let omit = true;
-    const fetchOverride = async () => {
+    const seen: string[] = [];
+    const fetchOverride = async (_url: string, init?: RequestInit) => {
+      const { messages } = JSON.parse(String(init?.body));
+      const [segment] = JSON.parse(messages[1].content).files;
+      seen.push(segment.diffSnippet);
       calls++;
-      const files = omit && calls === 2 ? [] : [{
+      const files = omit && segment.segmentIndex === 2 ? [] : [{
         path, category: "doc_only", priority: "skip", reason: "comment only", summary: "summary",
         symbols: ["example"], relations: ["example calls helper"], certain: true,
       }];
@@ -56,27 +60,30 @@ describe("planner L1 segment extraction", () => {
       const incomplete = await runFunnelL1Triage({ ...base, fetchOverride });
       expect(incomplete.triages[0].skipDeepCr).toBe(false);
       expect(incomplete.triages[0].semantic?.complete).toBe(false);
-      expect(calls).toBe(2);
+      const firstCalls = calls;
+      expect(firstCalls).toBeGreaterThan(2);
+      seen.length = 0;
       omit = false;
       const complete = await runFunnelL1Triage({ ...base, fetchOverride });
       expect(complete.triages[0].semantic?.symbols).toEqual(["example"]);
       expect(complete.triages[0].skipDeepCr).toBe(true);
-      expect(calls).toBe(4);
+      const completeCalls = calls - firstCalls;
+      expect(completeCalls).toBeGreaterThan(1);
+      expect(seen.join("")).toBe(patch);
+      expect(firstCalls).toBe(completeCalls + 2);
       const cached = await runFunnelL1Triage({ ...base, fetchOverride });
       expect(cached.triages[0].semantic).toEqual(complete.triages[0].semantic);
-      expect(calls).toBe(4);
+      expect(calls).toBe(firstCalls + completeCalls);
       provider.agent_runtime = "codex";
       await runFunnelL1Triage({ ...base, fetchOverride });
-      expect(calls).toBe(6);
+      expect(calls).toBe(firstCalls + 2 * completeCalls);
     } finally {
       store.close();
     }
   });
 });
 
-it("groups small complete patches and rejects duplicate evidence independently", () => {
-  const items = ["a", "b", "large"].map(path => ({ file: { path, patch: path === "large" ? "+".repeat(9000) : "+change" } }));
-  expect(groupSemanticInputs(items)).toEqual([items.slice(0, 2), items.slice(2)]);
+it("rejects duplicate evidence independently", () => {
   const files = ["b", "b", "a"].map(path => ({ path, category: "real_code", priority: "medium",
     reason: "logic", summary: path, symbols: [], relations: [], certain: true }));
   expect(parseSegmentTriage({ files }, "a", false)?.summary).toBe("a");

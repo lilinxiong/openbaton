@@ -287,6 +287,10 @@ baton ui --tab mr --mr <url>
 
 ### Planning a review by code relationships
 
+With planning and L1 enabled, L1-A sends the entire patch in adaptive batches. It starts at five concurrent requests, scales up to ten when responses are fast and backs off under load. Failed segments retry independently. Missing evidence keeps the file in deep review. The progress panel shows request estimates, concurrency and remaining time.
+
+Refreshing a saved provider’s models also records reported token limits. For missing limits, OpenBaton uses a bundled [models.dev](https://models.dev/api.json) snapshot matched by exact endpoint and model ID. Unknown models start conservatively. This lookup is local and never changes model selection. Maintainers can refresh the snapshot with `node scripts/update-model-limits.mjs`.
+
 The L1-B settings show the built-in planning instructions. Edit them to customize grouping, or restore the default. File coverage, dependency validation and the output schema remain enforced.
 
 In MR settings, enable L1 triage and review planning. Select the lightweight extraction model and the planning provider/model separately. L1 reads all patch segments for uncached files and keeps uncertain files for deep review. The planner groups related changes by contract, callers, priority and dependencies. L2 and synthesis share the resulting batches. Updates reuse eligible file results. Unchanged callers supply context for regressions introduced by changed lines.

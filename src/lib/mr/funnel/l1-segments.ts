@@ -3,15 +3,16 @@ import type { MrTriageCategory, MrTriagePriority } from "../types.js";
 
 const MAX_SEGMENT_CHARS = 8_000;
 
-export function splitTriagePatch(patch: string): string[] {
+export function splitTriagePatch(patch: string, limit = MAX_SEGMENT_CHARS): string[] {
   if (!patch) return [];
+  if (!Number.isSafeInteger(limit) || limit < 2) throw new Error("Invalid L1 segment size");
   const segments: string[] = [];
   let start = 0;
   while (start < patch.length) {
-    let end = Math.min(start + MAX_SEGMENT_CHARS, patch.length);
+    let end = Math.min(start + limit, patch.length);
     if (end < patch.length) {
       const newline = patch.lastIndexOf("\n", end - 1);
-      if (newline >= start) end = newline + 1;
+      if (newline >= start + limit / 2) end = newline + 1;
       // Preserve surrogate pairs in unusually long lines.
       if (/[\uD800-\uDBFF]/.test(patch[end - 1])) end--;
     }
@@ -75,21 +76,4 @@ export function extendSegmentSchema(schema: Record<string, unknown>): Record<str
   });
   item.required.push("summary", "symbols", "relations", "certain");
   return schema;
-}
-
-// Transport only. Allow room for structured evidence per path. Large files
-// occupy their own requests and every segment must be accounted for.
-export function groupSemanticInputs<T extends { file: { path: string; patch: string } }>(items: T[]): T[][] {
-  const groups: T[][] = [];
-  let cost = 0;
-  for (const item of items) {
-    const size = item.file.patch.length + item.file.path.length + 512;
-    if (!groups.length || cost + size > MAX_SEGMENT_CHARS) {
-      groups.push([]);
-      cost = 0;
-    }
-    groups.at(-1)!.push(item);
-    cost += size;
-  }
-  return groups;
 }

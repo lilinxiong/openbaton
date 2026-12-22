@@ -175,6 +175,11 @@ export type ReviewStreamEvent =
       l1Total?: number;
       l1BatchIndex?: number;
       l1TotalBatches?: number;
+      l1RequestsDone?: number;
+      l1RequestsTotal?: number;
+      l1InFlight?: number;
+      l1Concurrency?: number;
+      l1EtaSeconds?: number;
       triages?: FileTriageEntry[];
       entries?: FileTriageEntry[];
       l1Status?: MrFunnelL1Status;

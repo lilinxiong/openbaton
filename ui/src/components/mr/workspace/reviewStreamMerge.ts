@@ -371,6 +371,11 @@ export function applyFunnelStageEvent(
       l1Total: ev.l1Total ?? (preservePrev ? prev?.l1Total : undefined),
       l1BatchIndex: ev.l1BatchIndex ?? (preservePrev ? prev?.l1BatchIndex : undefined),
       l1TotalBatches: ev.l1TotalBatches ?? (preservePrev ? prev?.l1TotalBatches : undefined),
+      l1RequestsDone: ev.l1RequestsDone ?? (preservePrev ? prev?.l1RequestsDone : undefined),
+      l1RequestsTotal: ev.l1RequestsTotal ?? (preservePrev ? prev?.l1RequestsTotal : undefined),
+      l1InFlight: ev.l1InFlight ?? (preservePrev ? prev?.l1InFlight : undefined),
+      l1Concurrency: ev.l1Concurrency ?? (preservePrev ? prev?.l1Concurrency : undefined),
+      l1EtaSeconds: ev.l1EtaSeconds ?? (preservePrev ? prev?.l1EtaSeconds : undefined),
       l1Reason: ev.l1Reason ?? (preservePrev ? prev?.l1Reason : undefined),
     };
 

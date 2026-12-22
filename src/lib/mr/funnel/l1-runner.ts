@@ -1,4 +1,5 @@
 import { isRecord } from "../../../types.js";
+import { modelBudget } from "../../providers/model-limits.js";
 import type { Config, MrFunnelConfig } from "../../config.js";
 import {
   DEFAULT_ENGINE_TIMEOUT_MS,
@@ -21,10 +22,8 @@ import {
   resolveL1PromptVersion,
 } from "./l1-prompt-schema.js";
 
-import {
-  groupSemanticInputs, extendSegmentSchema, L1_SEGMENT_INSTRUCTIONS, parseSegmentTriage,
-  splitTriagePatch, type SegmentTriage,
-} from "./l1-segments.js";
+import { extendSegmentSchema, L1_SEGMENT_INSTRUCTIONS } from "./l1-segments.js";
+import { runAdaptiveL1Scheduler } from "./l1-scheduler.js";
 
 const MAX_L1_FILES_PER_BATCH = 15;
 const MAX_L1_PATCH_CHARS_PER_FILE = 2_000;
@@ -54,6 +53,11 @@ export interface RunFunnelL1TriageOptions {
     total: number;
     batchIndex: number;
     totalBatches: number;
+    requestsDone?: number;
+    requestsTotal?: number;
+    inFlight?: number;
+    concurrency?: number;
+    etaSeconds?: number;
     providerId?: string;
     providerName?: string;
     model?: string;
@@ -314,7 +318,6 @@ export async function runFunnelL1Triage(
   const providerId = resolved.providerId;
   const providerName = resolved.providerName;
   let effectiveModel = resolved.model;
-  const batches = plannerEnabled ? groupSemanticInputs(dirty) : buildL1Batches(dirty);
   const timeoutMs =
     options.timeoutMs ??
     (options.config.mr?.timeout_sec ? options.config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
@@ -322,124 +325,132 @@ export async function runFunnelL1Triage(
   let doneCount = 0;
   let analyzedCount = 0;
 
-  throwIfFunnelAborted(options.signal);
-  await options.onProgress?.({
-    done: 0,
-    total: dirty.length,
-    batchIndex: 0,
-    totalBatches: batches.length,
-    ...(providerId ? { providerId } : {}),
-    ...(providerName ? { providerName } : {}),
-    ...(effectiveModel ? { model: effectiveModel } : {}),
-    inputCount,
-    cachedCount,
-    analyzedCount: 0,
-    filteredCount,
-    ...(cachedTriages.length > 0 ? { triages: cachedTriages } : {}),
-    message: `L1 triage starting (${cachedCount} cached, ${dirty.length} to analyze in ${batches.length} batches)`,
+  const requestPrompt = plannerEnabled ? systemPrompt + "\n" + L1_SEGMENT_INSTRUCTIONS : systemPrompt;
+  const schema = buildL1TriageSchema(hasCustomPrompt);
+  const requestSchema = plannerEnabled ? extendSegmentSchema(schema) : schema;
+  const invoke = (payload: unknown, signal = options.signal) => invokeReviewEngine({
+    plainModelOnly: true,
+    strictModel: true,
+    engine,
+    config: options.config,
+    secrets: options.secrets,
+    systemPrompt: requestPrompt,
+    userPrompt: JSON.stringify(payload),
+    jsonSchema: requestSchema,
+    timeoutMs,
+    canonicalUrl: options.canonicalUrl,
+    repoDir: options.repoDir,
+    outputMode: "json",
+    signal,
+    env: options.env,
+    cliRunnerOverride: options.cliRunnerOverride,
+    fetchOverride: options.fetchOverride,
   });
 
-  for (let batchIdx = 0; batchIdx < batches.length; batchIdx += 1) {
+  if (plannerEnabled) {
+    const pending = [...cachedTriages];
+    const promptBytes = Buffer.byteLength(requestPrompt + JSON.stringify(requestSchema) + options.canonicalUrl);
+    const limits: Partial<ReturnType<typeof modelBudget>> = engine.providerId && engine.baseUrl && resolved.model
+      ? modelBudget(engine.providerId, engine.baseUrl, resolved.model, options.env)
+      : {};
+    await runAdaptiveL1Scheduler({
+      items: dirty,
+      hasCustomPrompt,
+      signal: options.signal,
+      promptTokens: Math.ceil(promptBytes / 2),
+      contextWindowTokens: limits.contextWindowTokens,
+      maxOutputTokens: engine.protocol === "anthropic"
+        ? Math.min(limits.maxOutputTokens ?? 4096, 4096) : limits.maxOutputTokens,
+      invoke: (files, signal) => invoke({ canonicalUrl: options.canonicalUrl, files }, signal),
+      onFileComplete({ item, evidence, complete, errors: failures, model }) {
+        throwIfFunnelAborted(options.signal);
+        if (model) effectiveModel = model;
+        errors.push(...failures);
+        const first = evidence[0];
+        const category: MrTriageCategory =
+          complete && first && evidence.every(e => e.certain && e.category === first.category &&
+            (e.category === "real_code" || e.priority === "skip" || e.priority === "low"))
+            ? first.category : "real_code";
+        const skipDeepCr = shouldSkipL1Category(category, filterSet, hasCustomPrompt);
+        const priority = normalizeTriagePriority(
+          !complete || evidence.some(e => e.priority === "high") ? "high" :
+            evidence.some(e => e.priority === "medium") ? "medium" : "low",
+          category, skipDeepCr,
+        );
+        const summary = evidence.map(e => e.summary).join("\n");
+        const entry: FileTriageEntry = {
+          ...failOpenEntry(options.canonicalUrl, item, "L1 incomplete or uncertain segments", providerId, effectiveModel),
+          category, priority, skipDeepCr,
+          reason: complete ? evidence.map(e => e.reason).join("\n") : "L1 incomplete segment coverage; failing open to Deep CR",
+          ...(summary ? { summary } : {}),
+          semantic: {
+            summary,
+            symbols: [...new Set(evidence.flatMap(e => e.symbols))],
+            relations: [...new Set(evidence.flatMap(e => e.relations))],
+            complete,
+          },
+          promptVersion: effectivePromptVersion,
+        };
+        resultsByPath.set(item.file.path, entry);
+        pending.push(entry);
+        if (complete) {
+          options.store?.saveFileTriages(options.canonicalUrl, [entry]);
+          analyzedCount++;
+        }
+        if (skipDeepCr) filteredCount++;
+        doneCount++;
+      },
+      async onProgress(stats) {
+        throwIfFunnelAborted(options.signal);
+        const triages = pending.splice(0);
+        await options.onProgress?.({
+          ...stats, done: doneCount, total: dirty.length,
+          batchIndex: stats.requestsDone, totalBatches: stats.requestsTotal,
+          providerId, providerName, model: effectiveModel,
+          inputCount, cachedCount, analyzedCount, filteredCount,
+          ...(triages.length ? { triages } : {}),
+          message: `L1-A ${doneCount}/${dirty.length} files, ${stats.requestsDone} requests`,
+        });
+      },
+    });
     throwIfFunnelAborted(options.signal);
-
-    const batch = batches[batchIdx];
-    const batchTriages: FileTriageEntry[] = [];
-    const promptPayload = () => ({
-      canonicalUrl: options.canonicalUrl,
-      files: batch.map((item) => ({
-        path: item.file.path,
-        oldPath: item.file.oldPath,
-        status: item.file.status,
-        plus: item.file.plus,
-        minus: item.file.minus,
-        diffSnippet: compactPatchSnippet(item.file.patch),
-      })),
+  } else {
+    const batches = buildL1Batches(dirty);
+    throwIfFunnelAborted(options.signal);
+    await options.onProgress?.({
+      done: 0,
+      total: dirty.length,
+      batchIndex: 0,
+      totalBatches: batches.length,
+      ...(providerId ? { providerId } : {}),
+      ...(providerName ? { providerName } : {}),
+      ...(effectiveModel ? { model: effectiveModel } : {}),
+      inputCount,
+      cachedCount,
+      analyzedCount: 0,
+      filteredCount,
+      ...(cachedTriages.length > 0 ? { triages: cachedTriages } : {}),
+      message: `L1 triage starting (${cachedCount} cached, ${dirty.length} to analyze in ${batches.length} batches)`,
     });
 
-    try {
-      const invoke = (payload: unknown, segmented = false) => invokeReviewEngine({
-        plainModelOnly: true,
-        strictModel: true,
-        engine,
-        config: options.config,
-        secrets: options.secrets,
-        systemPrompt: segmented ? systemPrompt + "\n" + L1_SEGMENT_INSTRUCTIONS : systemPrompt,
-        userPrompt: JSON.stringify(payload),
-        jsonSchema: segmented ? extendSegmentSchema(buildL1TriageSchema(hasCustomPrompt)) : buildL1TriageSchema(hasCustomPrompt),
-        timeoutMs,
+    for (let batchIdx = 0; batchIdx < batches.length; batchIdx += 1) {
+      throwIfFunnelAborted(options.signal);
+
+      const batch = batches[batchIdx];
+      const batchTriages: FileTriageEntry[] = [];
+      const promptPayload = () => ({
         canonicalUrl: options.canonicalUrl,
-        repoDir: options.repoDir,
-        outputMode: "json",
-        signal: options.signal,
-        env: options.env,
-        cliRunnerOverride: options.cliRunnerOverride,
-        fetchOverride: options.fetchOverride,
+        files: batch.map((item) => ({
+          path: item.file.path,
+          oldPath: item.file.oldPath,
+          status: item.file.status,
+          plus: item.file.plus,
+          minus: item.file.minus,
+          diffSnippet: compactPatchSnippet(item.file.patch),
+        })),
       });
-      if (plannerEnabled) {
-        const inputs = batch.map(item => ({
-          item, segments: splitTriagePatch(item.file.patch), evidence: [] as SegmentTriage[],
-        }));
-        const rounds = Math.max(...inputs.map(input => input.segments.length));
-        for (let i = 0; i < rounds; i++) {
-          throwIfFunnelAborted(options.signal);
-          const active = inputs.filter(input => i < input.segments.length);
-          try {
-            const response = await invoke({
-              canonicalUrl: options.canonicalUrl,
-              files: active.map(({ item: { file }, segments }) => ({
-                path: file.path, oldPath: file.oldPath, status: file.status,
-                plus: file.plus, minus: file.minus,
-                segmentIndex: i + 1, segmentCount: segments.length, diffSnippet: segments[i],
-              })),
-            }, true);
-            throwIfFunnelAborted(options.signal);
-            if (response.model) effectiveModel = response.model;
-            for (const { item, evidence } of active) {
-              const parsed = parseSegmentTriage(response.parsed, item.file.path, hasCustomPrompt);
-              if (parsed) evidence.push(parsed);
-              else errors.push("L1 segment response missing or malformed");
-            }
-          } catch (error) {
-            if (isAbortError(error)) throw error;
-            errors.push(error instanceof Error ? error.message : String(error));
-          }
-        }
-        for (const { item, segments, evidence } of inputs) {
-          const complete = segments.length > 0 && evidence.length === segments.length;
-          const first = evidence[0];
-          const category: MrTriageCategory =
-            complete && evidence.every(e => e.certain && e.category === first.category &&
-              (e.category === "real_code" || e.priority === "skip" || e.priority === "low"))
-              ? first.category : "real_code";
-          const skipDeepCr = shouldSkipL1Category(category, filterSet, hasCustomPrompt);
-          const priority = normalizeTriagePriority(
-            !complete || evidence.some(e => e.priority === "high") ? "high" :
-              evidence.some(e => e.priority === "medium") ? "medium" : "low",
-            category, skipDeepCr,
-          );
-          const summary = evidence.map(e => e.summary).join("\n");
-          const entry: FileTriageEntry = {
-            ...failOpenEntry(options.canonicalUrl, item, "L1 incomplete or uncertain segments", providerId, effectiveModel),
-            category, priority, skipDeepCr,
-            reason: complete ? evidence.map(e => e.reason).join("\n") : "L1 incomplete segment coverage; failing open to Deep CR",
-            ...(summary ? { summary } : {}),
-            semantic: {
-              summary,
-              symbols: [...new Set(evidence.flatMap(e => e.symbols))],
-              relations: [...new Set(evidence.flatMap(e => e.relations))],
-              complete,
-            },
-            promptVersion: effectivePromptVersion,
-          };
-          resultsByPath.set(item.file.path, entry);
-          batchTriages.push(entry);
-          if (complete) {
-            options.store?.saveFileTriages(options.canonicalUrl, [entry]);
-            analyzedCount++;
-          }
-          if (skipDeepCr) filteredCount++;
-        }
-      } else {
+
+      try {
         const response = await invoke(promptPayload());
         throwIfFunnelAborted(options.signal);
 
@@ -521,42 +532,42 @@ export async function runFunnelL1Triage(
           options.store?.saveFileTriages(options.canonicalUrl, validToCache);
         }
         analyzedCount += validToCache.length;
+      } catch (error) {
+        if (isAbortError(error)) {
+          throw error;
+        }
+        const msg = error instanceof Error ? error.message : String(error);
+        errors.push(msg);
+        for (const item of batch) {
+          const entry = failOpenEntry(
+            options.canonicalUrl,
+            item,
+            `L1 triage error (${msg}); failing open to Deep CR`,
+            providerId,
+            effectiveModel,
+          );
+          resultsByPath.set(item.file.path, entry);
+          batchTriages.push(entry);
+        }
       }
-    } catch (error) {
-      if (isAbortError(error)) {
-        throw error;
-      }
-      const msg = error instanceof Error ? error.message : String(error);
-      errors.push(msg);
-      for (const item of batch) {
-        const entry = failOpenEntry(
-          options.canonicalUrl,
-          item,
-          `L1 triage error (${msg}); failing open to Deep CR`,
-          providerId,
-          effectiveModel,
-        );
-        resultsByPath.set(item.file.path, entry);
-        batchTriages.push(entry);
-      }
-    }
 
-    doneCount += batch.length;
-    await options.onProgress?.({
-      done: doneCount,
-      total: dirty.length,
-      batchIndex: batchIdx + 1,
-      totalBatches: batches.length,
-      ...(providerId ? { providerId } : {}),
-      ...(providerName ? { providerName } : {}),
-      ...(effectiveModel ? { model: effectiveModel } : {}),
-      inputCount,
-      cachedCount,
-      analyzedCount,
-      filteredCount,
-      ...(batchTriages.length > 0 ? { triages: batchTriages } : {}),
-      message: `L1 triage batch ${batchIdx + 1}/${batches.length} (${doneCount}/${dirty.length} files)`,
-    });
+      doneCount += batch.length;
+      await options.onProgress?.({
+        done: doneCount,
+        total: dirty.length,
+        batchIndex: batchIdx + 1,
+        totalBatches: batches.length,
+        ...(providerId ? { providerId } : {}),
+        ...(providerName ? { providerName } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        inputCount,
+        cachedCount,
+        analyzedCount,
+        filteredCount,
+        ...(batchTriages.length > 0 ? { triages: batchTriages } : {}),
+        message: `L1 triage batch ${batchIdx + 1}/${batches.length} (${doneCount}/${dirty.length} files)`,
+      });
+    }
   }
 
   return {

@@ -100,7 +100,7 @@ export function FunnelPrefilterTab({
             <div class="mr-l1-progress-block">
               <div class="mr-progress-meta field-hint mono">
                 <span>
-                  {t("mrFunnelL1RunningDetail", {
+                  {t(resolvedL1Diagnostics.requestsDone !== undefined ? "mrFunnelL1Analyzed" : "mrFunnelL1RunningDetail", {
                     done: resolvedL1Diagnostics.done ?? 0,
                     total: resolvedL1Diagnostics.total,
                     batch: resolvedL1Diagnostics.batchIndex ?? 0,
@@ -108,6 +108,34 @@ export function FunnelPrefilterTab({
                   })}
                 </span>
                 <span>{progressPct}%</span>
+              </div>
+              <div class="mr-funnel-l1-meta-row">
+                {resolvedL1Diagnostics.requestsDone !== undefined &&
+                  resolvedL1Diagnostics.requestsTotal !== undefined && (
+                    <span class="badge mono">
+                      {t("mrFunnelL1Requests", {
+                        done: resolvedL1Diagnostics.requestsDone,
+                        total: resolvedL1Diagnostics.requestsTotal,
+                      })}
+                    </span>
+                  )}
+                {resolvedL1Diagnostics.inFlight !== undefined &&
+                  resolvedL1Diagnostics.concurrency !== undefined && (
+                    <span class="badge mono">
+                      {t("mrFunnelL1Concurrency", {
+                        active: resolvedL1Diagnostics.inFlight,
+                        concurrency: resolvedL1Diagnostics.concurrency,
+                      })}
+                    </span>
+                  )}
+                {resolvedL1Diagnostics.etaSeconds !== undefined && (
+                  <span class="badge mono">
+                    {t(resolvedL1Diagnostics.etaSeconds >= 60 ? "mrFunnelL1EtaMinutes" : "mrFunnelL1Eta", {
+                      minutes: Math.ceil(resolvedL1Diagnostics.etaSeconds / 60),
+                      seconds: Math.ceil(resolvedL1Diagnostics.etaSeconds),
+                    })}
+                  </span>
+                )}
               </div>
               <div class="mr-progress-track">
                 <div class="mr-progress-fill" style={{ width: `${progressPct}%` }} />

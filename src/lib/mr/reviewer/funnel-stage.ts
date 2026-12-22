@@ -249,6 +249,11 @@ export async function* runMrFunnelStage(params: {
             l1Total: info.total,
             l1BatchIndex: info.batchIndex,
             l1TotalBatches: info.totalBatches,
+            l1RequestsDone: info.requestsDone,
+            l1RequestsTotal: info.requestsTotal,
+            l1InFlight: info.inFlight,
+            l1Concurrency: info.concurrency,
+            l1EtaSeconds: info.etaSeconds,
             ...(info.triages && info.triages.length > 0 ? { triages: info.triages } : {}),
             l1Status: "running",
             ...(info.providerName ?? l1ProviderName

@@ -45,6 +45,11 @@ export interface MrFunnelProgress {
   l1Total?: number;
   l1BatchIndex?: number;
   l1TotalBatches?: number;
+  l1RequestsDone?: number;
+  l1RequestsTotal?: number;
+  l1InFlight?: number;
+  l1Concurrency?: number;
+  l1EtaSeconds?: number;
   l1Reason?: string;
 }
 
@@ -139,5 +144,10 @@ export interface MrResolvedL1Diagnostics {
   total?: number;
   batchIndex?: number;
   totalBatches?: number;
+  requestsDone?: number;
+  requestsTotal?: number;
+  inFlight?: number;
+  concurrency?: number;
+  etaSeconds?: number;
   reason: string;
 }

@@ -1,3 +1,4 @@
+import { parseModelLimits, type ModelLimits } from "./model-limit-cache.js";
 import { isRecord } from "../../types.js";
 import type { ApiProviderConfig, ApiProviderProtocol } from "../config.js";
 import { httpJsonRequest } from "../mr/engines.js";
@@ -13,7 +14,7 @@ import {
 function extractModelsFromPayload(
   protocol: ApiProviderProtocol,
   payload: unknown,
-): string[] {
+) {
   if (!isRecord(payload)) {
     throw new Error("Provider /models returned invalid JSON object");
   }
@@ -25,16 +26,20 @@ function extractModelsFromPayload(
         ? payload.models
         : [];
 
+  const limits = new Map<string, ModelLimits>();
   const seen = new Set<string>();
   const out: string[] = [];
 
-  const pushModel = (rawId: unknown) => {
+  const pushModel = (rawId: unknown, entry?: unknown) => {
     if (typeof rawId !== "string") return;
     let id = rawId.trim();
     if (protocol === "gemini" && id.startsWith("models/")) {
       id = id.slice("models/".length).trim();
     }
-    if (!id || seen.has(id)) return;
+    if (!id) return;
+    const limit = parseModelLimits(entry);
+    if (limit) limits.set(id, limit);
+    if (seen.has(id)) return;
     seen.add(id);
     out.push(id);
   };
@@ -43,16 +48,12 @@ function extractModelsFromPayload(
     if (typeof entry === "string") {
       pushModel(entry);
     } else if (isRecord(entry)) {
-      if (protocol === "gemini") {
-        pushModel(entry.id ?? entry.name);
-      } else {
-        pushModel(entry.id ?? entry.name);
-      }
+      pushModel(entry.id ?? entry.name, entry);
     }
   }
 
   out.sort((a, b) => a.localeCompare(b));
-  return out;
+  return { models: out, limits };
 }
 
 /**
@@ -63,6 +64,14 @@ export async function fetchProviderModels(
   apiKey: string,
   opts: ProviderRequestOptions = {},
 ): Promise<string[]> {
+  return (await fetchProviderCatalog(provider, apiKey, opts)).models;
+}
+
+export async function fetchProviderCatalog(
+  provider: Parameters<typeof fetchProviderModels>[0],
+  apiKey: string,
+  opts: ProviderRequestOptions = {},
+) {
   const cleanKey = apiKey.trim();
   if (!cleanKey) {
     throw new Error(`Missing API key for provider "${provider.id}"`);
@@ -124,7 +133,7 @@ export async function fetchProviderModels(
     );
   }
 
-  return extractModelsFromPayload(protocol, parsed);
+  return { baseUrl, ...extractModelsFromPayload(protocol, parsed) };
 }
 
 /**
