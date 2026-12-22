@@ -1,0 +1,65 @@
+import { randomUUID } from "node:crypto";
+
+export interface TokenSpeedSample {
+  callId: string;
+  outputTokensPerSecond: number | null;
+  outputSpeedEstimated: boolean;
+  done: boolean;
+}
+
+export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void) {
+  const callId = randomUUID();
+  let bytes = 0;
+  let first: number | undefined;
+  let latest: number | undefined;
+  let measured: number | undefined;
+  let lastEmitAt = -Infinity;
+  let previousRate: number | null = null;
+  let previousEstimated = true;
+  const emit = (done = false, force = false) => {
+    const elapsed = first === undefined || latest === undefined ? 0 : latest - first;
+    const rate = (measured ?? bytes / 4) * 1_000 / elapsed;
+    const outputTokensPerSecond = elapsed >= 100 && Number.isFinite(rate) && rate > 0 && rate <= 10_000
+      ? Math.round(rate) || null : null;
+    const outputSpeedEstimated = measured === undefined;
+    const now = performance.now();
+    if (!done && !force && now - lastEmitAt < 750
+      && !(previousRate === null && outputTokensPerSecond !== null)
+      && previousEstimated === outputSpeedEstimated) return;
+    lastEmitAt = now;
+    previousRate = outputTokensPerSecond;
+    previousEstimated = outputSpeedEstimated;
+    report({
+      callId,
+      outputTokensPerSecond,
+      outputSpeedEstimated,
+      done,
+    });
+  };
+  return {
+    reset() {
+      bytes = 0;
+      first = latest = measured = undefined;
+      emit(false, true);
+    },
+    text(chunk: string) {
+      if (!chunk) return;
+      bytes += Buffer.byteLength(chunk);
+      latest = performance.now();
+      first ??= latest;
+      emit();
+    },
+    usage(outputTokens: number, reasoningTokens = 0) {
+      const tokens = outputTokens - reasoningTokens;
+      if (!Number.isFinite(outputTokens) || !Number.isFinite(reasoningTokens)
+        || reasoningTokens < 0 || first === undefined || latest === first || tokens <= 0) return;
+      measured = tokens;
+      latest = performance.now();
+      emit();
+    },
+    finish() {
+      if (measured === undefined && first !== undefined && latest !== first) latest = performance.now();
+      emit(true);
+    },
+  };
+}

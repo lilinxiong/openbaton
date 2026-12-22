@@ -60,6 +60,7 @@ export async function invokeCodexCli(
   let lastError: Error | null = null;
   for (let i = 0; i < candidates.length; i += 1) {
     const model = candidates[i];
+    options.onAttemptStart?.();
     if (options.signal?.aborted) {
       throw makeAbortError(options.signal.reason);
     }
@@ -215,6 +216,7 @@ export async function invokeAgyCli(
   let lastError: Error | null = null;
   for (let i = 0; i < candidates.length; i += 1) {
     const model = candidates[i];
+    options.onAttemptStart?.();
     if (options.signal?.aborted) {
       throw makeAbortError(options.signal.reason);
     }

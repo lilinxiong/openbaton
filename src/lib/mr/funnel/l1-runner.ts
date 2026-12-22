@@ -1,3 +1,4 @@
+import type { TokenSpeedSample } from "../token-speed.js";
 import { isRecord } from "../../../types.js";
 import { modelBudget } from "../../providers/model-limits.js";
 import type { Config, MrFunnelConfig } from "../../config.js";
@@ -49,6 +50,7 @@ export interface RunFunnelL1TriageOptions {
   env?: NodeJS.ProcessEnv;
   cliRunnerOverride?: CliRunnerOverride;
   fetchOverride?: ReviewFetchLike;
+  onTokenSpeed?: (engineId: string, sample: TokenSpeedSample) => void;
   onProgress?: (info: {
     done: number;
     total: number;
@@ -349,6 +351,9 @@ export async function runFunnelL1Triage(
     env: options.env,
     cliRunnerOverride: options.cliRunnerOverride,
     fetchOverride: options.fetchOverride,
+    onTokenSpeed: options.onTokenSpeed
+      ? (sample) => options.onTokenSpeed!(engine.id, sample)
+      : undefined,
   });
 
   if (plannerEnabled) {

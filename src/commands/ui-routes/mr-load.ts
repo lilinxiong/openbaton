@@ -236,6 +236,9 @@ export function registerMrLoadRoutes(
           cliRunnerOverride: options.cliRunnerOverride,
           reviewFetchOverride: options.reviewFetchOverride,
           signal,
+          onTokenSpeed: (engineId, sample) => {
+            write({ type: "token_speed", stage: "reconcile", engineId, ...sample });
+          },
           onProgress: (info: MrLoadProgressInfo) => {
             write({ type: "progress", ...info });
           },

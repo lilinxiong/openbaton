@@ -1,3 +1,4 @@
+import { createTokenSpeedMeter } from "./token-speed.js";
 import { invokeApiKeyEngine } from "./engines/api-sdk.js";
 import {
   invokeAgyCli,
@@ -75,6 +76,24 @@ export {
 export async function invokeReviewEngine(
   options: InvokeReviewEngineOptions,
 ): Promise<InvokeReviewEngineResult> {
+  if (!options.onTokenSpeed) return dispatchReviewEngine(options);
+  const meter = createTokenSpeedMeter(options.onTokenSpeed);
+  let sampled = false;
+  meter.reset();
+  try {
+    return await dispatchReviewEngine({
+      ...options,
+      onAttemptStart: () => { sampled = false; meter.reset(); options.onAttemptStart?.(); },
+      onTextChunk: chunk => { if (!sampled) meter.text(chunk); options.onTextChunk?.(chunk); },
+      onMeterText: chunk => { sampled = true; meter.text(chunk); },
+      onOutputUsage: (tokens, reasoning) => { meter.usage(tokens, reasoning); options.onOutputUsage?.(tokens, reasoning); },
+    });
+  } finally {
+    meter.finish();
+  }
+}
+
+async function dispatchReviewEngine(options: InvokeReviewEngineOptions): Promise<InvokeReviewEngineResult> {
   const { engine, config } = options;
 
   if (engine.kind === "builtin-cli") {

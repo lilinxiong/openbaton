@@ -408,7 +408,8 @@ export async function* streamReviewMrFile(
         yield startEv;
 
         try {
-          const synthResult = await runSynthesis({
+          const queue = new AsyncEventQueue<ReviewStreamEvent>();
+          const runPromise = runSynthesis({
             synthesizer,
             file: options.file,
             hunks,
@@ -425,7 +426,14 @@ export async function* streamReviewMrFile(
             cliRunnerOverride: options.cliRunnerOverride,
             fetchOverride: options.fetchOverride,
             env: options.env,
+            emit: (ev) => queue.push(ev),
           });
+          void runPromise.then(() => queue.finish(), () => queue.finish());
+          for await (const ev of queue) {
+            await emitEvent(ev);
+            yield ev;
+          }
+          const synthResult = await runPromise;
           options.store?.saveSynthesis({
             canonicalUrl: options.canonicalUrl,
             path: options.file.path,

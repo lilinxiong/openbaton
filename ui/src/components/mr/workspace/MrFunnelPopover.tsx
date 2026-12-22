@@ -1,4 +1,5 @@
 /** @jsxImportSource preact */
+import { TokenSpeedPanel } from "./TokenSpeedPanel";
 import { ReviewPlanPanel, type ReviewPlanState } from "./ReviewPlanPanel";
 import { useState } from "preact/hooks";
 import type { FunnelInspectorTab } from "./types";
@@ -68,6 +69,7 @@ export function MrFunnelPopover({
 }: MrFunnelPopoverProps) {
   const store = useMrStore();
   const planner = store.reviewPlan.value;
+  const speeds = store.tokenSpeeds.value;
   const {
     configData,
     readPaths,
@@ -346,6 +348,8 @@ export function MrFunnelPopover({
           />
         )}
 
+        {activeFunnelStageTab === "prefilter" && <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "prefilter")} />}
+        {activeFunnelStageTab === "synthesis" && <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "synthesis")} />}
         {activeFunnelStageTab === "prefilter" && funnelProgress?.message && isFunnelL1Running && (
           <div class="field-hint">
             {funnelProgress.message}
@@ -408,6 +412,7 @@ export function MrFunnelPopover({
                       <div class="mr-popover-engine-main">
                         <strong>{eng.engineName}</strong>
                         {eng.model && <span class="badge mono">{eng.model}</span>}
+                        <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "review" && sample.engineId === eng.engineId)} />
                         <span
                           class={`badge ${
                             eng.status === "running"

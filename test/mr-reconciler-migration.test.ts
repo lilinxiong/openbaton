@@ -275,6 +275,10 @@ describe("MR Upgrades (b): Refresh Reconciler (Tier 1 & Tier 2) + SQLite Migrati
     assert.equal(refreshRes.status, 200);
     const events = parseNdjson(await refreshRes.text());
     assert.ok(events.some((e) => e.type === "progress" && e.stage === "verifying_comments"));
+    const speedEvents = events.filter((e) => e.type === "token_speed" && e.stage === "reconcile");
+    assert.ok(speedEvents.length >= 2);
+    assert.equal(speedEvents.at(-1)?.done, true);
+    assert.equal(new Set(speedEvents.map(e => e.callId)).size, 1);
     const doneEv = events.find((e) => e.type === "done") as {
       data: {
         refreshSummary: {

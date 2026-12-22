@@ -8,6 +8,7 @@ export interface AgentRequest {
   signal: AbortSignal;
   mcp?: { url: string; token: string; tools: string[] };
   onActivity?: () => void;
+  onTextDelta?: (chunk: string) => void;
   onText?: (chunk: string) => void;
   maxTurns: number;
 }

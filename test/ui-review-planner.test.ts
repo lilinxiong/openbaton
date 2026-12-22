@@ -169,6 +169,6 @@ test("planner renders estimated and measured throughput and clears it when an at
     const render = (state: typeof start) => JSON.stringify(ReviewPlanPanel({ state, t, covered: () => false, onSelect: () => {} }));
     assert.ok(render(estimated).includes(t("plannerEstimatedOutputSpeed", { count: 45 })));
     assert.ok(render(measured).includes(t("plannerOutputSpeed", { count: 47 })));
-    assert.ok(!render(reset).includes("tok/s"));
+    assert.ok(render(reset).includes("— tok/s"));
   }
 });

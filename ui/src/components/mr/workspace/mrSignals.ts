@@ -1,3 +1,4 @@
+import type { TokenSpeedEvent } from "../../../types/mr-stream";
 import type { ReviewPlanState } from "./ReviewPlanPanel";
 import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
 import { createContext } from "preact";
@@ -105,6 +106,7 @@ export interface MrWorkspaceStore {
 
   triageByPath: Signal<Map<string, FileTriageEntry>>;
   reviewPlan: Signal<ReviewPlanState>;
+  tokenSpeeds: Signal<TokenSpeedEvent[]>;
   funnelProgress: Signal<MrFunnelProgress | null>;
   funnelStageFilter: Signal<FunnelStageFilter>;
 
@@ -541,6 +543,7 @@ export function createMrWorkspaceStore(
     copyFeedback,
     triageByPath,
     reviewPlan: signal<ReviewPlanState>(null),
+    tokenSpeeds: signal<TokenSpeedEvent[]>([]),
     funnelProgress,
     funnelStageFilter,
     localSyncBusy,

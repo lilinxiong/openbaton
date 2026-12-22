@@ -1,3 +1,4 @@
+import type { TokenSpeedSample } from "../token-speed.js";
 import type { Config } from "../../config.js";
 import type { MrSecretsData, MrSecretsTarget } from "../secrets.js";
 import type {
@@ -180,6 +181,8 @@ export interface InvokeReviewEngineOptions {
   outputMode?: "json" | "ndjson";
   onTextChunk?: (chunk: string) => void;
   onAttemptStart?: () => void;
+  onMeterText?: (chunk: string) => void;
+  onTokenSpeed?: (sample: TokenSpeedSample) => void;
   onOutputUsage?: (outputTokens: number, reasoningTokens?: number) => void;
   onActivity?: () => void;
   signal?: AbortSignal;

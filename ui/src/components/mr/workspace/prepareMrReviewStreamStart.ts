@@ -148,6 +148,7 @@ export function prepareMrReviewStreamStart(
       : opts.targetPaths.length;
 
   batch(() => {
+    store.tokenSpeeds.value = [];
     store.summaryDismissed.value = false;
     store.infoNotice.value = null;
     if (opts.scope === "mr") {

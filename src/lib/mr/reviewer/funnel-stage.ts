@@ -237,6 +237,9 @@ export async function* runMrFunnelStage(params: {
         env: options.env,
         cliRunnerOverride: options.cliRunnerOverride,
         fetchOverride: options.fetchOverride,
+        onTokenSpeed: (engineId, sample) => {
+          l1Queue.push({ type: "token_speed", stage: "prefilter", engineId, ...sample });
+        },
         onProgress: (info) => {
           const filteredCount = info.filteredCount ?? 0;
           l1Queue.push({

@@ -1,3 +1,4 @@
+import { nextTokenSpeeds, finishTokenSpeeds } from "./TokenSpeedPanel";
 import { nextReviewPlan } from "./ReviewPlanPanel";
 import { batch } from "@preact/signals";
 import type {
@@ -31,6 +32,16 @@ export function applyMrReviewStreamEvent(
   if (store.refs.activeReviewSeq !== ctx.seq || ctx.controller.signal.aborted) return;
 
   store.reviewPlan.value = nextReviewPlan(store.reviewPlan.peek(), ev);
+  if (ev.type === "token_speed") {
+    store.tokenSpeeds.value = nextTokenSpeeds(store.tokenSpeeds.peek(), ev);
+    return;
+  }
+  if (ev.type === "engine_retry") {
+    store.tokenSpeeds.value = store.tokenSpeeds.peek().filter(sample => sample.stage !== "review" || sample.engineId !== ev.engineId);
+  }
+  if (ev.type === "done" || ev.type === "error" || ev.type === "cancelled") {
+    store.tokenSpeeds.value = finishTokenSpeeds(store.tokenSpeeds.peek());
+  }
   switch (ev.type) {
     case "funnel_stage":
       applyFunnelStageEvent(store, ev);

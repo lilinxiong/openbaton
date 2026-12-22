@@ -335,6 +335,7 @@ export async function* runHolisticSynthesisStage(params: {
             baseSha: options.baseSha,
             headSha: options.headSha,
             outputMode: "ndjson",
+            onTokenSpeed: (sample) => queue.push({ type: "token_speed", stage: "synthesis", engineId: synthesizer.id, ...sample }),
             onTextChunk: (chunk) => {
               handleSynthEvents(parser.push(chunk));
             },

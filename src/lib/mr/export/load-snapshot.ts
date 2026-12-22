@@ -1,3 +1,4 @@
+import type { TokenSpeedSample } from "../token-speed.js";
 import { loadConfig, type Config } from "../../config.js";
 import {
   resolveHostAuth,
@@ -88,7 +89,8 @@ export interface MrLoadFilesChunkInfo {
 export type MrLoadProgressEvent =
   | ({ type: "progress" } & MrLoadProgressInfo)
   | { type: "meta"; meta: MrLoadMetaInfo }
-  | ({ type: "files_chunk" } & MrLoadFilesChunkInfo);
+  | ({ type: "files_chunk" } & MrLoadFilesChunkInfo)
+  | ({ type: "token_speed"; stage: "reconcile"; engineId: string } & TokenSpeedSample);
 
 export interface MrRefreshStats {
   retainedRead: number;
@@ -125,6 +127,7 @@ export interface LoadMrSnapshotOptions {
   ttlMs?: number;
   signal?: AbortSignal;
   onProgress?: (info: MrLoadProgressInfo) => void;
+  onTokenSpeed?: (engineId: string, sample: TokenSpeedSample) => void;
   onMeta?: (meta: MrLoadMetaInfo) => void;
   onFilesChunk?: (chunk: MrLoadFilesChunkInfo) => void;
 }
@@ -422,6 +425,7 @@ async function persistAndReconcileSnapshot(
         env: options?.env,
         cliRunnerOverride: options?.cliRunnerOverride,
         fetchOverride: options?.reviewFetchOverride,
+        onTokenSpeed: options?.onTokenSpeed,
         signal: options?.signal,
       });
 

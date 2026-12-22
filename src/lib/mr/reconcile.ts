@@ -1,3 +1,4 @@
+import type { TokenSpeedSample } from "./token-speed.js";
 import { isRecord } from "../../types.js";
 import type { Config } from "../config.js";
 import {
@@ -43,6 +44,7 @@ export interface ReconcileCommentsOptions {
   env?: NodeJS.ProcessEnv;
   cliRunnerOverride?: CliRunnerOverride;
   fetchOverride?: ReviewFetchLike;
+  onTokenSpeed?: (engineId: string, sample: TokenSpeedSample) => void;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -346,6 +348,9 @@ export async function reconcileMrCommentsOnRefresh(
           env,
           cliRunnerOverride,
           fetchOverride,
+          onTokenSpeed: options.onTokenSpeed
+            ? (sample) => options.onTokenSpeed!(engine.id, sample)
+            : undefined,
         });
 
         tier2Used = true;

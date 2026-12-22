@@ -98,6 +98,10 @@ export function createCodexRunner(createClient: (options: ConstructorParameters<
             ? item.text
             : item.type === "mcp_tool_call" ? item.status : "";
           if (progress && activity.get(item.id) !== progress) {
+            if (item.type === "agent_message") {
+              const previous = activity.get(item.id) ?? "";
+              if (progress.startsWith(previous)) request.onTextDelta?.(progress.slice(previous.length));
+            }
             activity.set(item.id, progress);
             request.onActivity?.();
           }

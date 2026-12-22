@@ -1,3 +1,4 @@
+import { finishTokenSpeeds } from "./TokenSpeedPanel";
 import { batch } from "@preact/signals";
 import { useCallback, useMemo } from "preact/hooks";
 import { cancelMrReview, streamMrReview, type StreamMrReviewRequest } from "../../../api";
@@ -32,6 +33,7 @@ export type { StartReviewStreamOptions } from "./prepareMrReviewStreamStart";
 
 export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   const stopActiveReviewStream = useCallback(() => {
+    store.tokenSpeeds.value = finishTokenSpeeds(store.tokenSpeeds.peek());
     store.refs.activeReviewSeq += 1;
     store.refs.activeReviewId = null;
     if (store.refs.activeReviewAbort) {
@@ -123,6 +125,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
             store.refs.activeReviewId = null;
           }
           if (store.refs.activeReviewSeq !== seq) return;
+          store.tokenSpeeds.value = finishTokenSpeeds(store.tokenSpeeds.peek());
           batch(() => {
             const sess = store.mrReviewSession.peek();
             if (sess && sess.running) {
@@ -255,6 +258,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       synthEngId;
 
     batch(() => {
+      store.tokenSpeeds.value = [];
       store.summaryDismissed.value = false;
       store.infoNotice.value = null;
       store.mrReviewSession.value = {

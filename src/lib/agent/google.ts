@@ -1,4 +1,4 @@
-import { Gemini, InMemoryRunner, LlmAgent, McpToolset, isFinalResponse, setLogger } from "@google/adk";
+import { Gemini, InMemoryRunner, LlmAgent, McpToolset, StreamingMode, isFinalResponse, setLogger } from "@google/adk";
 import type { AgentRequest, AgentRunner } from "./types.js";
 
 // ADK logs to stdout by default, which corrupts CLI JSON output.
@@ -68,13 +68,18 @@ export const runGoogle: AgentRunner = async (request) => {
       userId: session.userId,
       sessionId: session.id,
       newMessage: { role: "user", parts: [{ text: request.prompt }] },
-      runConfig: { maxLlmCalls: maxTurns },
+      runConfig: { maxLlmCalls: maxTurns, ...(request.onTextDelta ? { streamingMode: StreamingMode.SSE } : {}) },
       abortSignal: signal,
     })) {
       signal.throwIfAborted();
       if (event.errorCode || event.errorMessage) throw new Error(`Google agent failed (${event.errorCode ?? "unknown"})`);
       if (event.content?.parts?.some(part => part.text || part.functionCall || part.functionResponse)) {
         request.onActivity?.();
+      }
+      if (event.author === agent.name && event.partial) {
+        for (const part of event.content?.parts ?? []) {
+          if (!part.thought && part.text) request.onTextDelta?.(part.text);
+        }
       }
       if (event.author !== agent.name || event.partial || !isFinalResponse(event)) continue;
       result = event.content?.parts?.filter(part => !part.thought).map(part => part.text ?? "").join("") ?? "";

@@ -455,6 +455,15 @@ describe("Three-Layer Funnel L0/L1 triage & L2 stream integration", () => {
         events.push(ev);
       }
 
+      const speedEvents = events.filter(
+        (e): e is Extract<ReviewStreamEvent, { type: "token_speed" }> =>
+          e.type === "token_speed" && e.stage === "prefilter",
+      );
+      assert.ok(speedEvents.length >= 2);
+      assert.equal(speedEvents.at(-1)?.done, true);
+      assert.equal(speedEvents.at(-1)?.engineId, "provider:deepseek");
+      assert.equal(new Set(speedEvents.map(e => e.callId)).size, 1);
+
       const funnelEvents = events.filter(
         (e): e is Extract<ReviewStreamEvent, { type: "funnel_stage" }> => e.type === "funnel_stage",
       );

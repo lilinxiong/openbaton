@@ -15,7 +15,18 @@ import type {
   SynthesizedReviewResult,
 } from "./mr";
 
+export interface TokenSpeedEvent {
+  type: "token_speed";
+  stage: "prefilter" | "review" | "synthesis" | "reconcile";
+  engineId: string;
+  callId: string;
+  outputTokensPerSecond: number | null;
+  outputSpeedEstimated: boolean;
+  done: boolean;
+}
+
 export type MrLoadStreamEvent =
+  | TokenSpeedEvent
   | { type: "ping" }
   | { type: "engine_retry"; engineId: string }
   | { type: "l2_plan"; totalFiles: number; reusedFiles: number; reviewFiles: number; engines: Record<string, { reusedFiles: number; reviewFiles: number }> }
@@ -81,6 +92,7 @@ export interface ReviewPlan {
 }
 
 export type ReviewStreamEvent =
+  | TokenSpeedEvent
   | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
   | { type: "planner_activity"; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number }
   | { type: "planner_done"; plan: ReviewPlan }

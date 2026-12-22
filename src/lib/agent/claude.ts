@@ -50,7 +50,7 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
           model: request.model,
           systemPrompt: request.system,
           maxTurns: request.maxTurns,
-          includePartialMessages: Boolean(request.onActivity),
+          includePartialMessages: Boolean(request.onActivity || request.onTextDelta),
           tools: [],
           allowedTools: [...allowed],
           permissionMode: "dontAsk",
@@ -78,6 +78,7 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
           const event = message.event;
           if (event.type === "content_block_delta") {
             const delta = event.delta;
+            if (delta.type === "text_delta" && delta.text) request.onTextDelta?.(delta.text);
             if ((delta.type === "text_delta" && delta.text) ||
                 (delta.type === "thinking_delta" && delta.thinking) ||
                 (delta.type === "input_json_delta" && delta.partial_json)) {

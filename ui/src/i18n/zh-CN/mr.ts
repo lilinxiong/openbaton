@@ -329,6 +329,7 @@ export const zhCNMr: Record<string, string> = {
   plannerGenerating: "正在生成规划",
   plannerValidating: "正在校验规划",
   plannerOutputChars: "已输出 {count} 个字符",
+  mrTokenSpeedCall: "请求 {count}",
   plannerOutputSpeed: "输出速度：{count} tok/s",
   plannerEstimatedOutputSpeed: "输出速度：≈{count} tok/s",
   plannerElapsed: "已耗时 {seconds} 秒",

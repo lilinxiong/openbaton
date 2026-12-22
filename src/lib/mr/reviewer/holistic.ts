@@ -427,6 +427,7 @@ export async function runHolisticEngineClusters(options: {
       baseSha: mrMeta.baseSha,
       headSha: mrMeta.headSha,
       outputMode: "ndjson",
+      onTokenSpeed: (sample) => emit({ type: "token_speed", stage: "review", engineId: engine.id, ...sample }),
       onTextChunk: (chunk) => {
         handleParsedEvents(parser.push(chunk));
       },

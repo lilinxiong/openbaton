@@ -100,6 +100,7 @@ export async function runSingleEngineFileReview(options: {
 
     const response = await invokeReviewEngine({
       engine,
+      onTokenSpeed: (sample) => emit({ type: "token_speed", stage: "review", engineId: engine.id, ...sample }),
       config,
       secrets,
       systemPrompt: appendCustomReviewPrompt(
@@ -177,6 +178,7 @@ export async function runSynthesis(options: {
   cliRunnerOverride?: CliRunnerOverride;
   fetchOverride?: ReviewFetchLike;
   env?: NodeJS.ProcessEnv;
+  emit: (event: ReviewStreamEvent) => void;
 }): Promise<SynthesizedReviewResult> {
   const {
     synthesizer,
@@ -207,6 +209,7 @@ export async function runSynthesis(options: {
     });
     const response = await invokeReviewEngine({
       engine: synthesizer,
+      onTokenSpeed: (sample) => options.emit({ type: "token_speed", stage: "synthesis", engineId: synthesizer.id, ...sample }),
       config,
       secrets,
       systemPrompt: appendCustomReviewPrompt(

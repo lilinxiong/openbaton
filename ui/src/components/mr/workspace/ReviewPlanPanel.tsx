@@ -1,6 +1,7 @@
 /** @jsxImportSource preact */
 import type { ReviewStreamEvent, TranslateFn } from "../../../types";
 import { useEffect, useState } from "preact/hooks";
+import { formatTokenSpeed } from "./TokenSpeedPanel";
 import type { ReviewPlan } from "../../../types/mr-stream";
 
 type PlannerActivity = Extract<ReviewStreamEvent, { type: "planner_activity" }>;
@@ -79,11 +80,7 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
       <div>{t(state.phase === "generating" ? "plannerGenerating" : state.phase === "validating" ? "plannerValidating" : "plannerWaitingResponse")}</div>
       <progress style={{ width: "100%" }} aria-label={t("plannerLabel")} />
       <div class="field-hint">{t("plannerOutputChars", { count: state.outputChars ?? 0 })}</div>
-      {state.outputTokensPerSecond != null && Number.isFinite(state.outputTokensPerSecond)
-        && state.outputTokensPerSecond > 0 && state.outputTokensPerSecond <= 10_000 &&
-        <div class="field-hint">{t(state.outputSpeedEstimated ? "plannerEstimatedOutputSpeed" : "plannerOutputSpeed", {
-          count: state.outputTokensPerSecond,
-        })}</div>}
+      <div class="field-hint">{formatTokenSpeed(t, state.outputTokensPerSecond, state.outputSpeedEstimated)}</div>
       <PlannerElapsed key={state.startedAt} state={state} t={t} />
     </div>;
   }

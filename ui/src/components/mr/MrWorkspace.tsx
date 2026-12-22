@@ -5,6 +5,7 @@ import { DiffViewer } from "./DiffViewer";
 import { RISK_WEIGHT } from "./diffUtils";
 import { MrSettingsPanel } from "./MrSettingsPanel";
 import { clampDiffFontSize, readMrViewPrefs, writeMrViewPrefs } from "./viewPrefs";
+import { TokenSpeedPanel } from "./workspace/TokenSpeedPanel";
 import { formatLoadStageLabel } from "./workspace/helpers";
 import { MrFileSidebar } from "./workspace/MrFileSidebar";
 import { MrHeaderBar } from "./workspace/MrHeaderBar";
@@ -282,6 +283,7 @@ export function MrWorkspace({
                     <span class="mr-loading-spinner" aria-hidden="true" />
                     <h2 class="card-title">{t("mrLoadingCardTitle")}</h2>
                     <p class="mr-loading-stage">{formatLoadStageLabel(loadingProgress, t)}</p>
+                    <TokenSpeedPanel t={t} samples={store.tokenSpeeds.value.filter(sample => sample.stage === "reconcile")} />
                   </div>
                 ) : (
                   <div class="card mr-empty-card">

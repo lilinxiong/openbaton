@@ -3,6 +3,7 @@ import { batch } from "@preact/signals";
 import { useEffect } from "preact/hooks";
 import { isNativeAuthBridgeAvailable } from "../../../api";
 import type { MrAuthRequiredErrorPayload, TranslateFn } from "../../../types";
+import { TokenSpeedPanel } from "./TokenSpeedPanel";
 import { formatLoadStageLabel } from "./helpers";
 import { useMrStore } from "./mrSignals";
 import { MrPrepareNotes } from "./MrPrepareNotes";
@@ -66,6 +67,7 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
                 })
               : formatLoadStageLabel(loadingProgress, t)}
           </span>
+          <TokenSpeedPanel t={t} samples={store.tokenSpeeds.value.filter(sample => sample.stage === "reconcile")} />
           <div class="mr-load-progress-track" aria-hidden="true">
             <div
               class={`mr-load-progress-fill ${

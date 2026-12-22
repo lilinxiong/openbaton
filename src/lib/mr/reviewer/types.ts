@@ -1,3 +1,4 @@
+import type { TokenSpeedSample } from "../token-speed.js";
 import type { ReviewPlan, ReviewTask } from "../planner/index.js";
 import type { RunCodeRabbitMrReviewOptions } from "../../plugins/coderabbit/types.js";
 import type { Config } from "../../config.js";
@@ -58,6 +59,11 @@ export interface BuildHunkBatchesOptions {
 }
 
 export type ReviewStreamEvent =
+  | ({
+      type: "token_speed";
+      stage: "prefilter" | "review" | "synthesis" | "reconcile";
+      engineId: string;
+    } & TokenSpeedSample)
   | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
   | { type: "planner_activity"; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number }
   | { type: "planner_done"; plan: ReviewPlan }

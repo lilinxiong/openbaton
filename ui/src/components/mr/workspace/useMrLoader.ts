@@ -1,3 +1,4 @@
+import { nextTokenSpeeds, finishTokenSpeeds } from "./TokenSpeedPanel";
 import { batch } from "@preact/signals";
 import { useCallback, useEffect } from "preact/hooks";
 import {
@@ -136,6 +137,7 @@ export function useMrLoader(params: {
       batch(() => {
         if (!hydratePreview) {
           store.mrReviewSession.value = null;
+          store.tokenSpeeds.value = [];
           store.summaryDismissed.value = false;
           store.authDialog.value = null;
           store.loadError.value = null;
@@ -207,6 +209,7 @@ export function useMrLoader(params: {
         });
       };
 
+      store.tokenSpeeds.value = store.tokenSpeeds.peek().filter(sample => sample.stage !== "reconcile");
       let metaCanonicalUrl = "";
       const metaReadFingerprints = new Map<string, string>();
 
@@ -220,6 +223,10 @@ export function useMrLoader(params: {
           onEvent: (ev) => {
             if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
 
+            if (ev.type === "token_speed") {
+              store.tokenSpeeds.value = nextTokenSpeeds(store.tokenSpeeds.peek(), ev);
+              return;
+            }
             if (ev.type === "progress") {
               store.loadingProgress.value = {
                 stage: ev.stage,
@@ -452,6 +459,7 @@ export function useMrLoader(params: {
           store.refs.activeLoadTargetUrl = null;
           batch(() => {
             store.loadingMr.value = false;
+            store.tokenSpeeds.value = finishTokenSpeeds(store.tokenSpeeds.peek(), "reconcile");
             store.refreshingMr.value = false;
             store.loadingProgress.value = null;
           });
