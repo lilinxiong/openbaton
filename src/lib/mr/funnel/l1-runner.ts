@@ -335,6 +335,7 @@ export async function runFunnelL1Triage(
   const schema = buildL1TriageSchema(hasCustomPrompt);
   const requestSchema = plannerEnabled ? extendSegmentSchema(schema) : schema;
   const invoke = (payload: unknown, signal = options.signal) => invokeReviewEngine({
+    reviewStage: "prefilter",
     plainModelOnly: true,
     strictModel: true,
     engine,

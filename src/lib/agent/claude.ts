@@ -49,7 +49,7 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
           env: claudeEnvironment(request, directory),
           model: request.model,
           systemPrompt: request.system,
-          maxTurns: request.maxTurns,
+          ...(request.maxTurns === undefined ? {} : { maxTurns: request.maxTurns }),
           includePartialMessages: Boolean(request.onActivity || request.onTextDelta),
           tools: [],
           allowedTools: [...allowed],

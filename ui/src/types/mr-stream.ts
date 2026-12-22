@@ -15,6 +15,13 @@ import type {
   SynthesizedReviewResult,
 } from "./mr";
 
+export interface ToolActivity {
+  count: number;
+  elapsedMs: number;
+  active: Array<{ id: string; name: string; startedAt: number }>;
+  last?: { name: string; durationMs: number; failed: boolean };
+}
+
 export interface TokenSpeedEvent {
   type: "token_speed";
   stage: "prefilter" | "review" | "synthesis" | "reconcile";
@@ -23,6 +30,7 @@ export interface TokenSpeedEvent {
   outputTokensPerSecond: number | null;
   outputSpeedEstimated: boolean;
   done: boolean;
+  tools?: ToolActivity;
 }
 
 export type MrLoadStreamEvent =
@@ -94,7 +102,7 @@ export interface ReviewPlan {
 export type ReviewStreamEvent =
   | TokenSpeedEvent
   | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
-  | { type: "planner_activity"; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number }
+  | { type: "planner_activity"; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number; tools?: ToolActivity }
   | { type: "planner_done"; plan: ReviewPlan }
   | { type: "planner_error"; error: string }
   | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }

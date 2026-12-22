@@ -15,12 +15,18 @@ export async function invokeAgentReview(
   signal.throwIfAborted();
   const { repoDir, headSha, baseSha } = options;
   const server = repoDir && headSha && baseSha
-    ? await (await import("../../agent/mcp.js")).startReviewMcp({ repoDir, headSha, baseSha, signal })
+    ? await (await import("../../agent/mcp.js")).startReviewMcp({
+      repoDir, headSha, baseSha, signal,
+      telemetry: {
+        runtime, env: options.env, engineId: options.engine.id, stage: options.reviewStage,
+        reviewCallId: options.reviewCallId, onToolActivity: options.onToolActivity,
+      },
+    })
     : undefined;
   try {
     const ndjson = options.outputMode === "ndjson";
     const request: AgentRequest = {
-      ...connection, signal, maxTurns: 24, prompt: options.userPrompt,
+      ...connection, signal, prompt: options.userPrompt,
       onActivity: options.onActivity,
       onTextDelta: options.onMeterText,
       system: [

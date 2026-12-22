@@ -90,7 +90,7 @@ export function createCodexRunner(createClient: (options: ConstructorParameters<
             if (item.server !== "baton_review" || !request.mcp?.tools.includes(item.tool)) {
               throw new Error("Codex review attempted a prohibited MCP tool");
             }
-            if (event.type === "item.completed" && ++toolCalls >= request.maxTurns) {
+            if (event.type === "item.completed" && request.maxTurns !== undefined && ++toolCalls >= request.maxTurns) {
               throw new Error("Codex review exceeded the review turn limit");
             }
           }

@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 
+export interface ToolActivity {
+  count: number;
+  elapsedMs: number;
+  active: { id: string; name: string; startedAt: number }[];
+  last?: { name: string; durationMs: number; failed: boolean };
+}
+
 export interface TokenSpeedSample {
+  tools?: ToolActivity;
   callId: string;
   outputTokensPerSecond: number | null;
   outputSpeedEstimated: boolean;
@@ -9,6 +17,7 @@ export interface TokenSpeedSample {
 
 export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void) {
   const callId = randomUUID();
+  let tools: ToolActivity | undefined;
   let bytes = 0;
   let first: number | undefined;
   let latest: number | undefined;
@@ -31,13 +40,20 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
     previousEstimated = outputSpeedEstimated;
     report({
       callId,
+      ...(tools ? { tools } : {}),
       outputTokensPerSecond,
       outputSpeedEstimated,
       done,
     });
   };
   return {
+    callId,
+    toolActivity(activity: ToolActivity) {
+      tools = activity;
+      emit(false, true);
+    },
     reset() {
+      tools = undefined;
       bytes = 0;
       first = latest = measured = undefined;
       emit(false, true);

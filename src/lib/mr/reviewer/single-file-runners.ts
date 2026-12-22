@@ -99,6 +99,7 @@ export async function runSingleEngineFileReview(options: {
     });
 
     const response = await invokeReviewEngine({
+      reviewStage: "review",
       engine,
       onTokenSpeed: (sample) => emit({ type: "token_speed", stage: "review", engineId: engine.id, ...sample }),
       config,
@@ -208,6 +209,7 @@ export async function runSynthesis(options: {
       hunks: batch,
     });
     const response = await invokeReviewEngine({
+      reviewStage: "synthesis",
       engine: synthesizer,
       onTokenSpeed: (sample) => options.emit({ type: "token_speed", stage: "synthesis", engineId: synthesizer.id, ...sample }),
       config,

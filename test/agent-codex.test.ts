@@ -92,3 +92,24 @@ test("Codex rejects an unexpected tool action without publishing partial output"
   await expect(runner({ ...request, onText: (chunk) => output.push(chunk) })).rejects.toThrow("prohibited MCP tool");
   expect(output).toEqual([]);
 });
+
+test("review accepts more than 24 tool completions while a probe can still set an explicit budget", async () => {
+  const runner = createCodexRunner(() => ({
+    startThread: () => ({
+      runStreamed: async () => ({ events: (async function* () {
+        for (let i = 0; i < 30; i++) {
+          yield { type: "item.completed", item: {
+            id: String(i), type: "mcp_tool_call", server: "baton_review", tool: "read_diff",
+            arguments: {}, status: "completed",
+          } } as const;
+        }
+        yield { type: "item.completed", item: { id: "last", type: "agent_message", text: "Completed" } } as const;
+        yield { type: "turn.completed", usage: {
+          input_tokens: 20, cached_input_tokens: 0, cache_write_input_tokens: 0, reasoning_output_tokens: 0, output_tokens: 1,
+        } } as const;
+      })() }),
+    }),
+  }));
+  expect(await runner({ ...request, maxTurns: undefined })).toBe("Completed");
+  await expect(runner({ ...request, maxTurns: 4 })).rejects.toThrow("turn limit");
+});

@@ -85,10 +85,15 @@ export async function invokeReviewEngine(
   try {
     return await dispatchReviewEngine({
       ...options,
+      reviewCallId: meter.callId,
       onProviderReady: () => {
         started = true;
         meter.reset();
         options.onProviderReady?.();
+      },
+      onToolActivity: activity => {
+        meter.toolActivity(activity);
+        options.onToolActivity?.(activity);
       },
       onAttemptStart: () => { sampled = false; meter.reset(); options.onAttemptStart?.(); },
       onTextChunk: chunk => { if (!sampled) meter.text(chunk); options.onTextChunk?.(chunk); },

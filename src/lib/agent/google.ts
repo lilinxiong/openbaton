@@ -34,7 +34,7 @@ class ReviewGemini extends Gemini {
 export const runGoogle: AgentRunner = async (request) => {
   const { signal, mcp, maxTurns } = request;
   signal.throwIfAborted();
-  if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("Invalid Google agent turn limit");
+  if (maxTurns !== undefined && (!Number.isSafeInteger(maxTurns) || maxTurns < 1)) throw new Error("Invalid Google agent turn limit");
   if (!request.apiKey.trim()) throw new Error("Google agent requires an API key");
 
   // ADK treats an empty filter as unrestricted. Only attach the review server
@@ -68,7 +68,8 @@ export const runGoogle: AgentRunner = async (request) => {
       userId: session.userId,
       sessionId: session.id,
       newMessage: { role: "user", parts: [{ text: request.prompt }] },
-      runConfig: { maxLlmCalls: maxTurns, ...(request.onTextDelta ? { streamingMode: StreamingMode.SSE } : {}) },
+      // ADK defaults to 500 calls when omitted. Zero disables that cap.
+      runConfig: { maxLlmCalls: maxTurns ?? 0, ...(request.onTextDelta ? { streamingMode: StreamingMode.SSE } : {}) },
       abortSignal: signal,
     })) {
       signal.throwIfAborted();

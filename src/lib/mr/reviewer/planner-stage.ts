@@ -1,3 +1,4 @@
+import type { ToolActivity } from "../token-speed.js";
 import { resolvePlannerPrompt } from "../planner/prompt.js";
 import { createHash } from "node:crypto";
 import { snapshotText } from "../../agent/snapshot.js";
@@ -30,6 +31,7 @@ export async function* runPlannerStage(params: {
   signal.addEventListener("abort", finishActivity, { once: true });
   let lastEventAt = 0;
   let lastResponseAt: number | undefined;
+  let tools: ToolActivity | undefined;
   let outputChars = 0;
   let outputTokensPerSecond: number | null = null;
   let outputSpeedEstimated = true;
@@ -39,7 +41,7 @@ export async function* runPlannerStage(params: {
     trailing = undefined;
     if (signal.aborted) return;
     lastEventAt = Date.now();
-    activity.push({ type: "planner_activity", phase, outputChars, lastResponseAt,
+    activity.push({ type: "planner_activity", phase, outputChars, lastResponseAt, ...(tools ? { tools } : {}),
       outputTokensPerSecond, outputSpeedEstimated });
   };
   const report = () => {
@@ -64,6 +66,7 @@ export async function* runPlannerStage(params: {
     else report();
   };
   const resetOutput = () => {
+    tools = undefined;
     outputChars = 0;
     outputTokensPerSecond = null;
     outputSpeedEstimated = true;
@@ -123,12 +126,19 @@ export async function* runPlannerStage(params: {
       invoke: async request => {
         resetOutput();
         const response = await invokeReviewEngine({
+          reviewStage: "planner",
           engine, strictModel: true, config: options.config, secrets: options.secrets,
           systemPrompt: request.systemPrompt,
           userPrompt: request.prompt, jsonSchema: request.schema,
           disableTimeouts: true, onActivity, onTextChunk, onTokenSpeed: sample => {
             outputTokensPerSecond = sample.outputTokensPerSecond;
             outputSpeedEstimated = sample.outputSpeedEstimated;
+            if (sample.tools !== tools) {
+              tools = sample.tools;
+              flush();
+            } else if (outputTokensPerSecond !== null && !sample.done) {
+              report();
+            }
           }, onAttemptStart: () => {
             if (outputChars > 0 || lastResponseAt !== undefined) resetOutput();
           }, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,

@@ -1,4 +1,4 @@
-import type { TokenSpeedSample } from "../token-speed.js";
+import type { TokenSpeedSample, ToolActivity } from "../token-speed.js";
 import type { ReviewPlan, ReviewTask } from "../planner/index.js";
 import type { RunCodeRabbitMrReviewOptions } from "../../plugins/coderabbit/types.js";
 import type { Config } from "../../config.js";
@@ -65,7 +65,7 @@ export type ReviewStreamEvent =
       engineId: string;
     } & TokenSpeedSample)
   | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
-  | { type: "planner_activity"; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number }
+  | { type: "planner_activity"; tools?: ToolActivity; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number }
   | { type: "planner_done"; plan: ReviewPlan }
   | { type: "planner_error"; error: string }
   | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }

@@ -1,7 +1,9 @@
 import { snapshotText } from "../src/lib/agent/snapshot.js";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import type { ToolActivity } from "../src/lib/mr/token-speed.js";
+import { createToolTracker } from "../src/lib/agent/tool-activity.js";
+import { mkdirSync, readFileSync, statSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -35,7 +37,11 @@ test("review MCP authenticates and confines all tools to the pinned commits", as
     await expect(startReviewMcp({ ...options, headSha: "HEAD" })).rejects.toThrow();
     expect(await snapshotText(options, "index.ts", 200)).toBe("class Example {}\nnew Example()\n");
     expect(await snapshotText(options, "../index.ts", 200)).toBeUndefined();
-    service = await startReviewMcp(options);
+    const events: ToolActivity[] = [];
+    service = await startReviewMcp({ ...options, telemetry: {
+      runtime: "codex", env: { HOME: repoDir }, reviewCallId: "test-id",
+      onToolActivity: activity => events.push(activity),
+    } });
     const { url, token, tools } = service;
     expect((await fetch(url, { method: "POST" })).status).toBe(401);
     const headers = { Authorization: "Bearer " + token };
@@ -59,6 +65,20 @@ test("review MCP authenticates and confines all tools to the pinned commits", as
     expect(history).not.toContain("later");
     for (const bad of ["../index.ts", "/etc/passwd", ".git/config", ":(glob)*", "./index.ts"])
       await call("read_file", { path: bad }, true);
+    await call("read_file", { path: "missing-private-file" }, true);
+    expect(events).toHaveLength(18);
+    expect(events[0]).toMatchObject({ count: 1, active: [{ name: "list_files" }] });
+    expect(events.at(-1)).toMatchObject({ count: 9, active: [], last: { name: "read_file", failed: true } });
+    const fileName = join(repoDir, ".baton/logs/review-tools.jsonl");
+    const log = readFileSync(fileName, "utf8");
+    expect(log).not.toMatch(/index\.ts|Example|missing-private-file/);
+    expect(log).not.toContain(token);
+    expect(statSync(fileName).mode & 0o777).toBe(0o600);
+    const records = log.trim().split("\n").map(line => JSON.parse(line));
+    expect(records).toHaveLength(18);
+    expect(records[0]).toMatchObject({ callId: "test-id", event: "start", runtime: "codex" });
+    expect(records[1]).toMatchObject({ id: records[0].id, event: "end", failed: false });
+    expect(events.at(-1)?.elapsedMs).toBe(records.reduce((sum, item) => sum + (item.durationMs ?? 0), 0));
     controller.abort();
     await service.close();
     await expect(fetch(url, { headers })).rejects.toThrow();
@@ -67,5 +87,29 @@ test("review MCP authenticates and confines all tools to the pinned commits", as
     await client.close();
     await service?.close();
     rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test("tool tracking handles overlap, rotation and unavailable logs", async () => {
+  const home = mkdtempSync(join(tmpdir(), "baton-tool-log-"));
+  try {
+    const dir = join(home, ".baton/logs");
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "review-tools.jsonl");
+    writeFileSync(file, Buffer.alloc(1024 * 1024));
+    const events: ToolActivity[] = [];
+    const track = createToolTracker({
+      runtime: "claude", env: { HOME: home }, onToolActivity: activity => events.push(activity),
+    });
+    await Promise.all(["read_file", "get_diff"].map(name => track(name, async () => ({ isError: false }))));
+    expect(events.map(event => event.active.length)).toEqual([1, 2, 1, 0]);
+    expect(statSync(file + ".1").size).toBe(1024 * 1024);
+    expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(4);
+    rmSync(dir, { recursive: true });
+    writeFileSync(dir, "");
+    expect(await track("list_files", async () => ({ isError: false }))).toEqual({ isError: false });
+    expect(events.at(-1)?.count).toBe(3);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

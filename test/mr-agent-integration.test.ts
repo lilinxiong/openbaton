@@ -57,3 +57,46 @@ test("provider probe requires an actual MCP read from an isolated test repositor
   expect(result.ok).toBe(true);
   expect((await probeAgent(provider, "fake", "chosen", config, async () => "ok")).ok).toBe(false);
 });
+
+test("review tools reach the live meter and the matching redacted log without a turn budget", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const home = mkdtempSync(join(tmpdir(), "baton-tool-events-"));
+  const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: home, env, encoding: "utf8" }).trim();
+  const samples: import("../src/lib/mr/token-speed.js").TokenSpeedSample[] = [];
+  try {
+    git("init", "-q");
+    git("-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "base");
+    const headSha = git("rev-parse", "HEAD");
+    await invokeReviewEngine({
+      ...setup(), env, repoDir: home, headSha, baseSha: headSha, reviewStage: "review",
+      onTokenSpeed: sample => samples.push(sample),
+      agentRunnerOverride: async request => {
+        expect(request.maxTurns).toBeUndefined();
+        const client = new Client({ name: "test", version: "1" });
+        const { url, token } = request.mcp!;
+        try {
+          await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+            requestInit: { headers: { Authorization: "Bearer " + token } },
+          }));
+          await client.callTool({ name: "list_files", arguments: {} });
+          expect(samples.at(-1)?.tools?.count).toBe(1);
+          return "{}";
+        } finally { await client.close(); }
+      },
+    });
+    expect(samples.some(s => s.tools?.active[0]?.name === "list_files")).toBe(true);
+    const done = samples.at(-1)!;
+    expect(done).toMatchObject({ done: true, tools: { count: 1, active: [] } });
+    const rows = readFileSync(join(home, ".baton/logs/review-tools.jsonl"), "utf8").trim().split("\n");
+    expect(rows).toHaveLength(2);
+    expect(JSON.parse(rows[1])).toMatchObject({
+      stage: "review", engineId: "provider:ds", name: "list_files", event: "end", callId: done.callId,
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

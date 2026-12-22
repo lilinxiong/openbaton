@@ -1,4 +1,4 @@
-import type { TokenSpeedSample } from "../token-speed.js";
+import type { TokenSpeedSample, ToolActivity } from "../token-speed.js";
 import type { Config } from "../../config.js";
 import type { MrSecretsData, MrSecretsTarget } from "../secrets.js";
 import type {
@@ -182,6 +182,9 @@ export interface InvokeReviewEngineOptions {
   onTextChunk?: (chunk: string) => void;
   onAttemptStart?: () => void;
   onMeterText?: (chunk: string) => void;
+  reviewCallId?: string;
+  reviewStage?: "prefilter" | "planner" | "review" | "synthesis" | "reconcile";
+  onToolActivity?: (activity: ToolActivity) => void;
   onProviderReady?: () => void;
   onTokenSpeed?: (sample: TokenSpeedSample) => void;
   onOutputUsage?: (outputTokens: number, reasoningTokens?: number) => void;

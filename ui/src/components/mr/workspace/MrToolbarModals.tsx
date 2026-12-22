@@ -37,6 +37,7 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
   const refreshSummary = store.refreshSummary.value;
   const infoNotice = store.infoNotice.value;
   const loadError = store.loadError.value;
+  const reconcileSpeeds = store.tokenSpeeds.value.filter(sample => sample.stage === "reconcile");
 
   useEffect(() => {
     if (!refreshSummary) return;
@@ -67,7 +68,7 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
                 })
               : formatLoadStageLabel(loadingProgress, t)}
           </span>
-          <TokenSpeedPanel t={t} samples={store.tokenSpeeds.value.filter(sample => sample.stage === "reconcile")} />
+          <TokenSpeedPanel t={t} samples={reconcileSpeeds} />
           <div class="mr-load-progress-track" aria-hidden="true">
             <div
               class={`mr-load-progress-fill ${
@@ -89,6 +90,18 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
               }
             />
           </div>
+        </div>
+      )}
+
+      {snapshot && !loadingMr && !refreshingMr && reconcileSpeeds.some(sample => sample.tools) && (
+        <div class="notice mr-top-banner" role="status">
+          <div>
+            <strong>{t("mrReconcileToolSummary")}</strong>
+            <TokenSpeedPanel t={t} samples={reconcileSpeeds} />
+          </div>
+          <button type="button" class="btn btn-sm" onClick={() => {
+            store.tokenSpeeds.value = store.tokenSpeeds.peek().filter(sample => sample.stage !== "reconcile");
+          }}>{t("dismiss")}</button>
         </div>
       )}
 

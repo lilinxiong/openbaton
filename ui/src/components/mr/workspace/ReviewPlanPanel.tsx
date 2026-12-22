@@ -1,17 +1,17 @@
 /** @jsxImportSource preact */
 import type { ReviewStreamEvent, TranslateFn } from "../../../types";
 import { useEffect, useState } from "preact/hooks";
-import { formatTokenSpeed } from "./TokenSpeedPanel";
-import type { ReviewPlan } from "../../../types/mr-stream";
+import { formatTokenSpeed, finishToolActivity, ToolActivityPanel } from "./TokenSpeedPanel";
+import type { ReviewPlan, ToolActivity } from "../../../types/mr-stream";
 
 type PlannerActivity = Extract<ReviewStreamEvent, { type: "planner_activity" }>;
 
 type PlanState =
   | (Extract<ReviewStreamEvent, { type: "planner_start" }>
-      & Pick<PlannerActivity, "phase" | "outputChars" | "outputTokensPerSecond" | "outputSpeedEstimated">
+      & Pick<PlannerActivity, "phase" | "outputChars" | "outputTokensPerSecond" | "outputSpeedEstimated" | "tools">
       & { startedAt: number; lastActivityAt?: number })
-  | Extract<ReviewStreamEvent, { type: "planner_error" }>
-  | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string>; synthesis?: string }
+  | (Extract<ReviewStreamEvent, { type: "planner_error" }> & { tools?: ToolActivity })
+  | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string>; synthesis?: string; tools?: ToolActivity }
   | null;
 
 export type ReviewPlanState = PlanState;
@@ -25,6 +25,7 @@ export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): Plan
       return {
         ...state,
         phase: event.phase ?? state.phase,
+        tools: event.tools ?? state.tools,
         outputChars: event.outputChars ?? state.outputChars,
         outputTokensPerSecond: event.outputTokensPerSecond === undefined ? state.outputTokensPerSecond : event.outputTokensPerSecond,
         outputSpeedEstimated: event.outputSpeedEstimated ?? state.outputSpeedEstimated,
@@ -32,9 +33,9 @@ export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): Plan
           : event.lastResponseAt ?? (event.phase ? state.lastActivityAt : Date.now()),
       };
     case "planner_error":
-      return event;
+      return { ...event, tools: finishToolActivity(state?.tools) };
     case "planner_done":
-      return { ...event, active: {} };
+      return { ...event, active: {}, tools: finishToolActivity(state?.tools) };
     case "cancelled":
     case "error":
     case "done":
@@ -81,6 +82,7 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
       <progress style={{ width: "100%" }} aria-label={t("plannerLabel")} />
       <div class="field-hint">{t("plannerOutputChars", { count: state.outputChars ?? 0 })}</div>
       <div class="field-hint">{formatTokenSpeed(t, state.outputTokensPerSecond, state.outputSpeedEstimated)}</div>
+      {state.tools && <ToolActivityPanel tools={state.tools} t={t} />}
       <PlannerElapsed key={state.startedAt} state={state} t={t} />
     </div>;
   }
@@ -88,6 +90,7 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
     return <div id="mr-review-plan" class="notice warning mr-planner-error" role="alert">
       <strong>{t("plannerLabel")}</strong>
       <div class="mr-planner-error-message">{state.error ? t("plannerError", { error: state.error }) : t("plannerMissingPlan") }</div>
+      {state.tools && <ToolActivityPanel tools={state.tools} t={t} />}
       {onRetry && <button type="button" class="btn btn-sm" onClick={onRetry}>{t("plannerRetry")}</button>}
     </div>;
   }
@@ -96,6 +99,7 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
   return (
     <details class="mr-funnel-inspector" id="mr-review-plan" open>
       <summary style={{ cursor: "pointer" }}>{t("plannerBatches", { count: tasks.length })}</summary>
+      {state.tools && <ToolActivityPanel tools={state.tools} t={t} />}
       <div style={{ maxHeight: "36vh", overflowY: "auto", overflowWrap: "anywhere" }}>
         {tasks.map(task => {
           const done = task.primaryPaths.filter(covered).length;

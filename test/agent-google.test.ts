@@ -101,3 +101,13 @@ test("Google ADK discards a response cancelled in flight", async () => {
   await expect(runGoogle(f.request)).rejects.toThrow("cancelled");
   expect(f.chunks).toEqual([]);
 });
+
+test("Google review can finish after more than 24 tool calls", async () => {
+  using f = fixture([
+    ...Array.from({ length: 25 }, () => [{ functionCall: { name: "lookup", args: {} } }]),
+    [{ text: "done" }],
+  ]);
+  delete f.request.maxTurns;
+  expect(await runGoogle(f.request)).toBe("done");
+  expect(f.requests.filter(item => item.body.method === "tools/call")).toHaveLength(25);
+});

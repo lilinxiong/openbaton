@@ -10,7 +10,7 @@ export interface AgentRequest {
   onActivity?: () => void;
   onTextDelta?: (chunk: string) => void;
   onText?: (chunk: string) => void;
-  maxTurns: number;
+  maxTurns?: number;
 }
 
 export type AgentRunner = (request: AgentRequest) => Promise<string>;

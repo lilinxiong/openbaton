@@ -409,6 +409,7 @@ export async function runHolisticEngineClusters(options: {
       userPrompt = JSON.stringify({ ...JSON.parse(originalPrompt), reviewTask });
     }
     const response = await invokeReviewEngine({
+      reviewStage: "review",
       engine,
       config,
       secrets,

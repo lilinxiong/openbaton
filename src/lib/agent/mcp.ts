@@ -1,3 +1,4 @@
+import { createToolTracker, type ReviewTelemetry } from "./tool-activity.js";
 import { validSnapshotPath } from "./snapshot.js";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -12,6 +13,7 @@ interface Snapshot {
   headSha: string;
   baseSha: string;
   signal: AbortSignal;
+  telemetry?: ReviewTelemetry;
   allowedTools?: readonly string[];
 }
 
@@ -23,9 +25,12 @@ const optionalPath = { path: pathSchema.optional() };
 const line = z.number().int().min(1).max(1_000_000);
 const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
-function snapshotServer({ repoDir, headSha, baseSha, signal, allowedTools }: Snapshot) {
+function snapshotServer({ repoDir, headSha, baseSha, signal, allowedTools }: Snapshot, track: ReturnType<typeof createToolTracker>) {
   const server = new McpServer({ name: "review", version: "1.0.0" });
-  async function run(args: string[], cancelled: AbortSignal, range?: [number, number]) {
+  function run(index: number, args: string[], cancelled: AbortSignal, range?: [number, number]) {
+    return track(tools[index], () => execute(args, cancelled, range));
+  }
+  async function execute(args: string[], cancelled: AbortSignal, range?: [number, number]) {
     const abort = AbortSignal.any([signal, cancelled, AbortSignal.timeout(8000)]);
     let output = "";
     let truncated = false;
@@ -58,43 +63,43 @@ function snapshotServer({ repoDir, headSha, baseSha, signal, allowedTools }: Sna
   if (!allowedTools || allowedTools.includes(tools[0])) server.registerTool(tools[0], {
     description: "List tracked files recursively in the pinned head, optionally under a literal path.",
     inputSchema: optionalPath, annotations,
-  }, ({ path }, extra) => run(["ls-tree", "-r", "--name-only", headSha, "--", ...pathArgs(path)], extra.signal));
+  }, ({ path }, extra) => run(0, ["ls-tree", "-r", "--name-only", headSha, "--", ...pathArgs(path)], extra.signal));
 
   if (!allowedTools || allowedTools.includes(tools[1])) server.registerTool(tools[1], {
     description: "Read text from the pinned head. Optional line numbers are one-based and inclusive.",
     inputSchema: { path: pathSchema, startLine: line.optional(), endLine: line.optional() }, annotations,
   }, ({ path, startLine, endLine }, extra) =>
-    run(["cat-file", "blob", headSha + ":" + path], extra.signal, [startLine ?? 1, endLine ?? 1_000_000]));
+    run(1, ["cat-file", "blob", headSha + ":" + path], extra.signal, [startLine ?? 1, endLine ?? 1_000_000]));
 
   if (!allowedTools || allowedTools.includes(tools[2])) server.registerTool(tools[2], {
     description: "Get the base-to-head patch, optionally for a literal path.",
     inputSchema: optionalPath, annotations,
-  }, ({ path }, extra) => run(["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+  }, ({ path }, extra) => run(2, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
     baseSha, headSha, "--", ...pathArgs(path)], extra.signal));
 
   if (!allowedTools || allowedTools.includes(tools[3])) server.registerTool(tools[3], {
     description: "Search for a literal string in pinned head text files, optionally under a path.",
     inputSchema: { query: z.string().min(1).max(256).regex(/^[^\x00\r\n]+$/), ...optionalPath }, annotations,
-  }, ({ query, path }, extra) => run(["grep", "--no-textconv", "--no-color", "-n", "-I", "-F", "-e",
+  }, ({ query, path }, extra) => run(3, ["grep", "--no-textconv", "--no-color", "-n", "-I", "-F", "-e",
     query, headSha, "--", ...pathArgs(path)], extra.signal));
   const symbolInput = { symbol: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/) };
   if (!allowedTools || allowedTools.includes(tools[4])) server.registerTool(tools[4], {
     description: "Find whole-word occurrences of an identifier in pinned head text files.",
     inputSchema: symbolInput, annotations,
-  }, ({ symbol }, extra) => run(["grep", "--no-textconv", "--no-color", "-n", "-I", "-w", "-F",
+  }, ({ symbol }, extra) => run(4, ["grep", "--no-textconv", "--no-color", "-n", "-I", "-w", "-F",
     "-e", symbol, headSha, "--"], extra.signal));
 
   if (!allowedTools || allowedTools.includes(tools[5])) server.registerTool(tools[5], {
     description: "Find likely identifier declarations in pinned head files using common declaration keywords.",
     inputSchema: symbolInput, annotations,
-  }, ({ symbol }, extra) => run(["grep", "--no-textconv", "--no-color", "-n", "-I", "-E", "-e",
+  }, ({ symbol }, extra) => run(5, ["grep", "--no-textconv", "--no-color", "-n", "-I", "-E", "-e",
     "(^|[^[:alnum:]_])(class|struct|type|interface|enum|def|func|function|fun|fn|let|var|val|const|object|trait)[[:space:]]+" +
     symbol + "([^[:alnum:]_]|$)", headSha, "--"], extra.signal));
 
   if (!allowedTools || allowedTools.includes(tools[6])) server.registerTool(tools[6], {
     description: "List the last ten commits affecting a literal path through the pinned head.",
     inputSchema: { path: pathSchema }, annotations,
-  }, ({ path }, extra) => run(["log", "--no-color", "--no-show-signature", "--format=%h %s", "-10",
+  }, ({ path }, extra) => run(6, ["log", "--no-color", "--no-show-signature", "--format=%h %s", "-10",
     headSha, "--", path], extra.signal));
   return server;
 }
@@ -111,6 +116,7 @@ export async function startReviewMcp(options: Snapshot) {
     throw new Error("Review MCP requires full Git object IDs");
   }
   const token = randomBytes(32).toString("hex");
+  const track = createToolTracker(snapshot.telemetry);
   const shutdown = new AbortController();
   let host: string;
   const http = createServer({ requestTimeout: 10000, headersTimeout: 10000 }, async (req, res) => {
@@ -118,7 +124,7 @@ export async function startReviewMcp(options: Snapshot) {
     if (req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
     if (req.method !== "POST") return res.writeHead(405, { Allow: "POST" }).end();
     const disconnected = new AbortController();
-    const server = snapshotServer({ ...snapshot, signal: AbortSignal.any([shutdown.signal, disconnected.signal]) });
+    const server = snapshotServer({ ...snapshot, signal: AbortSignal.any([shutdown.signal, disconnected.signal]) }, track);
     res.once("close", () => {
       disconnected.abort();
       void server.close().catch(() => {});

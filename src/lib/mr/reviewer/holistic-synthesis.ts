@@ -317,6 +317,7 @@ export async function* runHolisticSynthesisStage(params: {
       const runPromise = (async () => {
         try {
           const response = await invokeReviewEngine({
+            reviewStage: "synthesis",
             engine: synthesizer,
             config: options.config,
             secrets: options.secrets,
