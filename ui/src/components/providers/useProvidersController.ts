@@ -233,7 +233,7 @@ export function useProvidersController({
       } catch {
         // Keep the current draft and allow the user to reload from the server.
       }
-      return t("providerProxyConflictError");
+      return t("providerConflictError");
     }
     return err instanceof Error ? err.message : String(err);
   };

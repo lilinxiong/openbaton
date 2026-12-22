@@ -141,7 +141,7 @@ export const enCommon: Record<string, string> = {
   testProxyRefreshing: "Testing...",
   testProxyRefresh: "Test & Refresh with Proxy",
   providerProxyRequiredError: "Enter at least one HTTP, HTTPS or ALL proxy URL when using a custom proxy.",
-  providerProxyConflictError: "This provider’s proxy changed since you opened the form. Reselect the provider or reload the page, then review the proxy before retrying.",
+  providerConflictError: "The form no longer matches the saved provider settings. Reselect the provider or reload the page, then check the settings and try again.",
   providerProxySchemeRequiredError: "Enter a {scheme} Proxy or ALL Proxy URL for this endpoint.",
   providerProxyTitle: "Provider Proxy",
   providerProxyHint: "Applies to this provider’s API requests, including connection tests, model discovery, balance and reviews. NO_PROXY lists destinations to connect to directly.",
