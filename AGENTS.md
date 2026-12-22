@@ -67,7 +67,9 @@ It is **not** a distributed user-facing runtime skill:
 7. **Efficiency report sanitization**: Outputs from `bun run measure:efficiency` (`scripts/measure_efficiency.mjs`) must be sanitized before sharing or committing—specifically strip `sources.*.path` and `original_command` (per `docs/efficiency-measurement.md`).
 8. **Git & publishing discipline**: Never push directly to `main` and never run local `npm publish`. Use PRs and CI trusted publishing (see `.agents/skills/openbaton-pr` and `.agents/skills/openbaton-release`).
 9. **Code file size limit**: Any single code file (e.g., `.ts`, `.tsx`, `.js`, `.mjs`, `.css`) must not exceed 800 lines; split into cohesive, single-responsibility modules before exceeding the limit.
-10. **Prefer mature community packages**: When a mature, well-maintained community package exists for a capability, reuse it directly instead of building a custom implementation from scratch unless project invariants or constraints explicitly require otherwise.
+10. **Use mature third-party libraries**: Check existing dependencies first, and use a suitable, mature, well-maintained third-party library whenever one is available. Do not write alternative implementations for capabilities provided by such libraries, including Markdown parsing and rendering. Limit custom code to integration; if no library fits, explain the concrete constraints that prevent its use.
+
+11. **Local app restarts**: Before relaunching OpenBaton, stop the previous app instance and verify it exited. Keep unrelated CLI tasks and review sessions running. Use a separate background browser for UI verification.
 
 ---
 

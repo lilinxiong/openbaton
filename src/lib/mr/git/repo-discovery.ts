@@ -52,7 +52,7 @@ export function normalizeGitRemoteUrl(remoteUrl: string): NormalizedGitRemote | 
   return null;
 }
 
-function expandHomeDir(rawDir: string, env?: NodeJS.ProcessEnv): string {
+export function expandHomeDir(rawDir: string, env?: NodeJS.ProcessEnv): string {
   const trimmed = rawDir.trim();
   if (trimmed === "~") {
     return hostHome(env);

@@ -1,5 +1,7 @@
 /** @jsxImportSource preact */
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { MrFileDiff, MrShortcutsConfig, TranslateFn } from "../../../types";
+import { copyTextFallback } from "../workspace/helpers";
 import { formatShortcutLabel } from "../shortcuts";
 import { DEFAULT_DIFF_FONT_SIZE, MAX_DIFF_FONT_SIZE, MIN_DIFF_FONT_SIZE } from "../viewPrefs";
 import type { DiffViewMode, FileReviewRuntimeState } from "./viewer-types";
@@ -25,6 +27,71 @@ export interface DiffHeaderBarProps {
   onOpenFileComposer: () => void;
   onToggleRead: (filePath: string) => void;
   onReviewFile: (filePath: string, opts?: { force?: boolean; forceSynthesis?: boolean }) => void;
+}
+
+function CopyableFilePath({ path, previous, t }: {
+  path: string;
+  previous?: boolean;
+  t: TranslateFn;
+}) {
+  const [feedback, setFeedback] = useState<"success" | "error" | null>(null);
+  const timerRef = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const copy = async () => {
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(path);
+        copied = true;
+      }
+    } catch {
+      // A browser policy can reject the clipboard operation.
+    }
+    if (!copied) copied = copyTextFallback(path, false);
+    if (!mountedRef.current) return;
+    window.clearTimeout(timerRef.current);
+    setFeedback(copied ? "success" : "error");
+    timerRef.current = window.setTimeout(() => setFeedback(null), 1800);
+  };
+
+  const filenameStart = path.lastIndexOf("/") + 1;
+  const copyLabel = t(previous ? "mrCopyOldFilePath" : "mrCopyFilePath");
+  const statusLabel = feedback ? t(feedback === "success" ? "mrFilePathCopied" : "mrFilePathCopyFailed") : "";
+  return (
+    <div class={`mr-copyable-file-path${previous ? " mr-diff-rename-info" : ""}`}>
+      {previous && <span class="mr-diff-rename-prefix">{t("mrRenamedFromLabel")}</span>}
+      <span
+        class="mr-diff-file-path mono"
+        title={previous ? t("mrRenamedFrom", { oldPath: path }) : path}
+      >
+        <span class="mr-diff-file-dir">{path.slice(0, filenameStart)}</span>
+        <span class="mr-diff-file-basename">{path.slice(filenameStart)}</span>
+      </span>
+      <button
+        type="button"
+        class={`mr-copy-file-path-btn${feedback ? ` is-${feedback}` : ""}`}
+        title={statusLabel || copyLabel}
+        aria-label={copyLabel}
+        onClick={() => void copy()}
+      >
+        {feedback === "success" ? "✓" : feedback === "error" ? "!" : (
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="8" y="8" width="12" height="12" rx="2" />
+            <path d="M16 4H6a2 2 0 0 0-2 2v10" />
+          </svg>
+        )}
+      </button>
+      <span class="mr-file-path-copy-status" role="status">{statusLabel}</span>
+    </div>
+  );
 }
 
 export function DiffHeaderBar({
@@ -60,17 +127,12 @@ export function DiffHeaderBar({
         <span class={`mr-status-badge mr-status-${file.status.toLowerCase()}`}>
           {file.status}
         </span>
-        <span class="mr-diff-file-path mono" title={file.path}>
-          {file.path}
-        </span>
-        {file.oldPath && file.oldPath !== file.path && (
-          <span
-            class="mr-diff-rename-info mono"
-            title={t("mrRenamedFrom", { oldPath: file.oldPath })}
-          >
-            {t("mrRenamedFrom", { oldPath: file.oldPath })}
-          </span>
-        )}
+        <div class="mr-diff-file-paths">
+          <CopyableFilePath key={file.path} path={file.path} t={t} />
+          {file.oldPath && file.oldPath !== file.path && (
+            <CopyableFilePath key={`old:${file.oldPath}`} path={file.oldPath} previous t={t} />
+          )}
+        </div>
         <span class="mr-churn mono">
           <span class="mr-churn-plus">+{file.plus}</span>{" "}
           <span class="mr-churn-minus">-{file.minus}</span>

@@ -8,6 +8,7 @@ export {
 export {
   loadMrSnapshot,
   MR_FILES_CHUNK_SIZE,
+  MrRevisionMismatchError,
   type LoadMrSnapshotOptions,
   type LoadMrSnapshotResult,
   type MrLoadFilesChunkInfo,

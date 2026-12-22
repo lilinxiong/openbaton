@@ -1,4 +1,5 @@
 /** @jsxImportSource preact */
+import { useCallback, useEffect } from "preact/hooks";
 import { batch } from "@preact/signals";
 import type { MrSnapshot, TranslateFn } from "../../../types";
 import { FileTreeSidebar } from "../FileTreeSidebar";
@@ -21,10 +22,20 @@ export function MrFileSidebar({
   onUpdateViewPref,
 }: MrFileSidebarProps) {
   const store = useMrStore();
+  const updatePaths = useCallback((paths: string[]) => { store.sidebarOrderedPaths.value = paths; }, [store]);
+  useEffect(() => () => { store.sidebarOrderedPaths.value = null; }, [store]);
 
   return (
     <FileTreeSidebar
+      key={snapshot.canonicalUrl}
       files={snapshot.files}
+      baseModel={store.baseFileModel.value}
+      onOrderedPathsChange={updatePaths}
+      onSelectChange={(target) => batch(() => {
+        store.selectedPath.value = target.path;
+        store.focusedCommentId.value = null;
+        store.searchTarget.value = target;
+      })}
       selectedPath={store.selectedPath.value}
       readPaths={store.readPaths.value}
       riskByPath={store.riskByPath.value}

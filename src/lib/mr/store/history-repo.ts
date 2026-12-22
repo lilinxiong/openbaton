@@ -188,18 +188,22 @@ export class MrHistoryRepo {
     const filesJson = JSON.stringify(input.files);
     this.db
       .prepare(
-        `INSERT INTO mr_file_index (canonical_url, base_sha, head_sha, files_json, updated_at)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO mr_file_index (canonical_url, base_sha, provider_base_sha, source, head_sha, files_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(canonical_url) DO UPDATE SET
            base_sha = excluded.base_sha,
+           provider_base_sha = excluded.provider_base_sha,
+           source = excluded.source,
            head_sha = excluded.head_sha,
            files_json = excluded.files_json,
            updated_at = excluded.updated_at`,
       )
-      .run(input.canonicalUrl, input.baseSha, input.headSha, filesJson, updatedAt);
+      .run(input.canonicalUrl, input.baseSha, input.providerBaseSha ?? null, input.source ?? null, input.headSha, filesJson, updatedAt);
     return {
       canonicalUrl: input.canonicalUrl,
       baseSha: input.baseSha,
+      ...(input.providerBaseSha ? { providerBaseSha: input.providerBaseSha } : {}),
+      ...(input.source ? { source: input.source } : {}),
       headSha: input.headSha,
       files: input.files,
       updatedAt,
@@ -209,7 +213,7 @@ export class MrHistoryRepo {
   getFileIndex(canonicalUrl: string): MrFileIndexRecord | null {
     const row = this.db
       .prepare(
-        `SELECT canonical_url, base_sha, head_sha, files_json, updated_at
+        `SELECT canonical_url, base_sha, provider_base_sha, source, head_sha, files_json, updated_at
          FROM mr_file_index WHERE canonical_url = ?`,
       )
       .get(canonicalUrl) as Record<string, unknown> | undefined;
@@ -217,6 +221,8 @@ export class MrHistoryRepo {
     return {
       canonicalUrl: String(row.canonical_url),
       baseSha: String(row.base_sha),
+      ...(typeof row.provider_base_sha === "string" ? { providerBaseSha: row.provider_base_sha } : {}),
+      ...(row.source === "hybrid" || row.source === "local-git" || row.source === "remote-api" ? { source: row.source } : {}),
       headSha: String(row.head_sha),
       files: JSON.parse(String(row.files_json)) as MrFileIndexEntry[],
       updatedAt: Number(row.updated_at),

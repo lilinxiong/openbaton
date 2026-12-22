@@ -46,6 +46,8 @@ export interface MrSnapshot {
   title: string;
   webUrl: string;
   base: MrCommitRef;
+  /** Provider target revision, distinct from the resolved GitHub merge base. */
+  providerBaseSha?: string;
   head: MrCommitRef;
   files: MrFileDiff[];
   fetchedAt: number;

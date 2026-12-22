@@ -13,6 +13,7 @@ import type {
   MrLocalSyncRequest,
   MrLocalSyncResponse,
   MrPlatform,
+  MrPrepareResponse,
   MrReadResponse,
   PickDirectoryRequest,
   PickDirectoryResponse,
@@ -128,6 +129,9 @@ export async function streamLoadMr(
   url: string,
   options: {
     refresh?: boolean;
+    remoteFirst?: boolean;
+    expectedHeadSha?: string;
+    expectedBaseSha?: string;
     signal?: AbortSignal;
     onEvent?: (event: MrLoadStreamEvent) => void;
   } = {},
@@ -141,7 +145,7 @@ export async function streamLoadMr(
   const response = await fetch("/api/mr/load", {
     method: "POST",
     headers,
-    body: JSON.stringify({ url, ...(options.refresh !== undefined ? { refresh: options.refresh } : {}) }),
+    body: JSON.stringify({ url, refresh: options.refresh, remoteFirst: options.remoteFirst, expectedHeadSha: options.expectedHeadSha, expectedBaseSha: options.expectedBaseSha }),
     signal: options.signal,
   });
 
@@ -178,6 +182,30 @@ export async function streamLoadMr(
     throw new Error("MR load stream ended before completion");
   }
   return doneData;
+}
+
+export function prepareMr(
+  token: string,
+  body: { canonicalUrl: string; headSha: string },
+  signal?: AbortSignal,
+): Promise<MrPrepareResponse> {
+  return apiFetch<MrPrepareResponse>(token, "/api/mr/prepare", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
+}
+
+export function fetchMrFileContext(
+  token: string,
+  body: { canonicalUrl: string; baseSha: string; headSha: string; path: string },
+  signal?: AbortSignal,
+): Promise<{ oldLines: string[]; newLines: string[] }> {
+  return apiFetch(token, "/api/mr/file-context", {
+    method: "POST",
+    body: JSON.stringify(body),
+    signal,
+  });
 }
 
 export function markMrFileRead(

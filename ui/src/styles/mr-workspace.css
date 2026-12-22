@@ -755,3 +755,38 @@
       line-height: 1.4;
       word-break: break-word;
     }
+
+.mr-search-result {
+  position: absolute;
+  width: 100%;
+  height: 44px;
+  box-sizing: border-box;
+  text-align: left;
+  padding: 4px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  overflow: hidden;
+}
+.mr-search-result.active {
+  background: var(--bg-active);
+}
+.mr-search-result-title,
+.mr-search-result-detail {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mr-search-result-title { font-size: 12px; }
+.mr-search-result-detail { font-size: 11px; color: var(--text-secondary); }
+.mr-search-result mark { background: transparent; color: var(--accent); font-weight: 700; }
+
+.mr-search-result-heading { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
+.mr-search-result-heading .mr-search-result-title { flex: 1; min-width: 0; width: auto; }
+.mr-search-result-heading .mr-churn { flex-shrink: 0; white-space: nowrap; }

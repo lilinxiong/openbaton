@@ -177,7 +177,7 @@ describe("MR file search performance and caching", () => {
     assert.ok(elapsedMs < 200, `Expected warm 756-file search loop < 200ms, got ${elapsedMs.toFixed(1)}ms`);
   });
 
-  it("wires debounced search, memoized rows, and non-subscribing shortcuts", () => {
+  it("wires local search, memoized rows, and non-subscribing shortcuts", () => {
     const sidebarSrc = fs.readFileSync(
       path.join(UI_ROOT, "components/mr/FileTreeSidebar.tsx"),
       "utf8",
@@ -187,8 +187,8 @@ describe("MR file search performance and caching", () => {
       "utf8",
     );
 
-    assert.match(sidebarSrc, /SEARCH_DEBOUNCE_MS\s*=\s*150/);
-    assert.match(sidebarSrc, /searchQuery:\s*effectiveSearchQuery/);
+    assert.doesNotMatch(sidebarSrc, /SEARCH_DEBOUNCE_MS/);
+    assert.match(sidebarSrc, /prepareFileSearch\(filtered\)/);
     assert.match(sidebarSrc, /const FileTreeRow = memo\(/);
     assert.match(sidebarSrc, /const fileListContent = useMemo\(/);
     assert.doesNotMatch(sidebarSrc, /buildCompressedFileTree/);

@@ -25,9 +25,35 @@ export function runGit(
   };
 }
 
+export type GitProgressKind = "receiving" | "resolving" | "checkout" | "lfs";
+export interface GitProgress {
+  percent: number;
+  progressKind: GitProgressKind;
+}
+
+/** Parse only Git's numeric progress records. Never forward command output. */
+export function createGitProgressParser(onProgress: (progress: GitProgress) => void): (chunk: string) => void {
+  let pending = "";
+  return (chunk) => {
+    const records = (pending + chunk).split(/\r\n?|\n/);
+    pending = records.pop()!.slice(-512);
+    for (const record of records) {
+      const match = /^(Receiving objects|Resolving deltas|Updating files|Checking out files|Downloading LFS objects):\s*(\d{1,3})%(?=\s|$)/.exec(record);
+      if (!match) continue;
+      const percent = Number(match[2]);
+      if (percent > 100) continue;
+      const progressKind: GitProgressKind = match[1] === "Receiving objects" ? "receiving"
+        : match[1] === "Resolving deltas" ? "resolving"
+        : match[1] === "Downloading LFS objects" ? "lfs"
+        : "checkout";
+      onProgress({ percent, progressKind });
+    }
+  };
+}
+
 export function runGitAsync(
   args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number } = {},
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; onProgress?: (progress: GitProgress) => void } = {},
 ): Promise<{ status: number | null; stdout: string; stderr: string; timedOut: boolean }> {
   const baseEnv = options.env ?? process.env;
   const timeoutMs = options.timeoutMs ?? 60_000;
@@ -59,8 +85,10 @@ export function runGitAsync(
     child.stdout?.on("data", (chunk: string) => {
       if (stdout.length < 1024 * 1024) stdout += chunk;
     });
+    const parseProgress = options.onProgress ? createGitProgressParser(options.onProgress) : undefined;
     child.stderr?.on("data", (chunk: string) => {
       if (stderr.length < 1024 * 1024) stderr += chunk;
+      parseProgress?.(chunk);
     });
 
     child.once("error", (err) => {
@@ -74,6 +102,7 @@ export function runGitAsync(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      parseProgress?.("\n");
       resolve({ status: code, stdout, stderr, timedOut });
     });
   });

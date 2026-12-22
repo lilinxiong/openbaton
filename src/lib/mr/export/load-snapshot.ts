@@ -5,6 +5,7 @@ import {
   type ResolvedHostAuth,
 } from "../auth.js";
 import type { CliRunnerOverride, ReviewFetchLike } from "../engines.js";
+import { runGitAsync } from "../git/exec.js";
 import { computeFileFingerprint, diffFileFingerprints } from "../fingerprint.js";
 import {
   collectLocalGitDiff,
@@ -24,6 +25,7 @@ import type { MrSecretsTarget } from "../secrets.js";
 import {
   openMrStore,
   type MrFileIndexEntry,
+  type MrFileIndexRecord,
   type MrStore,
   type MrStoreTarget,
 } from "../store.js";
@@ -69,6 +71,7 @@ export interface MrLoadMetaInfo {
   title: string;
   webUrl: string;
   base: MrCommitRef;
+  providerBaseSha?: string;
   head: MrCommitRef;
   repoFound: boolean;
   source: MrSnapshot["source"];
@@ -99,6 +102,9 @@ export interface MrRefreshStats {
 
 export interface LoadMrSnapshotOptions {
   refresh?: boolean;
+  remoteFirst?: boolean;
+  expectedHeadSha?: string;
+  expectedBaseSha?: string;
   workspaceDirs?: string[];
   cwd?: string;
   homeDir?: string;
@@ -120,6 +126,13 @@ export interface LoadMrSnapshotOptions {
   onProgress?: (info: MrLoadProgressInfo) => void;
   onMeta?: (meta: MrLoadMetaInfo) => void;
   onFilesChunk?: (chunk: MrLoadFilesChunkInfo) => void;
+}
+
+export class MrRevisionMismatchError extends Error {
+  constructor() {
+    super("MR revision changed; reload before preparing the local diff");
+    this.name = "MrRevisionMismatchError";
+  }
 }
 
 export interface LoadMrSnapshotResult {
@@ -229,9 +242,14 @@ async function tryLoadFromCache(
   ttlMs: number,
   options?: LoadMrSnapshotOptions,
 ): Promise<LoadMrSnapshotResult | null> {
-  const cached = getCachedMrSnapshot(canonicalUrl, nowMs, ttlMs);
+  let cached = getCachedMrSnapshot(canonicalUrl, nowMs, ttlMs);
   if (!cached) return null;
 
+  // Defer local inspection to preparation, even for a cache hit on a large checkout.
+  if (options?.remoteFirst) {
+    cached = { ...cached, repoDir: null };
+    setCachedMrSnapshot(canonicalUrl, cached);
+  }
   const freshLocalRepoStatus = inspectLocalRepoAlignment({
     repoDir: cached.repoDir,
     sourceBranch: cached.snapshot.head.ref,
@@ -259,6 +277,7 @@ async function tryLoadFromCache(
     title: freshSnapshot.title,
     webUrl: freshSnapshot.webUrl,
     base: freshSnapshot.base,
+    providerBaseSha: freshSnapshot.providerBaseSha,
     head: freshSnapshot.head,
     repoFound: Boolean(cached.repoDir),
     source: freshSnapshot.source,
@@ -429,6 +448,8 @@ async function persistAndReconcileSnapshot(
     store.saveFileIndex({
       canonicalUrl: parsed.canonicalUrl,
       baseSha: snapshot.base.sha,
+      providerBaseSha: snapshot.providerBaseSha,
+      source: snapshot.source,
       headSha: snapshot.head.sha,
       files: indexedFiles,
       updatedAt: nowMs,
@@ -458,6 +479,22 @@ async function persistAndReconcileSnapshot(
   }
 }
 
+async function matchesLegacyGitHubMergeBase(
+  previous: MrFileIndexRecord, parsed: ParsedMrUrl, providerBaseSha: string,
+  workspaceDirs: string[], options?: LoadMrSnapshotOptions,
+): Promise<boolean> {
+  const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
+  if (![previous.baseSha, previous.headSha, providerBaseSha].every(value => sha.test(value))) return false;
+  const repoDir = findLocalRepo(parsed.host, parsed.projectPath, workspaceDirs, options?.cwd, {
+    env: options?.env, headSha: previous.headSha,
+  });
+  if (!repoDir) return false;
+  const result = await runGitAsync(["-C", repoDir, "--no-replace-objects", "merge-base", providerBaseSha, previous.headSha], {
+    env: { ...(options?.env ?? process.env), GIT_NO_LAZY_FETCH: "1" }, timeoutMs: 5_000,
+  });
+  return result.status === 0 && result.stdout.trim() === previous.baseSha;
+}
+
 /**
  * Load an MR/PR snapshot: check LRU cache, resolve host auth, fetch metadata,
  * prefer local Git exact diff (with temp bare-repo fetch fallback) when local repo exists,
@@ -473,7 +510,9 @@ export async function loadMrSnapshot(
   const nowMs = options?.nowMs ?? Date.now();
   const ttlMs = options?.ttlMs ?? MR_SNAPSHOT_CACHE_TTL_MS;
 
-  if (!options?.refresh) {
+  const guarded = options?.expectedHeadSha !== undefined || options?.expectedBaseSha !== undefined;
+  const guardedHydration = guarded && !options?.remoteFirst;
+  if (!options?.refresh && !options?.remoteFirst && !guarded) {
     const cachedResult = await tryLoadFromCache(parsed.canonicalUrl, nowMs, ttlMs, options);
     if (cachedResult) return cachedResult;
   }
@@ -514,6 +553,26 @@ export async function loadMrSnapshot(
       ? await fetchGitHubPrMetadata(parsed, auth, { fetchImpl: options?.fetchImpl })
       : null;
   const meta = (gitlabMeta ?? githubMeta)!;
+  checkAborted(options?.signal);
+  // A background hydration must only operate on the provider revision from
+  // which the preview was created. GitHub metadata uses the target tip here;
+  // its local diff resolves the merge base after this validation.
+  if ((options?.expectedHeadSha !== undefined && options.expectedHeadSha !== meta.head.sha) ||
+      (options?.expectedBaseSha !== undefined && options.expectedBaseSha !== meta.base.sha)) {
+    throw new MrRevisionMismatchError();
+  }
+
+  // A cached diff is reusable only while both ends still match the remote MR.
+  if (options?.remoteFirst && !options.refresh) {
+    const cached = getCachedMrSnapshot(parsed.canonicalUrl, nowMs, ttlMs);
+    if (cached && meta.head.sha && meta.base.sha && cached.snapshot.head.sha === meta.head.sha &&
+        cached.snapshot.head.ref === meta.head.ref &&
+        (cached.snapshot.providerBaseSha ?? cached.snapshot.base.sha) === meta.base.sha) {
+      cached.auth = auth;
+      const result = await tryLoadFromCache(parsed.canonicalUrl, nowMs, ttlMs, options);
+      if (result) return result;
+    }
+  }
 
   checkAborted(options?.signal);
   options?.onProgress?.({
@@ -522,7 +581,7 @@ export async function loadMrSnapshot(
   });
 
   const workspaceDirs = resolveConfiguredWorkspaceDirs(options);
-  const repoDir = findLocalRepo(
+  const repoDir = options?.remoteFirst ? null : findLocalRepo(
     parsed.host,
     parsed.projectPath,
     workspaceDirs,
@@ -535,9 +594,36 @@ export async function loadMrSnapshot(
   );
 
   checkAborted(options?.signal);
-  const initialSource: MrSnapshot["source"] =
-    repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api";
-  options?.onMeta?.({
+  if (guardedHydration && (!repoDir || !meta.base.sha || !meta.head.sha)) {
+    throw new Error("Local MR diff is unavailable for this revision");
+  }
+  // On reopening a previously refreshed MR, keep the exact local patches.
+  // Replacing them with truncated provider diffs would discard read/review state.
+  let indexed: MrFileIndexRecord | undefined;
+  if (options?.remoteFirst && !options.refresh && options.persist !== false &&
+      meta.base.sha && meta.head.sha) {
+    const store = options.store ?? await openMrStore(resolveStoreTarget(options));
+    try {
+      const previous = store.getFileIndex(parsed.canonicalUrl);
+      if (previous?.headSha === meta.head.sha &&
+          (previous.files.length || previous.source) && previous.files.every(file => typeof file.patch === "string")) {
+        if ((previous.providerBaseSha ?? previous.baseSha) === meta.base.sha) {
+          indexed = previous;
+        } else if (parsed.platform === "github" && !previous.providerBaseSha &&
+            await matchesLegacyGitHubMergeBase(previous, parsed, meta.base.sha, workspaceDirs, options)) {
+          // Older exact GitHub indexes only stored the merge base. Verify it
+          // locally before reusing and backfilling the provider target revision.
+          indexed = { ...previous, source: "hybrid" };
+        }
+      }
+    } finally {
+      if (!options.store) store.close();
+    }
+  }
+  checkAborted(options?.signal);
+  const initialSource: MrSnapshot["source"] = indexed?.source ??
+    (!options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha ? "hybrid" : "remote-api");
+  const emitMeta = (baseSha: string, source: MrSnapshot["source"]) => options?.onMeta?.({
     url: url.trim(),
     canonicalUrl: parsed.canonicalUrl,
     platform: parsed.platform,
@@ -546,17 +632,20 @@ export async function loadMrSnapshot(
     iid: parsed.iid,
     title: meta.title,
     webUrl: meta.webUrl,
-    base: meta.base,
+    base: { ...meta.base, sha: baseSha },
+    providerBaseSha: meta.base.sha,
     head: meta.head,
     repoFound: Boolean(repoDir),
-    source: initialSource,
+    source,
   });
+  if (!guardedHydration) emitMeta(indexed?.baseSha ?? meta.base.sha, initialSource);
 
-  let files: MrFileDiff[] | null = null;
-  let source: MrSnapshot["source"] = "remote-api";
-  let effectiveBaseSha = meta.base.sha;
+  let files: MrFileDiff[] | null = indexed?.files.map(({ fingerprint, ...file }) => file) ?? null;
+  if (files) await emitFilesInChunks(parsed.canonicalUrl, files, options);
+  let source: MrSnapshot["source"] = indexed?.source ?? "remote-api";
+  let effectiveBaseSha = indexed?.baseSha ?? meta.base.sha;
 
-  if (repoDir && meta.base.sha && meta.head.sha) {
+  if (!options?.remoteFirst && repoDir && meta.base.sha && meta.head.sha) {
     checkAborted(options?.signal);
     options?.onProgress?.({
       stage: "fetching_refs",
@@ -587,6 +676,7 @@ export async function loadMrSnapshot(
       effectiveBaseSha = localResult.resolvedBaseSha;
       source = "hybrid";
       checkAborted(options?.signal);
+      if (guardedHydration) emitMeta(effectiveBaseSha, source);
       options?.onProgress?.({
         stage: "computing_diff",
         message: `Parsed ${files.length} changed files`,
@@ -598,6 +688,7 @@ export async function loadMrSnapshot(
       if (isAbortError(error, options?.signal)) {
         throw error;
       }
+      if (guardedHydration) throw new Error("Local MR diff is unavailable for this revision");
       files = null;
     }
   }
@@ -636,6 +727,7 @@ export async function loadMrSnapshot(
       ...meta.base,
       sha: effectiveBaseSha,
     },
+    providerBaseSha: meta.base.sha,
     head: meta.head,
     files,
     fetchedAt: nowMs,
@@ -662,6 +754,6 @@ export async function loadMrSnapshot(
     repoDir,
     auth,
     refreshStats,
-    fromCache: false,
+    fromCache: Boolean(indexed),
   };
 }

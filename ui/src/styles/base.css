@@ -1,6 +1,7 @@
 @import "./tokens.css";
 @import "./shell.css";
 @import "./mr-workspace.css";
+@import "./mr-prepare.css";
 @import "./mr-diff.css";
 @import "./mr-comments.css";
 @import "./mr-diff-cards.css";

@@ -1,5 +1,5 @@
 /** @jsxImportSource preact */
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { DEFAULT_MR_SHORTCUTS } from "./shortcuts";
 import {
   buildSplitDiffRows,
@@ -19,6 +19,10 @@ import { FileAnnotationsSection } from "./diff/InlineFindingCard";
 import { SplitDiffTable } from "./diff/SplitDiffTable";
 import { UnifiedDiffTable } from "./diff/UnifiedDiffTable";
 import { useDiffComments } from "./diff/use-diff-comments";
+import { CONTEXT_STEP, getContextWindow } from "./diff/file-context";
+import { useFileContext, type FileContextRequest } from "./diff/use-file-context";
+import { changeTargetSelector, findChangeTargetPage } from "./diff/change-target";
+import type { ChangeTarget } from "./useChangedLineSearch";
 import type { FileTriageEntry } from "../../types";
 import type {
   DiffViewMode,
@@ -28,6 +32,9 @@ import type {
 
 export interface DiffViewerProps extends BaseDiffViewerProps {
   fileTriage?: FileTriageEntry | null;
+  searchTarget?: ChangeTarget | null;
+  fileContextRequest?: FileContextRequest | null;
+  onSearchTargetConsumed?: (target: ChangeTarget) => void;
 }
 
 export type { DiffViewMode, FileReviewRuntimeState };
@@ -36,6 +43,9 @@ export function DiffViewer({
   file,
   pointerFile,
   fileTriage,
+  searchTarget,
+  fileContextRequest,
+  onSearchTargetConsumed,
   isRead,
   lfsState,
   reviewState,
@@ -93,6 +103,7 @@ export function DiffViewer({
     diffBodyRef,
     splitDockedScrollRef,
     splitScrollMetrics,
+    measureViewportAndSplit,
     handleSplitHalfScroll,
     handleDockedScrollbarScroll,
     handleSplitWheel,
@@ -110,7 +121,7 @@ export function DiffViewer({
     composer,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setPage(1);
     setShowLfsPointerView(false);
   }, [file?.path, file?.lfs, file?.patch]);
@@ -125,6 +136,43 @@ export function DiffViewer({
     () => (effectiveFile ? parseUnifiedDiffHunks(effectiveFile.patch) : []),
     [effectiveFile],
   );
+
+  const contextAnchor = useRef<{ path: string | undefined; key: string; top: number } | null>(null);
+  const captureContextAnchor = useCallback(() => {
+    const body = diffBodyRef.current;
+    if (!body || body.scrollTop === 0) return;
+    const viewport = body.getBoundingClientRect();
+    const nodes = body.querySelectorAll<HTMLElement>("[data-context-anchor]");
+    for (const node of nodes) {
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom >= viewport.top) {
+        contextAnchor.current = { path: file?.path, key: node.dataset.contextAnchor!, top: rect.top };
+        return;
+      }
+    }
+  }, [diffBodyRef, file?.path]);
+  const fileContext = useFileContext(
+    fileContextRequest,
+    file && hunks.length > 0 && !showLfsPointerView && !file.isLfsPointer && !file.lfs && !isPureMoveFile(file)
+      ? file.path : undefined,
+    hunks,
+    captureContextAnchor,
+  );
+
+  useLayoutEffect(() => {
+    const anchor = contextAnchor.current;
+    contextAnchor.current = null;
+    measureViewportAndSplit();
+    if (!anchor || anchor.path !== file?.path) return;
+    const body = diffBodyRef.current;
+    const node = body?.querySelector<HTMLElement>(`[data-context-anchor="${anchor.key}"]`);
+    if (body && node) body.scrollTop += node.getBoundingClientRect().top - anchor.top;
+  }, [fileContext.blobs, fileContext.records, fileContext.expansions, diffBodyRef, file?.path, measureViewportAndSplit]);
+
+  const expandContext = (hunkIndex: number, side: "before" | "after", count: number) => {
+    captureContextAnchor();
+    fileContext.expand(hunkIndex, side, Math.min(CONTEXT_STEP, count));
+  };
 
   // If user jumps to a focused comment, ensure the page containing its hunk is active and scroll to it
   useEffect(() => {
@@ -159,6 +207,38 @@ export function DiffViewer({
     () => paginateDiffHunks(hunks, page, DEFAULT_DIFF_PAGE_LINES),
     [hunks, page],
   );
+
+  useEffect(() => {
+    if (!searchTarget || file?.path !== searchTarget.path) return;
+    if (showLfsPointerView) {
+      setShowLfsPointerView(false);
+      return;
+    }
+    const targetPage = findChangeTargetPage(hunks, searchTarget);
+    if (targetPage === null || (effectiveFile && isPureMoveFile(effectiveFile))) {
+      onSearchTargetConsumed?.(searchTarget);
+      return;
+    }
+    if (page !== targetPage) {
+      setPage(targetPage);
+      return;
+    }
+    // Wait until the diff tables are rendered and the file/page scroll resets have run.
+    const raf = window.requestAnimationFrame(() => {
+      const cell = diffBodyRef.current?.querySelector<HTMLElement>(changeTargetSelector(searchTarget));
+      if (cell) {
+        cell.scrollIntoView({ block: "center", inline: "nearest" });
+        cell.getAnimations?.().forEach((animation) => animation.cancel());
+        cell.animate?.(
+          [{ backgroundColor: "rgba(250, 180, 45, 0.55)" }, { backgroundColor: "transparent" }],
+          { duration: 1600, easing: "ease-out" },
+        );
+      }
+      onSearchTargetConsumed?.(searchTarget);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [searchTarget, file?.path, showLfsPointerView, hunks, effectiveFile, page, diffMode, wrapLines,
+    diffBodyRef, onSearchTargetConsumed]);
 
   if (!file || !effectiveFile) {
     return (
@@ -218,13 +298,20 @@ export function DiffViewer({
 
     return paginated.slices.map((slice) => {
       const hunk = slice.hunk;
+      const context = fileContext.blobs && fileContext.records
+        ? getContextWindow(
+            fileContext.records, fileContext.blobs, hunk.index, fileContext.expansions,
+            slice.isHunkStart, slice.isHunkEnd,
+          )
+        : null;
+      const displayLines = context ? [...context.before, ...slice.lines, ...context.after] : slice.lines;
       const unifiedHl =
-        diffMode === "unified" ? computeUnifiedIntralineMap(slice.lines) : null;
-      const splitRows = diffMode === "split" ? buildSplitDiffRows(slice.lines) : null;
+        diffMode === "unified" ? computeUnifiedIntralineMap(displayLines) : null;
+      const splitRows = diffMode === "split" ? buildSplitDiffRows(displayLines) : null;
 
       const annotations = partitionHunkAnnotations({
         hunk,
-        sliceLines: slice.lines,
+        sliceLines: displayLines,
         isHunkEnd: slice.isHunkEnd,
         diffMode,
         splitRows,
@@ -258,12 +345,21 @@ export function DiffViewer({
             </button>
           </div>
 
+          {context && context.beforeRemaining > 0 && (
+            <button
+              type="button"
+              class="mr-context-expand"
+              onClick={() => expandContext(hunk.index, "before", context.beforeRemaining)}
+            >
+              ↑ {t("mrExpandContext", { count: Math.min(CONTEXT_STEP, context.beforeRemaining) })}
+            </button>
+          )}
           {diffMode === "unified" ? (
             <UnifiedDiffTable
               filePath={file.path}
               page={paginated.page}
               hunk={hunk}
-              lines={slice.lines}
+              lines={displayLines}
               wrapLines={wrapLines}
               unifiedHl={unifiedHl}
               unifiedLineComments={annotations.unifiedLineComments!}
@@ -288,6 +384,16 @@ export function DiffViewer({
               onAdoptFinding={(input) => handleAdoptFinding(hunk, input)}
               {...sharedCommentProps}
             />
+          )}
+
+          {context && context.afterRemaining > 0 && (
+            <button
+              type="button"
+              class="mr-context-expand"
+              onClick={() => expandContext(hunk.index, "after", context.afterRemaining)}
+            >
+              ↓ {t("mrExpandContext", { count: Math.min(CONTEXT_STEP, context.afterRemaining) })}
+            </button>
           )}
 
           <InlineCommentThread

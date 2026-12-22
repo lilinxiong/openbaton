@@ -1,9 +1,11 @@
 /** @jsxImportSource preact */
 import { batch } from "@preact/signals";
+import { useEffect } from "preact/hooks";
 import { isNativeAuthBridgeAvailable } from "../../../api";
 import type { MrAuthRequiredErrorPayload, TranslateFn } from "../../../types";
 import { formatLoadStageLabel } from "./helpers";
 import { useMrStore } from "./mrSignals";
+import { MrPrepareNotes } from "./MrPrepareNotes";
 
 export interface MrTopBannersProps {
   t: TranslateFn;
@@ -20,6 +22,13 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
   const localSyncKey = store.localSyncKey.value;
   const localSyncBusy = store.localSyncBusy.value;
   const localSyncError = store.localSyncError.value;
+  const preparation = store.preparation.value;
+  const prepareTarget = snapshot && t("mrPrepareTarget", {
+    branch: snapshot.head.ref || "HEAD",
+    sha: snapshot.head.sha.slice(0, 7),
+  });
+  const preparePercent = preparation && typeof preparation.percent === "number" && Number.isFinite(preparation.percent)
+    ? Math.round(Math.max(0, Math.min(100, preparation.percent))) : undefined;
   const configData = store.configData.value;
   const enabledEngines = store.enabledEngines.value;
   const mrReviewSession = store.mrReviewSession.value;
@@ -27,6 +36,23 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
   const refreshSummary = store.refreshSummary.value;
   const infoNotice = store.infoNotice.value;
   const loadError = store.loadError.value;
+
+  useEffect(() => {
+    if (!refreshSummary) return;
+    const timer = setTimeout(() => {
+      if (store.refreshSummary.peek() === refreshSummary) store.refreshSummary.value = null;
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [refreshSummary, store]);
+
+  const localSyncSuccess = t("mrLocalSyncSuccess");
+  useEffect(() => {
+    if (infoNotice !== localSyncSuccess) return;
+    const timer = setTimeout(() => {
+      if (store.infoNotice.peek() === infoNotice) store.infoNotice.value = null;
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [infoNotice, localSyncSuccess, store]);
 
   return (
     <>
@@ -62,6 +88,42 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
             />
           </div>
         </div>
+      )}
+
+      {snapshot && preparation?.state === "preparing" && (
+        <div class="notice mr-top-banner mr-prepare-progress" role="status" aria-live="polite">
+          <span class="mr-mini-spinner" aria-hidden="true" />
+          <div class="mr-prepare-progress-text">
+            <strong>{preparation.stage ? t(`mrPrepareStage_${preparation.stage}`) : t("mrPreparingRepo")}</strong>
+            <span>{prepareTarget}</span>
+            {preparation.progressKind && <span>{t(`mrPrepareKind_${preparation.progressKind}`)}</span>}
+          </div>
+          <progress max={100} value={preparePercent} aria-label={t("mrPreparingRepo")} />
+          {preparePercent !== undefined && <span>{preparePercent}%</span>}
+        </div>
+      )}
+      {snapshot && preparation?.state === "error" && (
+        <div class="notice error mr-top-banner" role="status">
+          <span>{t("mrPrepareRepoError", { err: preparation.error ?? "" })}</span>
+          <button type="button" class="btn btn-sm" onClick={() => {
+            store.preparation.value = null;
+          }}>{t("dismiss")}</button>
+        </div>
+      )}
+
+      {snapshot && preparation?.state === "ready" && !preparation.notes?.length && (
+        <div class="notice mr-top-banner mr-prepare-completed" role="status">
+          <strong>{t("mrPrepareReady")}</strong><span>{prepareTarget}</span>
+        </div>
+      )}
+      {snapshot && preparation?.state === "ready" && Boolean(preparation.notes?.length) && (
+        <MrPrepareNotes
+          key={snapshot.canonicalUrl + snapshot.head.sha}
+          notes={preparation.notes!}
+          snapshot={snapshot}
+          target={prepareTarget ?? ""}
+          t={t}
+        />
       )}
 
       {showLocalSyncBar && snapshot?.localRepoStatus && (

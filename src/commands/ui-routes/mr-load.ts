@@ -6,10 +6,13 @@ import {
   getCachedMrSnapshot,
   invalidateMrSnapshotCache,
   loadMrSnapshot,
+  MrRevisionMismatchError,
   type MrLoadFilesChunkInfo,
   type MrLoadMetaInfo,
   type MrLoadProgressInfo,
 } from "../../lib/mr/export.js";
+import { readMrFileContext } from "../../lib/mr/git/file-context.js";
+import { requestMrRepositoryPreparation } from "../../lib/mr/git/repo-preparation.js";
 import { computeFileFingerprint } from "../../lib/mr/fingerprint.js";
 import {
   findLocalRepo,
@@ -165,6 +168,11 @@ export function registerMrLoadRoutes(
     if (body.refresh !== undefined && typeof body.refresh !== "boolean") {
       throw new HttpError(400, "refresh must be a boolean");
     }
+    if (body.remoteFirst !== undefined && typeof body.remoteFirst !== "boolean") {
+      throw new HttpError(400, "remoteFirst must be a boolean");
+    }
+    const expectedHeadSha = body.expectedHeadSha === undefined ? undefined : requireNonEmptyString(body.expectedHeadSha, "expectedHeadSha");
+    const expectedBaseSha = body.expectedBaseSha === undefined ? undefined : requireNonEmptyString(body.expectedBaseSha, "expectedBaseSha");
     const parsed = safeParseMrUrl(rawUrl);
     const savedConfig = loadSavedConfigOptional(cwd, env);
     const acceptHeader = c.req.header("accept") ?? "";
@@ -175,6 +183,9 @@ export function registerMrLoadRoutes(
       try {
         const result = await loadMrSnapshot(rawUrl, {
           refresh: body.refresh === true,
+          remoteFirst: body.remoteFirst === true,
+          expectedHeadSha,
+          expectedBaseSha,
           workspaceDirs: savedConfig?.mr?.workspace_dirs ?? [],
           cwd,
           env,
@@ -196,6 +207,7 @@ export function registerMrLoadRoutes(
         if (error instanceof MrAuthRequiredError) {
           return authRequiredResponse(c, error, parsed.canonicalUrl);
         }
+        if (error instanceof MrRevisionMismatchError) throw new HttpError(409, error.message);
         const message = redactProxyCredentials(
           error instanceof Error ? error.message : String(error),
         );
@@ -212,6 +224,9 @@ export function registerMrLoadRoutes(
       run: async ({ write, signal }) => {
         const result = await loadMrSnapshot(rawUrl, {
           refresh: body.refresh === true,
+          remoteFirst: body.remoteFirst === true,
+          expectedHeadSha,
+          expectedBaseSha,
           workspaceDirs: savedConfig?.mr?.workspace_dirs ?? [],
           cwd,
           env,
@@ -286,7 +301,9 @@ export function registerMrLoadRoutes(
         const message = redactProxyCredentials(
           error instanceof Error ? error.message : String(error),
         );
-        write({ type: "error", error: message });
+        write({ type: "error", error: message,
+          ...(error instanceof MrRevisionMismatchError ? { code: "MR_REVISION_MISMATCH" } : {}),
+        });
       },
       onFinally: () => {
         store.close();
@@ -294,6 +311,51 @@ export function registerMrLoadRoutes(
     });
   });
   disallowOtherMethods(app, "/api/mr/load");
+
+  app.post("/api/mr/prepare", async (c) => {
+    if (isClosing?.()) throw new HttpError(503, "Server is shutting down");
+    const body = await readOptionalJsonBodyFromContext(c);
+    if (!body) throw new HttpError(400, "Invalid request body: expected JSON object");
+    const parsed = safeParseMrUrl(requireNonEmptyString(body.canonicalUrl, "canonicalUrl"));
+    const headSha = requireNonEmptyString(body.headSha, "headSha");
+    const cached = getCachedMrSnapshot(parsed.canonicalUrl);
+    if (!cached || cached.snapshot.head.sha !== headSha) {
+      throw new HttpError(409, "MR snapshot has changed or expired; reload before preparing");
+    }
+    const config = loadSavedConfigOptional(cwd, env);
+    const preparation = requestMrRepositoryPreparation(cached, config?.mr?.workspace_dirs ?? [], env);
+    if (preparation.state === "preparing") cached.cachedAt = Date.now();
+    return jsonResponse(c, 200, preparation);
+  });
+  disallowOtherMethods(app, "/api/mr/prepare");
+
+  app.post("/api/mr/file-context", async (c) => {
+    if (isClosing?.()) throw new HttpError(503, "Server is shutting down");
+    const body = await readOptionalJsonBodyFromContext(c);
+    if (!body) throw new HttpError(400, "Invalid request body: expected JSON object");
+    const parsed = safeParseMrUrl(requireNonEmptyString(body.canonicalUrl, "canonicalUrl"));
+    const baseSha = requireNonEmptyString(body.baseSha, "baseSha");
+    const headSha = requireNonEmptyString(body.headSha, "headSha");
+    // Git filenames may contain leading or trailing spaces. Keep exact identity.
+    if (typeof body.path !== "string" || !body.path.length) {
+      throw new HttpError(400, "path must be a non-empty string");
+    }
+    const cached = getCachedMrSnapshot(parsed.canonicalUrl);
+    if (!cached || cached.snapshot.base.sha !== baseSha || cached.snapshot.head.sha !== headSha) {
+      throw new HttpError(409, "MR snapshot has changed or expired; reload before expanding context");
+    }
+    if (!cached.snapshot.files.some((file) => file.path === body.path)) {
+      throw new HttpError(404, "File is not part of this MR");
+    }
+    if (!cached.repoDir) throw new HttpError(409, "Local MR repository is unavailable");
+    try {
+      const context = await readMrFileContext(cached, body.path, env);
+      return jsonResponse(c, 200, context);
+    } catch {
+      throw new HttpError(422, "Local file context is unavailable or unsupported");
+    }
+  });
+  disallowOtherMethods(app, "/api/mr/file-context");
 
   app.post("/api/mr/read", async (c) => {
     const body = await readOptionalJsonBodyFromContext(c);

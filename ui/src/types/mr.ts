@@ -38,6 +38,19 @@ export interface MrLocalRepoStatus {
   aheadCount?: number;
 }
 
+export type MrPrepareStage = "waiting" | "discover" | "clone_ssh" | "clone_https" | "check" | "fetch" | "checkout" | "rebase" | "readme" | "lfs" | "done";
+export type MrPrepareProgressKind = "receiving" | "resolving" | "checkout" | "lfs";
+
+export interface MrPrepareResponse {
+  stage?: MrPrepareStage;
+  percent?: number;
+  progressKind?: MrPrepareProgressKind;
+  notes?: string[];
+  state: "preparing" | "ready" | "error" | "disabled";
+  localRepoStatus?: MrLocalRepoStatus;
+  error?: string;
+}
+
 export interface MrSnapshot {
   url: string;
   canonicalUrl: string;
@@ -48,6 +61,7 @@ export interface MrSnapshot {
   title: string;
   webUrl: string;
   base: MrCommitRef;
+  providerBaseSha?: string;
   head: MrCommitRef;
   files: MrFileDiff[];
   fetchedAt: number;
@@ -440,6 +454,7 @@ export interface MrLoadMeta {
   title: string;
   webUrl: string;
   base: MrCommitRef;
+  providerBaseSha?: string;
   head: MrCommitRef;
   repoFound: boolean;
   source: MrSnapshot["source"];

@@ -1,6 +1,6 @@
 {
   "name": "@zhouliuya/openbaton",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Prepare bounded work and model choices for the current CLI native subagents.",
   "type": "module",
   "bin": {
@@ -62,10 +62,14 @@
   "license": "MIT",
   "devDependencies": {
     "@preact/signals": "^2.12.0",
+    "@tanstack/virtual-core": "^3.22.2",
     "@types/diff": "^7.0.2",
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.2.0",
     "@types/picomatch": "^4.0.3",
+    "fuzzysort": "^4.1.0",
     "gitdiff-parser": "^0.3.1",
+    "markdown-it": "^15.2.0",
     "preact": "^11.3.0",
     "typescript": "^7.0.2",
     "uplot": "^1.6.32",

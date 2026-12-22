@@ -7,6 +7,7 @@ import type {
   MrConfigResponse,
   MrFileDiff,
   MrLoadResponse,
+  MrPrepareResponse,
   MrRefreshStats,
   MrReviewComment,
   MrReviewConfigSnapshot,
@@ -30,6 +31,7 @@ import {
   type FileTreeViewMode,
   type FunnelStageFilter,
 } from "../FileTreeSidebar";
+import type { ChangeTarget } from "../useChangedLineSearch";
 import { resolveShortcuts } from "../shortcuts";
 import type { MrViewPrefsLocal } from "../viewPrefs";
 import { basenameOfPath, computeMrReviewDrift, countNonNoneItems } from "./helpers";
@@ -45,6 +47,7 @@ import type {
 
 export interface MrWorkspaceRuntimeRefs {
   loadAbort: AbortController | null;
+  prepareAbort: AbortController | null;
   loadRequestSeq: number;
   activeLoadTargetUrl: string | null;
   lastLoadedState: MrLoadResponse["state"] | null;
@@ -73,6 +76,7 @@ export interface MrWorkspaceStore {
   snapshot: Signal<MrSnapshot | null>;
   fingerprints: Signal<Record<string, string>>;
   repoFound: Signal<boolean>;
+  preparation: Signal<MrPrepareResponse | null>;
   refreshSummary: Signal<MrRefreshStats | null>;
   readPaths: Signal<Set<string>>;
   pointerFilesByPath: Signal<Record<string, MrFileDiff>>;
@@ -118,7 +122,10 @@ export interface MrWorkspaceStore {
   patSubmitting: Signal<boolean>;
   patError: Signal<string | null>;
 
+  baseFileModel: ReadonlySignal<ReturnType<typeof filterAndSortMrFiles> | undefined>;
   orderedPaths: ReadonlySignal<string[]>;
+  searchTarget: Signal<ChangeTarget | null>;
+  sidebarOrderedPaths: Signal<string[] | null>;
   riskByPath: ReadonlySignal<Map<string, ReviewRisk>>;
   reviewingPaths: ReadonlySignal<Set<string>>;
   totalFindingsCount: ReadonlySignal<number>;
@@ -174,6 +181,7 @@ export function createMrWorkspaceStore(
   const snapshot = signal<MrSnapshot | null>(null);
   const fingerprints = signal<Record<string, string>>({});
   const repoFound = signal<boolean>(false);
+  const preparation = signal<MrPrepareResponse | null>(null);
   const refreshSummary = signal<MrRefreshStats | null>(null);
   const readPaths = signal<Set<string>>(new Set());
   const pointerFilesByPath = signal<Record<string, MrFileDiff>>({});
@@ -219,13 +227,15 @@ export function createMrWorkspaceStore(
   const patSubmitting = signal<boolean>(false);
   const patError = signal<string | null>(null);
 
-  const orderedPaths = computed(() => {
+  const searchTarget = signal<ChangeTarget | null>(null);
+  const sidebarOrderedPaths = signal<string[] | null>(null);
+  const baseFileModel = computed(() => {
     const snap = snapshot.value;
-    if (!snap) return [];
+    if (!snap) return undefined;
     return filterAndSortMrFiles({
       files: snap.files,
       readPaths: readPaths.value,
-      searchQuery: searchQuery.value,
+      searchQuery: "",
       unreadOnly: unreadOnly.value,
       hidePureMove: hidePureMove.value,
       hideFunnelFiltered: hideFunnelFiltered.value,
@@ -233,8 +243,9 @@ export function createMrWorkspaceStore(
       triageByPath: triageByPath.value,
       sortByChurn: sortByChurn.value,
       viewMode: viewMode.value,
-    }).orderedPaths;
+    });
   });
+  const orderedPaths = computed(() => sidebarOrderedPaths.value ?? baseFileModel.value?.orderedPaths ?? []);
 
   const riskByPath = computed(() => {
     const map = new Map<string, ReviewRisk>();
@@ -476,6 +487,7 @@ export function createMrWorkspaceStore(
 
   const refs: MrWorkspaceRuntimeRefs = {
     loadAbort: null,
+    prepareAbort: null,
     loadRequestSeq: 0,
     activeLoadTargetUrl: null,
     lastLoadedState: null,
@@ -504,6 +516,7 @@ export function createMrWorkspaceStore(
     snapshot,
     fingerprints,
     repoFound,
+    preparation,
     refreshSummary,
     readPaths,
     pointerFilesByPath,
@@ -543,6 +556,9 @@ export function createMrWorkspaceStore(
     patSubmitting,
     patError,
     orderedPaths,
+    baseFileModel,
+    searchTarget,
+    sidebarOrderedPaths,
     riskByPath,
     reviewingPaths,
     totalFindingsCount,

@@ -5,6 +5,7 @@ import type {
   MrFileDiff,
   MrPlatform,
   MrReviewComment,
+  MrSnapshot,
   ReviewRisk,
   SynthesizedReviewResult,
 } from "../types.js";
@@ -55,6 +56,8 @@ export interface MrFileIndexEntry extends MrFileDiff {
 export interface MrFileIndexRecord {
   canonicalUrl: string;
   baseSha: string;
+  providerBaseSha?: string;
+  source?: MrSnapshot["source"];
   headSha: string;
   files: MrFileIndexEntry[];
   updatedAt: number;
@@ -63,6 +66,8 @@ export interface MrFileIndexRecord {
 export interface SaveMrFileIndexInput {
   canonicalUrl: string;
   baseSha: string;
+  providerBaseSha?: string;
+  source?: MrSnapshot["source"];
   headSha: string;
   files: MrFileIndexEntry[];
   updatedAt?: number;

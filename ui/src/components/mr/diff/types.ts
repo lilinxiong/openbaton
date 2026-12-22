@@ -7,6 +7,7 @@ export interface ParsedDiffLine {
   content: string;
   oldLine: number | null;
   newLine: number | null;
+  expandedContext?: true;
 }
 
 export interface ParsedDiffHunk {
