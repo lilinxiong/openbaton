@@ -1,0 +1,184 @@
+import { describe, expect, test } from "bun:test";
+import { runReviewPlanner, type PlannerOptions } from "../src/lib/mr/planner/index.js";
+import { openMrStore } from "../src/lib/mr/store.js";
+import { registerMrFoundationCleanup } from "./helpers/batch-b-mr-foundation.js";
+
+const { isolated } = registerMrFoundationCleanup();
+
+const files = [
+  { path: "src/z.ts", fingerprint: "z", estimatedTokens: 60 },
+  { path: "src/b.ts", fingerprint: "b", estimatedTokens: 35 },
+  { path: "src/a.ts", fingerprint: "a", estimatedTokens: 35 },
+];
+const firstTask = {
+  id: "dependency",
+  title: "Contract",
+  priority: 90,
+  primaryPaths: ["src/a.ts", "src/b.ts"],
+  contextPaths: ["src/interface.ts"],
+  dependsOn: [],
+  reason: "Related contract changes",
+};
+const secondTask = {
+  id: "dependent",
+  title: "Caller",
+  priority: 50,
+  primaryPaths: ["src/z.ts"],
+  contextPaths: ["src/a.ts"],
+  dependsOn: ["dependency"],
+  reason: "Caller uses contract",
+};
+const defaults: PlannerOptions = {
+  files,
+  contextFiles: ["src/interface.ts"],
+  budgetTokens: 40,
+  invoke: async () => ({ tasks: [secondTask, firstTask] }),
+};
+
+describe("MR review planning", () => {
+  test("splits over-budget groups, preserves dependencies, and keeps stable ids", async () => {
+    const plan = await runReviewPlanner(defaults);
+    expect(plan.tasks.map((task) => task.primaryPaths)).toEqual([
+      ["src/a.ts"], ["src/b.ts"], ["src/z.ts"],
+    ]);
+    expect(plan.tasks[2].dependsOn).toEqual(plan.tasks.slice(0, 2).map((task) => task.id).sort());
+    expect(plan.tasks[2].estimatedTokens).toBe(60);
+    expect(plan.tasks[0].contextPaths).toEqual(["src/b.ts", "src/interface.ts"]);
+    const reordered = await runReviewPlanner({ ...defaults, files: [...files].reverse() });
+    expect(reordered).toEqual(plan);
+  });
+
+  test("rejects malformed plans and coverage gaps", async () => {
+    const createPlan = (tasks: unknown[]) => runReviewPlanner({ ...defaults, invoke: async () => ({ tasks }) });
+    await expect(createPlan([firstTask])).rejects.toThrow("omitted");
+    await expect(createPlan([firstTask, { ...secondTask, primaryPaths: ["src/a.ts", "src/z.ts"] }]))
+      .rejects.toThrow("duplicate");
+    await expect(createPlan([{ ...firstTask, contextPaths: ["unknown"] }, secondTask]))
+      .rejects.toThrow("unknown context");
+    await expect(createPlan([{ ...firstTask, dependsOn: ["dependent"] }, secondTask]))
+      .rejects.toThrow("cycle");
+  });
+
+  test("persists exact input hashes and refreshes after semantic changes", async () => {
+    const { home } = isolated();
+    const url = "https://github.com/test/project/pull/1";
+    let calls = 0;
+    let store = await openMrStore(home);
+    const options: PlannerOptions = {
+      ...defaults,
+      invoke: async () => { calls++; return { tasks: [firstTask, secondTask] }; },
+      cache: {
+        get: (inputHash) => store.getReviewPlan(url, inputHash),
+        set: (_inputHash, plan) => store.saveReviewPlan(url, plan),
+      },
+    };
+    try {
+      const plan = await runReviewPlanner(options);
+      store.close();
+      store = await openMrStore(home);
+      expect(await runReviewPlanner(options)).toEqual(plan);
+      expect(calls).toBe(1);
+      expect(store.getReviewPlan("another-url", plan.inputHash)).toBeUndefined();
+      await runReviewPlanner({ ...options, files: files.map((file) => ({ ...file, summary: "changed" })) });
+      expect(calls).toBe(2);
+      await runReviewPlanner({ ...options, forceRefresh: true });
+      expect(calls).toBe(3);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("incremental MR planning", () => {
+  const semanticFiles = [
+    { ...files[0], semantic: { summary: "Caller", symbols: ["call"], relations: ["contract"], complete: true } },
+    { ...files[1], semantic: { summary: "Independent", symbols: ["unrelated"], relations: [], complete: true } },
+    { ...files[2], semantic: { summary: "Contract", symbols: ["contract"], relations: [], complete: true } },
+  ];
+  const contract = { ...firstTask, primaryPaths: ["src/a.ts"], contextPaths: [] };
+  const independent = { ...firstTask, id: "unrelated", primaryPaths: ["src/b.ts"], contextPaths: [] };
+  const initial = async () => runReviewPlanner({
+    ...defaults,
+    files: semanticFiles,
+    invoke: async () => ({ tasks: [contract, independent, secondTask] }),
+  });
+
+  test("preserves independent task across revisions and replans affected callers", async () => {
+    const previous = await initial();
+    const independentTask = previous.tasks.find(task => task.primaryPaths[0] === "src/b.ts")!;
+    const plan = await runReviewPlanner({
+      ...defaults,
+      files: semanticFiles.map(file => file.path === "src/a.ts" ? { ...file, fingerprint: "next" } : file),
+      cache: {
+        get: () => undefined,
+        getPrevious: () => previous,
+        set: () => {},
+      },
+      invoke: async ({ prompt }) => {
+        const input = JSON.parse(prompt);
+        expect(input.files.map(file => file.path)).toEqual(["src/a.ts", "src/z.ts"]);
+        expect(input.retainedTasks).toEqual([independentTask]);
+        return { tasks: [{ ...contract, dependsOn: [independentTask.id] }, secondTask] };
+      },
+    });
+    expect(plan.tasks.find(task => task.id === independentTask.id)).toEqual(independentTask);
+    expect(plan.tasks.find(task => task.primaryPaths[0] === "src/a.ts")?.dependsOn).toEqual([independentTask.id]);
+    expect(plan.tasks.flatMap(task => task.primaryPaths).sort()).toEqual(["src/a.ts", "src/b.ts", "src/z.ts"]);
+  });
+
+  test("rejects invalid incremental dependencies then requests a complete plan", async () => {
+    const previous = await initial();
+    let requests = 0;
+    const plan = await runReviewPlanner({
+      ...defaults,
+      files: semanticFiles.map(file => file.path === "src/a.ts" ? { ...file, fingerprint: "next" } : file),
+      cache: {
+        get: () => undefined,
+        getPrevious: () => previous,
+        set: () => {},
+      },
+      invoke: async ({ prompt }) => {
+        requests++;
+        const input = JSON.parse(prompt);
+        if (input.retainedTasks.length) return { tasks: [{ ...contract, dependsOn: ["missing"] }, secondTask] };
+        return { tasks: [contract, independent, secondTask] };
+      },
+    });
+    expect(requests).toBe(2);
+    expect(plan.tasks).toHaveLength(3);
+  });
+
+  test("uses latest plan scoped to provider configuration after reopen", async () => {
+    const { home } = isolated();
+    const url = "https://github.com/test/project/pull/2";
+    let store = await openMrStore(home);
+    try {
+      const plan = await runReviewPlanner({
+        ...defaults,
+        cacheScope: "provider/model",
+        cache: {
+          get: () => undefined,
+          set: (_inputHash, plan) => store.saveReviewPlan(url, plan),
+        },
+      });
+      store.close();
+      store = await openMrStore(home);
+      expect(store.getLatestReviewPlan(url, "provider/model")).toEqual(plan);
+      expect(store.getLatestReviewPlan(url, "other/model")).toBeUndefined();
+    } finally {
+      store.close();
+    }
+  });
+});
+
+test("only verified external callers can become context and never a primary", async () => {
+  const external = "src/unchangedCaller.ts";
+  const opts = {
+    ...defaults, snapshotHead: "a".repeat(40),
+    invoke: async () => ({ tasks: [{ ...firstTask, contextPaths: [external] }, secondTask] }),
+  };
+  await expect(runReviewPlanner({ ...opts, validateContext: async () => false })).rejects.toThrow("unknown context");
+  const plan = await runReviewPlanner({ ...opts, validateContext: async path => path === external });
+  expect(plan.tasks.flatMap(task => task.contextPaths)).toContain(external);
+  expect(plan.tasks.flatMap(task => task.primaryPaths)).not.toContain(external);
+});

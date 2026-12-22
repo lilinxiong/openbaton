@@ -1,3 +1,4 @@
+import { nextReviewPlan } from "./ReviewPlanPanel";
 import { batch } from "@preact/signals";
 import type {
   ReviewHunkItem,
@@ -29,6 +30,7 @@ export function applyMrReviewStreamEvent(
 ) {
   if (store.refs.activeReviewSeq !== ctx.seq || ctx.controller.signal.aborted) return;
 
+  store.reviewPlan.value = nextReviewPlan(store.reviewPlan.peek(), ev);
   switch (ev.type) {
     case "funnel_stage":
       applyFunnelStageEvent(store, ev);

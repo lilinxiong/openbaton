@@ -8,6 +8,7 @@ import {
   AsyncEventQueue,
   collectMrChangedPaths,
   computeMrCustomPromptHash,
+  engineCacheFields,
   isAbortError,
   isCodeRabbitPluginEngine,
   makeAbortError,
@@ -145,6 +146,8 @@ async function executeMrEngineRun(params: {
     },
     dirtyFiles,
     priorityPath: options.priorityPath,
+    plan: options.reviewPlan,
+    resultsByPath,
     stageDir: ensureStageDir(),
     repoDir: options.repoDir,
     config: options.config,
@@ -220,7 +223,7 @@ export async function* runMrLoadBalanceStage(params: {
           engineId: engine.id,
           ...(expectedModel ? { expectedModel } : {}),
           ...(!isCodeRabbitPluginEngine(engine)
-            ? { promptHash, allowUnsetPromptHash }
+            ? engineCacheFields(options.config, engine, promptHash, allowUnsetPromptHash)
             : {}),
         });
         if (cached && !cached.error) {
@@ -393,7 +396,7 @@ export async function* runMrCrossReviewStage(params: {
           engineId: engine.id,
           ...(expectedModel ? { expectedModel } : {}),
           ...(!isCodeRabbitPluginEngine(engine)
-            ? { promptHash, allowUnsetPromptHash }
+            ? engineCacheFields(options.config, engine, promptHash, allowUnsetPromptHash)
             : {}),
         });
         if (cached && !cached.error) {
@@ -515,7 +518,7 @@ export function countSynthesisCandidateFiles(params: {
     if (!options.forceRefresh && !options.forceSynthesis && options.store) {
       const inputsHash = computeSynthesisInputsHash(synthesizer.id, succeeded, {
         synthesizerModel,
-        customPromptHash,
+        customPromptHash: engineCacheFields(options.config, synthesizer, customPromptHash).promptHash,
       });
       if (
         options.store.getSynthesis({
@@ -591,7 +594,7 @@ export function loadPersistedReviewablesForSynthesis(params: {
           engineId: engine.id,
           ...(expectedModel ? { expectedModel } : {}),
           ...(!isCodeRabbitPluginEngine(engine)
-            ? { promptHash, allowUnsetPromptHash }
+            ? engineCacheFields(options.config, engine, promptHash, allowUnsetPromptHash)
             : {}),
         });
         if (cached && !cached.error) {
@@ -731,7 +734,7 @@ export function preloadResumeEngineReviews(params: {
         engineId: engine.id,
         ...(expectedModel ? { expectedModel } : {}),
         ...(!isCodeRabbitPluginEngine(engine)
-          ? { promptHash: customPromptHash, allowUnsetPromptHash: true }
+          ? engineCacheFields(options.config, engine, customPromptHash, true)
           : {}),
       });
       if (cached && !cached.error) {

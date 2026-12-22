@@ -269,6 +269,22 @@ export function isMrSettingsValid(params: {
   return true;
 }
 
+export interface PlannerDraft {
+  enabled: boolean;
+  providerId: string;
+  model: string;
+  prompt: string;
+}
+
+export function plannerDraft(funnel?: MrFunnelConfig): PlannerDraft {
+  return {
+    enabled: Boolean(funnel?.planner_enabled),
+    providerId: funnel?.planner_provider_id ?? "",
+    model: funnel?.planner_model ?? "",
+    prompt: funnel?.planner_custom_prompt ?? "",
+  };
+}
+
 export function isMrSettingsDirty(params: {
   enabled: boolean;
   autoReview: boolean;
@@ -280,6 +296,7 @@ export function isMrSettingsDirty(params: {
   workspaceDirs: string[];
   engines: DraftEngineRow[];
   providers: ApiProviderStatus[];
+  planner?: PlannerDraft;
   funnelL0Enabled: boolean;
   funnelL1Enabled: boolean;
   funnelL1ProviderId: string;
@@ -316,6 +333,12 @@ export function isMrSettingsDirty(params: {
   if (JSON.stringify(params.workspaceDirs) !== JSON.stringify(cfg.workspace_dirs ?? [])) {
     return true;
   }
+  const savedPlanner = plannerDraft(funnel);
+  const planner = params.planner;
+  if (planner && (planner.enabled !== savedPlanner.enabled ||
+      planner.providerId !== savedPlanner.providerId ||
+      planner.model.trim() !== savedPlanner.model.trim() ||
+      planner.prompt.trim() !== savedPlanner.prompt.trim())) return true;
   if (params.funnelL0Enabled !== (funnel?.l0_enabled !== false)) return true;
   if (params.funnelL1Enabled !== Boolean(funnel?.l1_enabled)) return true;
   if (params.funnelL1ProviderId !== (funnel?.l1_provider_id ?? "")) return true;
@@ -353,6 +376,7 @@ export function buildMrSettingsPayload(params: {
   engines: DraftEngineRow[];
   synthesizableEngines: DraftEngineRow[];
   providers: ApiProviderStatus[];
+  planner?: PlannerDraft;
   funnelL0Enabled: boolean;
   funnelL1Enabled: boolean;
   funnelL1ProviderId: string;
@@ -400,6 +424,12 @@ export function buildMrSettingsPayload(params: {
     : params.synthesizableEngines[0]?.id || "codex";
 
   const funnelPayload: MrFunnelConfig = {
+    ...(params.planner && {
+      planner_enabled: params.planner.enabled,
+      ...(params.planner.providerId && { planner_provider_id: params.planner.providerId }),
+      ...(params.planner.model.trim() && { planner_model: params.planner.model.trim() }),
+      ...(params.planner.prompt.trim() && { planner_custom_prompt: params.planner.prompt.trim() }),
+    }),
     l0_enabled: params.funnelL0Enabled,
     l1_enabled: params.funnelL1Enabled,
     ...(params.funnelL1ProviderId ? { l1_provider_id: params.funnelL1ProviderId } : {}),

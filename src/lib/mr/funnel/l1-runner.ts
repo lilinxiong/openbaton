@@ -21,6 +21,11 @@ import {
   resolveL1PromptVersion,
 } from "./l1-prompt-schema.js";
 
+import {
+  groupSemanticInputs, extendSegmentSchema, L1_SEGMENT_INSTRUCTIONS, parseSegmentTriage,
+  splitTriagePatch, type SegmentTriage,
+} from "./l1-segments.js";
+
 const MAX_L1_FILES_PER_BATCH = 15;
 const MAX_L1_PATCH_CHARS_PER_FILE = 2_000;
 const MAX_L1_BATCH_BYTES = 28_000;
@@ -209,8 +214,8 @@ export async function runFunnelL1Triage(
   const filterSet = new Set(options.funnelConfig.filter_categories);
   const customPromptTrimmed = options.funnelConfig.custom_prompt?.trim() ?? "";
   const hasCustomPrompt = customPromptTrimmed.length > 0;
-  const effectivePromptVersion = resolveL1PromptVersion(customPromptTrimmed);
-  const matchLegacyUnversioned = !hasCustomPrompt;
+  const plannerEnabled = options.funnelConfig.planner_enabled === true;
+  const matchLegacyUnversioned = !hasCustomPrompt && !plannerEnabled;
   const systemPrompt = buildL1TriageSystemPrompt(options.funnelConfig);
   const resultsByPath = new Map<string, FileTriageEntry>();
   const cachedTriages: FileTriageEntry[] = [];
@@ -218,6 +223,12 @@ export async function runFunnelL1Triage(
   let filteredCount = 0;
 
   const resolved = resolveL1TriageEngine(options);
+  const providerRuntime = (id?: string) =>
+    options.config.providers?.[id?.replace(/^provider:/, "") ?? ""]?.agent_runtime ?? "default";
+  const plannerCacheSuffix = plannerEnabled
+    ? `-planner-segments-v1-${providerRuntime(resolved.providerId)}-${providerRuntime(options.funnelConfig.planner_provider_id)}`
+    : "";
+  const effectivePromptVersion = resolveL1PromptVersion(customPromptTrimmed) + plannerCacheSuffix;
   if (!resolved.engine) {
     const errMsg = resolved.error ?? "L1 triage provider unavailable; failing open to Deep CR";
     for (const item of options.items) {
@@ -253,7 +264,7 @@ export async function runFunnelL1Triage(
           ...(resolved.model ? { model: resolved.model } : {}),
         },
       );
-      if (cached && cached.layer === "l1") {
+      if (cached && cached.layer === "l1" && (!plannerEnabled || cached.semantic?.complete === true)) {
         const skipDeepCr = shouldSkipL1Category(cached.category, filterSet, hasCustomPrompt);
         const priority = normalizeTriagePriority(cached.priority, cached.category, skipDeepCr);
         const entry: FileTriageEntry = {
@@ -303,7 +314,7 @@ export async function runFunnelL1Triage(
   const providerId = resolved.providerId;
   const providerName = resolved.providerName;
   let effectiveModel = resolved.model;
-  const batches = buildL1Batches(dirty);
+  const batches = plannerEnabled ? groupSemanticInputs(dirty) : buildL1Batches(dirty);
   const timeoutMs =
     options.timeoutMs ??
     (options.config.mr?.timeout_sec ? options.config.mr.timeout_sec * 1000 : DEFAULT_ENGINE_TIMEOUT_MS);
@@ -333,7 +344,7 @@ export async function runFunnelL1Triage(
 
     const batch = batches[batchIdx];
     const batchTriages: FileTriageEntry[] = [];
-    const promptPayload = {
+    const promptPayload = () => ({
       canonicalUrl: options.canonicalUrl,
       files: batch.map((item) => ({
         path: item.file.path,
@@ -343,16 +354,18 @@ export async function runFunnelL1Triage(
         minus: item.file.minus,
         diffSnippet: compactPatchSnippet(item.file.patch),
       })),
-    };
+    });
 
     try {
-      const response = await invokeReviewEngine({
+      const invoke = (payload: unknown, segmented = false) => invokeReviewEngine({
+        plainModelOnly: true,
+        strictModel: true,
         engine,
         config: options.config,
         secrets: options.secrets,
-        systemPrompt,
-        userPrompt: JSON.stringify(promptPayload),
-        jsonSchema: buildL1TriageSchema(hasCustomPrompt),
+        systemPrompt: segmented ? systemPrompt + "\n" + L1_SEGMENT_INSTRUCTIONS : systemPrompt,
+        userPrompt: JSON.stringify(payload),
+        jsonSchema: segmented ? extendSegmentSchema(buildL1TriageSchema(hasCustomPrompt)) : buildL1TriageSchema(hasCustomPrompt),
         timeoutMs,
         canonicalUrl: options.canonicalUrl,
         repoDir: options.repoDir,
@@ -362,86 +375,153 @@ export async function runFunnelL1Triage(
         cliRunnerOverride: options.cliRunnerOverride,
         fetchOverride: options.fetchOverride,
       });
-      throwIfFunnelAborted(options.signal);
-
-      if (response.model) {
-        effectiveModel = response.model;
-      }
-
-      const rawFiles = isRecord(response.parsed)
-        ? Array.isArray(response.parsed.files)
-          ? response.parsed.files
-          : Array.isArray(response.parsed.items)
-            ? response.parsed.items
-            : null
-        : Array.isArray(response.parsed)
-          ? response.parsed
-          : null;
-
-      if (!rawFiles) {
-        throw new Error("L1 triage response missing files array");
-      }
-
-      const byPath = new Map<string, Record<string, unknown>>();
-      for (const entry of rawFiles) {
-        if (!isRecord(entry) || typeof entry.path !== "string") continue;
-        const p = entry.path.trim();
-        if (p) byPath.set(p, entry);
-      }
-
-      const validToCache: FileTriageEntry[] = [];
-      for (const item of batch) {
-        const rawEntry = byPath.get(item.file.path);
-        if (!rawEntry) {
-          const entry = failOpenEntry(
-            options.canonicalUrl,
-            item,
-            "L1 omitted file from response; failing open to Deep CR",
-            providerId,
-            effectiveModel,
+      if (plannerEnabled) {
+        const inputs = batch.map(item => ({
+          item, segments: splitTriagePatch(item.file.patch), evidence: [] as SegmentTriage[],
+        }));
+        const rounds = Math.max(...inputs.map(input => input.segments.length));
+        for (let i = 0; i < rounds; i++) {
+          throwIfFunnelAborted(options.signal);
+          const active = inputs.filter(input => i < input.segments.length);
+          try {
+            const response = await invoke({
+              canonicalUrl: options.canonicalUrl,
+              files: active.map(({ item: { file }, segments }) => ({
+                path: file.path, oldPath: file.oldPath, status: file.status,
+                plus: file.plus, minus: file.minus,
+                segmentIndex: i + 1, segmentCount: segments.length, diffSnippet: segments[i],
+              })),
+            }, true);
+            throwIfFunnelAborted(options.signal);
+            if (response.model) effectiveModel = response.model;
+            for (const { item, evidence } of active) {
+              const parsed = parseSegmentTriage(response.parsed, item.file.path, hasCustomPrompt);
+              if (parsed) evidence.push(parsed);
+              else errors.push("L1 segment response missing or malformed");
+            }
+          } catch (error) {
+            if (isAbortError(error)) throw error;
+            errors.push(error instanceof Error ? error.message : String(error));
+          }
+        }
+        for (const { item, segments, evidence } of inputs) {
+          const complete = segments.length > 0 && evidence.length === segments.length;
+          const first = evidence[0];
+          const category: MrTriageCategory =
+            complete && evidence.every(e => e.certain && e.category === first.category &&
+              (e.category === "real_code" || e.priority === "skip" || e.priority === "low"))
+              ? first.category : "real_code";
+          const skipDeepCr = shouldSkipL1Category(category, filterSet, hasCustomPrompt);
+          const priority = normalizeTriagePriority(
+            !complete || evidence.some(e => e.priority === "high") ? "high" :
+              evidence.some(e => e.priority === "medium") ? "medium" : "low",
+            category, skipDeepCr,
           );
+          const summary = evidence.map(e => e.summary).join("\n");
+          const entry: FileTriageEntry = {
+            ...failOpenEntry(options.canonicalUrl, item, "L1 incomplete or uncertain segments", providerId, effectiveModel),
+            category, priority, skipDeepCr,
+            reason: complete ? evidence.map(e => e.reason).join("\n") : "L1 incomplete segment coverage; failing open to Deep CR",
+            ...(summary ? { summary } : {}),
+            semantic: {
+              summary,
+              symbols: [...new Set(evidence.flatMap(e => e.symbols))],
+              relations: [...new Set(evidence.flatMap(e => e.relations))],
+              complete,
+            },
+            promptVersion: effectivePromptVersion,
+          };
           resultsByPath.set(item.file.path, entry);
           batchTriages.push(entry);
-          continue;
+          if (complete) {
+            options.store?.saveFileTriages(options.canonicalUrl, [entry]);
+            analyzedCount++;
+          }
+          if (skipDeepCr) filteredCount++;
         }
-        const category = normalizeTriageCategory(rawEntry.category);
-        const skipDeepCr = shouldSkipL1Category(category, filterSet, hasCustomPrompt);
-        const priority = normalizeTriagePriority(rawEntry.priority, category, skipDeepCr);
-        const reason =
-          typeof rawEntry.reason === "string" && rawEntry.reason.trim()
-            ? rawEntry.reason.trim()
-            : `Classified by L1 as ${category}`;
-        const summary =
-          typeof rawEntry.summary === "string" && rawEntry.summary.trim()
-            ? rawEntry.summary.trim()
-            : undefined;
-        const entry: FileTriageEntry = {
-          canonicalUrl: options.canonicalUrl,
-          path: item.file.path,
-          fingerprint: item.fingerprint,
-          layer: "l1",
-          category,
-          priority,
-          skipDeepCr,
-          reason,
-          ...(summary ? { summary } : {}),
-          ...(providerId ? { providerId } : {}),
-          ...(effectiveModel ? { model: effectiveModel } : {}),
-          promptVersion: effectivePromptVersion,
-          updatedAt: Date.now(),
-        };
-        resultsByPath.set(item.file.path, entry);
-        validToCache.push(entry);
-        batchTriages.push(entry);
-        if (entry.skipDeepCr) {
-          filteredCount += 1;
-        }
-      }
+      } else {
+        const response = await invoke(promptPayload());
+        throwIfFunnelAborted(options.signal);
 
-      if (validToCache.length > 0) {
-        options.store?.saveFileTriages(options.canonicalUrl, validToCache);
+        if (response.model) {
+          effectiveModel = response.model;
+        }
+
+        const rawFiles = isRecord(response.parsed)
+          ? Array.isArray(response.parsed.files)
+            ? response.parsed.files
+            : Array.isArray(response.parsed.items)
+              ? response.parsed.items
+              : null
+          : Array.isArray(response.parsed)
+            ? response.parsed
+            : null;
+
+        if (!rawFiles) {
+          throw new Error("L1 triage response missing files array");
+        }
+
+        const byPath = new Map<string, Record<string, unknown>>();
+        for (const entry of rawFiles) {
+          if (!isRecord(entry) || typeof entry.path !== "string") continue;
+          const p = entry.path.trim();
+          if (p) byPath.set(p, entry);
+        }
+
+        const validToCache: FileTriageEntry[] = [];
+        for (const item of batch) {
+          const rawEntry = byPath.get(item.file.path);
+          if (!rawEntry) {
+            const entry = failOpenEntry(
+              options.canonicalUrl,
+              item,
+              "L1 omitted file from response; failing open to Deep CR",
+              providerId,
+              effectiveModel,
+            );
+            resultsByPath.set(item.file.path, entry);
+            batchTriages.push(entry);
+            continue;
+          }
+          const category = normalizeTriageCategory(rawEntry.category);
+          const skipDeepCr = shouldSkipL1Category(category, filterSet, hasCustomPrompt);
+          const priority = normalizeTriagePriority(rawEntry.priority, category, skipDeepCr);
+          const reason =
+            typeof rawEntry.reason === "string" && rawEntry.reason.trim()
+              ? rawEntry.reason.trim()
+              : `Classified by L1 as ${category}`;
+          const summary =
+            typeof rawEntry.summary === "string" && rawEntry.summary.trim()
+              ? rawEntry.summary.trim()
+              : undefined;
+          const entry: FileTriageEntry = {
+            canonicalUrl: options.canonicalUrl,
+            path: item.file.path,
+            fingerprint: item.fingerprint,
+            layer: "l1",
+            category,
+            priority,
+            skipDeepCr,
+            reason,
+            ...(summary ? { summary } : {}),
+            ...(providerId ? { providerId } : {}),
+            ...(effectiveModel ? { model: effectiveModel } : {}),
+            promptVersion: effectivePromptVersion,
+            updatedAt: Date.now(),
+          };
+          resultsByPath.set(item.file.path, entry);
+          validToCache.push(entry);
+          batchTriages.push(entry);
+          if (entry.skipDeepCr) {
+            filteredCount += 1;
+          }
+        }
+
+        if (validToCache.length > 0) {
+          options.store?.saveFileTriages(options.canonicalUrl, validToCache);
+        }
+        analyzedCount += validToCache.length;
       }
-      analyzedCount += validToCache.length;
     } catch (error) {
       if (isAbortError(error)) {
         throw error;

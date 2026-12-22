@@ -83,6 +83,7 @@ export interface ApiProviderConfig {
   name: string;
   preset: ApiProviderPresetId;
   protocol: ApiProviderProtocol;
+  agent_runtime?: "codex" | "claude" | "google";
   anthropic_auth?: "x-api-key" | "bearer";
   base_url: string;
   proxy?: CliProxySettings;

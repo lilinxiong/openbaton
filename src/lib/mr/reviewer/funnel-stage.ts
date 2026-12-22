@@ -1,3 +1,5 @@
+import type { ReviewPlan } from "../planner/index.js";
+import { runPlannerStage } from "./planner-stage.js";
 import { defaultMrFunnelConfig } from "../../config.js";
 import { formatAnnotatedPatchForPrompt, parsePatchHunks } from "../context.js";
 import { computeFileFingerprint } from "../fingerprint.js";
@@ -14,6 +16,7 @@ import type {
 export interface MrFunnelStageResult {
   reviewables: ReviewableMrFile[];
   skippedFiles: string[];
+  plan?: ReviewPlan;
 }
 
 export async function* runMrFunnelStage(params: {
@@ -108,6 +111,7 @@ export async function* runMrFunnelStage(params: {
 
   let reviewables: ReviewableMrFile[] = postL0Reviewables;
   let l1Filtered = 0;
+  let l1Triages: FileTriageEntry[] = [];
 
   let l1Status: MrFunnelL1Status;
   let l1ProviderId: string | undefined;
@@ -266,6 +270,7 @@ export async function* runMrFunnelStage(params: {
       }
       const l1Result = await l1Promise;
 
+      l1Triages = l1Result.triages;
       const triageByPath = new Map(l1Result.triages.map((t) => [t.path, t]));
       const nextReviewables: ReviewableMrFile[] = [];
       for (const item of postL0Reviewables) {
@@ -355,6 +360,7 @@ export async function* runMrFunnelStage(params: {
     }
   }
 
+  const plan = yield* runPlannerStage({ options, funnelConfig, reviewables, triages: [...l0Triages, ...l1Triages], timeoutMs, emitEvent });
   const l2StartEv: ReviewStreamEvent = {
     type: "funnel_stage",
     stage: "l2_start",
@@ -375,5 +381,5 @@ export async function* runMrFunnelStage(params: {
   await emitEvent(l2StartEv);
   yield l2StartEv;
 
-  return { reviewables, skippedFiles };
+  return { reviewables, skippedFiles, plan };
 }

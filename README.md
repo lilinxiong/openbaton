@@ -285,6 +285,14 @@ baton ui --tab mr --mr <url>
      cross-check findings against diff context, filter false positives, and
      produce the final `P0`/`P1`/`P2` verdict.
 
+### Planning a review by code relationships
+
+In MR settings, enable L1 triage and review planning. Select the lightweight extraction model and the planning provider/model separately. L1 reads all patch segments for uncached files and keeps uncertain files for deep review. The planner groups related changes by contract, callers, priority and dependencies. L2 and synthesis share the resulting batches. Updates reuse eligible file results. Unchanged callers supply context for regressions introduced by changed lines.
+
+Under Providers, optionally select `agent_runtime` for planning and deep review. Use `codex` for Responses, `claude` for Anthropic Messages or `google` for Gemini. The gateway must support the selected SDK and tool calls over a direct connection. **Test Agent** saves the provider and checks a read from a temporary Git repository using the chosen model. It may incur API charges. Ordinary API and CLI paths remain available. Extraction uses the regular model connection.
+
+With a local repository and pinned commits, read-only MCP tools let agents inspect tracked source, diffs and history. Related source outside the MR may be sent to approved review providers. Without a local snapshot, the agent works from supplied evidence. Planning is opt-in and requires an explicit model. A planning failure is surfaced in the review panel.
+
 ## Documentation
 
 - [User guide](docs/guide.md): work modes, briefs, batch selection, and observations.

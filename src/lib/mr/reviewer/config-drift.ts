@@ -44,6 +44,23 @@ export function computeMrCustomPromptHash(customPrompt?: string): string {
   return sha256Hex(resolveMrCustomPrompt(customPrompt));
 }
 
+function engineRuntime(config: Config, engine?: ResolvedReviewEngine) {
+  return engine?.providerId ? config.providers?.[engine.providerId]?.agent_runtime : undefined;
+}
+
+/** Keep the original hash for API reviews and never trust unversioned rows for agents. */
+export function engineCacheFields(
+  config: Config,
+  engine: ResolvedReviewEngine,
+  promptHash: string,
+  allowUnsetPromptHash = false,
+) {
+  const runtime = engineRuntime(config, engine);
+  return runtime
+    ? { promptHash: sha256Hex(JSON.stringify([promptHash, runtime])), allowUnsetPromptHash: false }
+    : { promptHash, allowUnsetPromptHash };
+}
+
 function normalizeSecretsArg(
   envOrSecrets?: NodeJS.ProcessEnv | MrSecretsData | MrSecretsTarget,
 ): MrSecretsData | MrSecretsTarget | undefined {
@@ -190,11 +207,25 @@ export function buildCurrentMrReviewConfigSnapshot(
     }
   }
 
+  const l1AgentRuntime = l1ProviderId ? config.providers?.[l1ProviderId]?.agent_runtime : undefined;
+  const plannerProviderId = funnelConfig.planner_provider_id?.trim().replace(/^provider:/, "");
+  const plannerProvider = plannerProviderId ? config.providers?.[plannerProviderId] : undefined;
+  const plannerConfigHash = funnelConfig.planner_enabled ? sha256Hex(JSON.stringify({
+    provider: plannerProviderId,
+    runtime: plannerProvider?.agent_runtime,
+    model: plannerProvider
+      ? resolveProviderModelForMode(plannerProvider, "triage", funnelConfig.planner_model)
+      : funnelConfig.planner_model,
+    enabled: plannerProvider?.enabled !== false,
+    prompt: funnelConfig.planner_custom_prompt?.trim(),
+  })) : undefined;
+
   const mode = mrConfig.mode === "load_balance" ? "load_balance" : "cross_review";
   const engines = allResolved
     .filter((e) => e.enabled)
     .map((e) => ({
       id: e.id,
+      ...(engineRuntime(config, e) ? { agentRuntime: engineRuntime(config, e) } : {}),
       model: (e.candidateModels[0] ?? e.model ?? "").trim() || null,
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -213,13 +244,17 @@ export function buildCurrentMrReviewConfigSnapshot(
     ? (synthEngine?.candidateModels[0] ?? synthEngine?.model ?? "").trim() || null
     : null;
 
+  const synthesizerAgentRuntime = synthesizerEnabled ? engineRuntime(config, synthEngine) : undefined;
   return {
+    ...(synthesizerAgentRuntime ? { synthesizerAgentRuntime } : {}),
     l0Enabled,
     l0Categories,
     l1Enabled,
     l1ProviderId,
     l1Model,
     l1CustomPromptHash,
+    ...(l1AgentRuntime ? { l1AgentRuntime } : {}),
+    ...(plannerConfigHash ? { plannerConfigHash } : {}),
     mode,
     engines,
     customPromptHash,
@@ -271,17 +306,19 @@ export function computeMrReviewDrift(
   }
 
   if (
-    previous.l1Enabled &&
-    current.l1Enabled &&
-    (previous.l1ProviderId !== current.l1ProviderId ||
-      previous.l1Model !== current.l1Model ||
-      previous.l1CustomPromptHash !== current.l1CustomPromptHash)
+    previous.plannerConfigHash !== current.plannerConfigHash ||
+    (previous.l1Enabled &&
+      current.l1Enabled &&
+      (previous.l1ProviderId !== current.l1ProviderId ||
+        previous.l1Model !== current.l1Model ||
+        previous.l1AgentRuntime !== current.l1AgentRuntime ||
+        previous.l1CustomPromptHash !== current.l1CustomPromptHash))
   ) {
     changes.push("l1_config_changed");
   }
 
-  const prevEngines = new Map(previous.engines.map((e) => [e.id, e.model ?? null]));
-  const currEngines = new Map(current.engines.map((e) => [e.id, e.model ?? null]));
+  const prevEngines = new Map(previous.engines.map((e) => [e.id, e]));
+  const currEngines = new Map(current.engines.map((e) => [e.id, e]));
 
   const addedEngineIds = [...currEngines.keys()]
     .filter((id) => !prevEngines.has(id))
@@ -290,7 +327,11 @@ export function computeMrReviewDrift(
     .filter((id) => !currEngines.has(id))
     .sort((a, b) => a.localeCompare(b));
   const changedModelEngineIds = [...currEngines.keys()]
-    .filter((id) => prevEngines.has(id) && prevEngines.get(id) !== currEngines.get(id))
+    .filter((id) => {
+      const prev = prevEngines.get(id);
+      const curr = currEngines.get(id)!;
+      return prev && ((prev.model ?? null) !== (curr.model ?? null) || prev.agentRuntime !== curr.agentRuntime);
+    })
     .sort((a, b) => a.localeCompare(b));
 
   if (addedEngineIds.length > 0) changes.push("engines_added");
@@ -309,6 +350,7 @@ export function computeMrReviewDrift(
     previous.synthesizerEnabled !== current.synthesizerEnabled ||
     (current.synthesizerEnabled &&
       (previous.synthesizerEngineId !== current.synthesizerEngineId ||
+        previous.synthesizerAgentRuntime !== current.synthesizerAgentRuntime ||
         previous.synthesizerModel !== current.synthesizerModel))
   ) {
     changes.push("synthesis_changed");

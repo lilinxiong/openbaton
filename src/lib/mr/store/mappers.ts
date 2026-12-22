@@ -69,11 +69,23 @@ export function mapFileTriageRow(row: Record<string, unknown>): FileTriageEntry 
     rawPriority === "skip"
       ? rawPriority
       : "medium";
+  let semantic: FileTriageEntry["semantic"];
+  try {
+    const parsed = JSON.parse(String(row.semantic_json ?? "null"));
+    if (parsed && typeof parsed.summary === "string" && typeof parsed.complete === "boolean" &&
+        Array.isArray(parsed.symbols) && parsed.symbols.every(s => typeof s === "string") &&
+        Array.isArray(parsed.relations) && parsed.relations.every(s => typeof s === "string")) {
+      semantic = parsed;
+    }
+  } catch {
+    // A corrupt or legacy row is insufficient to reuse planner extraction.
+  }
   return {
     canonicalUrl: String(row.canonical_url),
     path: String(row.path),
     fingerprint: String(row.fingerprint),
     layer,
+    ...(semantic ? { semantic } : {}),
     category,
     priority,
     skipDeepCr: Number(row.skip_deep_cr) !== 0,

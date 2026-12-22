@@ -25,6 +25,7 @@ export interface ApiProviderConfig {
   name: string;
   preset: ApiProviderPresetId;
   protocol: ApiProviderProtocol;
+  agent_runtime?: "codex" | "claude" | "google";
   anthropic_auth?: "x-api-key" | "bearer";
   base_url: string;
   models: string[];
@@ -145,6 +146,7 @@ export interface SaveProviderRequest {
   name?: string;
   preset?: ApiProviderPresetId;
   protocol?: ApiProviderProtocol;
+  agent_runtime?: ApiProviderConfig["agent_runtime"] | "";
   anthropic_auth?: ApiProviderConfig["anthropic_auth"];
   base_url?: string;
   models?: string[];
@@ -171,6 +173,7 @@ export interface FetchProviderModelsRequest {
   apiKey?: string;
   base_url?: string;
   protocol?: ApiProviderProtocol;
+  agent_runtime?: ApiProviderConfig["agent_runtime"] | "";
   anthropic_auth?: ApiProviderConfig["anthropic_auth"];
 }
 
@@ -183,16 +186,20 @@ export interface FetchProviderModelsResponse {
 }
 
 export interface TestProviderConnectionRequest {
+  test_agent?: boolean;
+  agent_model?: string;
   proxy?: CliProxySettings;
   expected_proxy?: CliProxySettings | null;
   apiKey?: string;
   base_url?: string;
   protocol?: ApiProviderProtocol;
+  agent_runtime?: ApiProviderConfig["agent_runtime"] | "";
   anthropic_auth?: ApiProviderConfig["anthropic_auth"];
   model?: string;
 }
 
 export interface TestProviderConnectionResponse {
+  message?: string;
   ok: boolean;
   latencyMs?: number;
   modelsCount?: number;

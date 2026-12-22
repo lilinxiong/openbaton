@@ -160,6 +160,7 @@ export function useMrLoader(params: {
           store.activePopover.value = null;
           store.focusedCommentId.value = null;
           store.triageByPath.value = new Map();
+          store.reviewPlan.value = null;
           store.funnelProgress.value = null;
           store.funnelStageFilter.value = "all";
           store.localSyncBusy.value = false;
@@ -372,7 +373,13 @@ export function useMrLoader(params: {
           store.focusedCommentId.value =
             prevFocused && nextComments.some((c) => c.id === prevFocused) ? prevFocused : null;
           store.triageByPath.value = nextTriages;
-          if (!sameHead) store.funnelProgress.value = null;
+          if (!sameHead) {
+            store.reviewPlan.value = null;
+            store.funnelProgress.value = null;
+          }
+          if (res.reviewPlan && !store.reviewPlan.peek()) {
+            store.reviewPlan.value = { type: "planner_done", active: {}, plan: res.reviewPlan };
+          }
           store.repoFound.value = res.repoFound;
           if (res.snapshot.localRepoStatus?.state !== "behind_or_diverged") {
             store.localSyncError.value = null;

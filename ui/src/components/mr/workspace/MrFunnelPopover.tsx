@@ -1,4 +1,5 @@
 /** @jsxImportSource preact */
+import { ReviewPlanPanel } from "./ReviewPlanPanel";
 import { batch } from "@preact/signals";
 import type { MrSnapshot, TranslateFn } from "../../../types";
 import type { MrViewPrefsLocal } from "../viewPrefs";
@@ -232,6 +233,15 @@ export function MrFunnelPopover({
             </>
           )}
         </div>
+
+        <ReviewPlanPanel
+          t={t}
+          state={store.reviewPlan.value}
+          covered={(path) => enabledIds.length > 0 && isFileReviewCovered(
+            store.reviewsByPath.value[path], enabledIds, configData?.config.mode === "load_balance", false,
+          )}
+          onSelect={selectFileFromPopover}
+        />
 
         {activeFunnelStageTab === "all" && (
           <div class="mr-funnel-inspector" id="mr-funnel-inspector-all">

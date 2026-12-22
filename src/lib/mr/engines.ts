@@ -79,7 +79,7 @@ export async function invokeReviewEngine(
 
   if (engine.kind === "builtin-cli") {
     const cliId = (engine.cli || engine.id).trim();
-    const candidates = resolveBuiltinCandidateModels(config, cliId, engine.model);
+    const candidates = options.strictModel ? [engine.model].filter(Boolean) : resolveBuiltinCandidateModels(config, cliId, engine.model);
     if (candidates.length === 0) {
       throw new Error(
         `No review_models or fallback_models configured for built-in CLI "${cliId}"`,

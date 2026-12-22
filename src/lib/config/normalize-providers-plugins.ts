@@ -232,6 +232,9 @@ export function normalizeApiProviderConfig(raw: unknown, keyId?: string): ApiPro
     name,
     preset,
     protocol,
+    ...(raw.agent_runtime == null || raw.agent_runtime === "" ? {} : {
+      agent_runtime: validateEnum(raw.agent_runtime, ["codex", "claude", "google"] as const, `providers.${id}.agent_runtime`),
+    }),
     ...(anthropicAuth ? { anthropic_auth: anthropicAuth } : {}),
     base_url,
     ...(proxy ? { proxy } : {}),

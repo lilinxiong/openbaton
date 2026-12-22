@@ -1,5 +1,6 @@
 /** @jsxImportSource preact */
 import { useState, type Dispatch, type StateUpdater } from "preact/hooks";
+import { AgentRuntimeFields } from "./AgentRuntimeFields";
 import { ProxyFieldsForm } from "../ProxyFieldsForm";
 import { formatFetchedAt } from "../../i18n";
 import type {
@@ -50,7 +51,7 @@ interface ProviderEditorFormProps {
   balanceLoadingId: string | null;
   onToggleEnabled: (provider: ApiProviderStatus, nextEnabled: boolean) => void;
   onSave: () => void;
-  onTestConnection: () => void;
+  onTestConnection: (model?: string) => void;
   onFetchModels: () => void;
   onDelete: () => void;
   onRefreshBalance: () => void;
@@ -180,7 +181,7 @@ export function ProviderEditorForm({
               class="btn btn-sm"
               id="btn-provider-test-conn"
               disabled={testing || fetchingModels || saving || Boolean(proxyError) || !draft.base_url.trim()}
-              onClick={onTestConnection}
+              onClick={() => onTestConnection()}
             >
               {testing ? t("providerTestingConnBtn") : t("providerTestConnBtn")}
             </button>
@@ -342,6 +343,14 @@ export function ProviderEditorForm({
               </select>
             </div>
           )}
+          <AgentRuntimeFields
+            key={draft.id}
+            t={t}
+            draft={draft}
+            setDraft={setDraft}
+            busy={testing || fetchingModels || saving || Boolean(proxyError) || !draft.base_url.trim()}
+            onTest={onTestConnection}
+          />
           <div class="field full">
             <label class="field-label" htmlFor="input-provider-apikey">
               {t("providerApiKeyLabel")}

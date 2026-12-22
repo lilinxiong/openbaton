@@ -1,3 +1,4 @@
+import type { ReviewPlan, ReviewTask } from "../planner/index.js";
 import type { RunCodeRabbitMrReviewOptions } from "../../plugins/coderabbit/types.js";
 import type { Config } from "../../config.js";
 import type { ResolvedHostAuth } from "../auth.js";
@@ -57,6 +58,10 @@ export interface BuildHunkBatchesOptions {
 }
 
 export type ReviewStreamEvent =
+  | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
+  | { type: "planner_done"; plan: ReviewPlan }
+  | { type: "planner_error"; error: string }
+  | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }
   | { type: "engine_retry"; engineId: string }
   | { type: "l2_plan"; totalFiles: number; reusedFiles: number; reviewFiles: number; engines: Record<string, { reusedFiles: number; reviewFiles: number }> }
   | { type: "engine_cached"; engineId: string; path?: string; result: EngineReviewResult }
@@ -75,6 +80,9 @@ export type ReviewStreamEvent =
       totalClusters: number;
       totalFiles?: number;
       paths: string[];
+      taskId?: string;
+      contextPaths?: string[];
+      dependsOn?: string[];
       message: string;
     }
   | {
@@ -252,6 +260,7 @@ export interface ReviewMrOptions {
   files: readonly MrFileDiff[];
   targetPaths?: string[];
   priorityPath?: string;
+  reviewPlan?: ReviewPlan;
   skipTrivialMoves?: boolean;
   config: Config;
   secrets?: MrSecretsData | MrSecretsTarget;
@@ -297,6 +306,7 @@ export interface ReviewableMrFile {
 export interface HolisticCluster {
   files: ReviewableMrFile[];
   totalBytes: number;
+  task?: ReviewTask;
 }
 
 export interface SynthesisHunkInput {

@@ -19,6 +19,7 @@ import type {
 } from "../../types";
 import {
   applySavedDraft,
+  buildConnectionTestPayload,
   buildSavePayload,
   draftFromPreset,
   draftFromStatus,
@@ -292,20 +293,19 @@ export function useProvidersController({
     }
   };
 
-  const handleTestConnection = async () => {
+  const handleTestConnection = async (agentModel?: string) => {
     if (!draft || testing || fetchingModels) return;
     setTesting(true);
     setStatusNotice(null);
     try {
       const saved = await persistDraft(draft);
-      const res = await testProviderConnection(token, saved.id, {
-        base_url: saved.base_url,
-        protocol: saved.protocol,
-        anthropic_auth: saved.anthropic_auth,
-        proxy: saved.proxy,
-        expected_proxy: saved.proxy ?? null,
-        model: saved.triage_models[0] || saved.review_models[0] || saved.models[0],
-      });
+      const res = await testProviderConnection(token, saved.id, buildConnectionTestPayload(saved, agentModel));
+      if (agentModel) {
+        setStatusNotice(res.ok
+          ? { type: "success", text: t("agentTestSuccess", { model: agentModel, latency: res.latencyMs ?? 0 }) }
+          : { type: "error", text: res.error || res.message || t("agentTestFailed") });
+        return;
+      }
       if (res.balance) {
         setBalanceByProviderId((prev) => ({ ...prev, [saved.id]: res.balance! }));
       } else if (res.ok && saved.hasApiKey && providerSupportsBalanceUi(saved)) {

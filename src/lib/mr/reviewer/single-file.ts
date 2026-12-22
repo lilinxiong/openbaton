@@ -13,6 +13,7 @@ import type {
 import {
   AsyncEventQueue,
   computeMrCustomPromptHash,
+  engineCacheFields,
   isAbortError,
   isCodeRabbitPluginEngine,
   isEngineUsableForSynthesis,
@@ -139,7 +140,7 @@ export async function* streamReviewMrFile(
           engineId: engine.id,
           ...(expectedModel ? { expectedModel } : {}),
           ...(!isCodeRabbitPluginEngine(engine)
-            ? { promptHash, allowUnsetPromptHash: true }
+            ? engineCacheFields(options.config, engine, promptHash, true)
             : {}),
         });
         if (cached && !cached.error) {
@@ -251,7 +252,7 @@ export async function* streamReviewMrFile(
         engineId: engine.id,
         ...(expectedModel ? { expectedModel } : {}),
         ...(!isCodeRabbitPluginEngine(engine)
-          ? { promptHash, allowUnsetPromptHash: true }
+          ? engineCacheFields(options.config, engine, promptHash, true)
           : {}),
       });
       if (cached && !cached.error) {
@@ -376,7 +377,7 @@ export async function* streamReviewMrFile(
       const inputsHash = computeSynthesisInputsHash(
         synthesizer.id,
         succeededResults,
-        { synthesizerModel, customPromptHash: promptHash },
+        { synthesizerModel, customPromptHash: engineCacheFields(options.config, synthesizer, promptHash).promptHash },
       );
       const cachedSynthesis =
         !options.forceRefresh && !options.forceSynthesis && options.store
@@ -416,6 +417,8 @@ export async function* streamReviewMrFile(
             config: options.config,
             secrets: options.secrets,
             canonicalUrl: options.canonicalUrl,
+            baseSha: options.baseSha,
+            headSha: options.headSha,
             repoDir: options.repoDir,
             timeoutMs,
             signal: options.signal,

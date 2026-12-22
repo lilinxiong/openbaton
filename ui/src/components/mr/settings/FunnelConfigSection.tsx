@@ -1,5 +1,6 @@
 /** @jsxImportSource preact */
 import type { TranslateFn } from "../../../types";
+import type { PlannerDraft } from "./types";
 import { FUNNEL_NOISE_CATEGORIES, type FunnelNoiseCategory } from "./types";
 
 export interface L1TriageOption {
@@ -7,10 +8,14 @@ export interface L1TriageOption {
   label: string;
   resolvedModel: string;
   isProvider: boolean;
+  disabled?: boolean;
+  models?: string[];
 }
 
 export interface FunnelConfigSectionProps {
   t: TranslateFn;
+  planner: PlannerDraft;
+  onPlannerChange: (value: PlannerDraft) => void;
   funnelL0Enabled: boolean;
   funnelL1Enabled: boolean;
   funnelL1ProviderId: string;
@@ -30,6 +35,8 @@ export interface FunnelConfigSectionProps {
 
 export function FunnelConfigSection({
   t,
+  planner,
+  onPlannerChange,
   funnelL0Enabled,
   funnelL1Enabled,
   funnelL1ProviderId,
@@ -46,6 +53,7 @@ export function FunnelConfigSection({
   onToggleCategory,
   onOpenProviders,
 }: FunnelConfigSectionProps) {
+  const plannerOption = l1TriageOptions.find(opt => opt.id === planner.providerId);
   return (
     <div class="card" id="mr-funnel-pipeline-card">
       <div class="card-header">
@@ -171,6 +179,50 @@ export function FunnelConfigSection({
                     onFunnelCustomPromptChange((e.currentTarget as HTMLTextAreaElement).value)
                   }
                 />
+              </div>
+            </>
+          )}
+        </div>
+
+        <div class="mr-funnel-l1-subsettings">
+          <div class="pref-row">
+            <div style={{ flex: "1 1 260px", minWidth: 0 }}>
+              <label class="pref-row-label" htmlFor="toggle-funnel-planner">{t("plannerLabel")}</label>
+              <div class="field-hint">{t("plannerHint")}</div>
+            </div>
+            <label class="toggle">
+              <input id="toggle-funnel-planner" type="checkbox" checked={planner.enabled}
+                onChange={(e) => onPlannerChange({ ...planner, enabled: e.currentTarget.checked })} />
+              <span class="toggle-track"><span class="toggle-thumb" /></span>
+              <span>{planner.enabled ? t("enabled") : t("disabled")}</span>
+            </label>
+          </div>
+          {planner.enabled && (
+            <>
+              <div class="pref-row">
+                <label class="pref-row-label" htmlFor="select-funnel-planner">{t("plannerProvider")}</label>
+                <select id="select-funnel-planner" class="select mr-settings-select" value={planner.providerId}
+                  onChange={(e) => onPlannerChange({ ...planner, providerId: e.currentTarget.value, model: "" })}>
+                  <option value="">{t("plannerSelect")}</option>
+                  {l1TriageOptions.map(opt => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
+                </select>
+              </div>
+              <div class="pref-row">
+                <label class="pref-row-label" htmlFor="input-funnel-planner-model">{t("plannerModel")}</label>
+                <input class="input mono mr-settings-select" id="input-funnel-planner-model"
+                  value={planner.model} list="planner-models"
+                  onInput={(e) => onPlannerChange({ ...planner, model: e.currentTarget.value })} />
+                <datalist id="planner-models">
+                  {plannerOption?.models?.map(id => <option key={id} value={id} />)}
+                </datalist>
+              </div>
+              {(!planner.model.trim() || !plannerOption || plannerOption.disabled) &&
+                <div role="status" class="notice warning">{t("plannerMissing")}</div>}
+              <div class="pref-row mr-funnel-custom-prompt-row">
+                <label class="pref-row-label" htmlFor="textarea-funnel-planner">{t("plannerPrompt")}</label>
+                <textarea id="textarea-funnel-planner" class="mr-funnel-custom-prompt-textarea"
+                  rows={3} value={planner.prompt}
+                  onInput={(e) => onPlannerChange({ ...planner, prompt: e.currentTarget.value })} />
               </div>
             </>
           )}

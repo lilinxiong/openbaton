@@ -1,0 +1,89 @@
+import { Gemini, InMemoryRunner, LlmAgent, McpToolset, isFinalResponse, setLogger } from "@google/adk";
+import type { AgentRequest, AgentRunner } from "./types.js";
+
+// ADK logs to stdout by default, which corrupts CLI JSON output.
+setLogger(null);
+
+// Keep gateway paths and explicit API versions local to this invocation.
+class ReviewGemini extends Gemini {
+  private readonly endpoint: string;
+
+  constructor(request: AgentRequest) {
+    super({
+      model: request.model,
+      apiKey: request.apiKey,
+      vertexai: false,
+      useInteractionsApi: false,
+      headers: request.authMode === "bearer"
+        ? { Authorization: `Bearer ${request.apiKey}`, "x-goog-api-key": "" }
+        : undefined,
+    });
+    this.endpoint = request.baseUrl.replace(/\/+$/, "");
+  }
+
+  protected override getHttpOptions() {
+    const baseUrl = this.endpoint;
+    return {
+      ...super.getHttpOptions(),
+      baseUrl,
+      apiVersion: /\/v\d+(?:alpha|beta)?\d*$/.test(baseUrl) ? "" : "v1beta",
+    };
+  }
+}
+
+export const runGoogle: AgentRunner = async (request) => {
+  const { signal, mcp, maxTurns } = request;
+  signal.throwIfAborted();
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("Invalid Google agent turn limit");
+  if (!request.apiKey.trim()) throw new Error("Google agent requires an API key");
+
+  // ADK treats an empty filter as unrestricted. Only attach the review server
+  // when the caller provided an explicit list of read-only tools.
+  const tools = mcp?.tools.length ? [new McpToolset({
+    connectionParams: {
+      type: "StreamableHTTPConnectionParams",
+      url: mcp.url,
+      transportOptions: {
+        requestInit: { headers: { Authorization: `Bearer ${mcp.token}` } },
+        fetch: (url, init) => fetch(url, {
+          ...init,
+          signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+        }),
+      },
+    },
+    toolFilter: [...mcp.tools],
+  })] : [];
+
+  const agent = new LlmAgent({
+    name: "review",
+    model: new ReviewGemini(request),
+    instruction: () => request.system,
+    tools,
+  });
+  const runner = new InMemoryRunner({ agent, appName: "openbaton" });
+  try {
+    const session = await runner.sessionService.createSession({ appName: runner.appName, userId: "local" });
+    let result = "";
+    for await (const event of runner.runAsync({
+      userId: session.userId,
+      sessionId: session.id,
+      newMessage: { role: "user", parts: [{ text: request.prompt }] },
+      runConfig: { maxLlmCalls: maxTurns },
+      abortSignal: signal,
+    })) {
+      signal.throwIfAborted();
+      if (event.errorCode || event.errorMessage) throw new Error(`Google agent failed (${event.errorCode ?? "unknown"})`);
+      if (event.author !== agent.name || event.partial || !isFinalResponse(event)) continue;
+      result = event.content?.parts?.filter(part => !part.thought).map(part => part.text ?? "").join("") ?? "";
+    }
+    signal.throwIfAborted();
+    if (!result.trim()) throw new Error("Google agent returned an empty response");
+    request.onText?.(result);
+    return result;
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    await runner.close();
+  }
+};

@@ -128,6 +128,10 @@ function serializeMrConfig(mr: MrConfig): UnknownRecord {
             l1_enabled: mr.funnel.l1_enabled,
             ...(mr.funnel.l1_provider_id ? { l1_provider_id: mr.funnel.l1_provider_id } : {}),
             ...(mr.funnel.l1_model ? { l1_model: mr.funnel.l1_model } : {}),
+            ...(mr.funnel.planner_enabled !== undefined ? { planner_enabled: mr.funnel.planner_enabled } : {}),
+            ...(mr.funnel.planner_provider_id ? { planner_provider_id: mr.funnel.planner_provider_id } : {}),
+            ...(mr.funnel.planner_model ? { planner_model: mr.funnel.planner_model } : {}),
+            ...(mr.funnel.planner_custom_prompt?.trim() ? { planner_custom_prompt: mr.funnel.planner_custom_prompt.trim() } : {}),
             filter_categories: [...mr.funnel.filter_categories],
             ...(mr.funnel.custom_prompt?.trim()
               ? { custom_prompt: mr.funnel.custom_prompt.trim() }
@@ -150,6 +154,7 @@ function serializeProvidersConfig(
       name: provider.name,
       preset: provider.preset,
       protocol: provider.protocol,
+      ...(provider.agent_runtime ? { agent_runtime: provider.agent_runtime } : {}),
       ...(provider.anthropic_auth ? { anthropic_auth: provider.anthropic_auth } : {}),
       base_url: provider.base_url,
       ...(provider.proxy && shouldSerializeCliProxy(provider.proxy)

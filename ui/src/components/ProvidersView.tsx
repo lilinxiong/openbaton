@@ -201,7 +201,7 @@ export function ProvidersView({
           balanceLoadingId={ctrl.balanceLoadingId}
           onToggleEnabled={(provider, nextEnabled) => void ctrl.handleToggleProviderEnabled(provider, nextEnabled)}
           onSave={() => void ctrl.handleSave()}
-          onTestConnection={() => void ctrl.handleTestConnection()}
+          onTestConnection={(model) => void ctrl.handleTestConnection(model)}
           onFetchModels={() => void ctrl.handleFetchModels()}
           onDelete={() => void ctrl.handleDelete()}
           onRefreshBalance={() => void ctrl.handleRefreshBalance()}

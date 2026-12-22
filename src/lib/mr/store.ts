@@ -1,3 +1,5 @@
+import { MrPlanRepo } from "./store/plan-repo.js";
+import type { ReviewPlan } from "./planner/index.js";
 import { MrCommentRepo } from "./store/comment-repo.js";
 import { MrHistoryRepo } from "./store/history-repo.js";
 import { MrReviewRepo } from "./store/review-repo.js";
@@ -56,6 +58,7 @@ export class MrStore {
   private readonly db: SqliteBackend;
   private readonly historyRepo: MrHistoryRepo;
   private readonly reviewRepo: MrReviewRepo;
+  private readonly planRepo: MrPlanRepo;
   private readonly commentRepo: MrCommentRepo;
   private closed = false;
 
@@ -64,6 +67,7 @@ export class MrStore {
     this.db = db;
     this.historyRepo = new MrHistoryRepo(db);
     this.reviewRepo = new MrReviewRepo(db);
+    this.planRepo = new MrPlanRepo(db);
     this.commentRepo = new MrCommentRepo(db);
   }
 
@@ -137,6 +141,18 @@ export class MrStore {
 
   getFileIndex(canonicalUrl: string): MrFileIndexRecord | null {
     return this.historyRepo.getFileIndex(canonicalUrl);
+  }
+
+  getReviewPlan(canonicalUrl: string, inputHash: string): ReviewPlan | undefined {
+    return this.planRepo.getReviewPlan(canonicalUrl, inputHash);
+  }
+
+  getLatestReviewPlan(canonicalUrl: string, cacheScope?: string): ReviewPlan | undefined {
+    return this.planRepo.getLatestReviewPlan(canonicalUrl, cacheScope);
+  }
+
+  saveReviewPlan(canonicalUrl: string, plan: ReviewPlan): void {
+    this.planRepo.saveReviewPlan(canonicalUrl, plan);
   }
 
   saveEngineReview(input: SaveEngineReviewInput): StoredEngineReview {

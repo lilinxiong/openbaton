@@ -157,6 +157,11 @@ export type ReviewFetchLike = (
 ) => Promise<Response>;
 
 export interface InvokeReviewEngineOptions {
+  baseSha?: string;
+  headSha?: string;
+  plainModelOnly?: boolean;
+  strictModel?: boolean;
+  agentRunnerOverride?: import("../../agent/index.js").AgentRunner;
   engine: MrReviewEngineConfig | ResolvedReviewEngine;
   config: Config;
   secrets?: MrSecretsData | MrSecretsTarget;

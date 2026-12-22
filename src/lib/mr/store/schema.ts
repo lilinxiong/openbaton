@@ -101,12 +101,22 @@ CREATE TABLE IF NOT EXISTS mr_file_triage (
   provider_id TEXT,
   model TEXT,
   prompt_version TEXT,
+  semantic_json TEXT,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (canonical_url, path, fingerprint)
 );
 
 CREATE INDEX IF NOT EXISTS idx_mr_file_triage_url
   ON mr_file_triage (canonical_url);
+
+CREATE TABLE IF NOT EXISTS mr_review_plans (
+  canonical_url TEXT NOT NULL,
+  input_hash TEXT NOT NULL,
+  plan_json TEXT NOT NULL,
+  cache_scope TEXT,
+  updated_at INTEGER,
+  PRIMARY KEY (canonical_url, input_hash)
+);
 
 CREATE TABLE IF NOT EXISTS mr_successful_review (
   canonical_url TEXT PRIMARY KEY,
@@ -160,6 +170,7 @@ export function initMrStoreSchema(db: SqliteBackend): void {
     { name: "provider_base_sha", type: "TEXT" },
     { name: "source", type: "TEXT" },
   ]);
+  ensureTableColumns(db, "mr_review_plans", [{ name: "cache_scope", type: "TEXT" }, { name: "updated_at", type: "INTEGER" }]);
   ensureTableColumns(db, "mr_engine_reviews", [{ name: "prompt_hash", type: "TEXT" }]);
-  ensureTableColumns(db, "mr_file_triage", [{ name: "prompt_version", type: "TEXT" }]);
+  ensureTableColumns(db, "mr_file_triage", [{ name: "prompt_version", type: "TEXT" }, { name: "semantic_json", type: "TEXT" }]);
 }

@@ -150,6 +150,7 @@ export function prepareMrReviewStreamStart(
     store.summaryDismissed.value = false;
     store.infoNotice.value = null;
     if (opts.scope === "mr") {
+      store.reviewPlan.value = null;
       store.funnelProgress.value = null;
       if (isFullForceReset) {
         store.triageByPath.value = new Map();

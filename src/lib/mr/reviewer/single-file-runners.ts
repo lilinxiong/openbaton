@@ -1,3 +1,4 @@
+import { computeMrCustomPromptHash, engineCacheFields } from "./config-drift.js";
 import { runCodeRabbitMrReview } from "../../plugins/coderabbit.js";
 import type { Config } from "../../config.js";
 import { formatAnnotatedPatchForPrompt, type ParsedPatchHunk } from "../context.js";
@@ -50,6 +51,8 @@ export async function runSingleEngineFileReview(options: {
   config: Config;
   secrets?: MrSecretsData | MrSecretsTarget;
   canonicalUrl?: string;
+  baseSha?: string;
+  headSha?: string;
   repoDir?: string;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -107,6 +110,8 @@ export async function runSingleEngineFileReview(options: {
       jsonSchema: buildReviewResponseSchema(expectedHunks.size),
       timeoutMs,
       canonicalUrl: options.canonicalUrl,
+      baseSha: options.baseSha,
+      headSha: options.headSha,
       repoDir: options.repoDir,
       signal,
       env,
@@ -164,6 +169,8 @@ export async function runSynthesis(options: {
   config: Config;
   secrets?: MrSecretsData | MrSecretsTarget;
   canonicalUrl?: string;
+  baseSha?: string;
+  headSha?: string;
   repoDir?: string;
   timeoutMs: number;
   signal?: AbortSignal;
@@ -210,6 +217,8 @@ export async function runSynthesis(options: {
       jsonSchema: buildSynthesisResponseSchema(),
       timeoutMs,
       canonicalUrl: options.canonicalUrl,
+      baseSha: options.baseSha,
+      headSha: options.headSha,
       repoDir: options.repoDir,
       signal,
       env,
@@ -332,6 +341,8 @@ export async function executeSingleFileEngine(params: {
         config: options.config,
         secrets: options.secrets,
         canonicalUrl: options.canonicalUrl,
+        baseSha: options.baseSha,
+        headSha: options.headSha,
         repoDir: options.repoDir,
         timeoutMs,
         signal: options.signal,
@@ -345,6 +356,7 @@ export async function executeSingleFileEngine(params: {
         path: options.file.path,
         fingerprint: options.fingerprint,
         isLfs,
+        promptHash: engineCacheFields(options.config, engine, computeMrCustomPromptHash(options.config.mr?.custom_prompt)).promptHash,
         result,
       });
     }

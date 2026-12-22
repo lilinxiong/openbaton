@@ -140,6 +140,8 @@ export function MrSettingsPanel({
 
         <FunnelConfigSection
           t={t}
+          planner={s.planner}
+          onPlannerChange={s.setPlanner}
           funnelL0Enabled={s.funnelL0Enabled}
           funnelL1Enabled={s.funnelL1Enabled}
           funnelL1ProviderId={s.funnelL1ProviderId}

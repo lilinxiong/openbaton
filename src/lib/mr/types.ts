@@ -126,6 +126,7 @@ export interface FileTriageEntry {
   skipDeepCr: boolean;
   reason: string;
   summary?: string;
+  semantic?: { summary: string; symbols: string[]; relations: string[]; complete: boolean };
   providerId?: string;
   model?: string;
   promptVersion?: string;
@@ -137,6 +138,10 @@ export interface MrFunnelConfig {
   l1_enabled: boolean;
   l1_provider_id?: string;
   l1_model?: string;
+  planner_enabled?: boolean;
+  planner_provider_id?: string;
+  planner_model?: string;
+  planner_custom_prompt?: string;
   filter_categories: Exclude<MrTriageCategory, "real_code">[];
   custom_prompt?: string;
 }
@@ -305,12 +310,15 @@ export interface MrReviewConfigSnapshot {
   l1ProviderId: string | null;
   l1Model: string | null;
   l1CustomPromptHash: string;
+  l1AgentRuntime?: string;
+  plannerConfigHash?: string;
   mode: MrCollaborationMode;
-  engines: Array<{ id: string; model: string | null }>;
+  engines: Array<{ id: string; model: string | null; agentRuntime?: string }>;
   customPromptHash: string;
   synthesizerEnabled: boolean;
   synthesizerEngineId: string | null;
   synthesizerModel: string | null;
+  synthesizerAgentRuntime?: string;
   updatedAt?: string;
 }
 

@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { test } from "bun:test";
+import { buildConnectionTestPayload, buildSavePayload, draftFromStatus } from "../ui/src/components/providers/draftHelpers";
+import { buildMrSettingsPayload, plannerDraft, isMrSettingsDirty } from "../ui/src/components/mr/settings/types";
+import { DEFAULT_MR_SHORTCUTS } from "../ui/src/components/mr/shortcuts";
+import { nextReviewPlan, ReviewPlanPanel } from "../ui/src/components/mr/workspace/ReviewPlanPanel";
+import { computeMrReviewDrift } from "../ui/src/components/mr/workspace/helpers";
+import type { ApiProviderStatus, MrConfigResponse, MrReviewConfigSnapshot } from "../ui/src/types";
+import { createTranslator } from "../ui/src/i18n";
+
+const provider: ApiProviderStatus = {
+  id: "test", name: "test", protocol: "anthropic", anthropic_auth: "bearer",
+  preset: "custom", base_url: "https://example.invalid", allowed_hosts: [],
+  models: [], triage_models: [], review_models: [], execution_models: [],
+  implementation_models: [], investigation_models: [], hasApiKey: false, apiKeyHint: "",
+};
+
+test("agent probe uses the selected model and ordinary connection checks remain separate", () => {
+  const saved = { ...provider, agent_runtime: "codex" as const, triage_models: ["default"] };
+  const ordinary = buildConnectionTestPayload(saved);
+  assert.equal(ordinary.model, "default");
+  assert.equal(ordinary.test_agent, undefined);
+  const agent = buildConnectionTestPayload(saved, "custom-model");
+  assert.equal(agent.test_agent, true);
+  assert.equal(agent.agent_model, "custom-model");
+  assert.equal(agent.agent_runtime, "codex");
+  assert.equal(agent.model, undefined);
+});
+
+test("provider runtime is independent of protocol and can be cleared explicitly", () => {
+  for (const agent_runtime of ["codex", "claude", "google"] as const) {
+    const draft = draftFromStatus({ ...provider, agent_runtime });
+    assert.equal(buildSavePayload(draft).agent_runtime, agent_runtime);
+    const cleared = buildSavePayload({ ...draft, agent_runtime: undefined });
+    assert.equal(cleared.agent_runtime, "");
+    assert.equal(cleared.anthropic_auth, "bearer");
+  }
+});
+
+test("L1-B round trips independently of disabled L1-A and participates in autosave", () => {
+  const params: Parameters<typeof buildMrSettingsPayload>[0] = {
+    enabled: true, autoReview: false, mode: "cross_review", diffFontSize: 14,
+    synthesizerEnabled: false, synthesizerEngineId: "codex", synthesizableEngines: [],
+    shortcuts: DEFAULT_MR_SHORTCUTS, engines: [], providers: [], workspaceDirs: [],
+    funnelL0Enabled: true, funnelL1Enabled: false, funnelL1ProviderId: "cli",
+    funnelL1Model: "triage", funnelCustomPrompt: "exclude", funnelCategories: [],
+    planner: { enabled: true, providerId: "test", model: " plan ", prompt: " group " },
+    customPrompt: "", configData: null,
+  };
+  const config = buildMrSettingsPayload(params);
+  assert.equal(config.funnel?.l1_enabled, false);
+  assert.equal(config.funnel?.custom_prompt, "exclude");
+  assert.deepEqual(plannerDraft(config.funnel), {
+    enabled: true, providerId: "test", model: "plan", prompt: "group",
+  });
+  const saved = {
+    ...params, configData: { config, engines: [] } as unknown as MrConfigResponse,
+    customPromptDraft: "", customPromptEditing: false,
+  };
+  assert.equal(isMrSettingsDirty(saved), false);
+  assert.equal(isMrSettingsDirty({ ...saved, planner: plannerDraft() }), true);
+  assert.equal(buildMrSettingsPayload({ ...saved, planner: plannerDraft() }).funnel?.planner_model, undefined);
+});
+
+test("planner drift triggers review even if triage is off", () => {
+  const snapshot = { l0Categories: [], l1Enabled: false, engines: [{ id: "test", model: "m" }] } as unknown as MrReviewConfigSnapshot;
+  const drift = computeMrReviewDrift(snapshot, { ...snapshot, plannerConfigHash: "changed" });
+  assert.ok(drift?.willRerunL1 && drift.willRerunL2);
+  const enabled = { ...snapshot, l1Enabled: true };
+  assert.ok(computeMrReviewDrift(enabled, { ...enabled, l1AgentRuntime: "google" })?.willRerunL1);
+});
+
+test("review plan renders primary and context files, dependencies, progress and synthesis", () => {
+  const task = {
+    id: "t2", title: "API", priority: 10, primaryPaths: ["a.ts", "b.ts"],
+    contextPaths: ["contract.ts"], dependsOn: ["t1"], reason: "shared API", estimatedTokens: 50,
+  };
+  const plan = nextReviewPlan(null, { type: "planner_done", plan: { inputHash: "abc", tasks: [task] } });
+  const running = nextReviewPlan(plan, { type: "engine_progress", engineId: "one", taskId: "t2" });
+  const state = nextReviewPlan(running, { type: "synthesis_task", taskId: "t2", paths: [],
+    contextPaths: [], dependsOn: [] });
+  for (const lang of ["en", "zh-CN"] as const) {
+    const panel = ReviewPlanPanel({ state, t: createTranslator(lang), covered: path => path === "a.ts",
+      onSelect: () => {} });
+    const text = JSON.stringify(panel);
+    for (const item of ["shared API", "contract.ts", "t1", "a.ts", "b.ts",
+      lang === "en" ? "Synthesizing" : "正在汇总", lang === "en" ? "Reviewing" : "正在审阅"]) {
+      assert.ok(text.includes(item), item);
+    }
+  }
+  assert.equal(nextReviewPlan(state, { type: "planner_error", error: "failed" })?.type, "planner_error");
+});

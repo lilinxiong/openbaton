@@ -11,6 +11,7 @@ import {
   buildMrSettingsPayload,
   isMrSettingsDirty,
   isMrSettingsValid,
+  type PlannerDraft,
   type DraftEngineRow,
   type FunnelNoiseCategory,
   type MrAutoSaveStatus,
@@ -35,6 +36,7 @@ export interface MrSettingsSnapshot {
   engines: DraftEngineRow[];
   synthesizableEngines: DraftEngineRow[];
   providers: ApiProviderStatus[];
+  planner: PlannerDraft;
   funnelL0Enabled: boolean;
   funnelL1Enabled: boolean;
   funnelL1ProviderId: string;
@@ -61,6 +63,7 @@ function toDirtyCheckInput(
     workspaceDirs: snap.workspaceDirs,
     engines: snap.engines,
     providers: snap.providers,
+    planner: snap.planner,
     funnelL0Enabled: snap.funnelL0Enabled,
     funnelL1Enabled: snap.funnelL1Enabled,
     funnelL1ProviderId: snap.funnelL1ProviderId,
@@ -90,6 +93,7 @@ function toPayloadInput(
     engines: snap.engines,
     synthesizableEngines: snap.synthesizableEngines,
     providers: snap.providers,
+    planner: snap.planner,
     funnelL0Enabled: snap.funnelL0Enabled,
     funnelL1Enabled: snap.funnelL1Enabled,
     funnelL1ProviderId: snap.funnelL1ProviderId,
@@ -142,6 +146,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
     workspaceDirs,
     engines,
     providers,
+    planner,
     funnelL0Enabled,
     funnelL1Enabled,
     funnelL1ProviderId,
@@ -166,6 +171,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
   const autoSaveStatusRef = useRef<MrAutoSaveStatus>("idle");
   autoSaveStatusRef.current = autoSaveStatus;
   const prevContinuousRef = useRef<{
+    planner: PlannerDraft;
     funnelL1Model: string;
     funnelCustomPrompt: string;
     diffFontSize: number;
@@ -187,6 +193,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
     engines,
     synthesizableEngines: options.synthesizableEngines,
     providers,
+    planner,
     funnelL0Enabled,
     funnelL1Enabled,
     funnelL1ProviderId,
@@ -212,6 +219,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
     engines,
     synthesizableEngines: options.synthesizableEngines,
     providers,
+    planner,
     funnelL0Enabled,
     funnelL1Enabled,
     funnelL1ProviderId,
@@ -224,7 +232,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
   };
 
   const markConfigHydrated = useCallback(
-    (continuous: { funnelL1Model: string; funnelCustomPrompt: string; diffFontSize: number }) => {
+    (continuous: { planner: PlannerDraft; funnelL1Model: string; funnelCustomPrompt: string; diffFontSize: number }) => {
       prevContinuousRef.current = continuous;
       prevEditableSignatureRef.current = null;
       justHydratedRef.current = true;
@@ -440,6 +448,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
         workspaceDirs,
         engines,
         providers,
+        planner,
         funnelL0Enabled,
         funnelL1Enabled,
         funnelL1ProviderId,
@@ -464,6 +473,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
       workspaceDirs,
       engines,
       providers,
+      planner,
       funnelL0Enabled,
       funnelL1Enabled,
       funnelL1ProviderId,
@@ -500,6 +510,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
           model: e.model,
           useProxy: e.useProxy,
         })),
+        planner,
         funnelL0Enabled,
         funnelL1Enabled,
         funnelL1ProviderId,
@@ -518,6 +529,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
       shortcuts,
       workspaceDirs,
       engines,
+      planner,
       funnelL0Enabled,
       funnelL1Enabled,
       funnelL1ProviderId,
@@ -534,7 +546,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
     if (justHydratedRef.current) {
       justHydratedRef.current = false;
       prevEditableSignatureRef.current = editableSignature;
-      prevContinuousRef.current = { funnelL1Model, funnelCustomPrompt, diffFontSize };
+      prevContinuousRef.current = { planner, funnelL1Model, funnelCustomPrompt, diffFontSize };
       return;
     }
 
@@ -555,7 +567,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
         setAutoSaveStatus("idle");
         setSaveError(null);
       }
-      prevContinuousRef.current = { funnelL1Model, funnelCustomPrompt, diffFontSize };
+      prevContinuousRef.current = { planner, funnelL1Model, funnelCustomPrompt, diffFontSize };
       return;
     }
 
@@ -578,10 +590,12 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
     const prevCont = prevContinuousRef.current;
     const isContinuousEdit =
       prevCont !== null &&
-      (prevCont.funnelL1Model !== funnelL1Model ||
+      (prevCont.planner.model !== planner.model ||
+        prevCont.planner.prompt !== planner.prompt ||
+        prevCont.funnelL1Model !== funnelL1Model ||
         prevCont.funnelCustomPrompt !== funnelCustomPrompt ||
         prevCont.diffFontSize !== diffFontSize);
-    prevContinuousRef.current = { funnelL1Model, funnelCustomPrompt, diffFontSize };
+    prevContinuousRef.current = { planner, funnelL1Model, funnelCustomPrompt, diffFontSize };
 
     const delayMs = isContinuousEdit ? AUTO_SAVE_TEXT_DELAY_MS : AUTO_SAVE_DISCRETE_DELAY_MS;
     if (!inFlightSaveRef.current) {
@@ -605,6 +619,7 @@ export function useMrAutoSave(options: UseMrAutoSaveOptions) {
     engines,
     funnelL1Model,
     funnelCustomPrompt,
+    planner,
     runUnifiedSave,
   ]);
 

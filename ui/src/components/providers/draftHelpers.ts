@@ -3,6 +3,7 @@ import type {
   ApiProviderProtocol,
   ApiProviderStatus,
   SaveProviderRequest,
+  TestProviderConnectionRequest,
   UiCliProxy,
   CliProxySettings,
   TranslateFn,
@@ -19,6 +20,7 @@ export interface ProviderDraft {
   name: string;
   preset: ApiProviderPresetId;
   protocol: ApiProviderProtocol;
+  agent_runtime?: ApiProviderStatus["agent_runtime"];
   anthropic_auth?: ApiProviderStatus["anthropic_auth"];
   base_url: string;
   models: string[];
@@ -79,6 +81,7 @@ export function draftFromStatus(provider: ApiProviderStatus): ProviderDraft {
     name: provider.name,
     preset: provider.preset,
     protocol: provider.protocol,
+    agent_runtime: provider.agent_runtime,
     anthropic_auth: provider.anthropic_auth,
     base_url: provider.base_url,
     models: [...(provider.models ?? [])],
@@ -126,6 +129,7 @@ export function mergeFetchedModels(
     active.protocol !== saved.protocol ||
     JSON.stringify(serializeCliProxyDraft(active.proxy)) !==
       JSON.stringify(serializeCliProxyDraft(normalizeCliProxy(saved.proxy))) ||
+    active.agent_runtime !== saved.agent_runtime ||
     (active.anthropic_auth ?? "x-api-key") !== (saved.anthropic_auth ?? "x-api-key") ||
     active.apiKeyInput.trim() || active.clearApiKey ||
     active.hasApiKey !== saved.hasApiKey ||
@@ -217,6 +221,7 @@ export function buildSavePayload(
     name: current.name.trim() || current.id.trim(),
     preset: current.preset,
     protocol: current.protocol,
+    agent_runtime: current.agent_runtime ?? "",
     ...(current.protocol === "anthropic" ? { anthropic_auth: current.anthropic_auth ?? "x-api-key" } : {}),
     base_url: current.base_url.trim(),
     models: current.models,
@@ -229,5 +234,21 @@ export function buildSavePayload(
     ...(current.apiKeyInput.trim() ? { apiKey: current.apiKeyInput.trim() } : {}),
     ...(current.clearApiKey ? { clearApiKey: true } : {}),
     ...extra,
+  };
+}
+
+export function buildConnectionTestPayload(
+  saved: ApiProviderStatus,
+  agentModel?: string,
+): TestProviderConnectionRequest {
+  return {
+    base_url: saved.base_url,
+    protocol: saved.protocol,
+    anthropic_auth: saved.anthropic_auth,
+    proxy: saved.proxy,
+    expected_proxy: saved.proxy ?? null,
+    ...(agentModel
+      ? { test_agent: true, agent_model: agentModel, agent_runtime: saved.agent_runtime }
+      : { model: saved.triage_models[0] || saved.review_models[0] || saved.models[0] }),
   };
 }

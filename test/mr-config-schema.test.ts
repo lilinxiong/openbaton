@@ -11,6 +11,7 @@ import {
   normalizeMrConfig,
   saveConfig,
 } from "../src/lib/config.js";
+import { buildCurrentMrReviewConfigSnapshot, computeMrReviewDrift } from "../src/lib/mr/reviewer/config-drift.js";
 import { setEngineApiKey } from "../src/lib/mr/secrets.js";
 import { openMrStore } from "../src/lib/mr/store.js";
 import { configPath, mrDbPath, mrReviewsDir, mrSecretsPath } from "../src/lib/paths.js";
@@ -70,6 +71,30 @@ describe("MR paths and uninstall cleanup", () => {
 });
 
 describe("MR config schema support", () => {
+  it("round-trips planner settings and invalidates review drift when the agent runtime changes", () => {
+    const { cwd, env } = isolated();
+    const config = normalizeConfig({
+      providers: { example: { agent_runtime: "codex", triage_models: ["opaque/model"] } },
+      mr: { funnel: {
+        planner_enabled: true,
+        planner_provider_id: "example",
+        planner_model: "opaque/model",
+        planner_custom_prompt: " inspect context ",
+      } },
+    });
+    saveConfig(cwd, config, { env });
+    assert.deepEqual(loadConfig(cwd, { env }), config);
+    const first = buildCurrentMrReviewConfigSnapshot(config, env);
+    assert.ok(first.plannerConfigHash);
+    config.providers!.example.agent_runtime = "claude";
+    const second = buildCurrentMrReviewConfigSnapshot(config, env);
+    assert.notEqual(first.plannerConfigHash, second.plannerConfigHash);
+    assert.equal(computeMrReviewDrift(first, second).willRerunL2, true);
+    assert.throws(() => normalizeConfig({ providers: { example: { agent_runtime: "invalid" } } }), /agent_runtime/);
+    assert.throws(() => normalizeMrConfig({ funnel: { planner_enabled: "true" } }), /planner_enabled/);
+    assert.equal(normalizeMrConfig({ funnel: {} }).funnel?.planner_enabled, undefined);
+  });
+
   it("preserves existing config output byte-identically when mr is unset", async () => {
     const { cwd, env } = isolated();
     await initProject(cwd, { env, cli: "alpha" });

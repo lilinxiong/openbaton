@@ -423,16 +423,18 @@ export function computeMrReviewDrift(
   }
 
   const l1ConfigChanged =
-    previous.l1Enabled &&
-    current.l1Enabled &&
-    ((previous.l1ProviderId ?? null) !== (current.l1ProviderId ?? null) ||
-      (previous.l1Model ?? null) !== (current.l1Model ?? null) ||
-      previous.l1CustomPromptHash !== current.l1CustomPromptHash);
+    previous.plannerConfigHash !== current.plannerConfigHash ||
+    (previous.l1Enabled &&
+      current.l1Enabled &&
+      ((previous.l1ProviderId ?? null) !== (current.l1ProviderId ?? null) ||
+        (previous.l1Model ?? null) !== (current.l1Model ?? null) ||
+        previous.l1AgentRuntime !== current.l1AgentRuntime ||
+        previous.l1CustomPromptHash !== current.l1CustomPromptHash));
   if (l1ConfigChanged) {
     changes.push("l1_config_changed");
   }
 
-  const prevEngineMap = new Map(previous.engines.map((e) => [e.id, e.model ?? null]));
+  const prevEngineMap = new Map(previous.engines.map((e) => [e.id, e]));
   const currEngineMap = new Map(current.engines.map((e) => [e.id, e.model ?? null]));
 
   const addedEngineIds = current.engines
@@ -444,7 +446,10 @@ export function computeMrReviewDrift(
     .map((e) => e.id)
     .sort();
   const changedModelEngineIds = current.engines
-    .filter((e) => prevEngineMap.has(e.id) && (prevEngineMap.get(e.id) ?? null) !== (e.model ?? null))
+    .filter((e) => {
+      const prev = prevEngineMap.get(e.id);
+      return prev && ((prev.model ?? null) !== (e.model ?? null) || prev.agentRuntime !== e.agentRuntime);
+    })
     .map((e) => e.id)
     .sort();
 
@@ -466,13 +471,14 @@ export function computeMrReviewDrift(
     previous.synthesizerEnabled !== current.synthesizerEnabled ||
     ((previous.synthesizerEnabled || current.synthesizerEnabled) &&
       ((previous.synthesizerEngineId ?? null) !== (current.synthesizerEngineId ?? null) ||
+        previous.synthesizerAgentRuntime !== current.synthesizerAgentRuntime ||
         (previous.synthesizerModel ?? null) !== (current.synthesizerModel ?? null)));
   if (synthesisChanged) {
     changes.push("synthesis_changed");
   }
 
   const willRerunL0 = l0Changed;
-  const willRerunL1 = current.l1Enabled && (l1Toggled || l1ConfigChanged || l0Changed);
+  const willRerunL1 = l1ConfigChanged || (current.l1Enabled && (l1Toggled || l0Changed));
   const willRerunL2 =
     current.engines.length > 0 &&
     (addedEngineIds.length > 0 ||

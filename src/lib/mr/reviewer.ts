@@ -14,10 +14,12 @@ import {
   type MrReviewMarkdownMeta,
 } from "./markdown.js";
 import type { MrSecretsData, MrSecretsTarget } from "./secrets.js";
+import { runPlannerStage } from "./reviewer/planner-stage.js";
 import { runMrFunnelStage } from "./reviewer/funnel-stage.js";
 import {
   buildCurrentMrReviewConfigSnapshot,
   computeMrCustomPromptHash,
+  engineCacheFields,
   computeMrReviewDrift,
   isAbortError,
   isCodeRabbitPluginEngine,
@@ -211,7 +213,7 @@ export async function* streamReviewMr(
   const isIncremental = !isSynthesisOnly && options.incremental === true && !isResume;
   const isFullForce =
     !isSynthesisOnly && options.forceRefresh === true && !isResume && !isIncremental;
-  const stageOptions: ReviewMrOptions =
+  let stageOptions: ReviewMrOptions =
     isIncremental && options.forceRefresh
       ? { ...options, forceRefresh: false }
       : options;
@@ -295,9 +297,7 @@ export async function* streamReviewMr(
       yield commentsSyncedEv;
     }
 
-    const currentCustomPromptHash = computeMrCustomPromptHash(
-      mrConfig.custom_prompt,
-    );
+    const currentCustomPromptHash = computeMrCustomPromptHash(mrConfig.custom_prompt);
     const synthesisEnabledForRun =
       (isSynthesisOnly || mrConfig.mode === "cross_review") &&
       mrConfig.synthesizer_enabled &&
@@ -357,7 +357,6 @@ export async function* streamReviewMr(
         totalTimeoutMs,
         emitEvent: trackAndEmitSynthesisEvent,
       });
-
     let skippedPathSet = new Set<string>();
 
     if (isSynthesisOnly) {
@@ -377,7 +376,7 @@ export async function* streamReviewMr(
         resultsByEngineId.set(engId, list);
       }
       totalL2Files = reviewables.length;
-
+      stageOptions = { ...stageOptions, reviewPlan: yield* runPlannerStage({ options: stageOptions, funnelConfig, reviewables, timeoutMs, emitEvent }) };
       if (reviewables.length > 0 && synthesisEnabledForRun) {
         syntheses = yield* runSynthesis();
       }
@@ -451,7 +450,7 @@ export async function* streamReviewMr(
             expectedModel !== "" && row.model !== expectedModel;
           const promptMismatch =
             !isCodeRabbitPluginEngine(activeEngine) &&
-            (row.promptHash ?? "") !== currentCustomPromptHash;
+            (row.promptHash ?? "") !== engineCacheFields(options.config, activeEngine, currentCustomPromptHash).promptHash;
 
           if (fpMismatch || modelMismatch || promptMismatch) {
             delReview(row);
@@ -491,7 +490,7 @@ export async function* streamReviewMr(
             const expectedInputsHash = synthesizer
               ? computeSynthesisInputsHash(synthesizer.id, keptForPath, {
                   synthesizerModel: expectedSynthModel,
-                  customPromptHash: currentCustomPromptHash,
+                  customPromptHash: engineCacheFields(options.config, synthesizer, currentCustomPromptHash).promptHash,
                 })
               : "";
             const synthMismatch =
@@ -520,6 +519,7 @@ export async function* streamReviewMr(
         yield prunedEvent;
       }
 
+      stageOptions = { ...stageOptions, reviewPlan: funnelOut.plan };
       const allReviewablePathSet = new Set(reviewables.map((r) => r.file.path));
       totalL2Files = reviewables.length;
       reviewedPathSet = new Set(
@@ -790,7 +790,6 @@ export async function* streamReviewMr(
     }
   }
 }
-
 export async function reviewMr(options: ReviewMrOptions): Promise<ReviewMrOutput> {
   const iter = streamReviewMr(options);
   for (;;) {

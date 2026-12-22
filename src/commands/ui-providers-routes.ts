@@ -127,6 +127,7 @@ function buildDraftProviderForProbe(
     ...(body?.preset !== undefined ? { preset: body.preset } : {}),
     ...(body?.protocol !== undefined ? { protocol: body.protocol } : {}),
     ...(body?.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
+    ...(body?.agent_runtime !== undefined ? { agent_runtime: body.agent_runtime } : {}),
     ...(body?.base_url !== undefined ? { base_url: body.base_url } : {}),
     ...(body?.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
     ...(body?.proxy !== undefined ? { proxy: body.proxy } : {}),
@@ -267,6 +268,7 @@ export function createProvidersRouteHandler(
           ...(body.preset !== undefined ? { preset: body.preset } : {}),
           ...(body.protocol !== undefined ? { protocol: body.protocol } : {}),
           ...(body.anthropic_auth !== undefined ? { anthropic_auth: body.anthropic_auth } : {}),
+          ...(body.agent_runtime !== undefined ? { agent_runtime: body.agent_runtime } : {}),
           ...(body.base_url !== undefined ? { base_url: body.base_url } : {}),
           ...(body.baseUrl !== undefined ? { baseUrl: body.baseUrl } : {}),
           ...(body.proxy !== undefined ? { proxy: body.proxy } : {}),
@@ -448,12 +450,21 @@ export function createProvidersRouteHandler(
       if (body?.apiKey !== undefined && body.apiKey !== null && typeof body.apiKey !== "string") {
         throw new HttpError(400, "apiKey must be a string");
       }
-
       const apiKey =
         (typeof body?.apiKey === "string" && body.apiKey.trim()) ||
         getProviderApiKey(id, { env }) ||
         "";
 
+      if (body?.test_agent === true) {
+        if (!savedProvider || savedProvider.base_url !== effectiveProvider.base_url ||
+            savedProvider.agent_runtime !== effectiveProvider.agent_runtime) {
+          throw new HttpError(400, "Save the agent provider before testing");
+        }
+        const { probeAgent } = await import("../lib/providers/agent-probe.js");
+        const model = typeof body.agent_model === "string" ? body.agent_model.trim() : "";
+        sendJson(res, 200, await probeAgent(savedProvider, apiKey, model, savedConfig));
+        return true;
+      }
       const result = await testProviderConnection(effectiveProvider, apiKey, {
         config: savedConfig ?? undefined,
         env,
@@ -490,7 +501,6 @@ export function createProvidersRouteHandler(
       if (body?.apiKey !== undefined && body.apiKey !== null && typeof body.apiKey !== "string") {
         throw new HttpError(400, "apiKey must be a string");
       }
-
       const apiKey =
         (typeof body?.apiKey === "string" && body.apiKey.trim()) ||
         getProviderApiKey(id, { env }) ||
@@ -522,7 +532,6 @@ export function createProvidersRouteHandler(
       if (body?.apiKey !== undefined && body.apiKey !== null && typeof body.apiKey !== "string") {
         throw new HttpError(400, "apiKey must be a string");
       }
-
       const apiKey =
         (typeof body?.apiKey === "string" && body.apiKey.trim()) ||
         getProviderApiKey(id, { env }) ||

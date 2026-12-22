@@ -1,3 +1,4 @@
+import type { ReviewPlanState } from "./ReviewPlanPanel";
 import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
 import { createContext } from "preact";
 import { useContext } from "preact/hooks";
@@ -104,6 +105,7 @@ export interface MrWorkspaceStore {
   copyFeedback: Signal<"path" | "prompt" | null>;
 
   triageByPath: Signal<Map<string, FileTriageEntry>>;
+  reviewPlan: Signal<ReviewPlanState>;
   funnelProgress: Signal<MrFunnelProgress | null>;
   funnelStageFilter: Signal<FunnelStageFilter>;
   activeFunnelStageTab: Signal<FunnelInspectorTab | null>;
@@ -541,6 +543,7 @@ export function createMrWorkspaceStore(
     focusedCommentId,
     copyFeedback,
     triageByPath,
+    reviewPlan: signal<ReviewPlanState>(null),
     funnelProgress,
     funnelStageFilter,
     activeFunnelStageTab,

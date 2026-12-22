@@ -66,7 +66,25 @@ export interface SynthesisConfirmationFailedEngine {
   totalFiles: number;
 }
 
+export interface ReviewPlan {
+  inputHash: string;
+  tasks: Array<{
+    id: string;
+    title: string;
+    priority: number;
+    primaryPaths: string[];
+    contextPaths: string[];
+    dependsOn: string[];
+    reason: string;
+    estimatedTokens: number;
+  }>;
+}
+
 export type ReviewStreamEvent =
+  | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
+  | { type: "planner_done"; plan: ReviewPlan }
+  | { type: "planner_error"; error: string }
+  | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }
   | { type: "ping" }
   | { type: "engine_retry"; engineId: string }
   | { type: "l2_plan"; totalFiles: number; reusedFiles: number; reviewFiles: number; engines: Record<string, { reusedFiles: number; reviewFiles: number }> }
@@ -104,6 +122,9 @@ export type ReviewStreamEvent =
     }
   | {
       type: "engine_progress";
+      taskId?: string;
+      contextPaths?: string[];
+      dependsOn?: string[];
       engineId: string;
       engineName?: string;
       model?: string;

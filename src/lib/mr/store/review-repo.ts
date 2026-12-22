@@ -344,8 +344,8 @@ export class MrReviewRepo {
     const stmt = this.db.prepare(
       `INSERT INTO mr_file_triage (
         canonical_url, path, fingerprint, layer, category, priority,
-        skip_deep_cr, reason, summary, provider_id, model, prompt_version, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        skip_deep_cr, reason, summary, provider_id, model, prompt_version, semantic_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(canonical_url, path, fingerprint) DO UPDATE SET
         layer = excluded.layer,
         category = excluded.category,
@@ -356,6 +356,7 @@ export class MrReviewRepo {
         provider_id = excluded.provider_id,
         model = excluded.model,
         prompt_version = excluded.prompt_version,
+        semantic_json = excluded.semantic_json,
         updated_at = excluded.updated_at`,
     );
 
@@ -374,6 +375,7 @@ export class MrReviewRepo {
           entry.providerId ?? null,
           entry.model ?? null,
           entry.promptVersion ?? null,
+          entry.semantic ? JSON.stringify(entry.semantic) : null,
           entry.updatedAt ?? Date.now(),
         );
       }
@@ -394,7 +396,7 @@ export class MrReviewRepo {
     const row = this.db
       .prepare(
         `SELECT canonical_url, path, fingerprint, layer, category, priority,
-                skip_deep_cr, reason, summary, provider_id, model, prompt_version, updated_at
+                skip_deep_cr, reason, summary, provider_id, model, prompt_version, semantic_json, updated_at
          FROM mr_file_triage
          WHERE canonical_url = ? AND path = ? AND fingerprint = ?`,
       )
@@ -453,7 +455,7 @@ export class MrReviewRepo {
     const rows = this.db
       .prepare(
         `SELECT canonical_url, path, fingerprint, layer, category, priority,
-                skip_deep_cr, reason, summary, provider_id, model, prompt_version, updated_at
+                skip_deep_cr, reason, summary, provider_id, model, prompt_version, semantic_json, updated_at
          FROM mr_file_triage
          WHERE canonical_url = ?
          ORDER BY path ASC`,

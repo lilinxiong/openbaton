@@ -235,6 +235,18 @@ export async function invokeApiKeyEngine(
           providerId ? config.providers?.[providerId]?.proxy : undefined,
         );
 
+  const provider = providerId && config.providers?.[providerId];
+  if (provider && provider.agent_runtime && !options.plainModelOnly) {
+    if (effectiveProxy && effectiveProxy.source !== "direct") {
+      throw new Error("Agent runtimes require a direct provider connection");
+    }
+    const { invokeAgentReview } = await import("./agent-review.js");
+    return invokeAgentReview(options, provider.agent_runtime, {
+      model, baseUrl, apiKey, timeoutMs,
+      authMode: provider.agent_runtime === "claude" ? provider.anthropic_auth : undefined,
+    });
+  }
+
   const isNdjson = options.outputMode === "ndjson";
   const wantsStream = isNdjson || Boolean(options.onTextChunk);
   const outputSpec = createReviewOutputSpec(protocol, isNdjson, jsonSchema);

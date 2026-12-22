@@ -18,6 +18,7 @@ import { RISK_ORDER } from "./types.js";
 export {
   buildCurrentMrReviewConfigSnapshot,
   computeMrCustomPromptHash,
+  engineCacheFields,
   computeMrReviewDrift,
   isSynthesizerProviderDisabled,
 } from "./config-drift.js";

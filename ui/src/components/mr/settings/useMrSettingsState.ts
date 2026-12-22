@@ -19,6 +19,8 @@ import {
   clampDiffFontSize,
   DEFAULT_DIFF_FONT_SIZE,
   DEFAULT_FUNNEL_CATEGORIES,
+  plannerDraft,
+  type PlannerDraft,
   type DraftEngineRow,
   type FunnelNoiseCategory,
 } from "./types";
@@ -56,6 +58,7 @@ export function useMrSettingsState({
   const [recordingAction, setRecordingAction] = useState<MrShortcutAction | null>(null);
   const [engines, setEngines] = useState<DraftEngineRow[]>([]);
 
+  const [planner, setPlanner] = useState(() => plannerDraft());
   const [funnelL0Enabled, setFunnelL0Enabled] = useState<boolean>(true);
   const [funnelL1Enabled, setFunnelL1Enabled] = useState<boolean>(false);
   const [funnelL1ProviderId, setFunnelL1ProviderId] = useState<string>("");
@@ -74,7 +77,7 @@ export function useMrSettingsState({
     (options?: { customPromptOverride?: string }) => Promise<boolean>
   >(async () => false);
   const markConfigHydratedRef = useRef<
-    (continuous: { funnelL1Model: string; funnelCustomPrompt: string; diffFontSize: number }) => void
+    (continuous: { planner: PlannerDraft; funnelL1Model: string; funnelCustomPrompt: string; diffFontSize: number }) => void
   >(() => {});
 
   const syncMrConfigFromServer = useCallback(async () => {
@@ -131,6 +134,7 @@ export function useMrSettingsState({
     const nextFunnelL1Model = funnel?.l1_model ?? "";
     const nextFunnelCustomPrompt = funnel?.custom_prompt ?? "";
 
+    setPlanner(plannerDraft(funnel));
     setFunnelL0Enabled(funnel?.l0_enabled !== false);
     setFunnelL1Enabled(Boolean(funnel?.l1_enabled));
     setFunnelL1ProviderId(funnel?.l1_provider_id ?? "");
@@ -167,6 +171,7 @@ export function useMrSettingsState({
     );
     hydrateCloudAndSessionsFromConfig(configData);
     markConfigHydratedRef.current({
+      planner: plannerDraft(funnel),
       funnelL1Model: nextFunnelL1Model,
       funnelCustomPrompt: nextFunnelCustomPrompt,
       diffFontSize: nextDiffFontSize,
@@ -248,19 +253,17 @@ export function useMrSettingsState({
     const opts: L1TriageOption[] = [];
     for (const p of providers) {
       const isDisabled = p.enabled === false;
-      const isSelectedLegacy = p.id === funnelL1ProviderId;
+      const isSelectedLegacy = p.id === funnelL1ProviderId || p.id === planner.providerId;
       if (isDisabled && !isSelectedLegacy) {
-        continue;
-      }
-      const hasTriageModel = (p.triage_models?.length ?? 0) > 0;
-      if (!hasTriageModel && !isSelectedLegacy) {
         continue;
       }
       opts.push({
         id: p.id,
         label: isDisabled
-          ? `${p.name} (${p.protocol}) · ${t("providerDisabledBadge")}`
-          : `${p.name} (${p.protocol})`,
+          ? `${p.name} (${p.agent_runtime || p.protocol}) · ${t("providerDisabledBadge")}`
+          : `${p.name} (${p.agent_runtime || p.protocol})`,
+        disabled: isDisabled,
+        models: [...new Set([...(p.triage_models ?? []), ...(p.review_models ?? []), ...(p.models ?? [])])],
         resolvedModel: p.triage_models?.[0] || "",
         isProvider: true,
       });
@@ -269,6 +272,7 @@ export function useMrSettingsState({
       opts.push({
         id: e.id,
         label: `${e.name} (${e.cli || e.id})`,
+        models: [...new Set([...e.batonReviewModels, ...e.fallbackModels, ...(e.model ? [e.model] : [])])],
         resolvedModel: e.batonReviewModels[0] || e.fallbackModels[0] || e.model || "",
         isProvider: false,
       });
@@ -277,12 +281,13 @@ export function useMrSettingsState({
       opts.push({
         id: e.id,
         label: `${e.name} (CLI)`,
+        models: e.model ? [e.model] : [],
         resolvedModel: e.model || "",
         isProvider: false,
       });
     }
     return opts;
-  }, [providers, funnelL1ProviderId, builtinEngines, localCliEngines, t]);
+  }, [providers, planner.providerId, funnelL1ProviderId, builtinEngines, localCliEngines, t]);
 
   const selectedDisabledL1Provider = useMemo(
     () =>
@@ -370,6 +375,7 @@ export function useMrSettingsState({
     engines,
     synthesizableEngines,
     providers,
+    planner,
     funnelL0Enabled,
     funnelL1Enabled,
     funnelL1ProviderId,
@@ -428,7 +434,9 @@ export function useMrSettingsState({
     builtinEngines,
     localCliEngines,
     synthesizableEngines,
+    planner,
     funnelL0Enabled,
+    setPlanner,
     setFunnelL0Enabled,
     funnelL1Enabled,
     setFunnelL1Enabled,

@@ -319,7 +319,12 @@ export function buildMrLoadResponsePayload(
   const reviewDrift = lastReviewConfigSnapshot
     ? computeMrReviewDrift(lastReviewConfigSnapshot, currentReviewConfigSnapshot)
     : null;
+  const plan = effectiveConfig.mr?.funnel?.planner_enabled && !reviewDrift?.willRerunL1
+    ? store.getLatestReviewPlan(result.snapshot.canonicalUrl) : undefined;
+  const sameRevision = plan?.revision?.headSha === result.snapshot.head.sha &&
+    plan?.revision?.baseSha === result.snapshot.base.sha;
   return {
+    ...(sameRevision && plan ? { reviewPlan: { inputHash: plan.inputHash, tasks: plan.tasks } } : {}),
     snapshot: result.snapshot,
     fingerprints,
     markdownPath,

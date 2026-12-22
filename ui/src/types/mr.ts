@@ -192,6 +192,10 @@ export type MrTriageCategory =
 
 export interface MrFunnelConfig {
   l0_enabled: boolean;
+  planner_enabled?: boolean;
+  planner_provider_id?: string;
+  planner_model?: string;
+  planner_custom_prompt?: string;
   l1_enabled: boolean;
   l1_provider_id?: string;
   l1_model?: string;
@@ -371,13 +375,16 @@ export interface MrReviewConfigSnapshot {
   l1Enabled: boolean;
   l1ProviderId: string | null;
   l1Model: string | null;
+  l1AgentRuntime?: string;
+  plannerConfigHash?: string;
   l1CustomPromptHash: string;
   mode: MrCollaborationMode;
-  engines: Array<{ id: string; model: string | null }>;
+  engines: Array<{ id: string; model: string | null; agentRuntime?: string }>;
   customPromptHash: string;
   synthesizerEnabled: boolean;
   synthesizerEngineId: string | null;
   synthesizerModel: string | null;
+  synthesizerAgentRuntime?: string;
   updatedAt?: string;
 }
 
@@ -480,6 +487,7 @@ export interface MrReviewProgress {
 }
 
 export interface MrLoadResponse {
+  reviewPlan?: import("./mr-stream").ReviewPlan;
   snapshot: MrSnapshot;
   fingerprints: Record<string, string>;
   markdownPath?: string;

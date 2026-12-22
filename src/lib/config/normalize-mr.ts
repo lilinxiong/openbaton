@@ -112,6 +112,10 @@ const mrFunnelSchema = v.pipe(
     l1_provider_id: nullableTrimmedStringSchema("mr.funnel.l1_provider_id must be a string"),
     l1_model: nullableTrimmedStringSchema("mr.funnel.l1_model must be a string"),
     custom_prompt: nullableTrimmedStringSchema("mr.funnel.custom_prompt must be a string"),
+    planner_enabled: v.optional(v.boolean("mr.funnel.planner_enabled must be a boolean")),
+    planner_provider_id: nullableTrimmedStringSchema("mr.funnel.planner_provider_id must be a string"),
+    planner_model: nullableTrimmedStringSchema("mr.funnel.planner_model must be a string"),
+    planner_custom_prompt: nullableTrimmedStringSchema("mr.funnel.planner_custom_prompt must be a string"),
     filter_categories: v.optional(
       v.pipe(
         v.nullable(
@@ -132,6 +136,10 @@ const mrFunnelSchema = v.pipe(
     l1_enabled: out.l1_enabled,
     ...(out.l1_provider_id ? { l1_provider_id: out.l1_provider_id } : {}),
     ...(out.l1_model ? { l1_model: out.l1_model } : {}),
+    ...(out.planner_enabled !== undefined ? { planner_enabled: out.planner_enabled } : {}),
+    ...(out.planner_provider_id ? { planner_provider_id: out.planner_provider_id } : {}),
+    ...(out.planner_model ? { planner_model: out.planner_model } : {}),
+    ...(out.planner_custom_prompt ? { planner_custom_prompt: out.planner_custom_prompt } : {}),
     filter_categories: [...out.filter_categories],
     ...(out.custom_prompt ? { custom_prompt: out.custom_prompt } : {}),
   })),
