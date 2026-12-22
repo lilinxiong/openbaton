@@ -18,7 +18,7 @@ import type {
 import type { FileReviewRuntimeState } from "../DiffViewer";
 import { hydrateReviewsFromLoadResponse, isSameMrUrl } from "./helpers";
 import type { MrWorkspaceStore } from "./mrSignals";
-import { shouldDeferAutoReview, startMrPreparation } from "./mrPreparation";
+import { afterPreparationAction, shouldDeferAutoReview, startMrPreparation } from "./mrPreparation";
 import { useMrLfsAndSync } from "./useMrLfsAndSync";
 
 export function useMrLoader(params: {
@@ -109,7 +109,7 @@ export function useMrLoader(params: {
   );
 
   const executeLoadMr = useCallback(
-    async (rawUrl: string, refresh: boolean, allowNativePrompt = true) => {
+    async (rawUrl: string, refresh: boolean, allowNativePrompt = true, hydratePreview?: MrSnapshot) => {
       const trimmed = rawUrl.trim();
       if (!trimmed) return;
 
@@ -117,11 +117,11 @@ export function useMrLoader(params: {
       const isDifferentMr = !refresh && !isSameMr;
 
       const seq = ++store.refs.loadRequestSeq;
-      const prepareLocal = Boolean(store.configData.peek()?.config.workspace_dirs?.length);
+      const prepareLocal = !hydratePreview && Boolean(store.configData.peek()?.config.workspace_dirs?.length);
       const remoteFirst = !refresh && prepareLocal;
       store.refs.prepareAbort?.abort();
       store.refs.prepareAbort = null;
-      store.preparation.value = null;
+      if (!hydratePreview) store.preparation.value = null;
       if (store.refs.loadAbort) {
         store.refs.loadAbort.abort();
         store.refs.loadAbort = null;
@@ -130,14 +130,17 @@ export function useMrLoader(params: {
       store.refs.loadAbort = controller;
       store.refs.activeLoadTargetUrl = trimmed;
 
-      stopActiveReviewStream();
+      if (!hydratePreview) stopActiveReviewStream();
+      const reviewSeq = store.refs.activeReviewSeq;
 
       batch(() => {
-        store.mrReviewSession.value = null;
-        store.summaryDismissed.value = false;
-        store.authDialog.value = null;
-        store.loadError.value = null;
-        store.infoNotice.value = null;
+        if (!hydratePreview) {
+          store.mrReviewSession.value = null;
+          store.summaryDismissed.value = false;
+          store.authDialog.value = null;
+          store.loadError.value = null;
+          store.infoNotice.value = null;
+        }
 
         if (isDifferentMr) {
           store.refs.lastLoadedState = null;
@@ -173,6 +176,35 @@ export function useMrLoader(params: {
         store.loadingProgress.value = { stage: "auth", message: "" };
       });
 
+      const autoReview = () => {
+        const config = store.configData.peek();
+        const snapshot = store.snapshot.peek();
+        if (
+          store.refs.loadRequestSeq !== seq || controller.signal.aborted ||
+          store.refs.activeReviewSeq !== reviewSeq ||
+          store.mrReviewSession.peek() ||
+          !snapshot ||
+          !config?.config.enabled ||
+          !config.config.auto_review ||
+          store.reviewProgress.peek()?.status === "cancelled" ||
+          !hasUncachedReviewableFiles(snapshot, store.reviewsByPath.peek(), config, store.triageByPath.peek())
+        ) return;
+
+        const progress = store.reviewProgress.peek();
+        const canResume = Boolean(
+          progress &&
+            progress.headSha === snapshot.head.sha &&
+            progress.status !== "completed" &&
+            progress.reviewedPaths.length > 0 &&
+            progress.remainingCount > 0,
+        );
+        startHolisticMrReview({
+          force: false,
+          ...(canResume ? { resume: true } : {}),
+          priorityPath: store.selectedPath.peek() ?? undefined,
+        });
+      };
+
       let metaCanonicalUrl = "";
       const metaReadFingerprints = new Map<string, string>();
 
@@ -180,6 +212,8 @@ export function useMrLoader(params: {
         const res: MrLoadResponse = await streamLoadMr(token, trimmed, {
           refresh,
           remoteFirst,
+          expectedHeadSha: hydratePreview?.head.sha,
+          expectedBaseSha: hydratePreview?.base.sha,
           signal: controller.signal,
           onEvent: (ev) => {
             if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
@@ -193,6 +227,8 @@ export function useMrLoader(params: {
               };
               return;
             }
+
+            if (hydratePreview) return;
 
             if (ev.type === "meta") {
               metaCanonicalUrl = ev.meta.canonicalUrl;
@@ -281,8 +317,18 @@ export function useMrLoader(params: {
         });
 
         if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
+        if (hydratePreview && (
+          res.snapshot.canonicalUrl !== hydratePreview.canonicalUrl ||
+          res.snapshot.head.sha !== hydratePreview.head.sha ||
+          res.snapshot.source === "remote-api" ||
+          store.refs.activeReviewSeq !== reviewSeq
+        )) {
+          autoReview();
+          return;
+        }
         let latestConfig = (await refreshConfig()) ?? store.configData.peek();
         if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
+        if (hydratePreview && store.refs.activeReviewSeq !== reviewSeq) return;
         if (latestConfig && res.currentReviewConfigSnapshot && !latestConfig.currentReviewConfigSnapshot) {
           latestConfig = {
             ...latestConfig,
@@ -329,7 +375,7 @@ export function useMrLoader(params: {
           if (res.snapshot.localRepoStatus?.state !== "behind_or_diverged") {
             store.localSyncError.value = null;
           }
-          store.refreshSummary.value = refresh ? res.refreshSummary : null;
+          if (!hydratePreview) store.refreshSummary.value = refresh ? res.refreshSummary : null;
           store.reviewProgress.value = res.reviewProgress ?? null;
           store.lastReviewConfigSnapshot.value = res.lastReviewConfigSnapshot ?? null;
           store.pointerFilesByPath.value = {};
@@ -337,50 +383,38 @@ export function useMrLoader(params: {
           store.readPaths.value = nextRead;
           store.reviewsByPath.value = hydrated;
           store.urlInput.value = res.snapshot.url || res.snapshot.canonicalUrl;
-          store.subView.value = "review";
+          if (!hydratePreview) store.subView.value = "review";
           store.selectedPath.value = nextSelected;
         });
 
-        const reviewSeq = store.refs.activeReviewSeq;
-        const autoReview = () => {
-          const config = store.configData.peek() ?? latestConfig;
-          const snapshot = store.snapshot.peek();
-          if (
-            store.refs.loadRequestSeq !== seq ||
-            store.refs.activeReviewSeq !== reviewSeq ||
-            store.mrReviewSession.peek() ||
-            !snapshot ||
-            !config?.config.enabled ||
-            !config.config.auto_review ||
-            store.reviewProgress.peek()?.status === "cancelled" ||
-            !hasUncachedReviewableFiles(snapshot, store.reviewsByPath.peek(), config, store.triageByPath.peek())
-          ) return;
-
-          const progress = store.reviewProgress.peek();
-          const canResume = Boolean(
-            progress &&
-              progress.headSha === snapshot.head.sha &&
-              progress.status !== "completed" &&
-              progress.reviewedPaths.length > 0 &&
-              progress.remainingCount > 0,
-          );
-          startHolisticMrReview({
-            force: false,
-            ...(canResume ? { resume: true } : {}),
-            priorityPath: store.selectedPath.peek() ?? undefined,
-          });
-        };
-        const deferAutoReview = latestConfig && shouldDeferAutoReview(prepareLocal, latestConfig);
+        const deferAutoReview = Boolean(latestConfig && shouldDeferAutoReview(prepareLocal, latestConfig));
+        const hydrateAfterPreparation = remoteFirst && res.snapshot.source === "remote-api";
         if (prepareLocal) {
-          startMrPreparation(store, token, res.snapshot, seq, deferAutoReview ? autoReview : undefined);
+          startMrPreparation(store, token, res.snapshot, seq, (result) => {
+            const action = afterPreparationAction(
+              result,
+              hydrateAfterPreparation,
+              deferAutoReview,
+              store.refs.activeReviewSeq === reviewSeq && !store.mrReviewSession.peek(),
+            );
+            if (action === "hydrate") {
+              void executeLoadMr(res.snapshot.canonicalUrl, true, false, res.snapshot);
+            } else if (action === "review") {
+              autoReview();
+            }
+          });
         }
-        if (!deferAutoReview) autoReview();
+        if (!deferAutoReview && !hydrateAfterPreparation) autoReview();
       } catch (err) {
         if (
           store.refs.loadRequestSeq !== seq ||
           controller.signal.aborted ||
           (err instanceof Error && err.name === "AbortError")
         ) {
+          return;
+        }
+        if (hydratePreview) {
+          autoReview();
           return;
         }
         const authPayload = extractMrAuthRequiredPayload(err);

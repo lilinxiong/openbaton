@@ -231,6 +231,8 @@ baton ui --tab mr --mr <url>
   directory over SSH first. It switches to the source branch, fast-forwards clean branches
   without local-only commits onto the verified MR head, pulls Git LFS files, and
   renders README setup instructions with Markdown without executing scripts. Refresh to pick up new commits.
+  When the checkout is ready, the viewer fills in changes omitted from the remote preview
+  using the same revision. Search results show the change type and line counts.
   Leave the list empty to disable automatic preparation.
 - **Expand surrounding code.** When both revisions are available locally, Split and
   Unified views show up to ten unchanged lines before and after each change block.

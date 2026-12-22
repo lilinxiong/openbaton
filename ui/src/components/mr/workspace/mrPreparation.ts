@@ -1,6 +1,6 @@
 import { batch } from "@preact/signals";
 import { prepareMr } from "../../../api";
-import type { MrConfigResponse, MrSnapshot } from "../../../types";
+import type { MrConfigResponse, MrPrepareResponse, MrSnapshot } from "../../../types";
 import type { MrWorkspaceStore } from "./mrSignals";
 
 export function shouldDeferAutoReview(
@@ -12,12 +12,26 @@ export function shouldDeferAutoReview(
   );
 }
 
+export function afterPreparationAction(
+  result: MrPrepareResponse,
+  hydratePreview: boolean,
+  deferReview: boolean,
+  reviewUnchanged: boolean,
+): "hydrate" | "review" | "none" {
+  if (!reviewUnchanged || result.state === "preparing") return "none";
+  if (hydratePreview && result.state === "ready") return "hydrate";
+  if ((hydratePreview || deferReview) && (result.state !== "error" || !deferReview)) {
+    return "review";
+  }
+  return "none";
+}
+
 export function startMrPreparation(
   store: MrWorkspaceStore,
   token: string,
   snapshot: MrSnapshot,
   seq: number,
-  onComplete?: () => void,
+  onComplete?: (result: MrPrepareResponse) => void,
 ): void {
   store.refs.prepareAbort?.abort();
   const controller = new AbortController();
@@ -42,7 +56,7 @@ export function startMrPreparation(
           if (current) store.snapshot.value = { ...current, localRepoStatus: result.localRepoStatus };
         }
       });
-      if ((result.state === "ready" || result.state === "disabled") && isCurrent()) onComplete?.();
+      if (result.state !== "preparing" && isCurrent()) onComplete?.(result);
       if (result.state === "preparing") {
         const timer = setTimeout(() => {
           controller.signal.removeEventListener("abort", cancelTimer);
@@ -53,10 +67,12 @@ export function startMrPreparation(
       }
     } catch (error) {
       if (isCurrent()) {
-        store.preparation.value = {
+        const result: MrPrepareResponse = {
           state: "error",
           error: error instanceof Error ? error.message : String(error),
         };
+        store.preparation.value = result;
+        onComplete?.(result);
       }
     }
   };

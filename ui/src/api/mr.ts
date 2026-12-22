@@ -130,6 +130,8 @@ export async function streamLoadMr(
   options: {
     refresh?: boolean;
     remoteFirst?: boolean;
+    expectedHeadSha?: string;
+    expectedBaseSha?: string;
     signal?: AbortSignal;
     onEvent?: (event: MrLoadStreamEvent) => void;
   } = {},
@@ -143,7 +145,7 @@ export async function streamLoadMr(
   const response = await fetch("/api/mr/load", {
     method: "POST",
     headers,
-    body: JSON.stringify({ url, refresh: options.refresh, remoteFirst: options.remoteFirst }),
+    body: JSON.stringify({ url, refresh: options.refresh, remoteFirst: options.remoteFirst, expectedHeadSha: options.expectedHeadSha, expectedBaseSha: options.expectedBaseSha }),
     signal: options.signal,
   });
 

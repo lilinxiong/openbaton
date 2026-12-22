@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { prepareMr, streamLoadMr } from "../ui/src/api/mr";
-import { shouldDeferAutoReview, startMrPreparation } from "../ui/src/components/mr/workspace/mrPreparation";
+import { afterPreparationAction, shouldDeferAutoReview, startMrPreparation } from "../ui/src/components/mr/workspace/mrPreparation";
 import { createMrWorkspaceStore } from "../ui/src/components/mr/workspace/mrSignals";
 import type { MrConfigResponse, MrSnapshot } from "../ui/src/types";
 import { DEFAULT_MR_VIEW_PREFS } from "../ui/src/components/mr/viewPrefs";
@@ -34,9 +34,11 @@ describe("Remote-first MR preparation", () => {
     }) as typeof fetch;
     await streamLoadMr("token", snapshot.url, { remoteFirst: true, refresh: false });
     await prepareMr("token", { canonicalUrl: snapshot.canonicalUrl, headSha: "head" });
+    await streamLoadMr("token", snapshot.url, { refresh: true, expectedHeadSha: "head", expectedBaseSha: "base" });
     expect(requests).toEqual([
       { url: "/api/mr/load", body: { url: snapshot.url, refresh: false, remoteFirst: true } },
       { url: "/api/mr/prepare", body: { canonicalUrl: snapshot.canonicalUrl, headSha: "head" } },
+      { url: "/api/mr/load", body: { url: snapshot.url, refresh: true, expectedHeadSha: "head", expectedBaseSha: "base" } },
     ]);
   });
 
@@ -50,13 +52,25 @@ describe("Remote-first MR preparation", () => {
     expect(shouldDeferAutoReview(true, config(true, "api-key", "other"))).toBe(false);
   });
 
-  test("invokes the deferred callback for a current ready or disabled preparation", async () => {
+  test("hydrates a ready preview before review, falls back when unavailable, and skips an already-started review", () => {
+    expect(afterPreparationAction({ state: "ready" }, true, false, true)).toBe("hydrate");
+    expect(afterPreparationAction({ state: "disabled" }, true, true, true)).toBe("review");
+    expect(afterPreparationAction({ state: "error" }, true, false, true)).toBe("review");
+    expect(afterPreparationAction({ state: "error" }, true, true, true)).toBe("none");
+    expect(afterPreparationAction({ state: "ready" }, true, false, false)).toBe("none");
+    expect(afterPreparationAction({ state: "ready" }, false, false, true)).toBe("none");
+    expect(afterPreparationAction({ state: "ready" }, false, true, true)).toBe("review");
+  });
+
+  test("reports terminal preparation state without launching stale callbacks", async () => {
     let resolve!: (response: Response) => void;
     globalThis.fetch = (() => new Promise<Response>((done) => { resolve = done; })) as typeof fetch;
     const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
     store.snapshot.value = snapshot;
     let launches = 0;
-    const start = () => startMrPreparation(store, "", snapshot, store.refs.loadRequestSeq, () => { launches++; });
+    const start = () => startMrPreparation(store, "", snapshot, store.refs.loadRequestSeq, (result) => {
+      if (result.state !== "error") launches++;
+    });
     start();
     expect(launches).toBe(0);
     resolve(Response.json({ state: "error", error: "clone failed" }));
