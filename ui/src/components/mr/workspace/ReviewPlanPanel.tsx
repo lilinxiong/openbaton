@@ -3,8 +3,12 @@ import type { ReviewStreamEvent, TranslateFn } from "../../../types";
 import { useEffect, useState } from "preact/hooks";
 import type { ReviewPlan } from "../../../types/mr-stream";
 
+type PlannerActivity = Extract<ReviewStreamEvent, { type: "planner_activity" }>;
+
 type PlanState =
-  | (Extract<ReviewStreamEvent, { type: "planner_start" }> & { startedAt: number; lastActivityAt?: number })
+  | (Extract<ReviewStreamEvent, { type: "planner_start" }>
+      & Pick<PlannerActivity, "phase" | "outputChars">
+      & { startedAt: number; lastActivityAt?: number })
   | Extract<ReviewStreamEvent, { type: "planner_error" }>
   | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string>; synthesis?: string }
   | null;
@@ -16,7 +20,13 @@ export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): Plan
     case "planner_start":
       return { ...event, startedAt: Date.now() };
     case "planner_activity":
-      return state?.type === "planner_start" ? { ...state, lastActivityAt: Date.now() } : state;
+      if (state?.type !== "planner_start") return state;
+      return {
+        ...state,
+        phase: event.phase ?? state.phase,
+        outputChars: event.outputChars ?? state.outputChars,
+        lastActivityAt: event.lastResponseAt ?? (event.phase ? state.lastActivityAt : Date.now()),
+      };
     case "planner_error":
       return event;
     case "planner_done":
@@ -63,7 +73,10 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
       <div class="field-hint">{t("plannerRunning", {
       count: state.totalFiles, provider: state.providerId, model: state.model,
     })}</div>
-      <PlannerElapsed state={state} t={t} />
+      <div>{t(state.phase === "generating" ? "plannerGenerating" : state.phase === "validating" ? "plannerValidating" : "plannerWaitingResponse")}</div>
+      <progress style={{ width: "100%" }} aria-label={t("plannerLabel")} />
+      <div class="field-hint">{t("plannerOutputChars", { count: state.outputChars ?? 0 })}</div>
+      <PlannerElapsed key={state.startedAt} state={state} t={t} />
     </div>;
   }
   if (state.type === "planner_error") {

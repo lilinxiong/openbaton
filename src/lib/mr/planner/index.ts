@@ -55,6 +55,7 @@ export interface PlannerOptions {
   contextFiles?: readonly string[];
   contextFingerprints?: Readonly<Record<string, string>>;
   budgetTokens: number;
+  onValidating?: () => void;
   invoke: (request: PlannerRequest) => Promise<unknown>;
   cache?: {
     get: (inputHash: string) => Promise<ReviewPlan | undefined> | ReviewPlan | undefined;
@@ -330,6 +331,7 @@ export async function runReviewPlanner(options: PlannerOptions): Promise<ReviewP
   const primary = new Set(byPath.keys());
   const context = new Set(contextFiles);
   async function validated(value: unknown) {
+    options.onValidating?.();
     if (typeof value === "string") value = JSON.parse(value);
     if (options.validateContext && record(value) && Array.isArray(value.tasks)) {
       const external = new Set<string>();

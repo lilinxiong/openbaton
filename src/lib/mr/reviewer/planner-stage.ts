@@ -22,15 +22,42 @@ export async function* runPlannerStage(params: {
   const controller = new AbortController();
   const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
   const activity = new AsyncEventQueue<ReviewStreamEvent>();
-  const finishActivity = () => activity.finish();
+  let trailing: ReturnType<typeof setTimeout> | undefined;
+  const finishActivity = () => {
+    clearTimeout(trailing);
+    activity.finish();
+  };
   signal.addEventListener("abort", finishActivity, { once: true });
   let lastEventAt = 0;
-  const onActivity = () => {
+  let lastResponseAt: number | undefined;
+  let outputChars = 0;
+  let phase: "waiting" | "generating" | "validating" = "waiting";
+  const flush = () => {
+    clearTimeout(trailing);
+    trailing = undefined;
     if (signal.aborted) return;
-    if (Date.now() - lastEventAt >= 1_000) {
-      lastEventAt = Date.now();
-      activity.push({ type: "planner_activity" });
-    }
+    lastEventAt = Date.now();
+    activity.push({ type: "planner_activity", phase, outputChars, lastResponseAt });
+  };
+  const report = () => {
+    if (signal.aborted || trailing) return;
+    const delay = lastEventAt + 1_000 - Date.now();
+    if (delay <= 0) flush();
+    else trailing = setTimeout(flush, delay);
+  };
+  const setPhase = (next: typeof phase) => {
+    phase = next;
+    flush();
+  };
+  const onActivity = () => {
+    lastResponseAt = Date.now();
+    report();
+  };
+  const onTextChunk = (chunk: string) => {
+    outputChars += chunk.length;
+    lastResponseAt = Date.now();
+    if (phase !== "generating") setPhase("generating");
+    else report();
   };
   try {
     throwIfAborted(options.signal);
@@ -81,18 +108,29 @@ export async function* runPlannerStage(params: {
       } : undefined,
       forceRefresh: options.forceRefresh,
       signal,
-      invoke: async request => (await invokeReviewEngine({
-        engine, strictModel: true, config: options.config, secrets: options.secrets,
-        systemPrompt: request.systemPrompt,
-        userPrompt: request.prompt, jsonSchema: request.schema,
-        disableTimeouts: true, onActivity, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
-        baseSha: options.baseSha, headSha: options.headSha, outputMode: "json", signal: request.signal,
-        env: options.env, cliRunnerOverride: options.cliRunnerOverride, fetchOverride: options.fetchOverride,
-      })).parsed,
+      onValidating: () => setPhase("validating"),
+      invoke: async request => {
+        setPhase("waiting");
+        const before = outputChars;
+        const response = await invokeReviewEngine({
+          engine, strictModel: true, config: options.config, secrets: options.secrets,
+          systemPrompt: request.systemPrompt,
+          userPrompt: request.prompt, jsonSchema: request.schema,
+          disableTimeouts: true, onActivity, onTextChunk, canonicalUrl: options.canonicalUrl, repoDir: options.repoDir,
+          baseSha: options.baseSha, headSha: options.headSha, outputMode: "json", signal: request.signal,
+          env: options.env, cliRunnerOverride: options.cliRunnerOverride, fetchOverride: options.fetchOverride,
+        });
+        if (outputChars === before && response.rawText) onTextChunk(response.rawText);
+        return response.parsed;
+      },
     });
     // Attach rejection handling immediately while the generator streams activity.
-    const outcome = pending.then(plan => ({ plan }), error => ({ error })).finally(() => activity.finish());
+    const outcome = pending.then(plan => ({ plan }), error => ({ error })).finally(() => {
+      if (trailing) flush();
+      finishActivity();
+    });
     for await (const event of activity) {
+      signal.throwIfAborted();
       await emitEvent(event);
       yield event;
     }
@@ -115,6 +153,6 @@ export async function* runPlannerStage(params: {
   } finally {
     signal.removeEventListener("abort", finishActivity);
     controller.abort();
-    activity.finish();
+    finishActivity();
   }
 }

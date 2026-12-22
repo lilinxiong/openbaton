@@ -113,6 +113,12 @@ test("planner records activity and keeps a retryable failure through stream term
   assert.equal(start?.type, "planner_start");
   const activity = nextReviewPlan(start, { type: "planner_activity" });
   assert.ok(activity?.type === "planner_start" && activity.lastActivityAt! >= activity.startedAt);
+  const generating = nextReviewPlan(activity, { type: "planner_activity", phase: "generating", outputChars: 37, lastResponseAt: 100 });
+  assert.ok(generating?.type === "planner_start" && generating.outputChars === 37 && generating.lastActivityAt === 100);
+  const validating = nextReviewPlan(generating, { type: "planner_activity", phase: "validating", outputChars: 37 });
+  assert.ok(validating?.type === "planner_start" && validating.phase === "validating" && validating.lastActivityAt === 100);
+  const retry = nextReviewPlan(validating, { type: "planner_start", totalFiles: 3, providerId: "provider", model: "model" });
+  assert.ok(retry?.type === "planner_start" && retry.outputChars === undefined && retry.lastActivityAt === undefined);
   const failed = nextReviewPlan(activity, { type: "planner_error", error: "timeout" });
   const state = nextReviewPlan(failed, { type: "error", error: "timeout" });
   assert.equal(state, failed);
