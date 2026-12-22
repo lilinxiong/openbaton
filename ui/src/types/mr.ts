@@ -38,7 +38,13 @@ export interface MrLocalRepoStatus {
   aheadCount?: number;
 }
 
+export type MrPrepareStage = "waiting" | "discover" | "clone_ssh" | "clone_https" | "check" | "fetch" | "checkout" | "rebase" | "readme" | "lfs" | "done";
+export type MrPrepareProgressKind = "receiving" | "resolving" | "checkout" | "lfs";
+
 export interface MrPrepareResponse {
+  stage?: MrPrepareStage;
+  percent?: number;
+  progressKind?: MrPrepareProgressKind;
   notes?: string[];
   state: "preparing" | "ready" | "error" | "disabled";
   localRepoStatus?: MrLocalRepoStatus;

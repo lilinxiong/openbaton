@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { it } from "bun:test";
-import { runGit } from "../src/lib/mr/git/exec.js";
+import { createGitProgressParser, runGit, type GitProgress } from "../src/lib/mr/git/exec.js";
 import { requestMrRepositoryPreparation, type MrPreparationStatus } from "../src/lib/mr/git/repo-preparation.js";
 import { setCachedMrSnapshot, type SnapshotCacheEntry } from "../src/lib/mr/export/snapshot-cache.js";
 
@@ -57,10 +57,13 @@ it("clones the SSH MR in the configured workspace and updates the cached reposit
     const entry = cached(sha);
     setCachedMrSnapshot(url, entry);
     const poll = () => requestMrRepositoryPreparation(entry, [workspace], env);
-    assert.equal(poll().state, "preparing");
+    assert.deepEqual(poll(), { state: "preparing", stage: "discover" });
     assert.equal(poll().state, "preparing");
     const result = await waitForJob(poll);
     assert.equal(result.state, "ready", result.error);
+    assert.equal(result.stage, "done");
+    assert.equal(result.percent, undefined);
+    assert.equal(result.progressKind, undefined);
     assert.equal(result.localRepoStatus?.localHeadSha, sha);
     assert.equal(entry.repoDir, path.join(workspace, "project"));
     assert.equal(fs.readFileSync(path.join(entry.repoDir!, "file.txt"), "utf8"), "fixture\n");
@@ -152,4 +155,64 @@ it("revalidates the head before reusing a remote-first diff", async () => {
     invalidateMrSnapshotCache(target);
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("checks out a fork MR named like the clone's default branch without tracking the target branch", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "baton-preparation-fork-"));
+  try {
+    const workspace = path.join(root, "workspace");
+    const origin = path.join(root, "origin");
+    fs.mkdirSync(origin);
+    const env = { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: `git@${host}:group/project.git` };
+    const git = (...args: string[]) => {
+      const result = runGit(["-C", origin, ...args], { env });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git("init", "-b", "main");
+    git("config", "user.email", "fixture@example.test");
+    git("config", "user.name", "Fixture");
+    fs.writeFileSync(path.join(origin, "file.txt"), "base\n");
+    git("add", ".");
+    git("commit", "-m", "base");
+    git("switch", "-c", "fork-head");
+    fs.writeFileSync(path.join(origin, "file.txt"), "fork\n");
+    git("commit", "-am", "fork change");
+    git("update-ref", "refs/merge-requests/1/head", "HEAD");
+    const sha = git("rev-parse", "HEAD");
+    git("switch", "main");
+    git("branch", "-D", "fork-head");
+    fs.writeFileSync(path.join(origin, "file.txt"), "target\n");
+    git("commit", "-am", "divergent target change");
+    const entry = cached(sha);
+    entry.snapshot.head.ref = "main";
+    setCachedMrSnapshot(url, entry);
+    const result = await waitForJob(() => requestMrRepositoryPreparation(entry, [workspace], env));
+    assert.equal(result.state, "ready", result.error);
+    assert.equal(result.localRepoStatus?.localHeadSha, sha);
+    assert.equal(result.localRepoStatus?.currentBranch, "main");
+    assert.equal(fs.readFileSync(path.join(entry.repoDir!, "file.txt"), "utf8"), "fork\n");
+    const upstream = runGit(["-C", entry.repoDir!, "rev-parse", "--abbrev-ref", "main@{upstream}"], { env });
+    assert.notEqual(upstream.status, 0);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("parses numeric progress across chunk boundaries without forwarding raw Git output", () => {
+  const progress: GitProgress[] = [];
+  const parse = createGitProgressParser(value => progress.push(value));
+  parse("remote: private metadata\nReceiving obj");
+  parse("ects: 12% (12/100)\rReceiving objects: 100% (100/100)\rResolving deltas: ");
+  parse("40% (4/10)\nUpdating files: 111% (invalid)\rUpdating files: 70% (7/10)\r");
+  parse("Downloading LFS objects: 33% (1/3)\nsecret token 100%\nChecking out files: 100% (10/10)\n");
+  assert.deepEqual(progress, [
+    { percent: 12, progressKind: "receiving" },
+    { percent: 100, progressKind: "receiving" },
+    { percent: 40, progressKind: "resolving" },
+    { percent: 70, progressKind: "checkout" },
+    { percent: 33, progressKind: "lfs" },
+    { percent: 100, progressKind: "checkout" },
+  ]);
 });

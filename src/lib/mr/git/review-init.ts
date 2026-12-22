@@ -1,5 +1,5 @@
 import MarkdownIt from "markdown-it";
-import { runGitAsync } from "./exec.js";
+import { runGitAsync, type GitProgress } from "./exec.js";
 
 // Treat repository documentation as untrusted text, never as shell input.
 export function setupNotes(file: string, text: string): string[] {
@@ -16,11 +16,17 @@ export function setupNotes(file: string, text: string): string[] {
   return [file + "\n" + section.slice(0, 1800)];
 }
 
-export async function initializeReviewRepo(cwd: string, env?: NodeJS.ProcessEnv): Promise<string[]> {
+export async function initializeReviewRepo(
+  cwd: string, env?: NodeJS.ProcessEnv,
+  onStage?: (stage: "readme" | "lfs") => void,
+  onProgress?: (progress: GitProgress) => void,
+): Promise<string[]> {
   const run = (args: string[]) => runGitAsync(args, {
-    cwd, env: { ...(env ?? process.env), GIT_SSH_COMMAND: "ssh -o BatchMode=yes" },
+    cwd, env: { ...(env ?? process.env), GIT_SSH_COMMAND: "ssh -o BatchMode=yes", LC_ALL: "C", GIT_LFS_FORCE_PROGRESS: "1" },
     timeoutMs: 15 * 60_000,
+    onProgress,
   });
+  onStage?.("readme");
   const notes: string[] = [];
   const tree = await run(["ls-tree", "--name-only", "HEAD"]);
   const readme = tree.stdout.split("\n").find(name => /^readme(?:\.(?:md|rst|txt))?$/i.test(name));
@@ -30,6 +36,7 @@ export async function initializeReviewRepo(cwd: string, env?: NodeJS.ProcessEnv)
   }
   const lfs = await run(["grep", "-q", "-E", "filter=lfs([[:space:]]|$)", "HEAD", "--", ".gitattributes", ":(glob)**/.gitattributes"]);
   if (lfs.status === 0) {
+    onStage?.("lfs");
     for (const args of [["lfs", "install", "--local", "--skip-repo"], ["lfs", "pull", "origin"]]) {
       if ((await run(args)).status !== 0) {
         notes.push("⚠ git " + args.join(" ") + " failed");

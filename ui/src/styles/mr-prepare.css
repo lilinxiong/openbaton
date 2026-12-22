@@ -1,0 +1,65 @@
+    details.mr-prepare-notes {
+      display: block;
+      min-width: 0;
+    }
+    .mr-prepare-notes summary {
+      cursor: pointer;
+      overflow-wrap: anywhere;
+    }
+    .mr-prepare-notes summary span {
+      margin-left: 10px;
+    }
+    .mr-prepare-completed-target,
+    .mr-prepare-progress-text span {
+      color: var(--text-muted);
+    }
+    .mr-prepare-notes-body {
+      max-height: min(42vh, 340px);
+      min-width: 0;
+      overflow: auto;
+      overscroll-behavior: contain;
+      margin-top: 8px;
+      padding-right: 8px;
+      scrollbar-gutter: stable;
+    }
+    .mr-prepare-progress, .mr-prepare-completed {
+      align-items: center;
+      justify-content: flex-start;
+      flex-wrap: wrap;
+    }
+    .mr-prepare-progress-text {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      overflow-wrap: anywhere;
+      min-width: 0;
+      flex: 1;
+    }
+    .mr-prepare-progress progress {
+      width: min(22vw, 180px);
+      min-width: 60px;
+      height: 8px;
+      accent-color: var(--accent);
+    }
+    .mr-prepare-readme, .mr-prepare-warning {
+      margin: 10px 0 0;
+      overflow-wrap: anywhere;
+    }
+    .mr-prepare-filename {
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+    .mr-prepare-markdown {
+      color: var(--text-primary);
+    }
+    .mr-prepare-markdown > :first-child { margin-top: 8px; }
+    .mr-prepare-markdown > :last-child { margin-bottom: 0; }
+    .mr-prepare-markdown a { color: var(--accent); text-decoration: underline; }
+    .mr-prepare-markdown pre {
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: auto;
+    }
+

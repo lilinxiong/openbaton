@@ -22,6 +22,12 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
   const localSyncBusy = store.localSyncBusy.value;
   const localSyncError = store.localSyncError.value;
   const preparation = store.preparation.value;
+  const prepareTarget = snapshot && t("mrPrepareTarget", {
+    branch: snapshot.head.ref || "HEAD",
+    sha: snapshot.head.sha.slice(0, 7),
+  });
+  const preparePercent = preparation && typeof preparation.percent === "number" && Number.isFinite(preparation.percent)
+    ? Math.round(Math.max(0, Math.min(100, preparation.percent))) : undefined;
   const configData = store.configData.value;
   const enabledEngines = store.enabledEngines.value;
   const mrReviewSession = store.mrReviewSession.value;
@@ -67,9 +73,15 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
       )}
 
       {snapshot && preparation?.state === "preparing" && (
-        <div class="notice mr-top-banner" role="status" aria-live="polite">
+        <div class="notice mr-top-banner mr-prepare-progress" role="status" aria-live="polite">
           <span class="mr-mini-spinner" aria-hidden="true" />
-          <span>{t("mrPreparingRepo")}</span>
+          <div class="mr-prepare-progress-text">
+            <strong>{preparation.stage ? t(`mrPrepareStage_${preparation.stage}`) : t("mrPreparingRepo")}</strong>
+            <span>{prepareTarget}</span>
+            {preparation.progressKind && <span>{t(`mrPrepareKind_${preparation.progressKind}`)}</span>}
+          </div>
+          <progress max={100} value={preparePercent} aria-label={t("mrPreparingRepo")} />
+          {preparePercent !== undefined && <span>{preparePercent}%</span>}
         </div>
       )}
       {snapshot && preparation?.state === "error" && (
@@ -81,9 +93,15 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
         </div>
       )}
 
+      {snapshot && preparation?.state === "ready" && !preparation.notes?.length && (
+        <div class="notice mr-top-banner mr-prepare-completed" role="status">
+          <strong>{t("mrPrepareReady")}</strong><span>{prepareTarget}</span>
+        </div>
+      )}
       {snapshot && preparation?.state === "ready" && Boolean(preparation.notes?.length) && (
         <details class="notice mr-top-banner mr-prepare-notes">
-          <summary>{t("mrPrepareRepoNotes")}</summary>
+          <summary><strong>{t("mrPrepareReady")}</strong><span class="mr-prepare-completed-target">{prepareTarget}</span><span>{t("mrPrepareRepoNotes")}</span></summary>
+          <div class="mr-prepare-notes-body" tabIndex={0} role="region" aria-label={t("mrPrepareRepoNotes")}>
           {preparation.notes?.map((note, index) => {
             const readme = splitPrepareNote(note);
             return readme ? (
@@ -95,6 +113,7 @@ export function MrTopBanners({ t, onLocalPullRebase }: MrTopBannersProps) {
               </section>
             ) : <p class="mr-prepare-warning" key={index}>{note}</p>;
           })}
+          </div>
         </details>
       )}
 
