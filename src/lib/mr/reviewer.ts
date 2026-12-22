@@ -197,14 +197,15 @@ export async function* streamReviewMr(
     timeoutMs < 10_000 ? timeoutMs : Math.max(timeoutMs * 4, 1_200_000);
 
   let incomplete = false;
+  const incompleteEngines = new Set<string>();
   const emitEvent = async (event: ReviewStreamEvent) => {
-    if (event.type === "synthesis_awaiting_confirmation" || event.type === "synthesis_error" ||
-        event.type === "engine_error" || event.type === "engine_skipped") incomplete = true;
+    if (event.type === "synthesis_awaiting_confirmation" || event.type === "synthesis_error") incomplete = true;
+    if (event.type === "engine_error" || event.type === "engine_skipped") incompleteEngines.add(event.engineId);
+    if (event.type === "engine_retry") incompleteEngines.delete(event.engineId);
     await options.onEvent?.(event);
   };
 
-  const mrKey = options.canonicalUrl;
-  const headSha = options.headSha;
+  const { canonicalUrl: mrKey, headSha } = options;
   const isSynthesisOnly = options.synthesisOnly === true;
   const isResume = !isSynthesisOnly && options.resume === true;
   const isIncremental = !isSynthesisOnly && options.incremental === true && !isResume;
@@ -245,7 +246,6 @@ export async function* streamReviewMr(
   let syncedComments: MrReviewComment[] | undefined;
   let syncedMarkdownPath: string | undefined;
   let syncedPrunedCommentIds: string[] = [];
-
   const buildProgress = (status: MrReviewProgressStatus): MrReviewProgress => {
     const reviewedPaths = [...reviewedPathSet];
     const remainingCount =
@@ -328,7 +328,6 @@ export async function* streamReviewMr(
       }
       await emitEvent(event);
     };
-
     const ensureStageDir = (): string => {
       if (!stageDir) {
         stageDir = stageHolisticReviewDir(
@@ -581,7 +580,11 @@ export async function* streamReviewMr(
         };
 
         const trackAndEmitEvent = async (event: ReviewStreamEvent) => {
-          if (event.type === "engine_error") {
+          if (event.type === "engine_retry") {
+            erroredEngineIds.delete(event.engineId);
+            errorByEngineId.delete(event.engineId);
+            skippedEngineIds.delete(event.engineId);
+          } else if (event.type === "engine_error") {
             erroredEngineIds.add(event.engineId);
             errorByEngineId.set(event.engineId, event.error);
             skippedEngineIds.delete(event.engineId);
@@ -675,7 +678,7 @@ export async function* streamReviewMr(
         targetEngines.length > 0 &&
         l2Reviewables.length > 0 &&
         (erroredEngineIds.size > 0 || skippedEngineIds.size > 0) &&
-        reviewedPathSet.size < totalL2Files;
+        (options.retryEngineId !== undefined || reviewedPathSet.size < totalL2Files);
       if (reviewables.length === 0 || targetEngines.length > 0) {
         finalProgress = persistProgress(hasUnfinishedEngineError ? "error" : "completed");
       }
@@ -714,10 +717,8 @@ export async function* streamReviewMr(
       await emitEvent(commentsSyncedEv);
       yield commentsSyncedEv;
     }
-
     const currentSnapshot = buildCurrentMrReviewConfigSnapshot(
-      options.config,
-      options.secrets ?? (options.env ? { env: options.env } : undefined),
+      options.config, options.secrets ?? (options.env ? { env: options.env } : undefined),
     );
     const coversAllFiles =
       !targetPathSet || options.files.every((f) => targetPathSet.has(f.path));
@@ -733,7 +734,7 @@ export async function* streamReviewMr(
       flatEngines.push(...list);
     }
 
-    if (coversAllFiles && !isSynthesisOnly && !incomplete && !options.signal?.aborted &&
+    if (coversAllFiles && !isSynthesisOnly && !incomplete && incompleteEngines.size === 0 && !options.signal?.aborted &&
         finalProgress?.status === "completed" && !options.engineIds?.length) {
       options.store?.saveSuccessfulReview(mrKey, headSha);
     }

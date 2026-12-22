@@ -77,6 +77,8 @@ export interface MrSessionEngineProgress {
   totalClusters?: number;
   message?: string;
   error?: string;
+  retryPending?: boolean;
+  retryError?: string;
 }
 
 export interface SynthesisPendingConfirmation {
@@ -90,6 +92,7 @@ export interface SynthesisPendingConfirmation {
 
 export interface MrReviewSessionState {
   reviewId?: string;
+  headSha?: string;
   scope: "mr" | "file";
   currentFilePath?: string;
   running: boolean;

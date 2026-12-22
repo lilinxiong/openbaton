@@ -120,6 +120,8 @@ export const zhCNMr: Record<string, string> = {
   mrSuggestionLabel: "建议：",
   mrReasonLabel: "原因：",
   mrEngineStatusPending: "等待中",
+  mrEngineRetry: "重试引擎",
+  mrEngineRetryPending: "已请求重试…",
   mrEngineStatusRunning: "审阅中 ({done}/{total})",
   mrEngineStatusDone: "已完成",
   mrEngineStatusCached: "已缓存",

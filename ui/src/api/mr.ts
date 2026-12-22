@@ -298,6 +298,7 @@ export interface StreamMrReviewRequest {
   file?: MrFileDiff;
   reviewId?: string;
   resume?: boolean;
+  retryEngineId?: string;
 }
 
 export interface CancelMrReviewRequest {
@@ -315,6 +316,16 @@ export function cancelMrReview(
   body: CancelMrReviewRequest,
 ): Promise<CancelMrReviewResponse> {
   return apiFetch<CancelMrReviewResponse>(token, "/api/mr/review/cancel", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export function retryMrReviewEngine(
+  token: string,
+  body: { reviewId: string; engineId: string },
+): Promise<{ ok: boolean }> {
+  return apiFetch<{ ok: boolean }>(token, "/api/mr/review/retry", {
     method: "POST",
     body: JSON.stringify(body),
   });

@@ -256,6 +256,9 @@ baton ui --tab mr --mr <url>
   work. The funnel separates files requiring review from fully reused files.
   Cross-review starts all available engines with pending work together. The legacy
   `mr.max_concurrency` setting no longer limits single-file or whole-MR reviews.
+  If an engine fails during whole-MR cross-review, choose **Retry** on its row
+  while other engines are running or after the run ends. The retry keeps successful
+  file results and only sends unfinished files to that engine.
 - **Authentication:** `OpenBaton.app` provides an in-app browser login window
   (`WKWebView` + `WKHTTPCookieStore`) that captures per-host SSO/session cookies
   into `~/.baton/mr-secrets.json` (`0o600`, never written to `config.toml`),

@@ -13,6 +13,7 @@ import {
   applyMrReviewStreamEvent,
   type ReviewStreamReducerContext,
 } from "../ui/src/components/mr/workspace/reviewStreamReducer.ts";
+import { canRetryMrEngine, retryMrEngine } from "../ui/src/components/mr/workspace/retryMrEngine.ts";
 import { prepareMrReviewStreamStart } from "../ui/src/components/mr/workspace/useMrReviewStream.ts";
 import { DEFAULT_MR_VIEW_PREFS } from "../ui/src/components/mr/viewPrefs.ts";
 import { createTranslator, I18N } from "../ui/src/i18n.ts";
@@ -146,6 +147,104 @@ describe("MR incremental update, live config drift, and comment/review pruning",
       ...overrides,
     };
   }
+
+  it("retries a terminal failed engine only and preserves other engines", async () => {
+    const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
+    const config = makeMrConfigResponse();
+    const snapshot = makeMrSnapshot();
+    store.configData.value = config;
+    store.snapshot.value = snapshot;
+    const failed = { engineId: "codex", engineName: "Codex", status: "error" as const, findingsCount: 1, doneFiles: 1, error: "failed" };
+    const successful = { engineId: "provider:kimi", engineName: "Kimi", status: "done" as const, findingsCount: 2 };
+    store.mrReviewSession.value = {
+      reviewId: "review", headSha: snapshot.head.sha, scope: "mr", running: false, paused: false,
+      engines: { codex: failed, "provider:kimi": successful }, synthesizing: null,
+      synthesisError: null, reviewedFiles: 1, totalFiles: 2, streamError: null,
+      startedWithConfigSnapshot: config.currentReviewConfigSnapshot,
+    };
+    assert.equal(canRetryMrEngine(store, "codex"), true);
+    assert.equal(canRetryMrEngine(store, "provider:kimi"), false);
+    await retryMrEngine(store, "", "codex", (opts) => {
+      assert.equal(opts.retryEngineId, "codex");
+      assert.equal(opts.force, false);
+      assert.equal(opts.resume, false);
+      prepareMrReviewStreamStart(store, snapshot, config, opts, "retry-review");
+    });
+    assert.equal(store.mrReviewSession.value?.engines.codex.status, "pending");
+    assert.deepEqual(store.mrReviewSession.value?.engines["provider:kimi"], successful);
+  });
+
+  it("posts one retry request for repeated clicks and exposes a server rejection", async () => {
+    const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
+    const config = makeMrConfigResponse();
+    const snapshot = makeMrSnapshot();
+    store.configData.value = config;
+    store.snapshot.value = snapshot;
+    store.mrReviewSession.value = {
+      reviewId: "review", headSha: snapshot.head.sha, scope: "mr", running: true, paused: false,
+      engines: { codex: { engineId: "codex", engineName: "Codex", status: "error", findingsCount: 0 } },
+      synthesizing: null, synthesisError: null, reviewedFiles: 0, totalFiles: 2, streamError: null,
+      startedWithConfigSnapshot: config.currentReviewConfigSnapshot,
+    };
+    const originalFetch = globalThis.fetch;
+    let calls = 0;
+    let respond!: (response: Response) => void;
+    try {
+      globalThis.fetch = (async (url, init) => {
+        calls++;
+        assert.equal(url, "/api/mr/review/retry");
+        assert.equal(init?.method, "POST");
+        assert.deepEqual(JSON.parse(String(init?.body)), { reviewId: "review", engineId: "codex" });
+        return await new Promise<Response>((resolve) => { respond = resolve; });
+      }) as typeof fetch;
+      const run = () => { assert.fail("running review must not start a new stream"); };
+      const pending = retryMrEngine(store, "", "codex", run);
+      await retryMrEngine(store, "", "codex", run);
+      assert.equal(calls, 1);
+      assert.equal(store.mrReviewSession.value?.engines.codex.retryPending, true);
+      respond(new Response(JSON.stringify({ error: "retry rejected" }), { status: 409 }));
+      await pending;
+      assert.equal(store.mrReviewSession.value?.engines.codex.retryError, "retry rejected");
+      assert.equal(store.mrReviewSession.value?.engines.codex.retryPending, false);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("does not retry with a changed configuration or HEAD, and resets a running failed engine on stream acknowledgement", () => {
+    const store = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false);
+    const config = makeMrConfigResponse();
+    const snapshot = makeMrSnapshot();
+    store.configData.value = config;
+    store.snapshot.value = snapshot;
+    const failed = { engineId: "codex", engineName: "Codex", status: "error" as const, findingsCount: 1, doneFiles: 1, error: "failed" };
+    const running = { engineId: "provider:kimi", engineName: "Kimi", status: "running" as const, findingsCount: 2 };
+    store.mrReviewSession.value = {
+      reviewId: "review", headSha: snapshot.head.sha, scope: "mr", running: true, paused: false,
+      engines: { codex: failed, "provider:kimi": running }, synthesizing: null,
+      synthesisError: null, reviewedFiles: 1, totalFiles: 2, streamError: null,
+      startedWithConfigSnapshot: config.currentReviewConfigSnapshot,
+    };
+    store.configData.value = makeMrConfigResponse(makeConfigSnapshot({ customPromptHash: "changed" }));
+    assert.equal(canRetryMrEngine(store, "codex"), false);
+    store.configData.value = config;
+    store.snapshot.value = { ...snapshot, head: { ...snapshot.head, sha: "other" }};
+    assert.equal(canRetryMrEngine(store, "codex"), false);
+    store.snapshot.value = snapshot;
+    assert.equal(canRetryMrEngine(store, "codex"), true);
+    store.refs.activeReviewSeq = 1;
+    const ctx: ReviewStreamReducerContext = {
+      seq: 1, controller: new AbortController(), cfg: config, isLoadBalance: false,
+      targetSet: new Set(), engineNameById: new Map(), engineKindById: new Map(),
+      seenFindingKeysByEngine: new Map(), donePathsByEngine: new Map(), synthesizedPaths: new Set(),
+    };
+    applyMrReviewStreamEvent(store, ctx, { type: "engine_retry", engineId: "codex" });
+    const retry = store.mrReviewSession.value?.engines.codex;
+    assert.equal(retry?.status, "pending");
+    assert.equal(retry?.error, undefined);
+    assert.equal(retry?.doneFiles, 1);
+    assert.deepEqual(store.mrReviewSession.value?.engines["provider:kimi"], running);
+  });
 
   it("computes all 9 config drift kinds deterministically and formats concise summaries", () => {
     const base = makeConfigSnapshot();

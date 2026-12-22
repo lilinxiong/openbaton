@@ -279,6 +279,13 @@ describe("MR HTTP API routes (/api/mr/*) cancel, checkpoint, and config drift", 
     assert.equal(noopCancelRes.status, 200);
     assert.deepEqual(await noopCancelRes.json(), { ok: true, cancelled: false });
 
+    const staleRetry = await fetch(`${ui.origin}/api/mr/review/retry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Baton-Token": ui.token },
+      body: JSON.stringify({ reviewId: "rev-route-1", engineId: "provider:ds" }),
+    });
+    assert.equal(staleRetry.status, 409);
+
     // (c) /api/mr/load (both JSON and NDJSON) returns reviewProgress for same headSha
     const loadCheckpointRes = await fetch(`${ui.origin}/api/mr/load`, {
       method: "POST",

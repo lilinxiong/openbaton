@@ -20,6 +20,7 @@ import type {
 } from "./workspace/types";
 import { useMrLoader } from "./workspace/useMrLoader";
 import { useMrPersistence } from "./workspace/useMrPersistence";
+import { retryMrEngine } from "./workspace/retryMrEngine";
 import { useMrReviewStream } from "./workspace/useMrReviewStream";
 import { useMrShortcuts } from "./workspace/useMrShortcuts";
 
@@ -240,6 +241,7 @@ export function MrWorkspace({
           onTogglePause={reviewStream.handleTogglePause}
           onCancelReview={() => reviewStream.cancelActiveReview(t("mrReviewCancelledNotice"))}
           onStartHolisticReview={reviewStream.startHolisticMrReview}
+          onRetryEngine={(engineId) => void retryMrEngine(store, token, engineId, reviewStream.runReviewStream)}
           onStartSynthesisOnly={reviewStream.startSynthesisOnly}
           onNextRiskJump={handleNextRiskJump}
           onCopyMarkdownPath={persistence.handleCopyMarkdownPath}

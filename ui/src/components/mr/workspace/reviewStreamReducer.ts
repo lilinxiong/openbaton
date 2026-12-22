@@ -34,6 +34,35 @@ export function applyMrReviewStreamEvent(
       applyFunnelStageEvent(store, ev);
       return;
 
+    case "engine_retry": {
+      const sess = store.mrReviewSession.peek();
+      const existing = sess?.engines[ev.engineId];
+      if (!sess || !existing) return;
+      batch(() => {
+        store.mrReviewSession.value = {
+          ...sess,
+          engines: {
+            ...sess.engines,
+            [ev.engineId]: { ...existing, status: "pending", error: undefined, retryPending: false, retryError: undefined },
+          },
+        };
+        const next = { ...store.reviewsByPath.peek() };
+        for (const [path, state] of Object.entries(next)) {
+          if (!state.engineStates.some((engine) => engine.engineId === ev.engineId && engine.status === "error")) continue;
+          next[path] = {
+            ...state,
+            reviewing: true,
+            engineStates: state.engineStates.map((engine) =>
+              engine.engineId === ev.engineId && engine.status === "error"
+                ? { ...engine, status: "pending", error: undefined }
+                : engine),
+          };
+        }
+        store.reviewsByPath.value = next;
+      });
+      return;
+    }
+
     case "l2_plan": {
       const sess = store.mrReviewSession.peek();
       if (!sess) return;
@@ -86,7 +115,7 @@ export function applyMrReviewStreamEvent(
             findingsCount: existing?.findingsCount ?? 0,
             riskCounts: existing?.riskCounts ?? { high: 0, medium: 0, low: 0, unknown: 0 },
             totalFiles,
-            roundTotalFiles: reportedTotal,
+            roundTotalFiles: reportedTotal === undefined ? existing?.roundTotalFiles : reportedTotal + (existing?.roundReviewedFiles ?? 0),
             doneFiles: Math.max(existing?.doneFiles ?? 0, cachedSoFar),
           },
         },
@@ -317,6 +346,7 @@ export function applyMrReviewStreamEvent(
                 engineName: ev.engineName || existing.engineName,
                 status: "error",
                 error: ev.error,
+                retryPending: false,
               },
             },
           };

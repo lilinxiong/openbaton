@@ -120,6 +120,8 @@ export const enMr: Record<string, string> = {
   mrSuggestionLabel: "Suggestion:",
   mrReasonLabel: "Reason:",
   mrEngineStatusPending: "Pending",
+  mrEngineRetry: "Retry engine",
+  mrEngineRetryPending: "Retry requested…",
   mrEngineStatusRunning: "Running ({done}/{total})",
   mrEngineStatusDone: "Done",
   mrEngineStatusCached: "Cached",

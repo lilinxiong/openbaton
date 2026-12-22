@@ -6,6 +6,7 @@ import { FunnelDeepReviewTab } from "./FunnelDeepReviewTab";
 import { FunnelPrefilterTab } from "./FunnelPrefilterTab";
 import { FunnelSynthesisTab } from "./FunnelSynthesisTab";
 import { basenameOfPath, isFileReviewCovered } from "./helpers";
+import { canRetryMrEngine } from "./retryMrEngine";
 import { canRunWholeMrReview, useMrStore } from "./mrSignals";
 import { formatEngineStatusLabel, useFunnelPopoverStats } from "./useFunnelPopoverStats";
 
@@ -23,6 +24,7 @@ export interface MrFunnelPopoverProps {
     priorityPath?: string;
   }) => void;
   onStartSynthesisOnly?: () => void;
+  onRetryEngine: (engineId: string) => void;
   onNextRiskJump: () => void;
 }
 
@@ -35,6 +37,7 @@ export function MrFunnelPopover({
   onCancelReview,
   onStartHolisticReview,
   onStartSynthesisOnly,
+  onRetryEngine,
   onNextRiskJump,
 }: MrFunnelPopoverProps) {
   const store = useMrStore();
@@ -474,6 +477,15 @@ export function MrFunnelPopover({
                     <div class="mr-engine-skipped-msg" title={eng.message}>
                       {eng.message}
                     </div>
+                  )}
+                  {(eng.retryPending || canRetryMrEngine(store, eng.engineId)) && (
+                    <button type="button" class="btn btn-sm" disabled={eng.retryPending}
+                      onClick={() => onRetryEngine(eng.engineId)}>
+                      {t(eng.retryPending ? "mrEngineRetryPending" : "mrEngineRetry")}
+                    </button>
+                  )}
+                  {eng.retryError && (
+                    <div class="field-error mr-engine-error-msg">{eng.retryError}</div>
                   )}
                   {eng.error && (
                     <span class="field-error mr-engine-error-msg" title={eng.error}>
