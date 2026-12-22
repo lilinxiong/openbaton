@@ -440,6 +440,16 @@
       border: 1px solid var(--border);
       background: var(--bg-subtle);
     }
+    .notice.mr-planner-error {
+      flex-direction: column;
+      min-width: 0;
+      flex-shrink: 0;
+    }
+    .mr-planner-error-message {
+      min-width: 0;
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
     .mr-funnel-prefilter-section {
       display: flex;
       flex-direction: column;

@@ -118,7 +118,12 @@ describe("incremental MR planning", () => {
         const input = JSON.parse(prompt);
         expect(input.files.map(file => file.path)).toEqual(["src/a.ts", "src/z.ts"]);
         expect(input.retainedTasks).toEqual([independentTask]);
-        return { tasks: [{ ...contract, dependsOn: [independentTask.id] }, secondTask] };
+        const ids = Object.fromEntries(input.files.map(file => [file.path, file.fileId]));
+        const retainedFileId = Object.entries(input.contextFileIds).find(([, path]) => path === "src/b.ts")?.[0];
+        return { tasks: [
+          { ...contract, primaryPaths: [ids["src/a.ts"]], contextPaths: [retainedFileId], dependsOn: [independentTask.id] },
+          { ...secondTask, primaryPaths: [ids["src/z.ts"]], contextPaths: [ids["src/a.ts"]] },
+        ] };
       },
     });
     expect(plan.tasks.find(task => task.id === independentTask.id)).toEqual(independentTask);
@@ -205,4 +210,41 @@ test("the visible planning policy is replaceable while the JSON contract stays f
   const reset = await run("  ", custom);
   expect(reset.inputHash).toBe(initial.inputHash);
   expect(prompts[2]).toBe(prompts[0]);
+});
+
+test("resolves short file IDs deterministically without reconstructing long paths", async () => {
+  const path = "src/features/review/application/impl/platform/android/review/session/implementation.ts";
+  const context = "src/features/review/domain/models/contracts/implementation.ts";
+  let references: string[] = [];
+  const plan = await runReviewPlanner({
+    ...defaults,
+    files: [{ path, fingerprint: "deep", estimatedTokens: 20 }],
+    contextFiles: [context],
+    invoke: async request => {
+      const input = JSON.parse(request.prompt);
+      references = Object.keys(input.contextFileIds);
+      expect(input.files[0].path).toBe(path);
+      expect(input.files[0].fileId).toBe("@file1");
+      expect(request.systemPrompt).toContain("short fileId");
+      return { tasks: [{
+        ...firstTask, primaryPaths: [input.files[0].fileId], contextPaths: ["@file2"],
+      }] };
+    },
+  });
+  expect(references).toEqual(["@file2"]);
+  expect(plan.tasks[0].primaryPaths).toEqual([path]);
+  expect(plan.tasks[0].contextPaths).toEqual([context]);
+});
+
+test("rejects unknown, duplicate, omitted and context-only file references", async () => {
+  const plan = (primaryPaths: string[], contextPaths: string[] = []) => runReviewPlanner({
+    ...defaults,
+    validateContext: async () => true,
+    invoke: async () => ({ tasks: [{ ...firstTask, primaryPaths, contextPaths }] }),
+  });
+  await expect(plan(["@file99"])).rejects.toThrow("Unknown primary file reference: @file99");
+  await expect(plan(["@file4"])).rejects.toThrow("Unknown primary file reference");
+  await expect(plan(["@file1", "src/a.ts", "@file2", "@file3"])).rejects.toThrow("duplicate");
+  await expect(plan(["@file1", "@file2"])).rejects.toThrow("omitted primary files: src/z.ts");
+  await expect(plan(["@file1", "@file2", "@file3"], ["@file99"])).rejects.toThrow("unknown context file ID");
 });

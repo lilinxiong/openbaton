@@ -80,9 +80,9 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
     </div>;
   }
   if (state.type === "planner_error") {
-    return <div id="mr-review-plan" class="notice warning" role="alert">
+    return <div id="mr-review-plan" class="notice warning mr-planner-error" role="alert">
       <strong>{t("plannerLabel")}</strong>
-      <div>{state.error ? t("plannerError", { error: state.error }) : t("plannerMissingPlan") }</div>
+      <div class="mr-planner-error-message">{state.error ? t("plannerError", { error: state.error }) : t("plannerMissingPlan") }</div>
       {onRetry && <button type="button" class="btn btn-sm" onClick={onRetry}>{t("plannerRetry")}</button>}
     </div>;
   }

@@ -291,7 +291,7 @@ With planning and L1 enabled, L1-A sends the entire patch in adaptive batches. I
 
 Refreshing a saved provider’s models also records reported token limits. For missing limits, OpenBaton uses a bundled [models.dev](https://models.dev/api.json) snapshot matched by exact endpoint and model ID. Unknown models start conservatively. This lookup is local and never changes model selection. Maintainers can refresh the snapshot with `node scripts/update-model-limits.mjs`.
 
-The L1-B settings show the built-in planning instructions. Edit them to customize grouping, or restore the default. File coverage, dependency validation and the output schema remain enforced.
+The L1-B settings show the built-in planning instructions. Edit them to customize grouping, or restore the default. The planner uses short file IDs for this request. OpenBaton resolves them to repository paths before saving the plan. File coverage, dependency validation and the output schema remain enforced.
 
 OpenBaton displays the current planning phase, elapsed time, recent model response time, and the number of output characters received, together with an indeterminate progress bar. You can cancel manually. OpenBaton imposes no idle or total planning deadline. If planning fails, choose **Retry planning** in the review funnel to reuse the pre-filter cache and continue deep review. If the cache is incomplete or outdated, choose **Update review** first.
 
