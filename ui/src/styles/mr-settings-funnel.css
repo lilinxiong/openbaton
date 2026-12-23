@@ -306,10 +306,9 @@
     }
     .mr-popover-engine-top {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      flex-wrap: wrap;
+      flex-direction: column;
+      gap: 5px;
+      overflow-wrap: anywhere;
     }
     .mr-popover-engine-main,
     .mr-popover-engine-meta {
@@ -317,6 +316,18 @@
       align-items: center;
       gap: 6px;
       flex-wrap: wrap;
+    }
+    .mr-popover-engine-main {
+      flex-wrap: nowrap;
+    }
+    .mr-popover-engine-main > strong,
+    .mr-popover-engine-main > .mono {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mr-popover-engine-main > .badge:last-child {
+      margin-left: auto;
     }
     .mr-l1-progress-block {
       display: flex;
@@ -720,13 +731,18 @@
       flex-wrap: wrap;
     }
 
+    .mr-token-speed {
+      min-width: 0;
+      overflow-wrap: anywhere;
+      font-variant-numeric: tabular-nums;
+    }
     .mr-trace-request {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
       width: 100%;
-      padding: 4px 6px;
+      padding: 4px 0;
       color: var(--text-secondary);
       background: transparent;
       border: 0;
@@ -734,6 +750,10 @@
       font: inherit;
       text-align: left;
       cursor: pointer;
+    }
+    .mr-tool-running {
+      color: var(--text-primary);
+      font-weight: 500;
     }
     .mr-trace-request:hover, .mr-trace-request:focus-visible {
       background: var(--bg-active);
@@ -746,5 +766,5 @@
       cursor: pointer;
     }
     .mr-trace-action { flex: none; }
-    .mr-trace-history summary { padding: 4px 6px; }
+    .mr-trace-history summary { padding: 4px 0; }
     .mr-trace-history > div { max-height: 168px; overflow: auto; }

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { finishTokenSpeeds, nextTokenSpeeds } from "../ui/src/components/mr/workspace/TokenSpeedPanel";
+import { finishTokenSpeeds, nextTokenSpeeds, summarizeToolActivity } from "../ui/src/components/mr/workspace/TokenSpeedPanel";
 import { nextReviewPlan } from "../ui/src/components/mr/workspace/ReviewPlanPanel";
 import type { TokenSpeedEvent, ToolActivity } from "../ui/src/types/mr-stream";
 
@@ -34,4 +34,23 @@ test("planner retains final activity on completion and clears it for a new attem
   expect(completed?.tools?.elapsedMs).toBeGreaterThanOrEqual(1100);
   const retry = nextReviewPlan(completed, { type: "planner_start", totalFiles: 1, model: "model", providerId: "provider" });
   expect(retry?.tools).toBeUndefined();
+});
+
+test("groups concurrent tools by name and counts every duration in the total", () => {
+  const activity = summarizeToolActivity({
+    count: 30, elapsedMs: 25_800,
+    active: [
+      { id: "a", name: "search_code", startedAt: 1200 },
+      { id: "b", name: "read_file", startedAt: 1500 },
+      { id: "c", name: "search_code", startedAt: 1000 },
+      { id: "d", name: "search_code", startedAt: 1100 },
+    ],
+  }, 2000);
+  expect(activity).toEqual({
+    elapsedMs: 29_000,
+    groups: [
+      { name: "search_code", count: 3, longestMs: 1000 },
+      { name: "read_file", count: 1, longestMs: 500 },
+    ],
+  });
 });

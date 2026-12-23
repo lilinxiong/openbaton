@@ -411,8 +411,7 @@ export function MrFunnelPopover({
                     <div class="mr-popover-engine-top">
                       <div class="mr-popover-engine-main">
                         <strong>{eng.engineName}</strong>
-                        {eng.model && <span class="badge mono">{eng.model}</span>}
-                        <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "review" && sample.engineId === eng.engineId)} />
+                        {eng.model && <span class="badge mono" title={eng.model}>{eng.model}</span>}
                         <span
                           class={`badge ${
                             eng.status === "running"
@@ -432,6 +431,7 @@ export function MrFunnelPopover({
                           {label}
                         </span>
                       </div>
+                      <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "review" && sample.engineId === eng.engineId)} />
                       <div class="mr-popover-engine-meta">
                         {eng.findingsCount > 0 && <span class="badge custom">{eng.findingsCount}</span>}
                         {eng.riskCounts &&

@@ -23,7 +23,7 @@ export function finishTokenSpeeds(previous: TokenSpeedEvent[], stage?: TokenSpee
 
 export function formatTokenSpeed(t: TranslateFn, speed?: number | null, estimated?: boolean) {
   if (speed == null || !Number.isFinite(speed) || speed <= 0 || speed > 10_000) {
-    return t("plannerOutputSpeed", { count: "—" });
+    return null;
   }
   return t(estimated ? "plannerEstimatedOutputSpeed" : "plannerOutputSpeed", { count: speed });
 }
@@ -35,16 +35,24 @@ export function TokenSpeedPanel({ samples, t }: { samples: TokenSpeedEvent[]; t:
   const numbers = new Map(samples.map((sample, index) => [sample, index + 1]));
   const shown = new Set(visible);
   const history = samples.filter(sample => sample.done && sample.traceId && !shown.has(sample));
+  function callDetails(sample: TokenSpeedEvent) {
+    return [
+      !sample.done && sample.agentPhase === "reasoning"
+        ? t("plannerReasoning") : formatTokenSpeed(t, sample.outputTokensPerSecond, sample.outputSpeedEstimated),
+      sample.outputTokens !== undefined && t("plannerOutputTokens", { count: sample.outputTokens }),
+      sample.reasoningTokens !== undefined && t("plannerReasoningTokens", { count: sample.reasoningTokens }),
+    ].filter(Boolean);
+  }
+  const single = samples.length === 1 ? samples[0] : undefined;
+  const toolTraceId = single?.tools?.active.length && !single.done && !callDetails(single).length
+    ? single.traceId : undefined;
   function renderCall(sample: TokenSpeedEvent) {
     const number = numbers.get(sample)!;
     const traceId = sample.traceId;
-    const content = <span>
-      {(traceId || samples.length > 1) && t("mrTokenSpeedCall", { count: number }) + " · "}
-      {!sample.done && sample.agentPhase === "reasoning"
-        ? t("plannerReasoning") : formatTokenSpeed(t, sample.outputTokensPerSecond, sample.outputSpeedEstimated)}
-      {sample.outputTokens !== undefined && " · " + t("plannerOutputTokens", { count: sample.outputTokens })}
-      {sample.reasoningTokens !== undefined && " · " + t("plannerReasoningTokens", { count: sample.reasoningTokens })}
-    </span>;
+    const details = callDetails(sample);
+    if (traceId || samples.length > 1) details.unshift(t("mrTokenSpeedCall", { count: number }));
+    if (!details.length) return null;
+    const content = <span>{details.join(" · ")}</span>;
     if (!traceId) return <div key={sample.callId}>{content}</div>;
     return <button key={sample.callId} type="button" class="mr-trace-request" aria-haspopup="dialog"
       onClick={() => openTraceModal(traceId)}>
@@ -58,10 +66,12 @@ export function TokenSpeedPanel({ samples, t }: { samples: TokenSpeedEvent[]; t:
     elapsedMs: toolSamples.reduce((sum, activity) => sum + activity.elapsedMs, 0),
     active: toolSamples.flatMap(activity => activity.active),
   } : undefined;
+  const calls = toolTraceId ? [] : visible.map(renderCall);
+  if (!tools && !calls.some(Boolean) && !history.length) return null;
   return (
-    <div class="field-hint mono">
-      {tools && <ToolActivityPanel tools={tools} t={t} />}
-      {visible.map(renderCall)}
+    <div class="mr-token-speed field-hint mono">
+      {tools && <ToolActivityPanel tools={tools} t={t} traceId={toolTraceId} />}
+      {calls}
       {history.length > 0 && <details class="mr-trace-history">
         <summary>{t("mrTraceHistory", { count: history.length })}</summary>
         <div>{history.slice().reverse().map(renderCall)}</div>
@@ -80,21 +90,50 @@ export function finishToolActivity(tools?: ToolActivity): ToolActivity | undefin
   };
 }
 
-export function ToolActivityPanel({ tools, t }: { tools: ToolActivity; t: TranslateFn }) {
+type ToolActivityProps = { tools: ToolActivity; t: TranslateFn; traceId?: string };
+
+export function ToolActivityPanel(props: ToolActivityProps) {
   const [now, setNow] = useState(Date.now);
-  const running = tools.active.length > 0;
+  const running = props.tools.active.length > 0;
   useEffect(() => {
     if (!running) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(timer);
   }, [running]);
-  const seconds = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1);
-  const elapsed = tools.elapsedMs + tools.active.reduce((sum, tool) => sum + Math.max(0, now - tool.startedAt), 0);
+  return renderToolActivity(props, now);
+}
+
+export function renderToolActivity({ tools, t, traceId }: ToolActivityProps, now: number) {
+  const { elapsedMs, groups } = summarizeToolActivity(tools, now);
+  const seconds = (ms: number) => (ms / 1000).toFixed(1);
   return <div class="field-hint" role="status">
-    <div>{t("mrToolActivityTotal", { count: tools.count, seconds: seconds(elapsed) })}</div>
-    {tools.active.map((tool, index) => <div key={`${tool.id}-${index}`}>
-      {t("mrToolActivityRunning", { name: tool.name, seconds: seconds(now - tool.startedAt) })}
-    </div>)}
+    <div>{t("mrToolActivityTotal", { count: tools.count, seconds: seconds(elapsedMs) })}</div>
+    {groups.map(({ name, count, longestMs }, index) => {
+      const label = count > 1
+        ? t("mrToolActivityConcurrent", { name, count, seconds: seconds(longestMs) })
+        : t("mrToolActivityRunning", { name, seconds: seconds(longestMs) });
+      if (!traceId || index > 0) return <div key={name} class="mr-tool-running">{label}</div>;
+      return <button key={name} type="button" class="mr-trace-request mr-tool-running" aria-haspopup="dialog"
+        aria-label={`${t("mrTokenSpeedCall", { count: 1 })} · ${label} · Trace`}
+        onClick={() => openTraceModal(traceId)}>
+        <span>{label}</span>
+        <span class="mr-trace-action">Trace</span>
+      </button>;
+    })}
   </div>;
+}
+
+export function summarizeToolActivity(tools: ToolActivity, now: number) {
+  const byName = new Map<string, { name: string; count: number; longestMs: number }>();
+  let elapsedMs = tools.elapsedMs;
+  for (const { name, startedAt } of tools.active) {
+    const duration = Math.max(0, now - startedAt);
+    elapsedMs += duration;
+    const group = byName.get(name) ?? { name, count: 0, longestMs: 0 };
+    group.count++;
+    group.longestMs = Math.max(group.longestMs, duration);
+    byName.set(name, group);
+  }
+  return { elapsedMs, groups: [...byName.values()] };
 }

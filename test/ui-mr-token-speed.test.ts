@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createTranslator } from "../ui/src/i18n";
-import { finishTokenSpeeds, nextTokenSpeeds, TokenSpeedPanel } from "../ui/src/components/mr/workspace/TokenSpeedPanel";
+import { finishTokenSpeeds, nextTokenSpeeds, renderToolActivity, TokenSpeedPanel } from "../ui/src/components/mr/workspace/TokenSpeedPanel";
 import type { TokenSpeedEvent } from "../ui/src/types/mr-stream";
 
 const call: TokenSpeedEvent = {
@@ -21,14 +21,23 @@ test("reports independent concurrent invocations and keeps final measured speed"
   expect(retry.find(sample => sample.callId === "b")).toEqual(other);
 });
 
-test("renders reliable output speed in both locales and marks missing speed", () => {
+test("renders reliable output speed in both locales and hides unavailable rates without losing traces", () => {
   for (const lang of ["en", "zh-CN"] as const) {
     const t = createTranslator(lang);
     const render = (samples: TokenSpeedEvent[]) => JSON.stringify(TokenSpeedPanel({ samples, t }));
     expect(render([call])).toContain(t("plannerEstimatedOutputSpeed", { count: 40 }));
     expect(render([{ ...call, done: true, outputSpeedEstimated: false }])).toContain(t("plannerOutputSpeed", { count: 40 }));
-    expect(render([{ ...call, outputTokensPerSecond: null }])).toContain("— tok/s");
-    expect(render([{ ...call, outputTokensPerSecond: Infinity }])).toContain("— tok/s");
+    for (const outputTokensPerSecond of [null, Infinity, 0, -1, 10_001]) {
+      const missing = { ...call, outputTokensPerSecond };
+      expect(TokenSpeedPanel({ samples: [missing], t })).toBeNull();
+      const traced = render([{ ...missing, traceId: "test-trace" }]);
+      expect(traced).toContain(t("mrTokenSpeedCall", { count: 1 }));
+      expect(traced).toContain("aria-haspopup");
+      expect(traced).not.toMatch(/tok\/s|—| · /);
+      const withTokens = render([{ ...missing, outputTokens: 12 }]);
+      expect(withTokens).toContain(t("plannerOutputTokens", { count: 12 }));
+      expect(withTokens).not.toContain(" · ");
+    }
     expect(render([call, { ...call, callId: "parallel", outputTokensPerSecond: 55 }])).toContain("55");
   }
 });
@@ -47,4 +56,30 @@ test("keeps independent L1 trace links through completion, retries and interrupt
   expect(stopped.every(sample => sample.done)).toBe(true);
   expect(render(stopped).match(/"aria-haspopup":"dialog"/g)).toHaveLength(3);
   expect(render([call])).not.toContain("aria-haspopup");
+});
+
+test("only a lone unmetered request shares its trace with the active tool row", () => {
+  const tools = { count: 30, elapsedMs: 26_000, active: ["a", "b", "c"].map(id => ({
+    id, name: "search_code", startedAt: 1000,
+  })) };
+  const sample = { ...call, traceId: "trace-1", outputTokensPerSecond: null, tools };
+  for (const lang of ["en", "zh-CN"] as const) {
+    const t = createTranslator(lang);
+    const render = (samples: TokenSpeedEvent[]) => JSON.stringify(TokenSpeedPanel({ samples, t }));
+    const caption = t("mrTokenSpeedCall", { count: 1 });
+    expect(render([sample])).not.toContain(caption);
+    expect(render([sample])).toContain('"traceId":"trace-1"');
+    const row = JSON.stringify(renderToolActivity({ tools, t, traceId: sample.traceId }, 2000));
+    expect(row).toContain(t("mrToolActivityTotal", { count: 30, seconds: "29.0" }));
+    expect(row).toContain("search_code ×3");
+    expect(row).toContain(`"aria-label":"${caption} · `);
+    expect(row).toContain('"aria-haspopup":"dialog"');
+    for (const override of [
+      { outputTokensPerSecond: 20 }, { outputTokens: 0 }, { reasoningTokens: 4 },
+      { agentPhase: "reasoning" as const }, { tools: { ...tools, active: [] } },
+    ]) {
+      expect(render([{ ...sample, ...override }])).toContain(caption);
+    }
+    expect(render([sample, { ...sample, callId: "b", traceId: "trace-2" }]).match(/"aria-haspopup":"dialog"/g)).toHaveLength(2);
+  }
 });

@@ -85,7 +85,7 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
       <progress style={{ width: "100%" }} aria-label={t("plannerLabel")} />
       {Boolean(state.outputChars) && <div class="field-hint">{t("plannerOutputChars", { count: state.outputChars ?? 0 })}</div>}
       <PlannerUsage state={state} t={t} />
-      <div class="field-hint">{formatTokenSpeed(t, state.outputTokensPerSecond, state.outputSpeedEstimated)}</div>
+      <div class="field-hint">{formatTokenSpeed(t, state.outputTokensPerSecond, state.outputSpeedEstimated) ?? t("plannerOutputSpeed", { count: "—" })}</div>
       {state.tools && <ToolActivityPanel tools={state.tools} t={t} />}
       {state.traceId && <TraceLink traceId={state.traceId} />}
       <PlannerElapsed key={state.startedAt} state={state} t={t} />
