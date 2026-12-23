@@ -3,6 +3,10 @@ import { apiFetch, ApiHttpError, readHttpErrorResponse, readNdjsonStream } from 
 export interface TraceSummary {
   id: string;
   runtime: string;
+  provider?: string;
+  title?: string;
+  sessionId?: string;
+  totalFiles?: number;
   model: string;
   status: string;
   startedAt: number;

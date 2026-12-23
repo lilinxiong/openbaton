@@ -3,13 +3,25 @@
 .trace-bar h1, .trace-bar h2 { margin: 0; overflow-wrap: anywhere; }
 .trace-bar h2 { font-size: 17px; }
 .trace-right { margin-left: auto; }
-.trace-layout { display: grid; grid-template-columns: clamp(182px, 21%, 280px) minmax(0, 1fr); gap: 16px; }
+.trace-layout { display: grid; grid-template-columns: clamp(230px, 25%, 320px) minmax(0, 1fr); gap: 16px; }
 .trace-sessions, .trace-detail { min-width: 0; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
 .trace-search { min-width: 0; width: 100%; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-input); color: inherit; }
 .trace-bar .trace-search { flex: 1 1 170px; }
 .trace-list { max-height: 74vh; overflow: auto; }
 .trace-row, .trace-step, .trace-jump { cursor: pointer; font: inherit; color: inherit; text-align: left; background: transparent; border: none; }
-.trace-row { display: grid; width: 100%; gap: 4px; padding: 12px; margin-bottom: 4px; border: 1px solid transparent; border-radius: var(--radius-md); overflow-wrap: anywhere; }
+.trace-session-group { min-width: 0; }
+.trace-session-depth-0 + .trace-session-depth-0 { margin-top: 8px; }
+.trace-session-toggle { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 30px; padding: 5px 8px; background: transparent; border: 0; border-radius: 6px; color: var(--text-secondary); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.trace-session-toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
+.trace-session-depth-0 > .trace-session-toggle { font-weight: 650; color: var(--text-primary); }
+.trace-session-chevron { border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; width: 6px; height: 6px; transform: rotate(-45deg); flex: 0 0 auto; }
+.trace-session-toggle[aria-expanded=true] .trace-session-chevron { transform: rotate(45deg); }
+.trace-session-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.trace-session-count { font-variant-numeric: tabular-nums; font-size: 11px; font-weight: 400; }
+.trace-session-children { margin-left: 11px; padding-left: 6px; border-left: 1px solid var(--border); }
+.trace-row { display: grid; width: 100%; gap: 3px; padding: 8px 9px; margin: 2px 0; border: 1px solid transparent; border-radius: var(--radius-md); overflow-wrap: anywhere; }
+.trace-row strong { font-size: 13px; font-weight: 550; line-height: 1.35; text-align: left; }
+.trace-row .trace-meta { font-size: 11px; }
 .trace-row:hover, .trace-step:hover { background: var(--bg-hover); }
 .trace-row[aria-pressed=true], .trace-view .btn[aria-pressed=true] { border-color: var(--info-border); background: var(--bg-active); color: var(--accent); }
 .trace-dot { display: inline-block; width: 7px; height: 7px; background: var(--danger); border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
@@ -21,6 +33,9 @@
 .trace-jump:hover { text-decoration: underline; }
 .trace-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
 .trace-summary dd { margin: 4px 0 0; overflow-wrap: anywhere; }
+.trace-identifier { grid-column: 1 / -1; }
+.trace-identifier dd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.trace-identifier code { user-select: text; min-width: 0; overflow-wrap: anywhere; }
 .trace-overview, .trace-split { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-surface); overflow: hidden; }
 .trace-overview { padding: 12px 16px; }
 .trace-timeline { margin: 12px 0; font-size: 11px; color: var(--text-secondary); }
@@ -52,10 +67,7 @@
 .trace-preview { font-size: 13px; }
 @container traces (max-width: 870px) {
   .trace-layout { grid-template-columns: minmax(0, 1fr); }
-  .trace-sessions { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: center; }
-  .trace-list { display: flex; gap: 4px; }
-  .trace-row { flex: 0 0 190px; padding: 7px; margin: 0; }
-  .trace-row > * { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .trace-list { max-height: 32vh; }
 }
 @container traces (max-width: 575px) {
   .trace-split, .trace-sessions { grid-template-columns: minmax(0, 1fr); }
