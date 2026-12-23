@@ -27,6 +27,7 @@ export interface TokenSpeedEvent {
   stage: "prefilter" | "review" | "synthesis" | "reconcile";
   engineId: string;
   callId: string;
+  traceId?: string;
   agentPhase?: "reasoning" | "generating";
   outputTokens?: number;
   reasoningTokens?: number;

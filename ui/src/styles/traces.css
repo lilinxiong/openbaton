@@ -1,4 +1,4 @@
-.trace-view { container: traces / inline-size; }
+.trace-view { container: traces / inline-size; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .trace-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-width: 0; }
 .trace-bar h1, .trace-bar h2 { margin: 0; overflow-wrap: anywhere; }
 .trace-bar h2 { font-size: 17px; }
@@ -63,3 +63,20 @@
   .trace-axis span:nth-child(even) { display: none; }
   .trace-step { grid-template-columns: 56px minmax(0, 1fr) auto; }
 }
+.trace-layout.trace-layout-single { grid-template-columns: minmax(0, 1fr); }
+.trace-modal {
+  width: min(1100px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100% - 32px);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  color: var(--text-primary);
+}
+.trace-modal::backdrop { background: rgba(15, 23, 42, 0.48); backdrop-filter: blur(2px); }
+.trace-modal-content { padding: 16px 20px 20px; }

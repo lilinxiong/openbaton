@@ -32,3 +32,19 @@ test("renders reliable output speed in both locales and marks missing speed", ()
     expect(render([call, { ...call, callId: "parallel", outputTokensPerSecond: 55 }])).toContain("55");
   }
 });
+
+test("keeps independent L1 trace links through completion, retries and interrupted streams", () => {
+  const t = createTranslator("zh-CN");
+  const first = { ...call, stage: "prefilter" as const, traceId: crypto.randomUUID() };
+  const second = { ...first, callId: "b", traceId: crypto.randomUUID() };
+  const active = nextTokenSpeeds([first], second);
+  const completed = nextTokenSpeeds(active, { ...first, traceId: undefined, done: true });
+  const retry = nextTokenSpeeds(completed, { ...first, callId: "c", traceId: crypto.randomUUID() });
+  expect(retry.map(sample => sample.traceId)).toEqual([first.traceId, second.traceId, retry[2].traceId]);
+  const render = (samples: TokenSpeedEvent[]) => JSON.stringify(TokenSpeedPanel({ samples, t }));
+  expect(render(retry)).toContain(t("mrTraceHistory", { count: 1 }));
+  const stopped = finishTokenSpeeds(retry);
+  expect(stopped.every(sample => sample.done)).toBe(true);
+  expect(render(stopped).match(/"aria-haspopup":"dialog"/g)).toHaveLength(3);
+  expect(render([call])).not.toContain("aria-haspopup");
+});

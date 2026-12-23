@@ -1,4 +1,5 @@
 /** @jsxImportSource preact */
+import { openTraceModal } from "../../TraceModalRouting";
 import type { ReviewStreamEvent, TranslateFn } from "../../../types";
 import { useEffect, useState } from "preact/hooks";
 import { formatTokenSpeed, finishToolActivity, ToolActivityPanel } from "./TokenSpeedPanel";
@@ -154,7 +155,7 @@ function PlannerElapsed({ state, t }: {
 }
 
 function TraceLink({ traceId }: { traceId: string }) {
-  return <button type="button" class="btn btn-sm" onClick={() => window.dispatchEvent(new CustomEvent("baton:trace", { detail: traceId }))}>Trace ↗</button>;
+  return <button type="button" class="btn btn-sm" aria-haspopup="dialog" onClick={() => openTraceModal(traceId)}>Trace</button>;
 }
 
 function PlannerUsage({ state, t }: {

@@ -1,4 +1,5 @@
 /** @jsxImportSource preact */
+import { openTraceModal } from "../../TraceModalRouting";
 import type { TranslateFn } from "../../../types";
 import { useEffect, useState } from "preact/hooks";
 import type { ToolActivity, TokenSpeedEvent } from "../../../types/mr-stream";
@@ -6,17 +7,17 @@ import type { ToolActivity, TokenSpeedEvent } from "../../../types/mr-stream";
 export function nextTokenSpeeds(previous: TokenSpeedEvent[], event: TokenSpeedEvent): TokenSpeedEvent[] {
   const matchesEngine = (sample: TokenSpeedEvent) =>
     sample.stage === event.stage && sample.engineId === event.engineId;
-  const current = previous.filter(sample => !matchesEngine(sample) || !sample.done || sample.tools !== undefined);
+  const current = previous.filter(sample => !matchesEngine(sample) || !sample.done || sample.tools !== undefined || !!sample.traceId);
   const index = current.findIndex(sample => matchesEngine(sample) && sample.callId === event.callId);
   if (index < 0) current.push(event);
-  else current[index] = { ...event, tools: event.tools ?? current[index].tools };
+  else current[index] = { ...event, traceId: event.traceId ?? current[index].traceId, tools: event.tools ?? current[index].tools };
   return current;
 }
 
 export function finishTokenSpeeds(previous: TokenSpeedEvent[], stage?: TokenSpeedEvent["stage"]): TokenSpeedEvent[] {
   return previous.flatMap(sample => {
     if (sample.done || (stage !== undefined && sample.stage !== stage)) return [sample];
-    return sample.tools ? [{ ...sample, done: true, tools: finishToolActivity(sample.tools) }] : [];
+    return sample.tools || sample.traceId ? [{ ...sample, done: true, tools: finishToolActivity(sample.tools) }] : [];
   });
 }
 
@@ -31,6 +32,26 @@ export function TokenSpeedPanel({ samples, t }: { samples: TokenSpeedEvent[]; t:
   const active = samples.filter(sample => !sample.done);
   const visible = active.length ? active : [...new Map(samples.map(sample => [sample.engineId, sample])).values()];
   if (!visible.length) return null;
+  const numbers = new Map(samples.map((sample, index) => [sample, index + 1]));
+  const shown = new Set(visible);
+  const history = samples.filter(sample => sample.done && sample.traceId && !shown.has(sample));
+  function renderCall(sample: TokenSpeedEvent) {
+    const number = numbers.get(sample)!;
+    const traceId = sample.traceId;
+    const content = <span>
+      {(traceId || samples.length > 1) && t("mrTokenSpeedCall", { count: number }) + " · "}
+      {!sample.done && sample.agentPhase === "reasoning"
+        ? t("plannerReasoning") : formatTokenSpeed(t, sample.outputTokensPerSecond, sample.outputSpeedEstimated)}
+      {sample.outputTokens !== undefined && " · " + t("plannerOutputTokens", { count: sample.outputTokens })}
+      {sample.reasoningTokens !== undefined && " · " + t("plannerReasoningTokens", { count: sample.reasoningTokens })}
+    </span>;
+    if (!traceId) return <div key={sample.callId}>{content}</div>;
+    return <button key={sample.callId} type="button" class="mr-trace-request" aria-haspopup="dialog"
+      onClick={() => openTraceModal(traceId)}>
+      {content}
+      <span class="mr-trace-action">Trace</span>
+    </button>;
+  }
   const toolSamples = samples.flatMap(sample => sample.tools ? [sample.tools] : []);
   const tools = toolSamples.length ? {
     count: toolSamples.reduce((sum, activity) => sum + activity.count, 0),
@@ -40,15 +61,11 @@ export function TokenSpeedPanel({ samples, t }: { samples: TokenSpeedEvent[]; t:
   return (
     <div class="field-hint mono">
       {tools && <ToolActivityPanel tools={tools} t={t} />}
-      {visible.map((sample, index) => (
-        <div key={sample.callId}>
-          {visible.length > 1 && t("mrTokenSpeedCall", { count: index + 1 }) + " · "}
-          {!sample.done && sample.agentPhase === "reasoning"
-            ? t("plannerReasoning") : formatTokenSpeed(t, sample.outputTokensPerSecond, sample.outputSpeedEstimated)}
-          {sample.outputTokens !== undefined && " · " + t("plannerOutputTokens", { count: sample.outputTokens })}
-          {sample.reasoningTokens !== undefined && " · " + t("plannerReasoningTokens", { count: sample.reasoningTokens })}
-        </div>
-      ))}
+      {visible.map(renderCall)}
+      {history.length > 0 && <details class="mr-trace-history">
+        <summary>{t("mrTraceHistory", { count: history.length })}</summary>
+        <div>{history.slice().reverse().map(renderCall)}</div>
+      </details>}
     </div>
   );
 }

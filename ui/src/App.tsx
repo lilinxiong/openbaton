@@ -5,6 +5,8 @@ import { AppSidebar } from "./components/app/AppSidebar";
 import { AppWelcomeScreen } from "./components/app/AppWelcomeScreen";
 import { useBatonAppState } from "./components/app/useBatonAppState";
 import { TraceView } from "./components/TraceView";
+import { TraceModal } from "./components/TraceModal";
+import { listenForTraceModal } from "./components/TraceModalRouting";
 import InsightsView from "./components/InsightsView";
 import { MrWorkspace } from "./components/mr/MrWorkspace";
 import { writeMrViewPrefs } from "./components/mr/viewPrefs";
@@ -214,19 +216,7 @@ export default function App() {
   );
 
   const [traceTarget, setTraceTarget] = useState<string>();
-  useEffect(() => {
-    const openTrace = (event: Event) => {
-      const id = (event as CustomEvent).detail;
-      if (typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) return;
-      setTraceTarget(id);
-      handleSelectTab("__traces__");
-    };
-    window.addEventListener("baton:trace", openTrace);
-    return () => window.removeEventListener("baton:trace", openTrace);
-  }, [handleSelectTab]);
-  useEffect(() => {
-    if (activeTab !== "__traces__") setTraceTarget(undefined);
-  }, [activeTab]);
+  useEffect(() => listenForTraceModal(setTraceTarget), []);
 
   useEffect(() => {
     const onCheckUpdates = () => {
@@ -451,7 +441,7 @@ export default function App() {
               onBanner={showBanner}
             />
           ) : activeTab === "__traces__" ? (
-            <TraceView initialTraceId={traceTarget} token={token} lang={lang} t={t} />
+            <TraceView token={token} lang={lang} t={t} />
           ) : activeTab === "__providers__" ? (
             <ProvidersView
               token={token}
@@ -541,6 +531,7 @@ export default function App() {
         )}
       </div>
 
+      {traceTarget && <TraceModal traceId={traceTarget} token={token} lang={lang} t={t} onClose={() => setTraceTarget(undefined)} />}
       <UnsavedChangesModal
         open={pendingTab !== null}
         saving={saving}

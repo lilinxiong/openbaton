@@ -335,6 +335,7 @@ export const enMr: Record<string, string> = {
   mrReconcileToolSummary: "Reconciliation tool activity",
   mrToolActivityTotal: "Tool calls: {count} · total tool time: {seconds}s",
   mrToolActivityRunning: "Running {name} · {seconds}s",
+  mrTraceHistory: "Earlier request traces ({count})",
   mrTokenSpeedCall: "Call {count}",
   plannerOutputSpeed: "Output speed: {count} tok/s",
   plannerEstimatedOutputSpeed: "Output speed: ≈{count} tok/s",

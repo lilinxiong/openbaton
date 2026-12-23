@@ -164,6 +164,8 @@ coordinator spot-checks.
 
 Open **Agent traces** to inspect a Codex, Claude Agent SDK or Google ADK run. Every invocation through OpenBaton’s agent runner has its own trace, including provider tests and code reviews. Select a run and filter events by tool name, event type or status. For a timeout, check `run.end`, then compare the SDK tool round trip (`tool.*`) with local tool execution (`mcp.*`).
 
+In the MR review funnel, click a request row marked **Trace** to open its live timeline in a dialog. Each concurrent request has its own entry, including L1 prefilter calls. Expand the completed requests to revisit earlier calls. Press Esc to return to the funnel. The dialog and the Agent Trace page share the same viewer.
+
 The timeline follows new events while a run is active. Select a bar or event to inspect its recorded data, then resume following to catch up. Older events load on demand. Open **Trace** from the review planner to distinguish the SDK response from validation and storage. The planner records repairs when a fresh draft omits a dependency list or assigns a file to multiple tasks. The first assignment owns the review and later tasks use the file as context. Missing files, invalid references, empty tasks and dependency cycles still fail validation.
 
 ```bash
@@ -177,7 +179,7 @@ Replace `<id>` with a listed UUID. Omit `--output` to print to stdout. Files are
 
 Recording defaults to on. Set `BATON_TRACE=0` before starting the process to disable it. Local files in `~/.baton/traces/` can include prompts, visible responses, tool inputs and results, usage, retries and errors exposed by the SDK. The recorder masks known credentials and excludes private reasoning blocks. **Check exports before sharing** because they can still contain source code, business data and unrecognized secrets.
 
-Each run is limited to 256 MiB. Check `run.end` for dropped events or truncation. At the next start, cleanup targets 100 files and 1 GiB, preserving recent unfinished runs. A missing end event can also indicate an interrupted process. External host agents launched after a handoff and plain model API requests bypass this recorder.
+Each run is limited to 256 MiB. Check `run.end` for dropped events or truncation. At the next start, cleanup targets 100 files and 1 GiB, preserving recent unfinished runs. A missing end event can also indicate an interrupted process. External host agents launched after a handoff and plain model API requests outside metered reviews bypass this recorder.
 
 ## Local Web UI
 

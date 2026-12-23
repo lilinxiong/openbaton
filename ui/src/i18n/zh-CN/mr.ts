@@ -335,6 +335,7 @@ export const zhCNMr: Record<string, string> = {
   mrReconcileToolSummary: "复核工具调用统计",
   mrToolActivityTotal: "工具调用：{count} 次 · 工具累计耗时：{seconds} 秒",
   mrToolActivityRunning: "正在调用 {name} · {seconds} 秒",
+  mrTraceHistory: "查看此前请求的 Trace（{count}）",
   mrTokenSpeedCall: "请求 {count}",
   plannerOutputSpeed: "输出速度：{count} tok/s",
   plannerEstimatedOutputSpeed: "输出速度：≈{count} tok/s",
