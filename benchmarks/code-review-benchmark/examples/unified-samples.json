@@ -1,0 +1,212 @@
+[
+  {
+    "id": "aacr-v2.1-freecad-19411",
+    "schema_version": "1.0.0",
+    "source": {
+      "dataset": "aacr_bench",
+      "dataset_version": "v2.1",
+      "original_id": "FreeCAD/FreeCAD#19411",
+      "url": "https://github.com/FreeCAD/FreeCAD/pull/19411",
+      "license": "Apache-2.0",
+      "is_synthetic": false
+    },
+    "language": "cpp",
+    "secondary_languages": [],
+    "task_type": "positive",
+    "pr_metadata": {
+      "repo_url": "https://github.com/FreeCAD/FreeCAD",
+      "pr_number": 19411,
+      "pr_category": "Code Refactoring / Architectural Improvement",
+      "base_commit": "a050e422e23ce3eaee960b75ceff236b34f369b9",
+      "head_commit": "0c65673a6fd2421be8fbe613116077120adea068",
+      "changed_lines_count": 862,
+      "created_at": "2025-02-04T19:03:45Z",
+      "merged_at": "2025-03-03T16:37:21Z"
+    },
+    "diff": {
+      "format": "git_commit_range"
+    },
+    "context": {
+      "required_scope": "file",
+      "repo_snapshot_ref": "hf://Alibaba-Aone/aacr-bench-repos"
+    },
+    "golden_comments": [
+      {
+        "comment_id": "aacr-19411-c1",
+        "label": "tp",
+        "location": {
+          "file": "src/Mod/TechDraw/App/DrawProjGroup.cpp",
+          "start_line": 1123,
+          "end_line": 1126,
+          "side": "right"
+        },
+        "message": "Optimization suggestion: `getDirsFromFront(t)` is currently called for every view in the loop. If multiple views share the same `ProjDirection` `t`, this results in redundant calculations. Consider checking if `t` is already in `saveVals` before calling `getDirsFromFront`.",
+        "severity": "medium",
+        "difficulty": "moderate",
+        "context_required": "file",
+        "category": "performance",
+        "producer": {
+          "type": "llm",
+          "name": "Gemini-3-Pro"
+        },
+        "original_metadata": {
+          "category": "Performance",
+          "context": "File Level",
+          "is_ai_comment": true
+        }
+      },
+      {
+        "comment_id": "aacr-19411-c2",
+        "label": "tp",
+        "location": {
+          "file": "src/Mod/TechDraw/App/DrawViewPart.cpp",
+          "start_line": 1300,
+          "end_line": 1303,
+          "side": "right"
+        },
+        "message": "Using separate if statements instead of else-if may evaluate both conditions unnecessarily. Consider using else if to ensure mutual exclusivity.",
+        "severity": "low",
+        "difficulty": "obvious",
+        "context_required": "diff",
+        "category": "performance",
+        "producer": {
+          "type": "llm",
+          "name": "Qwen-Coder-480B"
+        },
+        "original_metadata": {
+          "category": "Performance",
+          "context": "Diff Level",
+          "is_ai_comment": true
+        }
+      }
+    ],
+    "evaluation_hints": {
+      "matching_granularity": "file"
+    }
+  },
+  {
+    "id": "rb-aa-factory-aafactory-prototype-17",
+    "schema_version": "1.0.0",
+    "source": {
+      "dataset": "review_bench",
+      "dataset_version": "full-219",
+      "original_id": "AA-Factory__aafactory-prototype__17",
+      "url": "https://github.com/AA-Factory/aafactory-prototype/pull/17",
+      "license": "MIT",
+      "is_synthetic": false
+    },
+    "language": "python",
+    "secondary_languages": [],
+    "task_type": "mixed",
+    "pr_metadata": {
+      "repo_url": "https://github.com/AA-Factory/aafactory-prototype",
+      "mirror_url": "https://github.com/review-bench/AA-Factory_aafactory-prototype",
+      "pr_number": 17,
+      "title": "Mock test single avatar interaction with elevenlabs and zonos",
+      "linked_issues": [
+        "https://github.com/Reekomer/aafactory/issues/7"
+      ],
+      "pr_category": "Feature",
+      "base_commit": "e7f558c7360abac335af2df22f4ed376992b30ab",
+      "head_commit": "a1978cb75950a879df8805e4a5f373eb6678f6f9"
+    },
+    "diff": {
+      "format": "git_commit_range"
+    },
+    "context": {
+      "required_scope": "repository",
+      "repo_snapshot_ref": "https://github.com/review-bench/AA-Factory_aafactory-prototype"
+    },
+    "golden_comments": [
+      {
+        "comment_id": "rb-17-example-tp",
+        "label": "tp",
+        "location": {
+          "file": "tests/test_avatar_interaction.py",
+          "start_line": 42,
+          "end_line": 48,
+          "side": "right"
+        },
+        "message": "(Illustrative placeholder — replace with exact finding from ReviewBench golden/*.json when running batch converter.)",
+        "severity": "medium",
+        "difficulty": "moderate",
+        "context_required": "file",
+        "category": "testing",
+        "producer": {
+          "type": "human",
+          "name": "review_comment"
+        }
+      }
+    ],
+    "evaluation_hints": {
+      "matching_granularity": "hunk"
+    }
+  },
+  {
+    "id": "kotlinqa-24-async-swallows-ceh",
+    "schema_version": "1.0.0",
+    "source": {
+      "dataset": "jetbrains_kotlin_qa",
+      "dataset_version": "train",
+      "original_id": "row_24",
+      "url": "https://huggingface.co/datasets/JetBrains/Kotlin_QA",
+      "license": "Apache-2.0",
+      "is_synthetic": true
+    },
+    "language": "kotlin",
+    "secondary_languages": [],
+    "task_type": "positive",
+    "pr_metadata": {
+      "title": "Add background sync action with CoroutineExceptionHandler",
+      "pr_category": "Feature",
+      "changed_lines_count": 18
+    },
+    "diff": {
+      "format": "unified_diff",
+      "unified_diff": "--- /dev/null\n+++ b/src/main/kotlin/sync/ComponentWithScope.kt\n@@ -0,0 +1,18 @@\n+package sync\n+\n+import kotlinx.coroutines.*\n+\n+class ComponentWithScope(dispatcher: CoroutineDispatcher = Dispatchers.Default) {\n+    private val exceptionHandler = CoroutineExceptionHandler { _, e ->\n+        println(\"[ERROR] ${e.message}\")\n+    }\n+\n+    private val scope = CoroutineScope(SupervisorJob() + dispatcher + exceptionHandler)\n+\n+    fun action() = scope.async {\n+        launch {\n+            throw UnsupportedOperationException(\"Ouch!\")\n+        }\n+    }\n+}\n",
+      "files": [
+        {
+          "path": "src/main/kotlin/sync/ComponentWithScope.kt",
+          "status": "added",
+          "additions": 18,
+          "deletions": 0
+        }
+      ]
+    },
+    "context": {
+      "required_scope": "spec_or_runtime",
+      "domain_notes": "Caller invokes `component.action()` in fire-and-forget fashion without calling `.await()`."
+    },
+    "golden_comments": [
+      {
+        "comment_id": "kotlinqa-24-c1",
+        "label": "tp",
+        "location": {
+          "file": "src/main/kotlin/sync/ComponentWithScope.kt",
+          "start_line": 12,
+          "end_line": 16,
+          "side": "right"
+        },
+        "message": "`CoroutineExceptionHandler` will NOT be invoked here. Because `action()` uses `scope.async` as the root coroutine builder, `async` captures all uncaught exceptions (including those from child `launch` coroutines) into the returned `Deferred` object rather than delegating them to `CoroutineExceptionHandler`. If callers never call `.await()`, the exception is silently swallowed.",
+        "suggested_fix": "Use `scope.launch { ... }` instead of `scope.async { ... }` for fire-and-forget work, or require callers to `.await()` and handle exceptions explicitly.",
+        "severity": "high",
+        "difficulty": "deep",
+        "context_required": "spec_or_runtime",
+        "category": "concurrency_lifecycle",
+        "producer": {
+          "type": "expert_qa",
+          "name": "JetBrains/Kotlin_QA"
+        },
+        "original_metadata": {
+          "row_idx": 24,
+          "original_question": "Will this code invoke the CoroutineExceptionHandler?"
+        }
+      }
+    ],
+    "evaluation_hints": {
+      "matching_granularity": "hunk",
+      "must_catch_ids": ["kotlinqa-24-c1"],
+      "judge_rubric": "Reviewer must identify that root `async` captures exceptions inside `Deferred` and bypasses `CoroutineExceptionHandler`, leading to silent failure when `.await()` is not called."
+    }
+  }
+]

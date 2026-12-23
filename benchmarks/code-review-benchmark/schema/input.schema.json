@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenBaton blind review input v1, one object per line",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "language", "diff", "context"],
+  "properties": {
+    "id": {"type":"string", "pattern":"^cr-[0-9a-f]{20}$"},
+    "language": {"type":"string","minLength":1},
+    "diff": {
+      "type":"object", "additionalProperties":false, "required":["format","unified_diff"],
+      "properties": {
+        "format":{"const":"unified_diff"},
+        "unified_diff":{"type":"string","minLength":1}
+      }
+    },
+    "context": {
+      "type":"object","additionalProperties":false,"required":["required_scope"],
+      "properties": {
+        "required_scope":{"enum":["diff","spec_or_runtime"]},
+        "domain_notes":{"type":"string","minLength":1}
+      }
+    }
+  }
+}

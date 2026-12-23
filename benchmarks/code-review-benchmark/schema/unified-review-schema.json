@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/schemas/unified-code-review-benchmark.v1.schema.json",
+  "title": "Unified Code Review Benchmark Task",
+  "description": "Unified schema normalizing repository-level PR benchmarks (AACR-Bench, ReviewBench) and adapted language-pitfall QA sets (JetBrains/Kotlin_QA) into a single code review evaluation format.",
+  "type": "object",
+  "required": [
+    "id",
+    "schema_version",
+    "source",
+    "language",
+    "task_type",
+    "diff",
+    "context",
+    "golden_comments"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Globally unique task identifier, e.g. 'aacr-v2.1-freecad-19411', 'rb-aafactory-17', 'kotlinqa-24'."
+    },
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "source": {
+      "type": "object",
+      "required": ["dataset", "is_synthetic"],
+      "properties": {
+        "dataset": {
+          "type": "string",
+          "enum": [
+            "aacr_bench",
+            "review_bench",
+            "jetbrains_kotlin_qa",
+            "martian_code_review_bench",
+            "github_codereview",
+            "custom"
+          ]
+        },
+        "dataset_version": {
+          "type": "string",
+          "description": "e.g. 'v2.1', 'full-219', 'test-25', 'train'."
+        },
+        "original_id": {
+          "type": "string",
+          "description": "Original PR key or row index in the source dataset."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri"
+        },
+        "license": {
+          "type": "string",
+          "description": "e.g. 'Apache-2.0', 'MIT'."
+        },
+        "is_synthetic": {
+          "type": "boolean",
+          "description": "False for real-world PRs (AACR-Bench / ReviewBench); true for QA-adapted synthetic diffs (Kotlin_QA)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "language": {
+      "type": "string",
+      "enum": [
+        "c",
+        "cpp",
+        "csharp",
+        "go",
+        "java",
+        "javascript",
+        "kotlin",
+        "php",
+        "python",
+        "ruby",
+        "rust",
+        "shell",
+        "swift",
+        "typescript",
+        "jupyter_notebook", "hcl", "dart", "powershell", "go_template", "unknown",
+        "other"
+      ]
+    },
+    "secondary_languages": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": []
+    },
+    "task_type": {
+      "type": "string",
+      "enum": ["positive", "negative", "mixed"],
+      "description": "'positive': contains real defects (TP); 'negative': clean PR with 0 TPs to measure false-positive rate; 'mixed': contains both TP and labeled FP comments."
+    },
+    "pr_metadata": {
+      "type": "object",
+      "properties": {
+        "repo_url": { "type": "string" },
+        "mirror_url": {
+          "type": "string",
+          "description": "Pinned mirror URL (e.g. ReviewBench mirror or HuggingFace repo snapshot)."
+        },
+        "pr_number": { "type": "integer" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "linked_issues": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "pr_category": {
+          "type": "string",
+          "description": "e.g. 'Feature', 'Bug fix', 'Code Refactoring / Architectural Improvement'."
+        },
+        "base_commit": { "type": "string" },
+        "head_commit": { "type": "string" },
+        "changed_lines_count": { "type": "integer", "minimum": 0 },
+        "created_at": { "type": "string" },
+        "merged_at": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "diff": {
+      "type": "object",
+      "required": ["format"],
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": ["git_commit_range", "unified_diff", "snippet"],
+          "description": "Use 'git_commit_range' for full-repo benchmarks (base..head), 'unified_diff' for self-contained patches, or 'snippet' for minimal adapted cases."
+        },
+        "unified_diff": {
+          "type": "string",
+          "description": "Standard unified diff text (optional when resolvable from base_commit..head_commit)."
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path"],
+            "properties": {
+              "path": { "type": "string" },
+              "status": {
+                "type": "string",
+                "enum": ["added", "modified", "deleted", "renamed"]
+              },
+              "additions": { "type": "integer", "minimum": 0 },
+              "deletions": { "type": "integer", "minimum": 0 },
+              "patch": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "required": ["required_scope"],
+      "properties": {
+        "required_scope": {
+          "type": "string",
+          "enum": ["diff", "file", "repository", "spec_or_runtime"],
+          "description": "Maximum context depth required to solve the hardest TP in this task."
+        },
+        "repo_snapshot_ref": {
+          "type": "string",
+          "description": "Reference to offline repo archive or Docker image if full-repo checkout is needed."
+        },
+        "surrounding_files": {
+          "type": "array",
+          "description": "Optional inline context files for lightweight or synthetic tasks.",
+          "items": {
+            "type": "object",
+            "required": ["path", "content"],
+            "properties": {
+              "path": { "type": "string" },
+              "role": {
+                "type": "string",
+                "enum": ["target_file_before", "target_file_after", "caller", "callee", "type_definition", "test"]
+              },
+              "content": { "type": "string" }
+            },
+            "additionalProperties": false
+          }
+        },
+        "domain_notes": {
+          "type": "string",
+          "description": "Optional business/runtime constraints (e.g. Android Compose lifecycle, Kotlin Coroutines structured concurrency)."
+        }
+      },
+      "additionalProperties": false
+    },
+    "golden_comments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "comment_id",
+          "label",
+          "location",
+          "message",
+          "severity",
+          "difficulty",
+          "context_required",
+          "category"
+        ],
+        "properties": {
+          "comment_id": { "type": "string" },
+          "label": {
+            "type": "string",
+            "enum": ["tp", "fp"],
+            "description": "'tp': valid issue the reviewer should report; 'fp': known false positive / noise."
+          },
+          "location": {
+            "type": "object",
+            "required": ["file", "side"],
+            "properties": {
+              "file": { "type": "string" },
+              "start_line": { "type": "integer", "minimum": 1 },
+              "end_line": { "type": "integer", "minimum": 1 },
+              "side": {
+                "type": "string",
+                "enum": ["right", "left", "file"],
+                "description": "'right' = head/new code; 'left' = base/deleted code; 'file' = file-level comment."
+              }
+            },
+            "additionalProperties": false
+          },
+          "message": {
+            "type": "string",
+            "description": "Normalized Golden Review Comment describing the issue and why it matters."
+          },
+          "suggested_fix": {
+            "type": "string",
+            "description": "Optional recommended code fix or explanation of how to resolve the issue."
+          },
+          "severity": {
+            "type": "string",
+            "enum": ["critical", "high", "medium", "low", "nit"],
+            "description": "Impact severity if merged unfixed."
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": ["obvious", "moderate", "deep"],
+            "description": "'obvious': visible from diff syntax/local logic; 'moderate': requires file context or language-specific semantics; 'deep': requires cross-file tracing, concurrency/lifecycle analysis, or subtle contract reasoning."
+          },
+          "context_required": {
+            "type": "string",
+            "enum": ["diff", "file", "repository", "spec_or_runtime"]
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "correctness",
+              "concurrency_lifecycle",
+              "security",
+              "performance",
+              "reliability",
+              "api_architecture",
+              "maintainability",
+              "testing",
+              "documentation",
+              "accessibility",
+              "other",
+              "idiomatic_style"
+            ]
+          },
+          "producer": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["human", "llm", "tool", "expert_qa"]
+              },
+              "name": { "type": "string" }
+            },
+            "additionalProperties": false
+          },
+          "original_metadata": {
+            "type": "object",
+            "description": "Lossless bag for source-specific fields (e.g. AACR 'source_model', ReviewBench 'producer', Kotlin_QA 'Question')."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "evaluation_hints": {
+      "type": "object",
+      "properties": {
+        "matching_granularity": {
+          "type": "string",
+          "enum": ["line", "hunk", "file"],
+          "default": "file"
+        },
+        "must_catch_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "judge_rubric": {
+          "type": "string",
+          "description": "Optional custom criteria for LLM-as-a-Judge semantic matching."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}
