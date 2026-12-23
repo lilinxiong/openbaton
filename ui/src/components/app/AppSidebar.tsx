@@ -11,6 +11,7 @@ import { normalizeCliProfile } from "../WorkspaceView";
 import {
   AboutNavIcon,
   InsightsNavIcon,
+  TraceNavIcon,
   MrNavIcon,
   PluginsNavIcon,
   ProvidersNavIcon,
@@ -112,6 +113,18 @@ export function AppSidebar({
           <span class="nav-item-main">
             <MrNavIcon />
             <span class="nav-item-label">{t("navCodeReview")}</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          class={`nav-item ${activeTab === "__traces__" ? "active" : ""}`}
+          data-nav="__traces__"
+          onClick={() => onSelectTab("__traces__")}
+        >
+          <span class="nav-item-main">
+            <TraceNavIcon />
+            <span class="nav-item-label">{t("navTraces")}</span>
           </span>
         </button>
 

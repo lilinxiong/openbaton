@@ -67,6 +67,9 @@ function normalizeTabAlias(raw: string): string {
       return "__providers__";
     case "plugins":
       return "__plugins__";
+    case "traces":
+    case "trace":
+      return "__traces__";
     case "insights":
       return "__insights__";
     case "settings":
@@ -375,6 +378,7 @@ export function useBatonAppState() {
       const candidate = normalizeTabAlias(rawTab);
       const resolvedTab =
         candidate === "__insights__" ||
+        candidate === "__traces__" ||
         candidate === "__mr__" ||
         candidate === "__providers__" ||
         candidate === "__plugins__" ||
@@ -388,6 +392,7 @@ export function useBatonAppState() {
       if (
         payload.initialized &&
         resolvedTab !== "__insights__" &&
+        resolvedTab !== "__traces__" &&
         resolvedTab !== "__mr__" &&
         resolvedTab !== "__providers__" &&
         resolvedTab !== "__plugins__" &&
@@ -528,6 +533,7 @@ export function useBatonAppState() {
       persistTab(tab);
       if (
         tab !== "__insights__" &&
+        tab !== "__traces__" &&
         tab !== "__mr__" &&
         tab !== "__providers__" &&
         tab !== "__plugins__" &&

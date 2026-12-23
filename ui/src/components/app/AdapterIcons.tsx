@@ -105,3 +105,11 @@ export function AboutNavIcon() {
     </svg>
   );
 }
+
+export function TraceNavIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <path d="M2 3V13M5 4H13M7 8H14M5 12H10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+    </svg>
+  );
+}

@@ -60,6 +60,8 @@ const UI_TAB_ALIASES: Record<string, string> = {
   providers: "__providers__",
   plugins: "__plugins__",
   insights: "__insights__",
+  traces: "__traces__",
+  trace: "__traces__",
   settings: "__settings__",
   about: "__about__",
 };

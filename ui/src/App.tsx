@@ -4,6 +4,7 @@ import { AboutView } from "./components/AboutView";
 import { AppSidebar } from "./components/app/AppSidebar";
 import { AppWelcomeScreen } from "./components/app/AppWelcomeScreen";
 import { useBatonAppState } from "./components/app/useBatonAppState";
+import { TraceView } from "./components/TraceView";
 import InsightsView from "./components/InsightsView";
 import { MrWorkspace } from "./components/mr/MrWorkspace";
 import { writeMrViewPrefs } from "./components/mr/viewPrefs";
@@ -160,7 +161,8 @@ export default function App() {
           !initialized ||
           activeTabRef.current === "__mr__" ||
           activeTabRef.current === "__providers__" ||
-          activeTabRef.current === "__plugins__"
+          activeTabRef.current === "__plugins__" ||
+          activeTabRef.current === "__traces__"
         ) {
           return;
         }
@@ -433,6 +435,8 @@ export default function App() {
               }}
               onBanner={showBanner}
             />
+          ) : activeTab === "__traces__" ? (
+            <TraceView token={token} lang={lang} t={t} />
           ) : activeTab === "__providers__" ? (
             <ProvidersView
               token={token}
@@ -494,7 +498,7 @@ export default function App() {
           ) : null}
         </main>
 
-        {activeTab !== "__about__" && activeTab !== "__mr__" && activeTab !== "__providers__" && activeTab !== "__plugins__" && (
+        {activeTab !== "__about__" && activeTab !== "__mr__" && activeTab !== "__providers__" && activeTab !== "__plugins__" && activeTab !== "__traces__" && (
         <footer class="sticky-footer">
           <div class="footer-status">
             {dirty ? (

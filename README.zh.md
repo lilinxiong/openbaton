@@ -114,12 +114,29 @@ baton guard --brief brief.json --cwd . --base HEAD --json
 
 无违规时退出码为 `0`，存在违规时退出码为 `2`（并在 stdout 输出完整 JSON 详情），便于在 Hook、worker 自检或主 agent 抽检时直接阻断。
 
+## Agent Trace
+
+在 **Agent Trace** 中查看通过 OpenBaton 通用 Agent 入口执行的 Codex、Claude Agent SDK 和 Google ADK 调用。每次执行单独记录，覆盖供应商测试、代码审查等场景。选中会话后，可按工具名、事件类型或状态筛选。排查超时时先看 `run.end`，再对比 SDK 工具调用（`tool.*`）和本地工具执行（`mcp.*`）的耗时。
+
+```bash
+baton ui --tab traces
+baton trace list --json
+baton trace export <id> --format jsonl --output run.jsonl
+baton trace export <id> --format perfetto --output run.trace.json
+```
+
+将 `<id>` 替换成列表中的 UUID。省略 `--output` 时输出到终端，指定文件时不会覆盖已有文件。JSONL 保留带时间戳的事件，时间线 JSON 可在 Perfetto 中打开。
+
+默认开启记录，启动进程前设置 `BATON_TRACE=0` 可关闭。文件保存在 `~/.baton/traces/`，可包含提示词、可见回复、工具参数与结果，以及 SDK 提供的用量、重试和错误信息。记录器会遮蔽已知凭据并排除内部推理块。**分享前请检查文件**，其中仍可能包含源码、业务数据和未识别的敏感信息。
+
+单次最多记录 256 MiB，丢弃或截断情况可查看 `run.end`。下次执行时按 100 份和 1 GiB 的目标清理历史，保留近期未结束的记录。进程意外退出也可能导致缺少结束事件。由外部宿主接手执行的子任务和普通模型 API 请求不经过此记录器。
+
 ## 本地配置与效能面板（Web UI）
 
 运行以下命令打开本地配置中心与效能洞察面板：
 
 ```bash
-baton ui [--tab mr|providers|plugins|insights|settings|about] [--mr <url>]
+baton ui [--tab mr|providers|plugins|insights|traces|settings|about] [--mr <url>]
 # 或
 baton config --ui
 ```

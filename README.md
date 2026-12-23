@@ -160,12 +160,29 @@ Exit code is `0` when clean and `2` when violations are found (with full JSON
 details on stdout), making it easy to invoke from hooks, worker self-checks, or
 coordinator spot-checks.
 
+## Agent traces
+
+Open **Agent traces** to inspect a Codex, Claude Agent SDK or Google ADK run. Every invocation through OpenBaton’s agent runner has its own trace, including provider tests and code reviews. Select a run and filter events by tool name, event type or status. For a timeout, check `run.end`, then compare the SDK tool round trip (`tool.*`) with local tool execution (`mcp.*`).
+
+```bash
+baton ui --tab traces
+baton trace list --json
+baton trace export <id> --format jsonl --output run.jsonl
+baton trace export <id> --format perfetto --output run.trace.json
+```
+
+Replace `<id>` with a listed UUID. Omit `--output` to print to stdout. Files are created without overwriting existing exports. JSONL contains timestamped events. Open the timeline JSON in Perfetto.
+
+Recording defaults to on. Set `BATON_TRACE=0` before starting the process to disable it. Local files in `~/.baton/traces/` can include prompts, visible responses, tool inputs and results, usage, retries and errors exposed by the SDK. The recorder masks known credentials and excludes private reasoning blocks. **Check exports before sharing** because they can still contain source code, business data and unrecognized secrets.
+
+Each run is limited to 256 MiB. Check `run.end` for dropped events or truncation. At the next start, cleanup targets 100 files and 1 GiB, preserving recent unfinished runs. A missing end event can also indicate an interrupted process. External host agents launched after a handoff and plain model API requests bypass this recorder.
+
 ## Local Web UI
 
 Launch the local configuration and Insights dashboard:
 
 ```bash
-baton ui [--tab mr|providers|plugins|insights|settings|about] [--mr <url>]
+baton ui [--tab mr|providers|plugins|insights|traces|settings|about] [--mr <url>]
 # or
 baton config --ui
 ```

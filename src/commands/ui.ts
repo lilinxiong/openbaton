@@ -12,6 +12,7 @@ import type {
   CheckForUpdateOptions,
   UpdateCheckResult,
 } from "../lib/self-update.js";
+import { registerTraceRoutes } from "./ui-routes/traces.js";
 import { registerMrRoutes } from "./ui-mr-routes.js";
 import { createPluginsRouteHandler } from "./ui-plugins-routes.js";
 import {
@@ -190,6 +191,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
   });
 
   registerCoreApiRoutes(app, coreDeps);
+  registerTraceRoutes(app, env);
   registerCliAndUpdateRoutes(app, {
     cwd,
     env,
