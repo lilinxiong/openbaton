@@ -14,11 +14,11 @@ export async function probeAgent(provider: ApiProviderConfig, apiKey: string, mo
   config?: Config, runner?: AgentRunner, opts: { env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {}) {
   return withProviderSlot({
     providerId: provider.id, limit: provider.max_concurrency, env: opts.env, signal: opts.signal,
-  }, () => probeAgentUnlocked(provider, apiKey, model, config, runner, opts.signal));
+  }, () => probeAgentUnlocked(provider, apiKey, model, config, runner, opts.signal, opts.env));
 }
 
 async function probeAgentUnlocked(provider: ApiProviderConfig, apiKey: string, model: string,
-  config?: Config, runner?: AgentRunner, externalSignal?: AbortSignal) {
+  config?: Config, runner?: AgentRunner, externalSignal?: AbortSignal, env?: NodeJS.ProcessEnv) {
   const start = Date.now();
   const fail = (error: string) => ({ ok: false, error, message: error, latencyMs: Date.now() - start });
   const runtime = provider.agent_runtime;
@@ -43,6 +43,8 @@ async function probeAgentUnlocked(provider: ApiProviderConfig, apiKey: string, m
       const invoke: AgentRunner = runner ?? (request => runAgent(runtime, request));
       const answer = await invoke({
         apiKey, baseUrl: provider.base_url, model, signal, maxTurns: 4,
+        traceEnv: env, onTraceStart: server.setTrace,
+        traceContext: { stage: "probe", engineId: "provider:" + provider.id, timeoutMs: 60_000 },
         authMode: runtime === "claude" ? provider.anthropic_auth : undefined,
         mcp: { url: server.url, token: server.token, tools: server.tools },
         system: "Test the read_file tool. Return only the file contents.",

@@ -74,11 +74,31 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
       });
       for await (const message of session) {
         request.signal.throwIfAborted();
+        if (message.type === "system" && message.subtype === "api_retry") {
+          request.trace?.event("sdk.retry", {
+            attempt: message.attempt, maxRetries: message.max_retries, delayMs: message.retry_delay_ms,
+            status: message.error_status, error: message.error, noResponse: message.no_response,
+          });
+        } else if (message.type === "rate_limit_event") {
+          request.trace?.event("sdk.rate_limit", { ...message.rate_limit_info });
+        }
         if (message.type === "stream_event") {
           const event = message.event;
+          if (event.type === "message_start") {
+            request.trace?.event("turn.start", { id: event.message.id, model: event.message.model });
+            request.trace?.event("usage", { ...event.message.usage });
+          } else if (event.type === "message_delta") {
+            request.trace?.event("usage", { ...event.usage });
+            request.trace?.event("turn.update", { stopReason: event.delta.stop_reason });
+          } else if (event.type === "message_stop") {
+            request.trace?.event("turn.end", { status: "completed" });
+          }
           if (event.type === "content_block_delta") {
             const delta = event.delta;
-            if (delta.type === "text_delta" && delta.text) request.onTextDelta?.(delta.text);
+            if (delta.type === "text_delta" && delta.text) {
+              request.trace?.event("text.delta", { index: event.index, text: delta.text });
+              request.onTextDelta?.(delta.text);
+            }
             if ((delta.type === "text_delta" && delta.text) ||
                 (delta.type === "thinking_delta" && delta.thinking) ||
                 (delta.type === "input_json_delta" && delta.partial_json)) {
@@ -95,7 +115,37 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
             message.message.content.some((block: { type: string }) => block.type === "tool_result")) {
           request.onActivity?.();
         }
+        if (message.type === "system" && message.subtype === "init") {
+          request.trace?.event("thread.start", { id: message.session_id, model: message.model });
+        }
+        if (message.type === "assistant") {
+          if (message.error) request.trace?.event("sdk.error", { error: message.error });
+          request.trace?.event("usage", { ...message.message.usage });
+          for (const block of message.message.content) {
+            if (block.type === "text" && block.text) {
+              request.trace?.event("text.complete", { id: message.message.id, text: block.text });
+            }
+            if (block.type === "tool_use") {
+              request.trace?.event("tool.start", { id: block.id, name: block.name, arguments: block.input });
+            }
+          }
+        } else if (message.type === "user" && Array.isArray(message.message.content)) {
+          for (const block of message.message.content) {
+            if (block.type === "tool_result") {
+              request.trace?.event("tool.end", {
+                id: block.tool_use_id, status: block.is_error ? "failed" : "completed", result: block.content,
+              });
+            }
+          }
+        }
         if (message.type !== "result") continue;
+        request.trace?.event("usage", {
+          ...message.usage, modelUsage: message.modelUsage, costUsd: message.total_cost_usd, total: true,
+        });
+        request.trace?.event("turn.result", {
+          status: message.subtype, durationMs: message.duration_ms, numTurns: message.num_turns,
+          ...(message.subtype !== "success" ? { errors: message.errors } : {}),
+        });
         if (message.subtype !== "success" || message.is_error) {
           throw new Error(`Claude agent failed (${message.subtype})`);
         }

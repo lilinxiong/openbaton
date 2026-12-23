@@ -76,17 +76,36 @@ export function createCodexRunner(createClient: (options: ConstructorParameters<
       let answer = "";
       let completed = false;
       let toolCalls = 0;
+      const tracedTools = new Set<string>();
       const activity = new Map<string, string>();
       for await (const event of events) {
         request.signal.throwIfAborted();
-        if (event.type === "turn.failed") throw new Error(event.error.message);
-        if (event.type === "error") throw new Error(event.message);
+        if (event.type === "thread.started") request.trace?.event("thread.start", { id: event.thread_id });
+        if (event.type === "turn.started") request.trace?.event("turn.start", {});
+        if (event.type === "turn.failed") {
+          request.trace?.event("turn.end", { status: "failed", error: event.error.message });
+          throw new Error(event.error.message);
+        }
+        if (event.type === "error") {
+          request.trace?.event("sdk.error", { error: event.message });
+          throw new Error(event.message);
+        }
         if (event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") {
           const item = event.item;
           if (item.type === "command_execution" || item.type === "file_change" || item.type === "web_search" || item.type === "collab_tool_call") {
             throw new Error(`Codex review attempted a prohibited operation: ${item.type}`);
           }
           if (item.type === "mcp_tool_call") {
+            if (!tracedTools.has(item.id)) {
+              tracedTools.add(item.id);
+              request.trace?.event("tool.start", { id: item.id, name: item.tool, arguments: item.arguments });
+            }
+            if (event.type === "item.completed") {
+              request.trace?.event("tool.end", {
+                id: item.id, name: item.tool, status: item.status,
+                result: item.result?.content, structuredContent: item.result?.structured_content, error: item.error?.message,
+              });
+            }
             if (item.server !== "baton_review" || !request.mcp?.tools.includes(item.tool)) {
               throw new Error("Codex review attempted a prohibited MCP tool");
             }
@@ -100,17 +119,28 @@ export function createCodexRunner(createClient: (options: ConstructorParameters<
           if (progress && activity.get(item.id) !== progress) {
             if (item.type === "agent_message") {
               const previous = activity.get(item.id) ?? "";
-              if (progress.startsWith(previous)) request.onTextDelta?.(progress.slice(previous.length));
+              if (progress.startsWith(previous)) {
+                const delta = progress.slice(previous.length);
+                request.trace?.event("text.delta", { id: item.id, phase: item.phase, text: delta });
+                request.onTextDelta?.(delta);
+              }
             }
             activity.set(item.id, progress);
             request.onActivity?.();
+          }
+          if (event.type === "item.completed" && item.type === "agent_message") {
+            request.trace?.event("text.complete", { id: item.id, phase: item.phase, text: item.text });
           }
           if (event.type === "item.completed" && item.type === "agent_message" &&
               (!item.phase || item.phase === "final_answer")) {
             answer = item.text;
           }
         }
-        if (event.type === "turn.completed") completed = true;
+        if (event.type === "turn.completed") {
+          completed = true;
+          request.trace?.event("usage", { ...event.usage });
+          request.trace?.event("turn.end", { status: "completed" });
+        }
       }
       request.signal.throwIfAborted();
       if (!completed || !answer.trim()) throw new Error("Codex review returned no completed response");

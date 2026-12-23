@@ -18,7 +18,7 @@ export async function invokeAgentReview(
     ? await (await import("../../agent/mcp.js")).startReviewMcp({
       repoDir, headSha, baseSha, signal,
       telemetry: {
-        runtime, env: options.env, engineId: options.engine.id, stage: options.reviewStage,
+        runtime, env: options.env, engineId: options.engine?.id, stage: options.reviewStage,
         reviewCallId: options.reviewCallId, onToolActivity: options.onToolActivity,
       },
     })
@@ -27,6 +27,12 @@ export async function invokeAgentReview(
     const ndjson = options.outputMode === "ndjson";
     const request: AgentRequest = {
       ...connection, signal, prompt: options.userPrompt,
+      traceEnv: options.env,
+      onTraceStart: server?.setTrace,
+      traceContext: {
+        engineId: options.engine?.id, stage: options.reviewStage, callId: options.reviewCallId,
+        headSha, baseSha, timeoutMs: deadline ? options.totalTimeoutMs || timeoutMs : undefined,
+      },
       onActivity: options.onActivity,
       onTextDelta: options.onMeterText,
       system: [

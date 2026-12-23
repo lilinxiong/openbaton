@@ -1,3 +1,5 @@
+import type { TraceRecorder } from "../trace/index.js";
+
 export interface AgentRequest {
   model: string;
   apiKey: string;
@@ -11,6 +13,10 @@ export interface AgentRequest {
   onTextDelta?: (chunk: string) => void;
   onText?: (chunk: string) => void;
   maxTurns?: number;
+  traceContext?: Record<string, unknown>;
+  traceEnv?: NodeJS.ProcessEnv;
+  trace?: TraceRecorder;
+  onTraceStart?: (trace: TraceRecorder) => void;
 }
 
 export type AgentRunner = (request: AgentRequest) => Promise<string>;

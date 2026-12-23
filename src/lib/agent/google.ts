@@ -63,6 +63,8 @@ export const runGoogle: AgentRunner = async (request) => {
   const runner = new InMemoryRunner({ agent, appName: "openbaton" });
   try {
     const session = await runner.sessionService.createSession({ appName: runner.appName, userId: "local" });
+    request.trace?.event("thread.start", { id: session.id });
+    request.trace?.event("turn.start", {});
     let result = "";
     for await (const event of runner.runAsync({
       userId: session.userId,
@@ -73,13 +75,35 @@ export const runGoogle: AgentRunner = async (request) => {
       abortSignal: signal,
     })) {
       signal.throwIfAborted();
-      if (event.errorCode || event.errorMessage) throw new Error(`Google agent failed (${event.errorCode ?? "unknown"})`);
+      if (event.usageMetadata) request.trace?.event("usage", { ...event.usageMetadata });
+      if (!event.partial) {
+        for (const part of event.content?.parts ?? []) {
+          if (event.author === agent.name && !part.thought && part.text) {
+            request.trace?.event("text.complete", { id: event.id, text: part.text });
+          }
+          if (part.functionCall) {
+            const call = part.functionCall;
+            request.trace?.event("tool.start", { id: call.id, name: call.name, arguments: call.args });
+          }
+          if (part.functionResponse) {
+            const response = part.functionResponse;
+            request.trace?.event("tool.end", { id: response.id, name: response.name, result: response.response });
+          }
+        }
+      }
+      if (event.errorCode || event.errorMessage) {
+        request.trace?.event("sdk.error", { code: event.errorCode, error: event.errorMessage });
+        throw new Error(`Google agent failed (${event.errorCode ?? "unknown"})`);
+      }
       if (event.content?.parts?.some(part => part.text || part.functionCall || part.functionResponse)) {
         request.onActivity?.();
       }
       if (event.author === agent.name && event.partial) {
         for (const part of event.content?.parts ?? []) {
-          if (!part.thought && part.text) request.onTextDelta?.(part.text);
+          if (!part.thought && part.text) {
+            request.trace?.event("text.delta", { id: event.id, text: part.text });
+            request.onTextDelta?.(part.text);
+          }
         }
       }
       if (event.author !== agent.name || event.partial || !isFinalResponse(event)) continue;
@@ -87,6 +111,7 @@ export const runGoogle: AgentRunner = async (request) => {
     }
     signal.throwIfAborted();
     if (!result.trim()) throw new Error("Google agent returned an empty response");
+    request.trace?.event("turn.end", { status: "completed" });
     request.onText?.(result);
     return result;
   } catch (error) {

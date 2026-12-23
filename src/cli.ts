@@ -7,6 +7,7 @@ import { runConfig } from "./commands/config.js";
 import { runHost } from "./commands/host.js";
 import { initProject } from "./commands/init.js";
 import { runMr } from "./commands/mr.js";
+import { runTrace } from "./commands/trace.js";
 import { runUi, type UiCommandOptions } from "./commands/ui.js";
 import { runUninstall } from "./commands/uninstall.js";
 import { runUpdate, type UpdateCommandOptions } from "./commands/update.js";
@@ -85,6 +86,8 @@ Usage:
                --status completed|checkpoint|needs_decision|stalled|blocked|failed --text TEXT [--json]
   baton status [--host HOST] [--limit N | --handle H] [--full] [--json]
   baton observe --file FILE [--file FILE ...] [--json]
+  baton trace list [--json]
+  baton trace export ID [--format jsonl|perfetto] [--output FILE]
   baton help | --help | -h
   baton version | --version | -v
 `;
@@ -287,6 +290,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<num
         openImpl: options.openAppImpl,
       });
     }
+    if (command === "trace") return runTrace(args, { stdout, env });
     if (command === "host") return runHost(args, { cwd, stdout, env });
     if (command === "uninstall") {
       return await runUninstall(args, { cwd, stdout, env });

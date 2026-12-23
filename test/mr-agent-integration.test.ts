@@ -44,6 +44,7 @@ test("provider probe requires an actual MCP read from an isolated test repositor
   const { config } = setup();
   const provider = config.providers!.ds;
   const result = await probeAgent(provider, "fake", "chosen", config, async request => {
+    expect(request.traceContext).toMatchObject({ stage: "probe", timeoutMs: 60_000 });
     const client = new Client({ name: "probe", version: "1" });
     const { url, token } = request.mcp!;
     try {
@@ -66,6 +67,7 @@ test("review tools reach the live meter and the matching redacted log without a 
   const home = mkdtempSync(join(tmpdir(), "baton-tool-events-"));
   const env = { ...process.env, HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   const git = (...args: string[]) => execFileSync("git", args, { cwd: home, env, encoding: "utf8" }).trim();
+  const recorded: Array<{ type: string; data: Record<string, unknown> }> = [];
   const samples: import("../src/lib/mr/token-speed.js").TokenSpeedSample[] = [];
   try {
     git("init", "-q");
@@ -76,6 +78,8 @@ test("review tools reach the live meter and the matching redacted log without a 
       onTokenSpeed: sample => samples.push(sample),
       agentRunnerOverride: async request => {
         expect(request.maxTurns).toBeUndefined();
+        expect(request.traceContext).toMatchObject({ stage: "review", headSha, engineId: "provider:ds" });
+        request.onTraceStart!({ id: "test", event(type, data) { recorded.push({ type, data }); }, finish() {} });
         const client = new Client({ name: "test", version: "1" });
         const { url, token } = request.mcp!;
         try {
@@ -88,6 +92,10 @@ test("review tools reach the live meter and the matching redacted log without a 
         } finally { await client.close(); }
       },
     });
+    expect(recorded).toMatchObject([
+      { type: "mcp.start", data: { name: "list_files", arguments: {} } },
+      { type: "mcp.end", data: { name: "list_files", failed: false, id: recorded[0].data.id } },
+    ]);
     expect(samples.some(s => s.tools?.active[0]?.name === "list_files")).toBe(true);
     const done = samples.at(-1)!;
     expect(done).toMatchObject({ done: true, tools: { count: 1, active: [] } });
