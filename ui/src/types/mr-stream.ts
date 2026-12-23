@@ -27,6 +27,9 @@ export interface TokenSpeedEvent {
   stage: "prefilter" | "review" | "synthesis" | "reconcile";
   engineId: string;
   callId: string;
+  agentPhase?: "reasoning" | "generating";
+  outputTokens?: number;
+  reasoningTokens?: number;
   outputTokensPerSecond: number | null;
   outputSpeedEstimated: boolean;
   done: boolean;
@@ -101,10 +104,10 @@ export interface ReviewPlan {
 
 export type ReviewStreamEvent =
   | TokenSpeedEvent
-  | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
-  | { type: "planner_activity"; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number; tools?: ToolActivity }
-  | { type: "planner_done"; plan: ReviewPlan }
-  | { type: "planner_error"; error: string }
+  | { type: "planner_start"; traceId?: string; totalFiles: number; providerId: string; model: string }
+  | { type: "planner_activity"; phase?: "waiting" | "reasoning" | "generating" | "validating"; outputTokens?: number; reasoningTokens?: number; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number; tools?: ToolActivity }
+  | { type: "planner_done"; traceId?: string; plan: ReviewPlan }
+  | { type: "planner_error"; traceId?: string; error: string }
   | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }
   | { type: "ping" }
   | { type: "engine_retry"; engineId: string }

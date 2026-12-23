@@ -1,3 +1,4 @@
+import { createAgentActivity } from "./activity.js";
 import { Gemini, InMemoryRunner, LlmAgent, McpToolset, StreamingMode, isFinalResponse, setLogger } from "@google/adk";
 import type { AgentRequest, AgentRunner } from "./types.js";
 
@@ -32,7 +33,11 @@ class ReviewGemini extends Gemini {
 }
 
 export const runGoogle: AgentRunner = async (request) => {
+  const reportPhase = createAgentActivity(request);
   const { signal, mcp, maxTurns } = request;
+  let outputTokens = 0;
+  let reasoningTokens = 0;
+  let hasUsage = false;
   signal.throwIfAborted();
   if (maxTurns !== undefined && (!Number.isSafeInteger(maxTurns) || maxTurns < 1)) throw new Error("Invalid Google agent turn limit");
   if (!request.apiKey.trim()) throw new Error("Google agent requires an API key");
@@ -75,7 +80,21 @@ export const runGoogle: AgentRunner = async (request) => {
       abortSignal: signal,
     })) {
       signal.throwIfAborted();
-      if (event.usageMetadata) request.trace?.event("usage", { ...event.usageMetadata });
+      if (event.usageMetadata) {
+        request.trace?.event("usage", { ...event.usageMetadata });
+        if (!event.partial && event.usageMetadata.candidatesTokenCount !== undefined) {
+          const thoughts = event.usageMetadata.thoughtsTokenCount ?? 0;
+          outputTokens += event.usageMetadata.candidatesTokenCount + thoughts;
+          reasoningTokens += thoughts;
+          hasUsage = true;
+        }
+      }
+      if (event.author === agent.name) {
+        for (const part of event.content?.parts ?? []) {
+          if (part.thought) reportPhase("reasoning");
+          else if (part.text) reportPhase("generating");
+        }
+      }
       if (!event.partial) {
         for (const part of event.content?.parts ?? []) {
           if (event.author === agent.name && !part.thought && part.text) {
@@ -111,6 +130,7 @@ export const runGoogle: AgentRunner = async (request) => {
     }
     signal.throwIfAborted();
     if (!result.trim()) throw new Error("Google agent returned an empty response");
+    if (hasUsage) request.onOutputUsage?.(outputTokens, reasoningTokens);
     request.trace?.event("turn.end", { status: "completed" });
     request.onText?.(result);
     return result;

@@ -1,3 +1,4 @@
+import { exportTrace } from "../src/lib/trace-export.js";
 import { expect, it } from "bun:test";
 import { normalizeConfig } from "../src/lib/config.js";
 import { runPlannerStage } from "../src/lib/mr/reviewer/planner-stage.js";
@@ -28,7 +29,7 @@ function stage(cliRunnerOverride: ReviewMrOptions["cliRunnerOverride"], signal?:
     reviewables: [{ file, fingerprint: "a", isLfs: false, annotatedPatch: "patch", patchBytes: 5 }],
     emitEvent: async event => { events.push(event); },
   });
-  return { stream, events };
+  return { stream, events, env };
 }
 
 it("flushes throttled planner output while the engine is still open and validates once", async () => {
@@ -94,4 +95,32 @@ it("estimates decode throughput from spaced output chunks, excluding the initial
   expect(final.outputSpeedEstimated).toBe(true);
   expect(final.outputTokensPerSecond!).toBeGreaterThan(100);
   expect(final.outputTokensPerSecond!).toBeLessThan(300);
+});
+
+it("links planner progress to a trace that distinguishes a model response from a rejected plan", async () => {
+  const { stream, events, env } = stage(async () => ({
+    ...result, stdout: stdout.replace('"dependsOn":[]', '"dependsOn":null'),
+  }));
+  await expect(async () => { for await (const _ of stream) {} }).toThrow("dependsOn");
+  const start = events.find(event => event.type === "planner_start")!;
+  const failure = events.find(event => event.type === "planner_error")!;
+  expect(failure.traceId).toBe(start.traceId);
+  const trace = exportTrace(start.traceId!, "jsonl", env).trim().split("\n").map(line => JSON.parse(line));
+  expect(trace.find(e => e.type === "plan.response").data.taskCount).toBe(1);
+  expect(trace.find(e => e.type === "plan.invalid").data).toMatchObject({ failed: true, taskIndex: 1, field: "dependsOn" });
+  expect(trace.some(e => e.type === "plan.ready")).toBeFalse();
+  expect(trace.at(-1).data).toMatchObject({ status: "error", phase: "validating" });
+});
+
+it("automatically repairs omitted dependencies in the production planner stage", async () => {
+  const { stream, events, env } = stage(async () => ({
+    ...result, stdout: stdout.replace(',"dependsOn":[]', ''),
+  }));
+  for await (const _ of stream) {}
+  const done = events.find(event => event.type === "planner_done")!;
+  expect(done.plan.tasks[0].dependsOn).toEqual([]);
+  const trace = exportTrace(done.traceId!, "jsonl", env).trim().split("\n").map(line => JSON.parse(line));
+  expect(trace.find(e => e.type === "plan.repair").data).toMatchObject({ kind: "missing-dependencies", taskIndex: 1 });
+  expect(trace.at(-2).type).toBe("plan.ready");
+  expect(trace.at(-1).data.status).toBe("success");
 });

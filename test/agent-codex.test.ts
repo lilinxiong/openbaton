@@ -21,6 +21,8 @@ test("Codex isolates configuration and forwards only the complete final answer",
   let streamedPrompt: string | undefined;
   const output: string[] = [];
   let activities = 0;
+  const phases: string[] = [];
+  const usage: number[][] = [];
   const runner = createCodexRunner((options) => {
     settings = options;
     return {
@@ -30,6 +32,8 @@ test("Codex isolates configuration and forwards only the complete final answer",
           async runStreamed(prompt) {
             streamedPrompt = String(prompt);
             return { events: (async function* () {
+              yield { type: "item.started", item: { id: "think", type: "reasoning", text: "" } } as const;
+              yield { type: "item.completed", item: { id: "think", type: "reasoning", text: "private" } } as const;
               yield { type: "item.completed", item: { id: "message-1", type: "agent_message", text: "Planning", phase: "commentary" } } as const;
               yield { type: "item.updated", item: { id: "message-2", type: "agent_message", text: "Fin" } } as const;
               yield { type: "item.updated", item: { id: "message-2", type: "agent_message", text: "Fin" } } as const;
@@ -43,9 +47,11 @@ test("Codex isolates configuration and forwards only the complete final answer",
       },
     };
   });
-  expect(await runner({ ...request, onText: (chunk) => output.push(chunk), onActivity: () => activities++ })).toBe("Final answer");
+  expect(await runner({ ...request, onText: (chunk) => output.push(chunk), onActivity: () => activities++, onAgentActivity: phase => phases.push(phase), onOutputUsage: (output, reasoning) => usage.push([output, reasoning ?? 0]) })).toBe("Final answer");
   expect(output).toEqual(["Final answer"]);
-  expect(activities).toBe(5);
+  expect(activities).toBe(6);
+  expect(phases).toEqual(["reasoning", "generating"]);
+  expect(usage).toEqual([[3, 0]]);
   expect(threadSettings.model).toBe(request.model);
   expect(threadSettings.sandboxMode).toBe("read-only");
   expect(settings.config.features.shell_tool).toBe(false);

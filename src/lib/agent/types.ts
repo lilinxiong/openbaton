@@ -1,5 +1,7 @@
 import type { TraceRecorder } from "../trace/index.js";
 
+export type AgentActivityPhase = "reasoning" | "generating";
+
 export interface AgentRequest {
   model: string;
   apiKey: string;
@@ -10,6 +12,8 @@ export interface AgentRequest {
   signal: AbortSignal;
   mcp?: { url: string; token: string; tools: string[] };
   onActivity?: () => void;
+  onAgentActivity?: (phase: AgentActivityPhase) => void;
+  onOutputUsage?: (outputTokens: number, reasoningTokens?: number) => void;
   onTextDelta?: (chunk: string) => void;
   onText?: (chunk: string) => void;
   maxTurns?: number;

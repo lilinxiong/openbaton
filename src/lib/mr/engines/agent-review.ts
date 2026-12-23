@@ -28,12 +28,17 @@ export async function invokeAgentReview(
     const request: AgentRequest = {
       ...connection, signal, prompt: options.userPrompt,
       traceEnv: options.env,
-      onTraceStart: server?.setTrace,
+      onTraceStart(trace) {
+        server?.setTrace(trace);
+        if (trace.id) options.onSdkTrace?.(trace.id, runtime);
+      },
       traceContext: {
         engineId: options.engine?.id, stage: options.reviewStage, callId: options.reviewCallId,
-        headSha, baseSha, timeoutMs: deadline ? options.totalTimeoutMs || timeoutMs : undefined,
+        parentTraceId: options.parentTraceId, headSha, baseSha, timeoutMs: deadline ? options.totalTimeoutMs || timeoutMs : undefined,
       },
       onActivity: options.onActivity,
+      onAgentActivity: options.onAgentActivity,
+      onOutputUsage: options.onOutputUsage,
       onTextDelta: options.onMeterText,
       system: [
         options.systemPrompt,

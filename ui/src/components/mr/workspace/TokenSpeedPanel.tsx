@@ -43,7 +43,10 @@ export function TokenSpeedPanel({ samples, t }: { samples: TokenSpeedEvent[]; t:
       {visible.map((sample, index) => (
         <div key={sample.callId}>
           {visible.length > 1 && t("mrTokenSpeedCall", { count: index + 1 }) + " · "}
-          {formatTokenSpeed(t, sample.outputTokensPerSecond, sample.outputSpeedEstimated)}
+          {!sample.done && sample.agentPhase === "reasoning"
+            ? t("plannerReasoning") : formatTokenSpeed(t, sample.outputTokensPerSecond, sample.outputSpeedEstimated)}
+          {sample.outputTokens !== undefined && " · " + t("plannerOutputTokens", { count: sample.outputTokens })}
+          {sample.reasoningTokens !== undefined && " · " + t("plannerReasoningTokens", { count: sample.reasoningTokens })}
         </div>
       ))}
     </div>

@@ -1,3 +1,4 @@
+import { createAgentActivity } from "./activity.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +32,7 @@ function claudeEnvironment(request: AgentRequest, directory: string): Options["e
 
 export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner {
   return async (request) => {
+    const reportPhase = createAgentActivity(request);
     request.signal.throwIfAborted();
     const directory = await mkdtemp(join(tmpdir(), "baton-claude-"));
     const abortController = new AbortController();
@@ -50,7 +52,7 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
           model: request.model,
           systemPrompt: request.system,
           ...(request.maxTurns === undefined ? {} : { maxTurns: request.maxTurns }),
-          includePartialMessages: Boolean(request.onActivity || request.onTextDelta),
+          includePartialMessages: Boolean(request.onActivity || request.onTextDelta || request.onAgentActivity),
           tools: [],
           allowedTools: [...allowed],
           permissionMode: "dontAsk",
@@ -93,9 +95,12 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
           } else if (event.type === "message_stop") {
             request.trace?.event("turn.end", { status: "completed" });
           }
+          if (event.type === "content_block_start" && event.content_block.type === "thinking") reportPhase("reasoning");
           if (event.type === "content_block_delta") {
             const delta = event.delta;
+            if (delta.type === "thinking_delta") reportPhase("reasoning");
             if (delta.type === "text_delta" && delta.text) {
+              reportPhase("generating");
               request.trace?.event("text.delta", { index: event.index, text: delta.text });
               request.onTextDelta?.(delta.text);
             }
@@ -121,6 +126,8 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
         if (message.type === "assistant") {
           if (message.error) request.trace?.event("sdk.error", { error: message.error });
           request.trace?.event("usage", { ...message.message.usage });
+          const lastOutputBlock = message.message.content.filter(block => block.type === "thinking" || block.type === "text").at(-1);
+          if (lastOutputBlock) reportPhase(lastOutputBlock.type === "thinking" ? "reasoning" : "generating");
           for (const block of message.message.content) {
             if (block.type === "text" && block.text) {
               request.trace?.event("text.complete", { id: message.message.id, text: block.text });
@@ -142,6 +149,7 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
         request.trace?.event("usage", {
           ...message.usage, modelUsage: message.modelUsage, costUsd: message.total_cost_usd, total: true,
         });
+        if (message.usage?.output_tokens !== undefined) request.onOutputUsage?.(message.usage.output_tokens);
         request.trace?.event("turn.result", {
           status: message.subtype, durationMs: message.duration_ms, numTurns: message.num_turns,
           ...(message.subtype !== "success" ? { errors: message.errors } : {}),

@@ -8,10 +8,10 @@ type PlannerActivity = Extract<ReviewStreamEvent, { type: "planner_activity" }>;
 
 type PlanState =
   | (Extract<ReviewStreamEvent, { type: "planner_start" }>
-      & Pick<PlannerActivity, "phase" | "outputChars" | "outputTokensPerSecond" | "outputSpeedEstimated" | "tools">
+      & Pick<PlannerActivity, "phase" | "outputChars" | "outputTokens" | "reasoningTokens" | "outputTokensPerSecond" | "outputSpeedEstimated" | "tools">
       & { startedAt: number; lastActivityAt?: number })
-  | (Extract<ReviewStreamEvent, { type: "planner_error" }> & { tools?: ToolActivity })
-  | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string>; synthesis?: string; tools?: ToolActivity }
+  | (Extract<ReviewStreamEvent, { type: "planner_error" }> & { tools?: ToolActivity; outputTokens?: number; reasoningTokens?: number })
+  | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string>; synthesis?: string; tools?: ToolActivity; traceId?: string; outputTokens?: number; reasoningTokens?: number }
   | null;
 
 export type ReviewPlanState = PlanState;
@@ -25,6 +25,8 @@ export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): Plan
       return {
         ...state,
         phase: event.phase ?? state.phase,
+        outputTokens: event.phase === "waiting" ? event.outputTokens : event.outputTokens ?? state.outputTokens,
+        reasoningTokens: event.phase === "waiting" ? event.reasoningTokens : event.reasoningTokens ?? state.reasoningTokens,
         tools: event.tools ?? state.tools,
         outputChars: event.outputChars ?? state.outputChars,
         outputTokensPerSecond: event.outputTokensPerSecond === undefined ? state.outputTokensPerSecond : event.outputTokensPerSecond,
@@ -33,9 +35,9 @@ export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): Plan
           : event.lastResponseAt ?? (event.phase ? state.lastActivityAt : Date.now()),
       };
     case "planner_error":
-      return { ...event, tools: finishToolActivity(state?.tools) };
+      return { ...event, traceId: event.traceId ?? state?.traceId, tools: finishToolActivity(state?.tools), outputTokens: state?.outputTokens, reasoningTokens: state?.reasoningTokens };
     case "planner_done":
-      return { ...event, active: {}, tools: finishToolActivity(state?.tools) };
+      return { ...event, traceId: event.traceId ?? state?.traceId, active: {}, tools: finishToolActivity(state?.tools), outputTokens: state?.outputTokens, reasoningTokens: state?.reasoningTokens };
     case "cancelled":
     case "error":
     case "done":
@@ -78,11 +80,13 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
       <div class="field-hint">{t("plannerRunning", {
       count: state.totalFiles, provider: state.providerId, model: state.model,
     })}</div>
-      <div>{t(state.phase === "generating" ? "plannerGenerating" : state.phase === "validating" ? "plannerValidating" : "plannerWaitingResponse")}</div>
+      <div>{t(state.phase === "reasoning" ? "plannerReasoning" : state.phase === "generating" ? "plannerGenerating" : state.phase === "validating" ? "plannerValidating" : "plannerWaitingResponse")}</div>
       <progress style={{ width: "100%" }} aria-label={t("plannerLabel")} />
-      <div class="field-hint">{t("plannerOutputChars", { count: state.outputChars ?? 0 })}</div>
+      {Boolean(state.outputChars) && <div class="field-hint">{t("plannerOutputChars", { count: state.outputChars ?? 0 })}</div>}
+      <PlannerUsage state={state} t={t} />
       <div class="field-hint">{formatTokenSpeed(t, state.outputTokensPerSecond, state.outputSpeedEstimated)}</div>
       {state.tools && <ToolActivityPanel tools={state.tools} t={t} />}
+      {state.traceId && <TraceLink traceId={state.traceId} />}
       <PlannerElapsed key={state.startedAt} state={state} t={t} />
     </div>;
   }
@@ -91,6 +95,8 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
       <strong>{t("plannerLabel")}</strong>
       <div class="mr-planner-error-message">{state.error ? t("plannerError", { error: state.error }) : t("plannerMissingPlan") }</div>
       {state.tools && <ToolActivityPanel tools={state.tools} t={t} />}
+      <PlannerUsage state={state} t={t} />
+      {state.traceId && <TraceLink traceId={state.traceId} />}
       {onRetry && <button type="button" class="btn btn-sm" onClick={onRetry}>{t("plannerRetry")}</button>}
     </div>;
   }
@@ -100,6 +106,8 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
     <details class="mr-funnel-inspector" id="mr-review-plan" open>
       <summary style={{ cursor: "pointer" }}>{t("plannerBatches", { count: tasks.length })}</summary>
       {state.tools && <ToolActivityPanel tools={state.tools} t={t} />}
+      <PlannerUsage state={state} t={t} />
+      {state.traceId && <TraceLink traceId={state.traceId} />}
       <div style={{ maxHeight: "36vh", overflowY: "auto", overflowWrap: "anywhere" }}>
         {tasks.map(task => {
           const done = task.primaryPaths.filter(covered).length;
@@ -142,5 +150,20 @@ function PlannerElapsed({ state, t }: {
   return <div class="field-hint">
     {t("plannerElapsed", { seconds: seconds(state.startedAt) })}
     {state.lastActivityAt !== undefined && " · " + t("plannerLastActivity", { seconds: seconds(state.lastActivityAt) })}
+  </div>;
+}
+
+function TraceLink({ traceId }: { traceId: string }) {
+  return <button type="button" class="btn btn-sm" onClick={() => window.dispatchEvent(new CustomEvent("baton:trace", { detail: traceId }))}>Trace ↗</button>;
+}
+
+function PlannerUsage({ state, t }: {
+  state: { outputTokens?: number; reasoningTokens?: number };
+  t: TranslateFn;
+}) {
+  if (state.outputTokens === undefined) return null;
+  return <div class="field-hint">
+    {t("plannerOutputTokens", { count: state.outputTokens })}
+    {state.reasoningTokens !== undefined && " · " + t("plannerReasoningTokens", { count: state.reasoningTokens })}
   </div>;
 }

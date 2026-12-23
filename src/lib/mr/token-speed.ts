@@ -10,6 +10,9 @@ export interface ToolActivity {
 export interface TokenSpeedSample {
   tools?: ToolActivity;
   callId: string;
+  agentPhase?: import("../agent/types.js").AgentActivityPhase;
+  outputTokens?: number;
+  reasoningTokens?: number;
   outputTokensPerSecond: number | null;
   outputSpeedEstimated: boolean;
   done: boolean;
@@ -18,6 +21,8 @@ export interface TokenSpeedSample {
 export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void) {
   const callId = randomUUID();
   let tools: ToolActivity | undefined;
+  let agentPhase: TokenSpeedSample["agentPhase"];
+  let usage: Pick<TokenSpeedSample, "outputTokens" | "reasoningTokens"> = {};
   let bytes = 0;
   let first: number | undefined;
   let latest: number | undefined;
@@ -40,6 +45,8 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
     previousEstimated = outputSpeedEstimated;
     report({
       callId,
+      agentPhase,
+      ...usage,
       ...(tools ? { tools } : {}),
       outputTokensPerSecond,
       outputSpeedEstimated,
@@ -52,7 +59,14 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
       tools = activity;
       emit(false, true);
     },
+    agentActivity(phase: NonNullable<TokenSpeedSample["agentPhase"]>) {
+      if (phase === agentPhase) return;
+      agentPhase = phase;
+      emit(false, true);
+    },
     reset() {
+      agentPhase = undefined;
+      usage = {};
       tools = undefined;
       bytes = 0;
       first = latest = measured = undefined;
@@ -65,10 +79,12 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
       first ??= latest;
       emit();
     },
-    usage(outputTokens: number, reasoningTokens = 0) {
-      const tokens = outputTokens - reasoningTokens;
-      if (!Number.isFinite(outputTokens) || !Number.isFinite(reasoningTokens)
-        || reasoningTokens < 0 || first === undefined || latest === first || tokens <= 0) return;
+    usage(outputTokens: number, reasoningTokens?: number) {
+      if (!Number.isFinite(outputTokens) || outputTokens < 0) return;
+      usage = { outputTokens, reasoningTokens };
+      const tokens = outputTokens - (reasoningTokens ?? 0);
+      if (!Number.isFinite(outputTokens) || !Number.isFinite(reasoningTokens ?? 0)
+        || (reasoningTokens ?? 0) < 0 || first === undefined || latest === first || tokens <= 0) return;
       measured = tokens;
       latest = performance.now();
       emit();

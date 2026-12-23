@@ -172,3 +172,22 @@ test("planner renders estimated and measured throughput and clears it when an at
     assert.ok(render(reset).includes("— tok/s"));
   }
 });
+
+test("planner shows reasoning instead of zero characters and retains usage and trace links", () => {
+  const t = createTranslator("en");
+  const start = nextReviewPlan(null, { type: "planner_start", traceId: "trace", totalFiles: 282, providerId: "provider", model: "model" });
+  const reasoning = nextReviewPlan(start, { type: "planner_activity", phase: "reasoning", outputChars: 0 });
+  const render = (state: typeof start) => JSON.stringify(ReviewPlanPanel({ state, t, covered: () => false, onSelect: () => {} }));
+  assert.ok(render(reasoning).includes(t("plannerReasoning")));
+  assert.ok(!render(reasoning).includes(t("plannerOutputChars", { count: 0 })));
+  assert.equal(reasoning?.traceId, "trace");
+  const validating = nextReviewPlan(reasoning, { type: "planner_activity", phase: "validating", outputTokens: 120, reasoningTokens: 80 });
+  const failed = nextReviewPlan(validating, { type: "planner_error", error: "Invalid review task" });
+  const done = nextReviewPlan(validating, { type: "planner_done", plan: { inputHash: "hash", tasks: [] } });
+  for (const state of [failed, done]) {
+    assert.equal(state?.traceId, "trace");
+    assert.equal(state?.outputTokens, 120);
+    assert.equal(state?.reasoningTokens, 80);
+    assert.ok(render(state).includes('"traceId":"trace"'));
+  }
+});

@@ -29,18 +29,24 @@ describe("Claude review agent", () => {
       expect(input.prompt).toBe("review input");
       return {
         async *[Symbol.asyncIterator]() {
+          yield { type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "private" } } } as SDKMessage;
+          yield { type: "stream_event", event: { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "private 2" } } } as SDKMessage;
           yield { type: "assistant", message: { content: [{ type: "text", text: "interim" }] } } as SDKMessage;
           yield { type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "delta" } } } as SDKMessage;
-          yield result("final answer");
+          yield { ...result("final answer"), usage: { output_tokens: 22 } } as SDKMessage;
         },
         close() { closed = true; },
       };
     });
     const chunks: string[] = [];
     let activities = 0;
-    expect(await run({ ...baseRequest(), onText: (chunk) => chunks.push(chunk), onActivity: () => activities++ })).toBe("final answer");
+    const phases: string[] = [];
+    const usage: number[] = [];
+    expect(await run({ ...baseRequest(), onText: (chunk) => chunks.push(chunk), onActivity: () => activities++, onAgentActivity: phase => phases.push(phase), onOutputUsage: output => usage.push(output) })).toBe("final answer");
     expect(chunks).toEqual(["final answer"]);
-    expect(activities).toBe(3);
+    expect(activities).toBe(5);
+    expect(phases).toEqual(["reasoning", "generating"]);
+    expect(usage).toEqual([22]);
     expect(options?.includePartialMessages).toBe(true);
     expect(options?.model).toBe("custom-gateway-model");
     expect(options?.env?.ANTHROPIC_BASE_URL).toBe("https://gateway.example/api");

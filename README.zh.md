@@ -118,6 +118,8 @@ baton guard --brief brief.json --cwd . --base HEAD --json
 
 在 **Agent Trace** 中查看通过 OpenBaton 通用 Agent 入口执行的 Codex、Claude Agent SDK 和 Google ADK 调用。每次执行单独记录，覆盖供应商测试、代码审查等场景。选中会话后，可按工具名、事件类型或状态筛选。排查超时时先看 `run.end`，再对比 SDK 工具调用（`tool.*`）和本地工具执行（`mcp.*`）的耗时。
 
+时间线会跟随运行中的新事件。点选时间条或事件可查看详情，恢复跟随后回到最新位置，较早记录按需加载。从审阅规划面板点击 **Trace**，可以分别检查 SDK 返回、规划校验和保存结果。新草稿缺少依赖列表时按空列表处理。同一文件分给多个任务时，首次分配保留主审权，后续任务将其用作上下文。两类修复都会记录在轨迹中。漏审文件、无效引用、空任务和循环依赖仍会导致校验失败。
+
 ```bash
 baton ui --tab traces
 baton trace list --json

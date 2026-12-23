@@ -98,6 +98,7 @@ export async function invokeReviewEngine(
       onAttemptStart: () => { sampled = false; meter.reset(); options.onAttemptStart?.(); },
       onTextChunk: chunk => { if (!sampled) meter.text(chunk); options.onTextChunk?.(chunk); },
       onMeterText: chunk => { sampled = true; meter.text(chunk); },
+      onAgentActivity: phase => { meter.agentActivity(phase); options.onAgentActivity?.(phase); },
       onOutputUsage: (tokens, reasoning) => { meter.usage(tokens, reasoning); options.onOutputUsage?.(tokens, reasoning); },
     });
   } finally {

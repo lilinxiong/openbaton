@@ -19,14 +19,18 @@ function setup() {
 test("agent keeps the provider model and host checks, emits NDJSON once and never falls back", async () => {
   const opts = setup();
   const chunks: string[] = [];
+  const linked: string[] = [];
   let calls = 0;
   const run = (url: string) => invokeReviewEngine({ ...opts, canonicalUrl: url, outputMode: "ndjson",
+    parentTraceId: "parent", onSdkTrace: (id, runtime) => linked.push(runtime + "/" + id),
     onTextChunk: text => chunks.push(text),
     agentRunnerOverride: async request => {
       calls++;
       expect(request.model).toBe("test/exact");
       expect(request.authMode).toBe("bearer");
       expect(request.mcp).toBeUndefined();
+      expect(request.traceContext?.parentTraceId).toBe("parent");
+      request.onTraceStart?.({ id: "child", event() {}, finish() {} });
       return '{"ok":true}';
     },
   });
@@ -34,6 +38,7 @@ test("agent keeps the provider model and host checks, emits NDJSON once and neve
   expect(chunks).toEqual(['{"ok":true}\n']);
   await expect(run("https://unlisted.invalid/org/repo/pull/123")).rejects.toThrow();
   expect(calls).toBe(1);
+  expect(linked).toEqual(["claude/child"]);
   await expect(invokeReviewEngine({ ...opts, agentRunnerOverride: async () => { throw new Error("bad fake-key"); } }))
     .rejects.toThrow(/^bad (?!fake-key)/);
   await expect(invokeReviewEngine({ ...opts, signal: AbortSignal.abort(), agentRunnerOverride: async () => "{}" }))

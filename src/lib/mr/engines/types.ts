@@ -183,12 +183,15 @@ export interface InvokeReviewEngineOptions {
   onAttemptStart?: () => void;
   onMeterText?: (chunk: string) => void;
   reviewCallId?: string;
+  parentTraceId?: string;
+  onSdkTrace?: (traceId: string, runtime: string) => void;
   reviewStage?: "prefilter" | "planner" | "review" | "synthesis" | "reconcile";
   onToolActivity?: (activity: ToolActivity) => void;
   onProviderReady?: () => void;
   onTokenSpeed?: (sample: TokenSpeedSample) => void;
   onOutputUsage?: (outputTokens: number, reasoningTokens?: number) => void;
   onActivity?: () => void;
+  onAgentActivity?: (phase: import("../../agent/types.js").AgentActivityPhase) => void;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
   cliRunnerOverride?: CliRunnerOverride;

@@ -25,7 +25,8 @@ function fixture(responses: object[][], onModelRequest?: () => void) {
       onModelRequest?.();
       const parts = responses.shift();
       if (!parts) return new Response("unexpected request", { status: 400 });
-      return Response.json({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] });
+      return Response.json({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, thoughtsTokenCount: 5, totalTokenCount: 35 } });
     },
   });
   const request: AgentRequest = {
@@ -48,9 +49,15 @@ test("Google ADK only offers review tools and emits the final non-thought text",
     [{ thought: true, text: "private" }, { text: "final" }, { text: " answer" }],
   ]);
   let activities = 0;
+  const phases: string[] = [];
+  const usage: number[][] = [];
+  f.request.onOutputUsage = (output, reasoning) => usage.push([output, reasoning ?? 0]);
+  f.request.onAgentActivity = phase => phases.push(phase);
   f.request.onActivity = () => activities++;
   expect(await runGoogle(f.request)).toBe("final answer");
   expect(activities).toBeGreaterThanOrEqual(3);
+  expect(phases).toEqual(["generating", "reasoning", "generating"]);
+  expect(usage).toEqual([[50, 10]]);
   expect(f.chunks).toEqual(["final answer"]);
   const model = f.requests.filter(item => item.path !== "/mcp");
   expect(model).toHaveLength(2);

@@ -164,6 +164,8 @@ coordinator spot-checks.
 
 Open **Agent traces** to inspect a Codex, Claude Agent SDK or Google ADK run. Every invocation through OpenBaton’s agent runner has its own trace, including provider tests and code reviews. Select a run and filter events by tool name, event type or status. For a timeout, check `run.end`, then compare the SDK tool round trip (`tool.*`) with local tool execution (`mcp.*`).
 
+The timeline follows new events while a run is active. Select a bar or event to inspect its recorded data, then resume following to catch up. Older events load on demand. Open **Trace** from the review planner to distinguish the SDK response from validation and storage. The planner records repairs when a fresh draft omits a dependency list or assigns a file to multiple tasks. The first assignment owns the review and later tasks use the file as context. Missing files, invalid references, empty tasks and dependency cycles still fail validation.
+
 ```bash
 baton ui --tab traces
 baton trace list --json

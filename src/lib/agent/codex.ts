@@ -1,3 +1,4 @@
+import { createAgentActivity } from "./activity.js";
 import { Codex } from "@openai/codex-sdk";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ type CodexClient = {
 
 export function createCodexRunner(createClient: (options: ConstructorParameters<typeof Codex>[0]) => CodexClient): AgentRunner {
   return async (request) => {
+    const reportPhase = createAgentActivity(request);
     request.signal.throwIfAborted();
     const root = await mkdtemp(join(tmpdir(), "baton-codex-review-"));
     try {
@@ -92,6 +94,8 @@ export function createCodexRunner(createClient: (options: ConstructorParameters<
         }
         if (event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") {
           const item = event.item;
+          if (item.type === "reasoning") reportPhase("reasoning");
+          if (item.type === "agent_message") reportPhase("generating");
           if (item.type === "command_execution" || item.type === "file_change" || item.type === "web_search" || item.type === "collab_tool_call") {
             throw new Error(`Codex review attempted a prohibited operation: ${item.type}`);
           }
@@ -138,6 +142,7 @@ export function createCodexRunner(createClient: (options: ConstructorParameters<
         }
         if (event.type === "turn.completed") {
           completed = true;
+          request.onOutputUsage?.(event.usage.output_tokens, event.usage.reasoning_output_tokens);
           request.trace?.event("usage", { ...event.usage });
           request.trace?.event("turn.end", { status: "completed" });
         }

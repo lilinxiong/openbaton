@@ -64,10 +64,10 @@ export type ReviewStreamEvent =
       stage: "prefilter" | "review" | "synthesis" | "reconcile";
       engineId: string;
     } & TokenSpeedSample)
-  | { type: "planner_start"; totalFiles: number; providerId: string; model: string }
-  | { type: "planner_activity"; tools?: ToolActivity; phase?: "waiting" | "generating" | "validating"; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number }
-  | { type: "planner_done"; plan: ReviewPlan }
-  | { type: "planner_error"; error: string }
+  | { type: "planner_start"; traceId?: string; totalFiles: number; providerId: string; model: string }
+  | { type: "planner_activity"; tools?: ToolActivity; phase?: "waiting" | "reasoning" | "generating" | "validating"; outputTokens?: number; reasoningTokens?: number; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number }
+  | { type: "planner_done"; traceId?: string; plan: ReviewPlan }
+  | { type: "planner_error"; traceId?: string; error: string }
   | { type: "synthesis_task"; taskId: string; paths: string[]; contextPaths: string[]; dependsOn: string[] }
   | { type: "engine_retry"; engineId: string }
   | { type: "l2_plan"; totalFiles: number; reusedFiles: number; reviewFiles: number; engines: Record<string, { reusedFiles: number; reviewFiles: number }> }
