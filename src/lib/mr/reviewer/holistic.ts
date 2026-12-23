@@ -410,6 +410,7 @@ export async function runHolisticEngineClusters(options: {
     }
     const response = await invokeReviewEngine({
       reviewStage: "review",
+      reviewScope: { path: clusterPaths[0], count: clusterPaths.length, batch: cIdx + 1, batches: clusters.length },
       engine,
       config,
       secrets,

@@ -40,7 +40,7 @@ test("concurrent plain L1 calls bind independent readable traces before the firs
     const options = setup();
     let initial: TraceEvent[] = [];
     await invokeReviewEngine({
-      ...options, reviewStage: "prefilter", plainModelOnly: true, userPrompt,
+      ...options, reviewStage: "prefilter", plainModelOnly: true, userPrompt, reviewScope: { path: userPrompt },
       fetchOverride: async () => {
         initial = read(options.samples[0].traceId!);
         await Bun.sleep(10);
@@ -48,7 +48,7 @@ test("concurrent plain L1 calls bind independent readable traces before the firs
       },
     });
     const { callId, traceId } = options.samples[0];
-    expect(initial[0].data).toMatchObject({ runtime: "model", stage: "prefilter", callId, prompt: userPrompt });
+    expect(initial[0].data).toMatchObject({ runtime: "model", stage: "prefilter", callId, prompt: userPrompt, provider: "ds", reviewRef: "hello#707", reviewScope: { path: userPrompt } });
     expect(initial.some(e => e.type === "run.end")).toBeFalse();
     expect(options.samples.every(s => s.traceId === traceId && s.callId === callId)).toBeTrue();
     expect(options.samples.at(-1)?.done).toBeTrue();

@@ -1,3 +1,4 @@
+import { reviewTitle } from "./trace/review-title.js";
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "../types.js";
@@ -5,6 +6,10 @@ import { traceDir, type TraceEvent } from "./trace/index.js";
 
 export interface TraceSummary {
   id: string;
+  title?: string;
+  provider?: string;
+  sessionId?: string;
+  totalFiles?: number;
   runtime: string;
   model: string;
   status: string;
@@ -46,8 +51,24 @@ function readTrace(id: string, env: NodeJS.ProcessEnv): string {
   }
 }
 
-/** Read the first and last complete lines without loading intervening trace payloads. */
-function readBoundaryEvents(id: string, env: NodeJS.ProcessEnv, knownStart?: TraceSummary): TraceEvent[] {
+// The SDK emits thread.start during initialization. Limit the lookup to a
+// small window after run.start, even for multi-megabyte prompts and tool output.
+function sessionFromHeader(fd: number, id: string, offset: number, size: number): string | undefined {
+  const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, Math.max(0, size - offset)));
+  const bytes = fs.readSync(fd, buffer, 0, buffer.length, offset);
+  const header = buffer.toString("utf8", 0, bytes);
+  for (const line of header.slice(0, header.lastIndexOf("\n") + 1).split("\n")) {
+    if (!line.includes('"thread.start"')) continue;
+    try {
+      const event = parseEvents(line, id)[0];
+      if (event?.type === "thread.start" && typeof event.data.id === "string") return event.data.id;
+    } catch { /* A damaged event must not hide the rest of the trace. */ }
+  }
+}
+
+/** Read boundary records and a bounded SDK initialization window. */
+function readBoundaryEvents(id: string, env: NodeJS.ProcessEnv, previous?: CachedTrace) {
+  const knownStart = previous?.summary;
   const fd = openTrace(id, env);
   try {
     const size = fs.fstatSync(fd).size;
@@ -65,6 +86,11 @@ function readBoundaryEvents(id: string, env: NodeJS.ProcessEnv, knownStart?: Tra
     const events = knownStart ? [{
       id, time: knownStart.startedAt, seq: 1, type: "run.start", data: { ...knownStart },
     }] : parseEvents(Buffer.concat(first).toString("utf8"), id);
+    const headerOffset = knownStart ? previous.headerOffset : first.reduce((n, part) => n + part.length, 1);
+    const data = events[0]?.data;
+    if (data && !data.sessionId && ["claude", "google", "codex"].includes(String(data.runtime))) {
+      data.sessionId = sessionFromHeader(fd, id, headerOffset, size);
+    }
     const last: Buffer[] = [];
     let foundNewline = false;
     // TraceRecorder caps terminal records at 1 MiB. Avoid loading a large
@@ -90,7 +116,7 @@ function readBoundaryEvents(id: string, env: NodeJS.ProcessEnv, knownStart?: Tra
         break;
       }
     }
-    return events;
+    return { events, headerOffset };
   } finally {
     fs.closeSync(fd);
   }
@@ -118,7 +144,7 @@ export function parseEvents(raw: string, id: string): TraceEvent[] {
   return events;
 }
 
-function summary(id: string, events: TraceEvent[]): TraceSummary | undefined {
+function summary(id: string, events: TraceEvent[], previous?: TraceSummary): TraceSummary | undefined {
   const start = events.find(event => event.type === "run.start");
   if (!start) return undefined;
   const end = events.slice().reverse().find(event => event.type === "run.end");
@@ -133,10 +159,22 @@ function summary(id: string, events: TraceEvent[]): TraceSummary | undefined {
   for (const key of ["stage", "engineId", "headSha", "callId", "parentTraceId"] as const) {
     if (typeof start.data[key] === "string") result[key] = start.data[key];
   }
+  if (typeof start.data.totalFiles === "number" && Number.isSafeInteger(start.data.totalFiles) && start.data.totalFiles >= 0) {
+    result.totalFiles = start.data.totalFiles;
+  }
+  const provider = start.data.provider ?? start.data.providerId;
+  if (typeof provider === "string" && provider.trim()) result.provider = provider.trim();
+  else if (result.engineId?.startsWith("provider:")) result.provider = result.engineId.slice("provider:".length);
+  else if (result.runtime === "workflow" && result.stage === "planner" && result.engineId) result.provider = result.engineId;
+  const sessionId = end?.data.sessionId ?? start.data.sessionId;
+  if (typeof sessionId === "string" && sessionId.trim()) result.sessionId = sessionId;
+  const title = previous?.title ?? reviewTitle(start.data);
+  if (title) result.title = title;
   return result;
 }
 
-export type TraceSummaryCache = Map<string, { stamp: string; identity: string; size: number; summary?: TraceSummary }>;
+interface CachedTrace { stamp: string; identity: string; size: number; headerOffset: number; summary?: TraceSummary }
+export type TraceSummaryCache = Map<string, CachedTrace>;
 
 export function listTraces(env: NodeJS.ProcessEnv = process.env, cache?: TraceSummaryCache): TraceSummary[] {
   let entries: fs.Dirent[];
@@ -160,11 +198,15 @@ export function listTraces(env: NodeJS.ProcessEnv = process.env, cache?: TraceSu
         const identity = `${stat.dev}:${stat.ino}`;
         const stamp = `${identity}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
         const cached = cache.get(id);
-        const previous = cached?.identity === identity && cached.size < stat.size ? cached.summary : undefined;
-        trace = cached?.stamp === stamp ? cached.summary : summary(id, readBoundaryEvents(id, env, previous));
-        cache.set(id, { stamp, identity, size: stat.size, summary: trace });
+        if (cached?.stamp === stamp) trace = cached.summary;
+        else {
+          const previous = cached?.identity === identity && cached.size < stat.size ? cached : undefined;
+          const { events, headerOffset } = readBoundaryEvents(id, env, previous);
+          trace = summary(id, events, previous?.summary);
+          cache.set(id, { stamp, identity, size: stat.size, headerOffset, summary: trace });
+        }
       } else {
-        trace = summary(id, readBoundaryEvents(id, env));
+        trace = summary(id, readBoundaryEvents(id, env).events);
       }
       if (trace) traces.push(trace);
     } catch {

@@ -81,6 +81,7 @@ export function startTrace(meta: Data, env = process.env, secrets: string[] = []
     let bytes = 0;
     let finished = false;
     let dropped = 0;
+    let sessionId: string | undefined;
 
     function write(type: string, data: Data) {
       const terminal = type === "run.end";
@@ -90,6 +91,7 @@ export function startTrace(meta: Data, env = process.env, secrets: string[] = []
       }
       try {
         const event: TraceEvent = { id, time: Date.now(), seq: seq + 1, data: redact(data), type };
+        if (type === "thread.start" && typeof event.data.id === "string") sessionId = event.data.id;
         let line = JSON.stringify(event) + "\n";
         const limit = terminal ? MiB : maxRunBytes - bytes - MiB;
         if (Buffer.byteLength(line) > limit) {
@@ -127,7 +129,7 @@ export function startTrace(meta: Data, env = process.env, secrets: string[] = []
         if (finished) return;
         finished = true;
         try {
-          record("run.end", { ...data, status, ...(dropped ? { dropped } : {}) });
+          record("run.end", { ...data, status, ...(sessionId ? { sessionId } : {}), ...(dropped ? { dropped } : {}) });
         } catch {
           write("run.end", { status, truncated: true });
         }

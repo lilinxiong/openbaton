@@ -334,8 +334,9 @@ export async function runFunnelL1Triage(
   const requestPrompt = plannerEnabled ? systemPrompt + "\n" + L1_SEGMENT_INSTRUCTIONS : systemPrompt;
   const schema = buildL1TriageSchema(hasCustomPrompt);
   const requestSchema = plannerEnabled ? extendSegmentSchema(schema) : schema;
-  const invoke = (payload: unknown, signal = options.signal) => invokeReviewEngine({
+  const invoke = (payload: { canonicalUrl: string; files: readonly { path: string }[] }, signal = options.signal, batch?: number, batches?: number) => invokeReviewEngine({
     reviewStage: "prefilter",
+    reviewScope: { path: payload.files[0]?.path, count: payload.files.length, batch, batches },
     plainModelOnly: true,
     strictModel: true,
     engine,
@@ -461,7 +462,7 @@ export async function runFunnelL1Triage(
       });
 
       try {
-        const response = await invoke(promptPayload());
+        const response = await invoke(promptPayload(), options.signal, batchIdx + 1, batches.length);
         throwIfFunnelAborted(options.signal);
 
         if (response.model) {

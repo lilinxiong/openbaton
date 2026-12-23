@@ -1,3 +1,4 @@
+import { reviewRef } from "../../trace/review-title.js";
 import { startTrace } from "../../trace/index.js";
 import type { ToolActivity } from "../token-speed.js";
 import { resolvePlannerPrompt } from "../planner/prompt.js";
@@ -24,6 +25,7 @@ export async function* runPlannerStage(params: {
   // The SDK can finish successfully before the plan is validated and saved.
   // Keep a separate parent run so that both outcomes remain inspectable.
   const trace = startTrace({
+    reviewRef: reviewRef(options.canonicalUrl), provider: funnelConfig.planner_provider_id?.trim(),
     runtime: "workflow", stage: "planner", model: funnelConfig.planner_model?.trim(),
     engineId: funnelConfig.planner_provider_id?.trim(), headSha: options.headSha, baseSha: options.baseSha,
     totalFiles: reviewables.length,

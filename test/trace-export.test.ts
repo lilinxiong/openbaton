@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { run } from "../src/cli.js";
 import { exportTrace, listTraces } from "../src/lib/trace-export.js";
-import { traceDir, type TraceEvent } from "../src/lib/trace/index.js";
+import { startTrace, traceDir, type TraceEvent } from "../src/lib/trace/index.js";
 
 const ID = "12345678-1234-4abc-8abc-123456789abc";
 const OTHER_ID = "11111111-1234-4abc-8abc-123456789abc";
@@ -122,4 +122,53 @@ describe("Agent trace export", () => {
     expect(await run(["trace", "export", ID, "--format", "invalid"], options)).toBe(1);
     expect(err).toContain("--format must be jsonl or perfetto");
   });
+});
+
+test("legacy MR summaries use structured labels and SDK IDs without exposing prompt content", () => {
+  writeTrace(ID, [
+    { type: "run.start", data: {
+      stage: "review", engineId: "provider:team", runtime: "codex", model: "opaque",
+      prompt: JSON.stringify({
+        canonicalUrl: "https://example.org/private/repo/-/merge_requests/42?private=secret",
+        title: "private MR", reviewTask: { id: "task-private", reason: "private reasons" },
+        files: [{ path: "private/测试.ts", annotatedDiff: "private diff" }, { path: "private/file2" }],
+      }),
+    } },
+    { type: "thread.start", data: { id: "sdk-thread" } },
+    { type: "run.end", data: { status: "success" } },
+  ]);
+  writeTrace(OTHER_ID, [{ type: "run.start", data: {
+    stage: "planner", runtime: "workflow", engineId: "team", totalFiles: 9,
+  } }]);
+  const traces = listTraces(env);
+  expect(traces.find(t => t.id === ID)).toMatchObject({ provider: "team", title: "repo!42 · 测试.ts +1", sessionId: "sdk-thread" });
+  expect(traces.find(t => t.id === OTHER_ID)).toMatchObject({ provider: "team", totalFiles: 9 });
+  expect(JSON.stringify(traces)).not.toContain("private");
+});
+
+test("SDK ID arrives after cached start and survives completion without rescanning a large prompt", () => {
+  const trace = startTrace({
+    stage: "synthesis", runtime: "claude", engineId: "provider:other", provider: "team",
+    reviewScope: { path: "dir/a.ts", batch: 2, batches: 3 }, reviewRef: "repo#42",
+    prompt: "private".repeat(15000),
+  }, { ...env, BATON_TRACE: "1" });
+  const cache = new Map();
+  const [start] = listTraces(env, cache);
+  expect(start).toMatchObject({ provider: "team", title: "repo#42 · a.ts · 2/3" });
+  expect(start.sessionId).toBeUndefined();
+  trace.event("thread.start", { id: "session-1" });
+  expect(listTraces(env, cache)[0]).toEqual({ ...start, sessionId: "session-1" });
+  trace.finish("success");
+  expect(listTraces(env, cache)[0]).toMatchObject({ status: "success", sessionId: "session-1", title: start.title });
+  expect(listTraces(env)).toEqual(listTraces(env, cache));
+});
+
+test("unrecognized data does not turn model names, free text or arbitrary JSON into list metadata", () => {
+  writeTrace(ID, [{ type: "run.start", data: {
+    stage: "review", model: "openai/opaque", prompt: '{"title":"private","path":"private"}',
+  } }]);
+  const [trace] = listTraces(env);
+  expect(trace.provider).toBeUndefined();
+  expect(trace.title).toBeUndefined();
+  expect(trace.sessionId).toBeUndefined();
 });

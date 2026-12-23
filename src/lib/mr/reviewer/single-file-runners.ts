@@ -100,6 +100,7 @@ export async function runSingleEngineFileReview(options: {
 
     const response = await invokeReviewEngine({
       reviewStage: "review",
+      reviewScope: { path: file.path, batch: done, batches: total },
       engine,
       onTokenSpeed: (sample) => emit({ type: "token_speed", stage: "review", engineId: engine.id, ...sample }),
       config,
@@ -200,7 +201,7 @@ export async function runSynthesis(options: {
   const allItems: ReviewHunkItem[] = [];
   let lastModel = synthesizer.candidateModels[0] ?? synthesizer.model ?? "";
 
-  for (const batch of batches) {
+  for (const [index, batch] of batches.entries()) {
     throwIfAborted(signal);
     const expectedHunks = new Set(batch.map((h) => h.hunk));
     const userPrompt = JSON.stringify({
@@ -210,6 +211,7 @@ export async function runSynthesis(options: {
     });
     const response = await invokeReviewEngine({
       reviewStage: "synthesis",
+      reviewScope: { path: file.path, batch: index + 1, batches: batches.length },
       engine: synthesizer,
       onTokenSpeed: (sample) => options.emit({ type: "token_speed", stage: "synthesis", engineId: synthesizer.id, ...sample }),
       config,

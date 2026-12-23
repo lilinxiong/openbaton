@@ -335,6 +335,7 @@ export async function reconcileMrCommentsOnRefresh(
         const timeoutMs = Math.min(options.timeoutMs ?? RECONCILE_VERIFIER_TIMEOUT_MS, RECONCILE_VERIFIER_TIMEOUT_MS);
         const res = await invokeReviewEngine({
           reviewStage: "reconcile",
+          reviewScope: { path: referencedPaths[0], count: referencedPaths.length },
           engine,
           config,
           secrets,

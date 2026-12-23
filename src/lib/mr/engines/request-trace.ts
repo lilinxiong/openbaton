@@ -1,5 +1,15 @@
+import { reviewRef } from "../../trace/review-title.js";
 import { startTrace } from "../../trace/index.js";
 import type { InvokeReviewEngineOptions } from "./types.js";
+
+export function reviewTraceContext(options: InvokeReviewEngineOptions) {
+  const { engine } = options;
+  return {
+    provider: engine && "providerId" in engine ? engine.providerId : undefined,
+    reviewRef: reviewRef(options.canonicalUrl),
+    reviewScope: options.reviewScope,
+  };
+}
 
 export function startRequestTrace(options: InvokeReviewEngineOptions, api?: { model: string; apiKey: string }) {
   const { engine, secrets } = options;
@@ -10,6 +20,7 @@ export function startRequestTrace(options: InvokeReviewEngineOptions, api?: { mo
       ...Object.values(secrets.hostCookies ?? {}).flatMap(record => record.cookies.map(cookie => cookie.value)));
   }
   const trace = startTrace({
+    ...reviewTraceContext(options),
     runtime: api ? "model" : "cli",
     engineId: engine.id, model: api?.model ?? engine.model,
     stage: options.reviewStage, callId: options.reviewCallId, parentTraceId: options.parentTraceId,

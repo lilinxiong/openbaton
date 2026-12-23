@@ -1,3 +1,4 @@
+import { reviewTraceContext } from "./request-trace.js";
 import { runAgent, type AgentRuntime, type AgentRequest } from "../../agent/index.js";
 import { parseJsonResponseText } from "./parser.js";
 import { redactSecret } from "./env-proxy.js";
@@ -33,6 +34,7 @@ export async function invokeAgentReview(
         if (trace.id) options.onSdkTrace?.(trace.id, runtime);
       },
       traceContext: {
+        ...reviewTraceContext(options),
         engineId: options.engine?.id, stage: options.reviewStage, callId: options.reviewCallId,
         parentTraceId: options.parentTraceId, headSha, baseSha, timeoutMs: deadline ? options.totalTimeoutMs || timeoutMs : undefined,
       },

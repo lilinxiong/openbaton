@@ -224,7 +224,7 @@ export async function* runHolisticSynthesisStage(params: {
       : buildHolisticClusters(dirtyItems, options.priorityPath);
     const dirtyByPath = new Map(dirtySynthFiles.map((d) => [d.item.file.path, d]));
 
-    for (const cluster of synthClusters) {
+    for (const [index, cluster] of synthClusters.entries()) {
       throwIfAborted(options.signal);
       if (cluster.task) {
         const event: ReviewStreamEvent = {type: "synthesis_task", taskId: cluster.task.id, paths: cluster.files.map(item => item.file.path), contextPaths: cluster.task.contextPaths, dependsOn: cluster.task.dependsOn};
@@ -318,6 +318,7 @@ export async function* runHolisticSynthesisStage(params: {
         try {
           const response = await invokeReviewEngine({
             reviewStage: "synthesis",
+            reviewScope: { path: cluster.files[0]?.file.path, count: cluster.files.length, batch: index + 1, batches: synthClusters.length },
             engine: synthesizer,
             config: options.config,
             secrets: options.secrets,

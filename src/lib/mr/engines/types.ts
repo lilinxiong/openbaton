@@ -182,6 +182,7 @@ export interface InvokeReviewEngineOptions {
   onTextChunk?: (chunk: string) => void;
   onAttemptStart?: () => void;
   onMeterText?: (chunk: string) => void;
+  reviewScope?: import("../../trace/review-title.js").ReviewTraceScope;
   reviewCallId?: string;
   parentTraceId?: string;
   onModelTrace?: (trace: import("../../trace/index.js").TraceRecorder) => void;
