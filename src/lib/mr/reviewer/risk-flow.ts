@@ -8,6 +8,7 @@ import { computeMrCustomPromptHash, engineCacheFields, throwIfAborted } from "./
 import { markReviewExpired } from "./risk-budget.js";
 import type { RiskAssessment, RiskEvidence, RiskOptions } from "./risk-contract.js";
 import { createRiskEvidence } from "./risk-evidence.js";
+import { selectRiskProbes } from "./risk-probes.js";
 import { runRiskInitial } from "./risk-initial.js";
 import { verifyRiskGroup } from "./risk-verify.js";
 import { HOLISTIC_CLUSTER_DIFF_BUDGET, type HolisticCluster } from "./types.js";
@@ -102,6 +103,7 @@ export async function runRiskReview(options: RiskOptions): Promise<EngineReviewR
   const promptHash = engineCacheFields(config, engine, computeMrCustomPromptHash(config.mr?.custom_prompt)).promptHash;
   throwIfAborted(options.signal);
   const evidence = createRiskEvidence(dirtyFiles);
+  const probes = selectRiskProbes(mrMeta.files);
   const results = new Map<string, EngineReviewResult>();
   const queue = new Map<string, RiskAssessment>();
   const started = Date.now();
@@ -163,13 +165,16 @@ export async function runRiskReview(options: RiskOptions): Promise<EngineReviewR
   function receive(item: RiskAssessment) {
     const path = item.file.file.path;
     if (stopped() || results.has(path) || queue.has(path)) return;
-    evidence.record(item);
     initialCount++;
-    // Systematic sampling keeps streaming checkpoints independent of later responses.
-    if (item.priority === "low" && !item.excluded && !item.questions.length && !item.findings.length &&
-        ++sampledCandidates <= 200 && sampledCandidates % 100 === 1) {
-      item = { ...item, questions: ["抽检：本次改动是否会破坏现有调用约定或引入可复现的边界错误？"] };
+    if (!item.excluded && !item.questions.length && !item.findings.length) {
+      const probe = probes.get(path);
+      if (probe) {
+        item = { ...item, priority: "medium", questions: [probe] };
+      } else if (item.priority === "low" && ++sampledCandidates <= 200 && sampledCandidates % 100 === 1) {
+        item = { ...item, questions: ["抽检：本次改动是否会破坏现有调用约定或引入可复现的边界错误？"] };
+      }
     }
+    evidence.record(item);
     if (item.questions.length) queue.set(path, item);
     else save(item);
     report("initial");

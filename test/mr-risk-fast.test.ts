@@ -15,7 +15,7 @@ async function outgoingBody({
   protocol = "openai-compatible",
   stream = false,
   ...options
-}: Pick<InvokeReviewEngineOptions, "fastInitialPass" | "fastEvidencePass" | "plainModelOnly" | "reviewStage"> & {
+}: Pick<InvokeReviewEngineOptions, "fastInitialPass" | "plainModelOnly" | "reviewStage"> & {
   baseUrl?: string;
   preset?: "deepseek" | "custom";
   protocol?: "openai-compatible" | "anthropic";
@@ -47,14 +47,6 @@ async function outgoingBody({
 }
 
 const initial = { fastInitialPass: true, plainModelOnly: true, reviewStage: "prefilter" } as const;
-
-test("only the explicit tool-free evidence check gets fast review settings", async () => {
-  const check = { fastEvidencePass: true, plainModelOnly: true, reviewStage: "review" } as const;
-  expect((await outgoingBody(check)).thinking).toEqual({ type: "disabled" });
-  for (const override of [{ plainModelOnly: false }, { reviewStage: "synthesis" }, { preset: "custom" }] as const) {
-    expect(await outgoingBody({ ...check, ...override })).not.toHaveProperty("thinking");
-  }
-});
 
 test("official DeepSeek risk initial pass disables thinking for any model", async () => {
   for (const stream of [false, true]) {

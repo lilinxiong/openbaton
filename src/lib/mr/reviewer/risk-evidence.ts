@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import picomatch from "picomatch";
 import { parsePatchHunks, parsePatchLines } from "../context.js";
+import { createRiskSnippets } from "./risk-snippets.js";
 import type { RiskAssessment, RiskEvidence } from "./risk-contract.js";
 import type { ReviewableMrFile } from "./types.js";
 
@@ -67,6 +68,7 @@ function compact(items: string[], length: number) {
 
 /** One per engine run. Never read the checkout or mutate saved assessments. */
 export function createRiskEvidence(files: readonly ReviewableMrFile[]): RiskEvidence {
+  const snippets = createRiskSnippets(files);
   const entries = new Map(files.map(file => [file.file.path, inspect(file)]));
   const owners: Index = new Map(), callers: Index = new Map(), reported: Index = new Map();
   const stems: Index = new Map(), modules: Index = new Map(), importedBy: Index = new Map();
@@ -120,23 +122,32 @@ export function createRiskEvidence(files: readonly ReviewableMrFile[]): RiskEvid
 
   function forPaths(paths: string[]) {
     const requested = [...new Set(paths.filter(path => entries.has(path)))];
+    const requestedSet = new Set(requested);
     const candidates = new Set([...requested, ...requested.flatMap(related)]);
     const result: unknown[] = [];
     let remaining = maxChars - 2;
     for (const path of candidates) {
       const entry = entries.get(path)!;
       const item = assessments.get(path);
+      const isTarget = requestedSet.has(path);
       const row = {
         path, test: entry.test,
         symbols: [...entry.symbols].slice(0, 8), calls: [...entry.calls].slice(0, 8),
         related: related(path).slice(0, 4),
+        snippets: isTarget ? snippets(path, [item?.summary, ...item?.symbols ?? [], ...item?.questions ?? [],
+          ...item?.findings.map(finding => finding.title + " " + finding.reason) ?? []].join(" "),
+          Math.min(1600, Math.floor(maxChars / Math.max(1, requested.length) / 2))) : undefined,
         assessment: item && {
           summary: item.summary.slice(0, 240), priority: item.priority,
           symbols: item.symbols.slice(0, 6), facts: compact(item.facts, 180),
           questions: compact(item.questions, 160), findings: compact(item.findings.map(f => f.title || f.reason), 120),
         },
       };
-      const size = JSON.stringify(row).length + 1;
+      let size = JSON.stringify(row).length + 1;
+      if (size > remaining && row.snippets?.length) {
+        row.snippets = undefined;
+        size = JSON.stringify(row).length + 1;
+      }
       if (size > remaining) continue;
       result.push(row);
       remaining -= size;

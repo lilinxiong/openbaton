@@ -166,8 +166,6 @@ export interface InvokeReviewEngineOptions {
   plainModelOnly?: boolean;
   /** Opt in only for the tool-free risk prefilter. */
   fastInitialPass?: boolean;
-  /** Tool-free check of existing evidence before opening an agent session. */
-  fastEvidencePass?: boolean;
   strictModel?: boolean;
   agentRunnerOverride?: import("../../agent/index.js").AgentRunner;
   engine: MrReviewEngineConfig | ResolvedReviewEngine;

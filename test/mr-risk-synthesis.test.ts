@@ -8,7 +8,7 @@ import type { ReviewMrOptions, ReviewStreamEvent } from "../src/lib/mr/reviewer/
 import type { ResolvedReviewEngine } from "../src/lib/mr/engines.js";
 import type { ReviewHunkItem, SynthesizedReviewResult } from "../src/lib/mr/types.js";
 
-type Batch = { topic: string; candidates: { findingId: string; path: string; item: ReviewHunkItem }[] };
+type Batch = { topic: string; candidates: { findingId: string; path: string; item: ReviewHunkItem; diff: [number | null, number | null, string][]; relatedEvidence: string[] }[] };
 const finding = (title: string): ReviewHunkItem => ({
   hunk: 1, newLine: 1, title, reason: "trigger", suggestion: "fix", risk: "high",
 });
@@ -17,7 +17,7 @@ const adopt = (...sourceFindingIds: string[]) => ({
 });
 
 async function run(
-  items: ReviewHunkItem[][], answer: (batch: Batch) => unknown, duration = 5000, signal?: AbortSignal,
+  items: ReviewHunkItem[][], answer: (batch: Batch) => unknown, duration = 5000, signal?: AbortSignal, patches?: string[],
 ) {
   const home = mkdtempSync(join(tmpdir(), "mr-risk-synthesis-"));
   const engine: ResolvedReviewEngine = {
@@ -25,7 +25,7 @@ async function run(
     model: "test", enabled: true, available: true, candidateModels: ["test"],
   };
   const files = items.map((_, i) => ({
-    path: i + ".ts", oldPath: i + ".ts", status: "M", plus: 1, minus: 1, patch: "@@ -1 +1 @@\n-old\n+new",
+    path: i + ".ts", oldPath: i + ".ts", status: "M", plus: 1, minus: 1, patch: patches?.[i] ?? "@@ -1 +1 @@\n-old\n+new",
   }));
   const saved = new Map<string, SynthesizedReviewResult>();
   const events: ReviewStreamEvent[] = [];
@@ -110,7 +110,7 @@ test("invalid, ambiguous, missing, invented and cross-path IDs never turn into s
 
 test("split by candidate budget, preserve failed batch and unresolved questions", async () => {
   const { events, batches, saved } = await run([[
-    ...Array.from({ length: 17 }, () => finding("race")),
+    ...Array.from({ length: 9 }, () => finding("race")),
     { ...finding("待核验"), risk: "unknown" },
   ]], batch => {
     if (batch.candidates.length === 1) throw Error("provider failed");
@@ -118,7 +118,7 @@ test("split by candidate budget, preserve failed batch and unresolved questions"
   });
   expect(batches).toHaveLength(2);
   expect(saved.get("0.ts")?.items.filter(i => i.verdict === "needs_verification")).toHaveLength(2);
-  expect(events.filter(e => e.type === "risk_progress").at(-1)).toMatchObject({ completed: 17, total: 18, pending: 2 });
+  expect(events.filter(e => e.type === "risk_progress").at(-1)).toMatchObject({ completed: 9, total: 10, pending: 2 });
   expect(events.at(-1)?.type).toBe("synthesis_error");
 });
 
@@ -166,4 +166,21 @@ test("an explicit needs_verification decision remains eligible for another synth
   ]);
   expect(saved.get("0.ts")?.inputsHash).toStartWith("incomplete:");
   expect(events.filter(event => event.type === "risk_progress").at(-1)).toMatchObject({ completed: 1, pending: 1 });
+});
+
+test("candidate evidence includes its changed line, wider local context and another changed file", async () => {
+  const call = { ...finding("SessionRegistry registration race"), newLine: 26, reason: "SessionRegistry may retain the old session" };
+  const callerPatch = "@@ -20,15 +20,15 @@\n" +
+    Array.from({ length: 6 }, (_, i) => " before" + i).join("\n") +
+    "\n-SessionRegistry.remove(sessionId)\n+SessionRegistry.register(sessionId)\n" +
+    Array.from({ length: 8 }, (_, i) => " after" + i).join("\n");
+  const implementationPatch = "@@ -1 +1,2 @@\n-class SessionRegistry {}\n+class SessionRegistry {\n+  register(sessionId: string) {}\n";
+  const { batches } = await run([[call], []], batch => batch.candidates.map(candidate => adopt(candidate.findingId)),
+    5000, undefined, [callerPatch, implementationPatch]);
+  const candidate = batches[0].candidates[0];
+  expect(candidate.diff).toContainEqual([null, 26, "SessionRegistry.register(sessionId)"]);
+  expect(candidate.diff).toContainEqual([20, 20, "before0"]);
+  expect(candidate.diff).toContainEqual([34, 34, "after7"]);
+  expect(candidate.relatedEvidence.join("\n")).toContain("1.ts");
+  expect(candidate.relatedEvidence.join("\n")).toContain("register(sessionId");
 });

@@ -293,8 +293,7 @@ async function invokeApiKeyEngineUnlocked(
   }
 
   const disableDeepSeekThinking =
-    ((options.fastInitialPass === true && options.reviewStage === "prefilter") ||
-      (options.fastEvidencePass === true && options.reviewStage === "review")) &&
+    options.fastInitialPass === true && options.reviewStage === "prefilter" &&
     options.plainModelOnly === true &&
     protocol === "openai-compatible" &&
     (provider ? provider.preset : engine.preset) === "deepseek" &&

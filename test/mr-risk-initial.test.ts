@@ -8,7 +8,7 @@ import { fixtureAdapterEnv } from "./home.js";
 import { CONFIG_SCHEMA_VERSION, normalizeMrConfig } from "../src/lib/config.js";
 import { saveModelLimits } from "../src/lib/providers/model-limit-cache.js";
 import { runRiskInitial } from "../src/lib/mr/reviewer/risk-initial.js";
-import type { InitialPart } from "../src/lib/mr/reviewer/risk-initial-schema.js";
+import { parseInitialPart, type InitialPart } from "../src/lib/mr/reviewer/risk-initial-schema.js";
 import type { RiskOptions, RiskEvidence, RiskAssessment } from "../src/lib/mr/reviewer/risk-contract.js";
 
 const homes: string[] = [];
@@ -23,6 +23,7 @@ function fixture(patches: string[], reply: (files: InitialPart[], prompt: string
   homes.push(home);
   const env = fixtureAdapterEnv({ HOME: home, BATON_HOME: join(home, ".baton") });
   const calls: InitialPart[][] = [];
+  const payloads: Array<{ files: InitialPart[]; references?: string[] }> = [];
   const completed: RiskAssessment[] = [];
   let speed = false;
   const dirtyFiles = patches.map((annotatedPatch, i) => ({
@@ -55,18 +56,20 @@ function fixture(patches: string[], reply: (files: InitialPart[], prompt: string
     fetchOverride: async (_, init) => {
       const request = JSON.parse(String(init?.body));
       assert.equal(request.tools, undefined);
-      const files = JSON.parse(request.messages.at(-1).content).files;
+      const payload = JSON.parse(request.messages.at(-1).content);
+      payloads.push(payload);
+      const files = payload.files;
       calls.push(files);
-      const payload = await reply(files, request.messages[0].content, init?.signal);
-      if (payload instanceof Response) return payload;
-      const content = JSON.stringify({ files: payload });
+      const result = await reply(files, request.messages[0].content, init?.signal);
+      if (result instanceof Response) return result;
+      const content = JSON.stringify({ files: result });
       const chunk = { choices: [{ index: 0, delta: { content }, finish_reason: "stop" }] };
       return new Response("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n",
         { headers: { "content-type": "text/event-stream" } });
     },
   };
   const run = () => runRiskInitial(options, evidence, item => completed.push(item));
-  return { options, env, calls, completed, run, speed: () => speed };
+  return { options, env, calls, payloads, completed, run, speed: () => speed };
 }
 
 test("plain initial review checks anchors, custom filters and unresolved risks, retries only invalid rows", async () => {
@@ -192,7 +195,7 @@ test("time budget increases batch size without exceeding known output limits", a
   await normal.run();
   await short.run();
   assert.ok(normal.calls.length > short.calls.length);
-  assert.equal(Math.max(...short.calls.map(call => call.length)), 20);
+  assert.equal(Math.max(...short.calls.map(call => call.length)), 16);
   assert.equal(short.completed.length, 90);
 });
 
@@ -310,4 +313,85 @@ test("fragment anchors must be visible locally and duplicate signed lines stay q
   assert.equal(f.completed[0].questions.length, 2);
   assert.equal(f.completed[0].findings.length, 1);
   assert.equal(f.completed[0].findings[0].hunk, 3);
+});
+
+
+test("complex state transitions receive more review capacity while simple edits stay batched", async () => {
+  const simple = ["[H1] +1 | const title = label", "[H1] +2 | const description = name"].join("\n");
+  const complex = [
+    "[H1] -1 | await cancelPrevious()", "[H1] +1 | launch {", "[H1] +2 | if (generation != token) return",
+    "[H1] +3 | await callback()", "[H1] +4 | if (!success) retry()", "[H1] +5 | finally { release() }",
+  ].join("\n");
+  const f = fixture([...Array(40).fill(simple), ...Array(40).fill(complex)], (files, prompt) => {
+    for (const term of ["过期回调", "状态回滚", "失败后的重试", "调用方契约", "资源所有权", "纯假设", "判定依据"]) {
+      assert.ok(prompt.includes(term));
+    }
+    return files.map(ok);
+  });
+  await f.run();
+  const simpleBatches = f.calls.filter(batch => batch.every(file => Number.parseInt(file.path) < 40));
+  const complexBatches = f.calls.filter(batch => batch.every(file => Number.parseInt(file.path) >= 40));
+  assert.ok(Math.max(...simpleBatches.map(batch => batch.length)) > Math.max(...complexBatches.map(batch => batch.length)));
+  assert.ok(complexBatches.every(batch => batch.length <= 3));
+  assert.ok(f.calls.length < 25);
+  assert.equal(f.completed.length, 80);
+  assert.equal(new Set(f.calls.flat().map(file => file.id)).size, 80);
+});
+
+
+test("initial references are bounded cross-batch excerpts for complex work only", async () => {
+  const makePatch = (code: string[]) => code.map((line, i) => `[H1] +${i + 1} | ${line}`).join("\n");
+  const complex = ["async dispatch() {", "await cancelPending()", "if (generation != token) return", "await reconcileSubscription()", "finally { release() }", "// " + "padding ".repeat(600)];
+  const related = ["async function reconcileSubscription() {", "await release()", "if (generation != token) return", "callback()", "finally { cancelPending() }", "// " + "padding ".repeat(600)];
+  const simple = ["const reconcileSubscription = label"];
+  const code = [complex, related, simple];
+  const f = fixture(code.map(makePatch), (files, prompt) => {
+    assert.match(prompt, /references.*不得将参考文件作为审阅目标/);
+    return files.map(ok);
+  });
+  for (const [i, lines] of code.entries()) {
+    f.options.dirtyFiles[i].file.patch = `@@ -0,0 +1,${lines.length} @@\n` + lines.map(line => `+${line}`).join("\n");
+  }
+  await f.run();
+  const first = f.payloads.find(payload => payload.files.some(file => file.path === "0.ts"))!;
+  assert.ok(first.references?.some(ref => ref.startsWith("1.ts [H") && ref.includes("reconcileSubscription")));
+  for (const payload of f.payloads) {
+    const paths = payload.files.map(file => file.path);
+    assert.ok(payload.references?.every(ref => paths.every(path => !ref.startsWith(path + " [H"))) ?? true);
+    const extra = Buffer.byteLength(JSON.stringify(payload)) - Buffer.byteLength(JSON.stringify({ files: payload.files }));
+    assert.ok(extra <= Math.min(9000, Math.floor(Buffer.byteLength(JSON.stringify(payload.files)) / 10)));
+  }
+  assert.equal(f.completed.length, 3);
+});
+
+
+test("question severity aliases preserve concrete risks without retrying or accepting empty questions", async () => {
+  const f = fixture(Array(5).fill("[H1] +1 | close()"), files => files.map(file => ({
+    ...ok(file), p: "q", ...[
+      { q: ["close 后回调访问已释放对象，是否先解绑？"] },
+      { q: ["close 是否幂等？"], d: [{ line: 1, src: "close()", risk: "high", title: "重复释放", reason: "重复进入", fix: "增加守卫" }] },
+      { q: [] }, { q: [" "] }, {},
+    ][Number.parseInt(file.path)],
+  })));
+  await assert.rejects(f.run(), /missing or invalid for 3 files/);
+  assert.deepEqual(f.completed.map(item => item.priority), ["medium", "high"]);
+  assert.deepEqual(f.completed[0].questions, ["close 后回调访问已释放对象，是否先解绑？"]);
+  assert.equal(f.completed[1].findings[0].risk, "high");
+  assert.equal(f.calls.flat().filter(file => file.path === "0.ts" || file.path === "1.ts").length, 2);
+});
+
+
+test("numeric IDs are accepted only for exact positive safe integer input IDs", async () => {
+  const input: InitialPart = { id: "1", path: "a.ts", status: "M", part: 1, parts: 1, annotatedPatch: "a" };
+  const parse = (id: string, ids: unknown[]) => parseInitialPart({ files: ids.map(id => ({ ...ok(input), id })) },
+    { ...input, id }, "m", "a", 0);
+  assert.ok(parse("1", [1]));
+  assert.ok(parse("1", ["1"]));
+  assert.equal(parse("1", [1, "1"]), undefined);
+  assert.equal(parse("01", [1]), undefined);
+  assert.equal(parse("1.1", [1.1]), undefined);
+  assert.equal(parse("0", [0]), undefined);
+  assert.equal(parse("-1", [-1]), undefined);
+  assert.equal(parse("9007199254740992", [9007199254740992]), undefined);
+  assert.ok(parse("1.1", ["1.1"]));
 });

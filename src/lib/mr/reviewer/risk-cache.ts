@@ -14,7 +14,7 @@ export function markRiskConfig(config: Config): Config {
 export function riskCacheKey(config: Config): unknown[] | undefined {
   if (!(config as RunConfig)[strategy]) return;
   const funnel = config.mr?.funnel;
-  return ["risk-v1", funnel?.custom_prompt ?? "", [...(funnel?.filter_categories ?? [])].sort()];
+  return ["risk-v2", funnel?.custom_prompt ?? "", [...(funnel?.filter_categories ?? [])].sort()];
 }
 
 export function canUseRiskReview(engines: readonly ResolvedReviewEngine[]): boolean {

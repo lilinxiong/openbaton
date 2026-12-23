@@ -9,6 +9,7 @@ import {
 } from "./risk-initial-schema.js";
 import type { ReviewableMrFile } from "./types.js";
 
+import { createRiskSnippets } from "./risk-snippets.js";
 import { OmittedReviewFilesError } from "./cluster-scheduler.js";
 
 type Owner = {
@@ -80,12 +81,28 @@ function splitToFit(patch: string, maxBytes: number): string[] {
   return splitTriagePatch(patch, size).flatMap(piece => splitToFit(piece, maxBytes));
 }
 
+// Estimate review effort from changed code only. Multiple interacting control,
+// lifecycle and concurrency changes need more reasoning space in the same request.
+function reviewWeight(patch: string): number {
+  const changed = patch.split("\n").filter(line => /^\[H\d+\] [+-]\d+ \| /.test(line));
+  const signals = [
+    /\b(?:async|await|suspend|yield|launch|dispatch|executor|thread|mutex|lock|atomic|synchronized|queue|callback|listener)\w*\b/i,
+    /\b(?:cancel|dispose|release|close|stop|detach|unregister|invalidate|reset|rollback|retry|timeout|generation|version|epoch|token)\w*\b/i,
+    /\b(?:if|when|switch|case|catch|finally|throw|return|guard|else)\b|&&|\|\||\?\./,
+  ];
+  const counts = signals.map(pattern => changed.filter(line => pattern.test(line)).length);
+  if (!counts[0] && !counts[1]) return 1;
+  const effort = counts.reduce((sum, count) => sum + Math.min(4, count), 0);
+  return Math.min(4, 1 + Math.floor(effort / 2));
+}
+
 function buildBatches(
   files: ReviewableMrFile[], maxBytes: number, maxFiles: number, warmup: number, warmupBytes: number,
 ) {
   const batches: Work[][] = [];
   let batch: Work[] = [];
   let used = 0;
+  let weight = 0;
   let id = 0;
   const byteLimit = () => warmup > 0 && batches.length <= warmup ? warmupBytes : maxBytes;
   for (const file of files) {
@@ -100,14 +117,17 @@ function buildBatches(
     for (const [index, annotatedPatch] of pieces.entries()) {
       const input = { ...meta, id: String(++id), part: index + 1, parts: pieces.length, annotatedPatch };
       const bytes = jsonByteLength(input) + 1;
+      const effort = reviewWeight(annotatedPatch);
       const count = batches.length <= warmup ? Math.min(6, maxFiles) : maxFiles;
-      if (batch.length && (batch.length >= count || used + bytes > byteLimit())) {
+      if (batch.length && (weight + effort > count || used + bytes > byteLimit())) {
         batch = [];
         used = 0;
+        weight = 0;
       }
       if (!batch.length) batches.push(batch);
       batch.push({ owner, offset, input });
       used += bytes;
+      weight += effort;
       offset += annotatedPatch.length;
     }
   }
@@ -141,7 +161,7 @@ export async function runRiskInitial(
   const remaining = Math.min(180_000, options.riskBudget.reviewUntil - Date.now());
   const waves = Math.max(1, Math.floor(remaining / 30_000));
   const target = Math.max(12, Math.ceil(options.dirtyFiles.length / (waves * limit)));
-  const maxFiles = Math.max(1, Math.min(target, 24, Math.floor(output / 160)));
+  const maxFiles = Math.max(1, Math.min(target, 24, Math.floor(output / 200)));
   const warmup = remaining >= 90_000 && overhead < 24 * 1024 ? limit : 0;
   const warmupBytes = Math.min(maxBytes, 32 * 1024 - overhead);
   const files = orderedFiles(options, evidence);
@@ -155,6 +175,7 @@ export async function runRiskInitial(
     }
   }
   const batches = buildBatches([...early, ...files.filter(f => !early.has(f))], maxBytes, maxFiles, warmup, warmupBytes);
+  let snippets: ReturnType<typeof createRiskSnippets> | undefined;
   const queue = batches.map((batch, i) => ({ batch, index: i + 1, attempt: 0 }));
   const missing = new Set<string>();
   let failed = false;
@@ -183,6 +204,31 @@ export async function runRiskInitial(
     }
   }
 
+  function batchPrompt(batch: Work[], index: number) {
+    const files = batch.map(compactInput);
+    const payload = { ...envelope, files };
+    const batchBytes = jsonByteLength(files);
+    const byteLimit = warmup && index <= warmup + 1 ? warmupBytes : maxBytes;
+    // Only add reference excerpts when the unchanged target payload leaves space.
+    const extraBudget = Math.min(9000, Math.floor(batchBytes / 10), byteLimit - batchBytes);
+    const complex = batch.filter(work => reviewWeight(work.input.annotatedPatch) > 1);
+    if (extraBudget < 100 || !complex.length) return JSON.stringify(payload);
+    snippets ??= createRiskSnippets(options.dirtyFiles);
+    const paths = new Set(batch.map(work => work.input.path));
+    const references = new Set<string>();
+    const baseBytes = jsonByteLength(payload);
+    const share = Math.max(100, Math.floor(extraBudget / complex.length));
+    for (const { input } of complex) {
+      for (const snippet of snippets(input.path, input.annotatedPatch, share)) {
+        const header = snippet.slice(0, snippet.indexOf("\n"));
+        if ([...paths].some(path => header.startsWith(path + " [H")) || references.has(snippet)) continue;
+        const next = [...references, snippet];
+        if (jsonByteLength({ ...payload, references: next }) - baseBytes <= extraBudget) references.add(snippet);
+      }
+    }
+    return JSON.stringify(references.size ? { ...payload, references: [...references] } : payload);
+  }
+
   async function worker() {
     while (!failed && queue.length) {
       throwIfAborted(signal);
@@ -200,7 +246,7 @@ export async function runRiskInitial(
           strictModel: true, plainModelOnly: true, fastInitialPass: true, outputMode: "json", jsonSchema: initialSchema,
           canonicalUrl: mrMeta.canonicalUrl, repoDir: options.repoDir,
           baseSha: mrMeta.baseSha, headSha: mrMeta.headSha,
-          systemPrompt, userPrompt: JSON.stringify({ ...envelope, files: batch.map(compactInput) }),
+          systemPrompt, userPrompt: batchPrompt(batch, index),
           timeoutMs, totalTimeoutMs: timeoutMs, reviewStage: "prefilter",
           reviewScope: { path: batch[0].input.path, count: batch.length, batch: index, batches: batches.length },
           onTokenSpeed: sample => emit({ type: "token_speed", stage: "prefilter", engineId: engine.id, ...sample }),

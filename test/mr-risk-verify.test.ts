@@ -43,7 +43,7 @@ const evidence: RiskEvidence = {
 const confirmed = { id: "Q1", verdict: "confirmed", risk: "high", side: "old", line: 7,
   codeSnippet: "await flush()", reason: "丢失等待会提前退出", suggestion: "恢复等待" };
 const rejected = { ...confirmed, id: "Q2", verdict: "rejected", risk: "none", side: "new",
-  codeSnippet: "flush()", reason: "仍有 flush 调用", suggestion: "" };
+  codeSnippet: "flush()", reason: "仍有 flush 调用", suggestion: "", counterEvidence: "await flush()" };
 
 test("verify targets only open questions and maps out-of-order decisions to exact lines", async () => {
   const first = assessment("a", "等待？");
@@ -154,23 +154,43 @@ function answer(...items: unknown[]) {
   return { model: "m", parsed: { items }, rawText: JSON.stringify({ items }) };
 }
 
-test("agent only receives outstanding questions after a tool-free pass with validated anchors", async () => {
+test("agent receives the specific unresolved question and missing fact after the tool-free pass", async () => {
   const options = apiSetup();
   const mock = spyOn(engines, "invokeReviewEngine").mockImplementation(async req =>
-    req.plainModelOnly ? answer(confirmed, { ...rejected, line: 99 }, { ...rejected, id: "Q3", verdict: "needs_verification" })
-      : answer({ ...rejected, id: "Q1" }));
+    req.plainModelOnly ? answer({ ...confirmed, verdict: "needs_verification", reason: "需要调用者的退出条件" })
+      : answer(confirmed));
   try {
-    const result = await verifyRiskGroup(options, [assessment("a", "first"), assessment("b", "bad anchor", "unknown")], evidence);
+    const result = await verifyRiskGroup(options, [assessment("a", "first")], evidence);
     expect(mock.mock.calls).toHaveLength(2);
     const [[direct], [agent]] = mock.mock.calls;
-    expect(direct.fastEvidencePass).toBe(true);
+    expect(direct).not.toHaveProperty("fastEvidencePass");
     expect(direct.riskToolBudget).toBeUndefined();
     expect(direct.systemPrompt).toContain("禁止凭缺失信息排除");
-    expect(agent.reviewPaths).toEqual(["b"]);
+    expect(agent.reviewPaths).toEqual(["a"]);
     expect(agent.riskToolBudget?.maxTurns).toBe(5);
-    expect(JSON.parse(agent.userPrompt).files[0].questions.map(q => q.question)).toEqual(["bad anchor", "unknown"]);
+    expect(JSON.parse(agent.userPrompt).files[0].questions[0].priorGap).toBe("需要调用者的退出条件");
     expect(result[0].findings).toHaveLength(1);
-    expect(result[1].questions).toEqual(["unknown"]);
+    expect(result[0].questions).toEqual([]);
+  } finally { mock.mockRestore(); }
+});
+
+test("multi-file or multi-question groups get a single full-budget agent pass", async () => {
+  const options = apiSetup();
+  const mock = spyOn(engines, "invokeReviewEngine").mockResolvedValue(
+    answer(confirmed, { ...rejected, line: 99 }));
+  try {
+    for (const items of [[assessment("a", "first"), assessment("b", "bad anchor")],
+      [assessment("a", "first", "bad anchor")]]) {
+      mock.mockClear();
+      const result = await verifyRiskGroup(options, items, evidence);
+      expect(mock.mock.calls).toHaveLength(1);
+      const [[agent]] = mock.mock.calls;
+      expect(agent.plainModelOnly).toBeUndefined();
+      expect(agent.riskToolBudget?.maxCalls).toBe(12);
+      expect(agent.totalTimeoutMs).toBeGreaterThan(4500);
+      expect(result[0].findings).toHaveLength(1);
+      expect(result.at(-1)?.questions).toEqual(["bad anchor"]);
+    }
   } finally { mock.mockRestore(); }
 });
 
@@ -182,7 +202,7 @@ test("fully resolved direct pass and API without agent each use one call", async
     expect((await verifyRiskGroup(options, items, evidence))[0].questions).toEqual([]);
     delete options.config.providers!.ds.agent_runtime;
     expect(await verifyRiskGroup(options, items, evidence)).toEqual(items);
-    expect(mock.mock.calls.map(([req]) => req.plainModelOnly)).toEqual([true, undefined]);
+    expect(mock.mock.calls.map(([req]) => req.plainModelOnly)).toEqual([true, true]);
   } finally { mock.mockRestore(); }
 });
 
@@ -195,8 +215,23 @@ test("a stalled evidence pass reserves time for the agent within the original to
     const result = await verifyRiskGroup(options, [assessment("a", "first")], evidence);
     const [[direct], [agent]] = mock.mock.calls;
     expect(direct.signal?.aborted).toBe(true);
-    expect(direct.timeoutMs).toBeLessThanOrEqual(100);
-    expect(agent.totalTimeoutMs).toBeLessThan(250);
+    expect(direct.timeoutMs).toBeLessThanOrEqual(150);
+    expect(agent.totalTimeoutMs).toBeLessThan(175);
     expect(result[0].questions).toEqual([]);
+  } finally { mock.mockRestore(); }
+});
+
+test("rejection without independently cited counterevidence remains pending for the agent", async () => {
+  const options = apiSetup();
+  const mock = spyOn(engines, "invokeReviewEngine").mockImplementation(async req =>
+    req.plainModelOnly
+      ? answer({ ...rejected, id: "Q1", counterEvidence: "invented guard" })
+      : answer({ ...rejected, id: "Q1", counterEvidence: undefined }));
+  try {
+    const items = [assessment("a", "first")];
+    expect(await verifyRiskGroup(options, items, evidence)).toEqual(items);
+    const [[direct], [agent]] = mock.mock.calls;
+    expect(direct).not.toHaveProperty("fastEvidencePass");
+    expect(JSON.parse(agent.userPrompt).files[0].questions[0].priorGap).toContain("缺少可核对的反证");
   } finally { mock.mockRestore(); }
 });
