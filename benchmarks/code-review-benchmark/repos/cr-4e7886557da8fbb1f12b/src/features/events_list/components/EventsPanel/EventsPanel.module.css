@@ -1,0 +1,72 @@
+.panelIcon.desktop {
+  display: none;
+  z-index: 1;
+}
+
+/* Utility for truncating text within flex containers */
+.truncated {
+  min-width: 0;
+
+  & > span {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+}
+
+.combinedHeader {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: var(--unit);
+
+  & .eventNameLabel {
+    display: inline-flex;
+    align-items: center;
+    border-radius: calc(var(--border-radius-unit) * 3);
+    background-color: var(--faint-weak);
+    padding: 0 var(--unit);
+    max-width: 100%;
+
+    & > span {
+      font: var(--font-xs);
+      font-weight: 500;
+    }
+  }
+}
+
+.iconWrap {
+  display: flex;
+}
+
+/* Overrides hardcoded color in the lib */
+.backdrop {
+  background-color: rgba(0, 0, 0, 0.3) !important;
+}
+
+.eventsPanel {
+  position: relative;
+  overflow: hidden;
+  flex: 1;
+
+  &.show > .contentWrap {
+    display: flex;
+    height: 100%;
+    padding-bottom: var(--unit);
+  }
+
+  &.collapse {
+    display: block;
+    flex: none;
+    & > .contentWrap {
+      display: none;
+    }
+  }
+}
+
+/* mobile */
+@media screen and (max-width: 960px) {
+  .eventsPanel {
+    border-radius: calc(var(--border-radius-unit) * 2);
+  }
+}

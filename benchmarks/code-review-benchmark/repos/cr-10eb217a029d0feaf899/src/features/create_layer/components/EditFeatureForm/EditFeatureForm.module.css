@@ -1,0 +1,11 @@
+.formContainer {
+  padding-top: var(--double-unit);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--double-unit);
+
+  & .formParam {
+    width: 100%;
+  }
+}

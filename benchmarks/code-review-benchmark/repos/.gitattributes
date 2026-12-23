@@ -1,0 +1,12 @@
+# Preserve upstream fixture bytes. Restore nested attributes only inside temporary snapshots.
+** -text -filter -whitespace linguist-vendored
+
+# These prompt and expected-output fixtures contain literal seven-equals separators.
+cr-15a378755b00774a5998/evals/diff-edits/prompts/basicSystemPrompt-06-06-25.ts conflict-marker-size=9
+cr-15a378755b00774a5998/evals/diff-edits/prompts/claude4SystemPrompt-06-06-25.ts conflict-marker-size=9
+cr-15a378755b00774a5998/src/core/assistant-message/diff.test.ts conflict-marker-size=9
+cr-15a378755b00774a5998/src/core/assistant-message/diff_edge_cases.test.ts conflict-marker-size=9
+cr-15a378755b00774a5998/src/core/prompts/model_prompts/claude4.ts conflict-marker-size=9
+cr-15a378755b00774a5998/src/core/prompts/system.ts conflict-marker-size=9
+cr-bd649aedccee27b3084a/tests/queries/0_stateless/01532_min_max_with_modifiers.reference conflict-marker-size=9
+cr-bd649aedccee27b3084a/tests/queries/0_stateless/01786_group_by_pk_many_streams.reference conflict-marker-size=9

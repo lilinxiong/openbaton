@@ -1,0 +1,523 @@
+{
+  "km": "km",
+  "m": "m",
+  "to": "to",
+  "or": "or",
+  "logout": "Log out",
+  "save": "Save",
+  "cancel": "Cancel",
+  "ok": "OK",
+  "create": "Create",
+  "disasters": "Disasters",
+  "loading": "Loading...",
+  "preparing_data": "Preparing data",
+  "loading_events": "Loading disasters",
+  "legend": "Legend",
+  "maps": "maps",
+  "vertical_direction": "Vertical direction",
+  "horizontal_direction": "Horizontal direction",
+  "legend_presentation": "Legend presentation",
+  "layers": "Layers",
+  "layer": "Layer",
+  "toolbar": {
+    "map_ruler": "Measure distance",
+    "locate_me": "Locate me",
+    "panel_title": "Toolbar",
+    "download": "Download",
+    "delete": "Delete",
+    "boundary_selector": "Select admin boundary",
+    "create_layer": "Create layer",
+    "geometry_uploader": "Upload GeoJSON",
+    "focused_geometry_editor": "Draw or edit geometry",
+    "edit_in_osm": "Edit map in OSM",
+    "record_sensors": "Record sensors",
+    "tools_label": "Tools",
+    "selected_area_label": "Selected area",
+    "upload_mcda": "Upload analysis"
+  },
+  "layer_actions": {
+    "tooltips": {
+      "erase": "Erase",
+      "download": "Download",
+      "edit": "Edit",
+      "hide": "Hide",
+      "show": "Show",
+      "delete": "Delete"
+    }
+  },
+  "feed": "Feed",
+  "deselect": "Deselect",
+  "spinner_text": "Gathering data",
+  "updated": "Updated",
+  "started": "Started",
+  "created": "Created",
+  "osm_gaps": "OSM gaps",
+  "no_data_received": "No data received",
+  "wrong_data_received": "Wrong data received",
+  "error": "Error",
+  "sort_icon": "Sort Icon",
+  "configs": {
+    "Kontur_public_feed": "Kontur Public",
+    "Kontur_public_feed_description": "The feed contains real-time data about Cyclones, Droughts, Earthquakes, Floods, Volcanoes, Wildfires."
+  },
+  "errors": {
+    "default": "Sorry, we are having issues which will be fixed soon",
+    "timeout": "Request timeout",
+    "cannot_connect": "Cannot connect to server",
+    "forbidden": "Forbidden",
+    "not_found": "Not found",
+    "unknown": "Unknown",
+    "server_error": "Server error",
+    "error_try_again": "Something went wrong. Please try again"
+  },
+  "categories": {
+    "overlays": "Overlays",
+    "basemap": "Basemap"
+  },
+  "groups": {
+    "layers_in_selected_area": "Layers in selected area",
+    "your_layers": "Your layers",
+    "kontur_analytics": "Kontur analytics",
+    "qa": "OpenStreetMap inspector",
+    "osmbasedmap": "OpenStreetMap based",
+    "other": "Other",
+    "elevation": "Elevation",
+    "photo": "Imagery",
+    "map": "Map"
+  },
+  "advanced_analytics_data_list": {
+    "load_world_data": "Load World Data",
+    "numerator": "Numerator",
+    "normalized_by": "Normalized By",
+    "sum": "Sum",
+    "min": "Min",
+    "max": "Max",
+    "mean": "Mean",
+    "stddev": "Stddev",
+    "median": "Median",
+    "filter_numerator": "Filter Numerator",
+    "filter_denominator": "Filter Denominator"
+  },
+  "mcda": {
+    "title": "Multi-criteria decision analysis",
+    "name": "Create analysis",
+    "create_mcda_hint": "Create multi-criteria decision analysis",
+    "upload_mcda_hint": "Upload multi-criteria decision analysis",
+    "modal_title": "Multi-criteria decision analysis",
+    "modal_input_name": "Analysis name",
+    "modal_input_name_placeholder": "e.g., Climate change",
+    "modal_input_indicators": "Layer list",
+    "modal_input_indicators_placeholder": "Select layers",
+    "modal_input_indicators_no_options": "No options",
+    "btn_save": "Save analysis",
+    "error_analysis_name_cannot_be_empty": "Analysis name cannot be empty",
+    "error_invalid_file": "Invalid analysis file format",
+    "error_invalid_parameter": "Invalid '{{parameter}}' parameter",
+    "error_invalid_layer_parameter": "Invalid '{{parameter}}' parameter in '{{axisName}}' layer",
+    "error_wrong_mcda_version": "Wrong analysis version",
+    "legend_title": "Legend",
+    "legend_subtitle": "Hexagons are colored based on analysis layer settings. Click a hexagon to see its values.",
+    "layer_editor": {
+      "save_changes": "Save changes",
+      "range": "Value range",
+      "outliers": "Outliers",
+      "reverse_to_good_bad": "Reverse to Good \u2192 Bad",
+      "reverse_to_bad_good": "Reverse to Bad \u2192 Good",
+      "weight": "Weight",
+      "transform": "Transform",
+      "transformation": "Transformation",
+      "normalize": "Normalize",
+      "normalization": "Normalization",
+      "range_buttons": {
+        "full_range": "Full range",
+        "3_sigma": "3σ",
+        "2_sigma": "2σ",
+        "1_sigma": "1σ"
+      },
+      "outliers_options": {
+        "clamp": "Clamp",
+        "hide": "Hide",
+        "dont_modify": "Don't modify"
+      },
+      "transformations": {
+        "no_transformation": "No transformation",
+        "square_root": "Square root: sign(x)⋅√|x|",
+        "cube_root": "Cube root: ∛x",
+        "log_one": "log₁₀(x - xmin + 1)",
+        "log_epsilon": "log₁₀(x - xmin + ε)"
+      },
+      "no": "No",
+      "max_min": "Max-min",
+      "errors": {
+        "weight_cannot_be_empty": "Weight cannot be empty",
+        "weight_must_be_a_number": "Weight must be a valid number",
+        "range_from_cannot_be_bigger": "The ‘from’ value cannot be bigger than the ‘to’ value",
+        "range_cannot_be_empty": "Range cannot be empty",
+        "range_must_be_a_number": "Range must be a valid number"
+      },
+      "tips": {
+        "range": "The values that will be considered the worst and the best in your analysis.",
+        "sentiment": "Determine the direction of sentiment for the layer's impact on the analysis:\n* **Bad → Good**: Higher values indicate a positive sentiment.\n* **Good → Bad**: Higher values indicate a negative sentiment.",
+        "weight": "By default, all layers contribute equally to the analysis through a weighted average. Adjusting the increased weight of a layer (2, 3, etc.) allows you to assign additional importance to it in the analysis.",
+        "transform": "Apply calculations to the values. Achieving a more linear distribution will provide more useful information for analysis.\n\n **Note**: Calculations are done before normalization.",
+        "normalize": "Adjusts values to a standardized scale. This helps compare them easily and make decisions.\n* **Standard score scaling**: This option adjusts values to a standardized scale, ensuring they are all comparable.\n* **No (for specialists only)**: Leaves values unmodified.",
+        "outliers": "* **Clamp**: Set values above the range to 1 and below the range to 0.\n* **Don’t modify**: Keep 0 and 1 for min and max, but allow outlier scores beyond this range.\n* **Exclude**: Exclude areas where values are out of range."
+      }
+    },
+    "bad": "Bad",
+    "good": "Good"
+  },
+  "multivariate": {
+    "multivariate_analysis": "Multivariate Analysis",
+    "create_analysis_layer": "Create analysis layer",
+    "upload_analysis_layer": "Upload analysis layer",
+    "popup": {
+      "score_header": "Score {{level}}",
+      "compare_header": "Compare {{level}}"
+    },
+    "score": "Score",
+    "compare": "Compare",
+    "score_and_compare": "Score and compare",
+    "hide_area": "Hide area",
+    "labels": "Labels",
+    "3d": "3D",
+    "static_opacity": "Static opacity",
+    "mcda_legend_subtitle": "Hexagons are colored as weighted average of normalized and transformed layers values"
+  },
+  "map_popup": {
+    "value": "Value",
+    "range": "Range",
+    "coefficient": "Coefficient",
+    "normalized_value": "Normalized value"
+  },
+  "search": {
+    "search_location": "Search location",
+    "info_block": "You can search for 📍 locations",
+    "info_block_with_mcda": "You can search for 📍 locations or ask ✨ AI your question like “Where is dead wood”",
+    "input_placeholder": "Search",
+    "input_placeholder_mcda": "Search or ask AI",
+    "locations_no_result": "No locations found",
+    "mcda_loading_message": "AI is generating an analysis for you",
+    "mcda_no_result": "No AI suggestion",
+    "mcda_error_message": "AI engine did not respond. Please try again later",
+    "mcda_create_analysis": "Create analysis",
+    "upload_analysis": "“{{name}}” Multi-Criteria Decision Analysis has been created"
+  },
+  "event_list": {
+    "warning_title": "Cannot filter by map view",
+    "warning_description": "Map is not ready yet, try later",
+    "bbox_filter_button": "Filter by map view",
+    "analytics": {
+      "affected_people": {
+        "tooltip": "Affected people",
+        "value": "No humanitarian impact"
+      },
+      "settled_area_tooltip": "Settled area",
+      "loss_tooltip": "Estimated loss"
+    },
+    "no_event_in_feed": "The disaster was not found in the current disaster feed",
+    "no_selected_disaster": "No disaster selected",
+    "chose_disaster": "Choose disaster",
+    "no_historical_disasters": "No historical disasters in this area",
+    "no_feed_disasters": "No disasters in this feed",
+    "no_feed_disasters_matching_your_filters": "No disasters matching your filters",
+    "no_disasters": "No disasters",
+    "severity_unknown": "Unknown",
+    "severity_termination": "Termination",
+    "severity_minor": "Minor",
+    "severity_moderate": "Moderate",
+    "severity_severe": "Severe",
+    "severity_extreme": "Extreme",
+    "open_timeline_button": "Timeline"
+  },
+  "create_layer": {
+    "save_and_draw": "Save and draw",
+    "edit_layer": "Edit Layer",
+    "edit_features": "Edit Features",
+    "delete_layer": "Delete Layer",
+    "create_layer": "Create Layer",
+    "saving_layer": "Saving layer...",
+    "field_name": "Field name",
+    "layer_name": "Layer name",
+    "marker_icon": "Marker icon",
+    "type": "Type",
+    "select": "Select",
+    "short_text": "Short Text",
+    "long_text": "Long Text",
+    "link": "Link",
+    "image": "Image",
+    "fields": "Fields",
+    "add_field": "Add field",
+    "location": "Location",
+    "edit_feature_placeholder": "Select some feature for start edit feature properties"
+  },
+  "analytics_panel": {
+    "header_title": "Analytics",
+    "error_loading": "Failed receiving data about selected area. It may be too large.",
+    "info_short": "Calculations are made for selected area"
+  },
+  "advanced_analytics_panel": {
+    "header_title": "Advanced analytics",
+    "error": "Error while fetching advanced analytics data"
+  },
+  "advanced_analytics_empty": {
+    "not_found": "Sorry, the requested disaster was not found",
+    "error": "An error occurred",
+    "analytics_for_selected": "Analytics for selected area",
+    "will_be_provided": "will be provided here",
+    "no_analytics": "No analytics for the selected area"
+  },
+  "llm_analytics": {
+    "header": "AI insights",
+    "placeholder": {
+      "select_area": "Select area (<icon1 />,<icon2 />,<icon3 />) you want to explore to get AI Insights.",
+      "you_can_also": "You can also:",
+      "fill_bio": "<icon /> <lnk>Fill out analysis objectives</lnk> to personalize AI analysis",
+      "select_and_save_as_reference_area": "<icon /> Select an area and save it as a reference to compare with another one",
+      "learn_more": "<lnk><icon/> Learn more about AI Insights</lnk>"
+    }
+  },
+  "draw_tools": {
+    "area": "Polygon",
+    "line": "Line",
+    "point": "Point",
+    "finish_drawing": "Finish Drawing",
+    "caption": "Click on the map to begin drawing",
+    "no_geometry_error": "No drawn geometry to download",
+    "overlap_error": "Polygon should not overlap itself"
+  },
+  "geometry_uploader": {
+    "title": "Focus to uploaded geometry",
+    "error": "Error while reading uploaded file"
+  },
+  "focus_geometry_layer": {
+    "settings": {
+      "name": "Selected area"
+    }
+  },
+  "reference_area_layer": {
+    "settings": {
+      "name": "Reference area"
+    }
+  },
+  "drawings": {
+    "self_directions_not_supported": "Self intersections are not supported"
+  },
+  "bivariate": {
+    "panel": {
+      "header": "Bivariate matrix"
+    },
+    "matrix": {
+      "caption": {
+        "base_axis": "Base axis",
+        "annex_axis": "Annex axis",
+        "tooltip": {
+          "p1": "Charts involving the Base and Annex axes help establish a relationship between two data sets.",
+          "li1": "Annex axis - parameters that we analyse",
+          "li2": "Base axis - reference point in the analysis",
+          "b": "Ex: the best location to open a cafe",
+          "p2": "We can explore the number of eatery places (Annex axis) against Population density (Base axis).",
+          "p3": "In this scenario, we are first interested in a small number of eatery places, and the number of people in that place gives us additional information."
+        }
+      },
+      "header": {
+        "title": "Choose two layers to explore correlations",
+        "hint": "Layers and correlations are displayed for the current Selected Area"
+      },
+      "icon": {
+        "population": "Value divided by Population",
+        "area_km2": "Value divided by Area",
+        "total_building_count": "Value divided by Total Buildings Estimate",
+        "populated_area_km2": "Value divided by Populated Area",
+        "one": "Without divider",
+        "roads": "Value divided by Total Roads Length"
+      },
+      "progress": {
+        "rendering": "Rendering",
+        "applied": "Applied on the map"
+      },
+      "loading_error": "Unfortunately, we cannot display the matrix. Try refreshing the page or come back later."
+    },
+    "legend": {
+      "high": "High",
+      "low": "Low",
+      "medium": "Medium"
+    },
+    "color_manager": {
+      "not_defined": "Not defined",
+      "sentiments_combinations_filter": "Sentiments combinations",
+      "layers_filter": "Layers",
+      "no_legends": "There are no legends satisfying the conditions.",
+      "no_data": "No Data.",
+      "sentiments_tab": "Sentiments",
+      "color_legends_tab": "Color Legends",
+      "layers_tab": "Layers (indicators)"
+    }
+  },
+  "sidebar": {
+    "collapse": "Collapse",
+    "expand": "Expand",
+    "icon_alt": "Application logo"
+  },
+  "login": {
+    "email": "Email",
+    "password": "Password",
+    "login_button": "Login",
+    "sign_up": "Sign up",
+    "logging_in": "Logging in...",
+    "log_in": "Log in",
+    "forgot_password": "Forgot password?",
+    "description": "Please log in to change your settings",
+    "error": {
+      "email_empty": "Email cannot be empty",
+      "email_invalid": "Email has to be valid",
+      "password": "Password cannot be empty",
+      "connect": "Could not connect to authentication service"
+    }
+  },
+  "currency": {
+    "usd": "USD"
+  },
+  "subscription": {
+    "title": "Plans & Pricing",
+    "price_summary": "* Billed as ${{pricePerYear}} USD once yearly",
+    "unauthorized_button": "Sign in to subscribe",
+    "current_plan_button": "Current plan",
+    "sales_button": "Contact sales",
+    "book_demo_button": "Book a demo",
+    "request_trial_button": "Request trial",
+    "errors": {
+      "payment_initialization": "There was an error during payment initialization. Please try again or contact our support"
+    },
+    "success_modal": {
+      "title": "Success",
+      "thank_you_for_subscribing": "Thank you for subscribing to our platform!",
+      "after_the_page_refreshes": "After the page refreshes, you can start using Kontur Atlas"
+    }
+  },
+  "reports": {
+    "title": "Disaster Ninja Reports",
+    "no_data": "No data for this report",
+    "sorting": "Sorting data...",
+    "loading": "Loading data",
+    "open_josm": "Open via JOSM remote control",
+    "josm_logo_alt": "JOSM logo",
+    "see_all": "See all reports",
+    "wrong_id": "Wrong report ID",
+    "description": "<0>Kontur </0> generates several reports that help validate OpenStreetMap quality. They contain links to areas on <4>osm.org </4> and links to open them in the JOSM editor with enabled remote control for editing."
+  },
+  "modes": {
+    "map": "Map",
+    "about": "About",
+    "cookies": "Cookies",
+    "reports": "Reports",
+    "report": "Report",
+    "profile": "Profile",
+    "privacy": "Privacy",
+    "terms": "Terms",
+    "user_guide": "User guide",
+    "external": {
+      "upload_imagery": "Upload imagery",
+      "imagery_catalog": "Imagery catalog"
+    }
+  },
+  "profile": {
+    "interfaceTheme": "Theme",
+    "interfaceLanguage": "Language",
+    "units": "Units",
+    "fullName": "Full name",
+    "email": "Email",
+    "metric": "metric",
+    "imperialBeta": "imperial (beta)",
+    "profileSettingsHeader": "Personalize your experience",
+    "your_current_job": "your current job",
+    "area_of_expertise": "area of expertise",
+    "challenges": "challenges",
+    "personalization_prompt": "For better personalization, please include details such as:",
+    "ai_tools_compatibility": "This information is compatible with AI tools",
+    "improves_analysis": "Improves analysis",
+    "bio_placeholder": "Bio",
+    "bio_textarea_placeholder": "e.g. GIS specialist with 5+ years of experience in disaster risk analysis, focused on urban resilience.",
+    "analysis_objectives": "Analysis objectives",
+    "objectives_textarea_placeholder": "e.g. Urban planning analysis with a focus on climate resilience. My current challenge is improving flood risk mapping.",
+    "appSettingsHeader": "Settings",
+    "your_organization": "Your organization",
+    "your_contacts": "Your contact info",
+    "organization_name": "Organization name",
+    "position": "Position",
+    "gis_specialists": "GIS specialists in your team",
+    "saveButton": "Save changes",
+    "phone_number": "Phone number with country code",
+    "linkedin": "LinkedIn profile",
+    "konturTheme": "Kontur",
+    "HOTTheme": "HOT",
+    "defaultDisasterFeed": "Default disaster feed",
+    "defaultOSMeditor": "Default OpenStreetMap editor (beta)",
+    "successNotification": "All changes have been applied successfully",
+    "dont_know": "I don’t know",
+    "languageOption": {
+      "en": "English",
+      "es": "Spanish",
+      "ar": "Arabic",
+      "ko": "Korean",
+      "id": "Indonesian",
+      "de": "German",
+      "be": "Belarusian",
+      "ru": "Russian",
+      "uk": "Ukrainian",
+      "zh": "Chinese"
+    },
+    "reference_area": {
+      "title": "Reference area",
+      "freehand_geometry": "Freehand geometry",
+      "to_replace_reference_area": "You can redefine your reference area on map. Select an area and click \"Save as reference area\" on toolbar.\n",
+      "description": "Save an area you are familiar with as a reference. We will use it as a baseline to compare other areas and explain the differences.",
+      "set_the_reference_area": "Set area on map",
+      "tooltip_text": "1.Select an area of interest on the map using the Admin Boundary or Draw Geometry tool.\n\n 2. Click the 'Save as Reference' button on the toolbar.",
+      "accessing_location": "Accessing your location",
+      "accessing_location_error": "Error. Try another way.",
+      "select_location": "Select my current location",
+      "notification": "Your reference area {{name}} has been saved"
+    }
+  },
+  "current_event": {
+    "not_found_request": "Sorry, the requested disaster was not found"
+  },
+  "locate_me": {
+    "get_location_error": "Error while getting location",
+    "feature_title": "Locate me"
+  },
+  "episode": "Timeline",
+  "loading_episodes": "Loading Episodes",
+  "zoom_to_world": "Zoom to the whole world",
+  "cookie_banner": {
+    "header": "We value your privacy",
+    "body": "We use absolutely necessary cookies to provide you personalized services and optional cookies to improve {{appName}} and your experience. You can manage cookie settings or withdraw consent to optional cookies at any time.\nFor more information, please, check our [Privacy Policy](about/privacy)",
+    "decline_all": "Decline optional cookies",
+    "accept_all": "Accept optional cookies"
+  },
+  "live_sensor": {
+    "start": "Start sensor recording",
+    "finish": "Stop sensor recording",
+    "finishMessage": "Recording has been finished",
+    "startMessage": "Recording has been started",
+    "noSensorsError": "Your device does not have the required sensors"
+  },
+  "layer_features_panel": {
+    "empty": "Layer features within selected area will be provided here",
+    "noFeatureSelected": "No layer feature selected",
+    "chooseFeature": "Choose layer feature",
+    "listInfo": "The list is filtered by selected area and sorted by project number",
+    "error_loading": "Failed to load layer features data. Please try again.",
+    "no_features": "No features found in the selected area.",
+    "priority": "{{level}} priority"
+  },
+  "reference_area": {
+    "save_as_reference_area": "Save as reference area",
+    "error_couldnt_save": "Unfortunately, we could not save your reference area. Please try again.",
+    "selected_area_saved_as_reference_area": "Selected area has been saved as reference area in your profile"
+  },
+  "oam_auth": {
+    "login_button": "Login with Google"
+  }
+}

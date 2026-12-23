@@ -1,0 +1,74 @@
+.sidebar > div {
+  padding: var(--unit);
+}
+
+.toggleContainer {
+  margin-top: auto;
+}
+
+.bottomLogoContainer {
+  margin-top: var(--unit);
+}
+
+.navButton {
+  text-decoration: none;
+  -webkit-user-drag: none;
+  -webkit-user-select: none;
+  -khtml-user-select: none;
+  -moz-user-select: none;
+  -o-user-select: none;
+  user-select: none;
+
+  &.sidebarButton {
+    margin: var(--half-unit) 0 0 0;
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+
+    & span {
+      padding-left: var(--unit);
+    }
+
+    & svg {
+      width: 16px;
+      height: 16px;
+    }
+  }
+}
+
+.open {
+  width: auto;
+  & .nestedRoute.sidebarButton {
+    padding-left: var(--unit);
+  }
+}
+
+.logoDivider {
+  margin: var(--unit) 0;
+  height: 1px;
+  background-color: #fff;
+  opacity: 0.3;
+  width: 100%;
+  & + .topLevelRoute {
+    margin-top: 0;
+  }
+}
+
+.nestedRoute {
+  margin-top: var(--unit);
+}
+
+.collapsed {
+  & .bottomLogoContainer svg {
+    width: 32px;
+  }
+
+  & .navButton.sidebarButton {
+    flex-direction: column;
+  }
+
+  & .nestedRoute.sidebarButton {
+    padding-left: 0;
+  }
+}

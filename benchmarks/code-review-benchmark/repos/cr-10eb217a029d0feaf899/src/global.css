@@ -1,0 +1,96 @@
+/*
+  We have desktop-first design. It means all the styles for not desktop resolution
+  must be specified under media query
+
+  4k viewport: > 1921px
+  desktop viewport: > 1530px (but usually not specified)
+  laptop viewport: < 1530px
+  mobile viewport: < 960px
+*/
+@import url('./styles/reset.css');
+@import url('./styles/global-map.css');
+@import url('./styles/presentation-mode.css');
+
+:root {
+  /* Layout variables */
+  --app-header-height: 44px;
+  --panel-header-height: 40px;
+
+  /* System colors - using Konturio neutral colors for scrollbars */
+  --scrollbar-thumb: var(--neutral-neutral-50);
+  --scrollbar-track: var(--neutral-neutral-20);
+}
+
+/* Base styles. Keep only what's not in Konturio defaults */
+html {
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+}
+
+body {
+  overflow: hidden;
+}
+
+#root {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Use Konturio's monospace font stack */
+code {
+  font-family: ui-monospace, source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
+    monospace;
+}
+
+/* ScrollBar - Modern Cross-Browser Version */
+* {
+  /* Firefox */
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+/* Webkit/Blink browsers (Chrome, Safari, Edge) */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+  background-color: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 3px;
+}
+
+/* Icons */
+.svgIcon24 {
+  inline-size: 24px;
+  block-size: 24px;
+}
+
+/* Critical error screen */
+.critical-error-screen {
+  margin-block-start: 18vh;
+  margin-inline: auto;
+  display: flex;
+  flex-direction: column;
+  max-inline-size: 50em;
+  padding: 1em;
+
+  & code {
+    border: 1px solid #c4c4c4;
+    padding: 8px 12px;
+    border-radius: 4px;
+    font-size: smaller;
+  }
+}
+
+/* Router layout render */
+.keep-alive-render {
+  flex: 1;
+  display: contents;
+
+  & > .cache-component.active {
+    display: contents;
+  }
+}

@@ -1,0 +1,108 @@
+component_management:
+  individual_components:
+    - component_id: ui
+      name: UI Components
+      paths:
+        - src/components/**
+        - src/widgets/**
+        - src/views/**
+      statuses:
+        - type: project
+          target: auto
+          threshold: 0%
+        - type: patch
+          target: auto
+          threshold: 0%
+
+    - component_id: core
+      name: Core Logic
+      paths:
+        - src/core/**
+      statuses:
+        - type: project
+          target: auto
+          threshold: 0%
+        - type: patch
+          target: auto
+          threshold: 0%
+
+    - component_id: features
+      name: Features
+      paths:
+        - src/features/**
+      statuses:
+        - type: project
+          target: auto
+          threshold: 0%
+        - type: patch
+          target: auto
+          threshold: 0%
+
+    - component_id: utils
+      name: Utilities
+      paths:
+        - src/utils/**
+      statuses:
+        - type: project
+          target: auto
+          threshold: 0%
+        - type: patch
+          target: auto
+          threshold: 0%
+
+github_checks:
+  annotations: false
+
+comment:
+  layout: 'condensed_header, diff, components, condensed_files, condensed_footer'
+  behavior: default
+  require_changes: false
+  require_base: false
+  require_head: true
+
+bundle_analysis:
+  status: 'informational'
+
+ignore:
+  # Config files
+  - '**/*.json'
+  - 'configs'
+  - 'cosmos'
+  - 'patches'
+  - 'scripts'
+  - 'vite.proxy.ts'
+  - 'vite.config.ts'
+  - 'postcss.config.ts'
+  - 'i18next-scanner.config.cjs'
+  - 'cosmos.vite.config.ts'
+  - '.dependency-cruiser.cjs'
+
+  # Test-related files
+  - '**/*.test.ts'
+  - '**/*.test.tsx'
+  - '**/*.spec.ts'
+  - '**/*.spec.tsx'
+  - '**/tests/**'
+  - '**/test/**'
+  - '**/testing/**'
+  - '**/vitest/**'
+  - '**/__test__/**'
+  - '**/__tests__/**'
+
+  # Mock files
+  - '**/__mocks__/**'
+  - '**/mocks/**'
+  - '**/*.mock.ts'
+  - '**/*.mock.tsx'
+
+  # Fixture files
+  - '**/__fixtures__/**'
+  - '**/fixtures/**'
+  - '**/*.fixture.ts'
+  - '**/*.fixture.tsx'
+
+  # Test utilities
+  - '**/test-utils/**'
+  - '**/testUtils/**'
+  - '**/*.test-utils.ts'
+  - '**/*.test-utils.tsx'

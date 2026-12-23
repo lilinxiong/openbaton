@@ -1,0 +1,1664 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: i18next-conv\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n"
+"%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2)\n"
+
+#: km
+msgid "km"
+msgstr "км"
+
+#: m
+msgid "m"
+msgstr "м"
+
+#: to
+msgid "to"
+msgstr "до"
+
+#: or
+msgid "or"
+msgstr "или"
+
+#: logout
+msgid "Log out"
+msgstr "Выйти"
+
+#: save
+msgid "Save"
+msgstr "Сохранить"
+
+#: cancel
+msgid "Cancel"
+msgstr "Отменить"
+
+#: ok
+msgid "OK"
+msgstr "ОК"
+
+#: create
+msgid "Create"
+msgstr "Создать"
+
+#: disasters
+msgid "Disasters"
+msgstr "Катастрофы"
+
+#: loading
+msgid "Loading..."
+msgstr "Загрузка..."
+
+#: preparing_data
+msgid "Preparing data"
+msgstr "Подготовка данных"
+#: loading_events
+msgid "Loading disasters"
+msgstr "Загрузка катастроф"
+
+#: legend mcda##legend_title
+msgid "Legend"
+msgstr "Легенда"
+
+#: maps
+msgid "maps"
+msgstr "Карты"
+
+#: vertical_direction
+msgid "Vertical direction"
+msgstr "Вертикальное направление"
+
+#: horizontal_direction
+msgid "Horizontal direction"
+msgstr "Горизонтальное направление"
+
+#: legend_presentation
+msgid "Legend presentation"
+msgstr "Отображение легенды"
+
+#: layers bivariate##color_manager##layers_filter
+msgid "Layers"
+msgstr "Слои"
+
+#: layer
+msgid "Layer"
+msgstr "Слой"
+
+#: toolbar##map_ruler
+msgid "Measure distance"
+msgstr "Измерить расстояние"
+
+#: toolbar##locate_me locate_me##feature_title
+msgid "Locate me"
+msgstr "Найти меня"
+
+#: toolbar##panel_title
+msgid "Toolbar"
+msgstr "Панель инструментов"
+
+#: toolbar##download layer_actions##tooltips##download
+msgid "Download"
+msgstr "Скачать"
+
+#: toolbar##delete layer_actions##tooltips##delete
+msgid "Delete"
+msgstr "Удалить"
+
+#: toolbar##boundary_selector
+msgid "Select admin boundary"
+msgstr "Выделить административную границу"
+
+#: toolbar##create_layer
+msgid "Create layer"
+msgstr "Создать слой"
+
+#: toolbar##geometry_uploader
+msgid "Upload GeoJSON"
+msgstr "Загрузить GeoJSON"
+
+#: toolbar##focused_geometry_editor
+msgid "Draw or edit geometry"
+msgstr "Рисовать или редактировать геометрию"
+
+#: toolbar##edit_in_osm
+msgid "Edit map in OSM"
+msgstr "Редактировать карту в OSM"
+
+#: toolbar##record_sensors
+msgid "Record sensors"
+msgstr "Записать данные с датчиков"
+
+#: toolbar##tools_label
+msgid "Tools"
+msgstr "Инструменты"
+
+#: toolbar##selected_area_label focus_geometry_layer##settings##name
+msgid "Selected area"
+msgstr "Выделенная область"
+
+#: toolbar##upload_mcda
+msgid "Upload MCDA"
+msgstr "Загрузить анализ"
+
+#: layer_actions##tooltips##erase
+msgid "Erase"
+msgstr "Стереть"
+
+#: layer_actions##tooltips##edit
+msgid "Edit"
+msgstr "Редактировать"
+
+#: layer_actions##tooltips##hide mcda##layer_editor##outliers_options##hide
+msgid "Hide"
+msgstr "Скрыть"
+
+#: layer_actions##tooltips##show
+msgid "Show"
+msgstr "Показать"
+
+#: feed
+msgid "Feed"
+msgstr "Лента"
+
+#: deselect
+msgid "Deselect"
+msgstr "Снять выделение"
+
+#: spinner_text
+msgid "Gathering data"
+msgstr "Сбор данных"
+
+#: updated
+msgid "Updated"
+msgstr "Обновлено"
+
+#: started
+msgid "Started"
+msgstr "Началось"
+
+#: created
+msgid "Created"
+msgstr "Создано"
+
+#: osm_gaps
+msgid "OSM gaps"
+msgstr "Пробелы в OSM"
+
+#: no_data_received
+msgid "No data received"
+msgstr "Данные не получены"
+
+#: wrong_data_received
+msgid "Wrong data received"
+msgstr "Получены неверные данные"
+
+#: error
+msgid "Error"
+msgstr "Ошибка"
+
+#: sort_icon
+msgid "Sort Icon"
+msgstr "Сортировка"
+
+#: configs##Kontur_public_feed
+msgid "Kontur Public"
+msgstr "Kontur Public"
+
+#: configs##Kontur_public_feed_description
+msgid ""
+"The feed contains real-time data about Cyclones, Droughts, Earthquakes, "
+"Floods, Volcanoes, Wildfires."
+msgstr ""
+"Лента содержит данные в реальном времени о циклонах, засухах, "
+"землетрясениях, наводнениях, вулканах, лесных пожарах."
+
+#: errors##default
+msgid "Sorry, we are having issues which will be fixed soon"
+msgstr "Извините, у нас возникли проблемы, которые скоро будут исправлены"
+
+#: errors##timeout
+msgid "Request timeout"
+msgstr "Время ожидания запроса истекло"
+
+#: errors##cannot_connect
+msgid "Cannot connect to server"
+msgstr "Не удается подключиться к серверу"
+
+#: errors##forbidden
+msgid "Forbidden"
+msgstr "Доступ запрещен"
+
+#: errors##not_found
+msgid "Not found"
+msgstr "Не найдено"
+
+#: errors##unknown event_list##severity_unknown
+msgid "Unknown"
+msgstr "Неизвестно"
+
+#: errors##server_error
+msgid "Server error"
+msgstr "Ошибка сервера"
+
+#: errors##error_try_again
+msgid "Something went wrong. Please try again"
+msgstr "Что-то пошло не так. Пожалуйста, попробуйте снова"
+
+#: categories##overlays
+msgid "Overlays"
+msgstr "Оверлеи"
+
+#: categories##basemap
+msgid "Basemap"
+msgstr "Базовая карта"
+
+#: groups##layers_in_selected_area
+msgid "Layers in selected area"
+msgstr "Слои в выделенной области"
+
+#: groups##your_layers
+msgid "Your layers"
+msgstr "Ваши слои"
+
+#: groups##kontur_analytics
+msgid "Kontur analytics"
+msgstr "Аналитика Kontur"
+
+#: groups##qa
+msgid "OpenStreetMap inspector"
+msgstr "Инспектор OpenStreetMap"
+
+#: groups##osmbasedmap
+msgid "OpenStreetMap based"
+msgstr "На основе OpenStreetMap"
+
+#: groups##other
+msgid "Other"
+msgstr "Другое"
+
+#: groups##elevation
+msgid "Elevation"
+msgstr "Высота"
+
+#: groups##photo
+msgid "Imagery"
+msgstr "Изображения"
+
+#: groups##map modes##map
+msgid "Map"
+msgstr "Карта"
+
+#: advanced_analytics_data_list##load_world_data
+msgid "Load World Data"
+msgstr "Загрузить мировые данные"
+
+#: advanced_analytics_data_list##numerator
+msgid "Numerator"
+msgstr "Числитель"
+
+#: advanced_analytics_data_list##normalized_by
+msgid "Normalized By"
+msgstr "Нормализовано по"
+
+#: advanced_analytics_data_list##sum
+msgid "Sum"
+msgstr "Сумма"
+
+#: advanced_analytics_data_list##min
+msgid "Min"
+msgstr "Минимум"
+
+#: advanced_analytics_data_list##max
+msgid "Max"
+msgstr "Максимум"
+
+#: advanced_analytics_data_list##mean
+msgid "Mean"
+msgstr "Среднее"
+
+#: advanced_analytics_data_list##stddev
+msgid "Stddev"
+msgstr "Стандартное отклонение"
+
+#: advanced_analytics_data_list##median
+msgid "Median"
+msgstr "Медиана"
+
+#: advanced_analytics_data_list##filter_numerator
+msgid "Filter Numerator"
+msgstr "Фильтр числителя"
+
+#: advanced_analytics_data_list##filter_denominator
+msgid "Filter Denominator"
+msgstr "Фильтр знаменателя"
+
+#: mcda##title mcda##modal_title
+msgid "Multi-criteria decision analysis"
+msgstr "Многокритериальный анализ"
+
+#: mcda##name
+msgid "Create MCDA"
+msgstr "Создать анализ"
+
+#: mcda##create_mcda_hint
+msgid "Create multi-criteria decision analysis"
+msgstr "Создать многокритериальный анализ слоёв"
+
+#: mcda##upload_mcda_hint
+msgid "Upload multi-criteria decision analysis"
+msgstr "Загрузить многокритериальный анализ слоёв"
+
+#: mcda##modal_input_name
+msgid "Analysis name"
+msgstr "Название анализа"
+
+#: mcda##modal_input_name_placeholder
+msgid "e.g., Climate change"
+msgstr "Например, Изменение климата"
+
+#: mcda##modal_input_indicators
+msgid "Layer list"
+msgstr "Список слоёв"
+
+#: mcda##modal_input_indicators_placeholder
+msgid "Select layers"
+msgstr "Выберите слои"
+
+#: mcda##modal_input_indicators_no_options
+msgid "No options"
+msgstr "Нет доступных вариантов"
+
+#: mcda##btn_save
+msgid "Save analysis"
+msgstr "Сохранить анализ"
+
+#: mcda##error_analysis_name_cannot_be_empty
+msgid "Analysis name cannot be empty"
+msgstr "Название анализа не может быть пустым"
+
+#: mcda##error_invalid_file
+msgid "Invalid MCDA file format"
+msgstr "Некорректный формат файла анализа"
+
+#: mcda##error_invalid_parameter
+msgid "Invalid '{{parameter}}' parameter"
+msgstr "Некорректный параметр '{{parameter}}'"
+
+#: mcda##error_invalid_layer_parameter
+msgid "Invalid '{{parameter}}' parameter in '{{axisName}}' layer"
+msgstr "Некорректный параметр '{{parameter}}' в слое '{{axisName}}'"
+
+#: mcda##error_wrong_mcda_version
+msgid "Wrong MCDA version"
+msgstr "Неподдерживаемая версия анализа"
+
+#: mcda##legend_subtitle
+msgid ""
+"Hexagons are colored based on analysis layer settings. Click a hexagon to "
+"see its values."
+msgstr ""
+"Шестиугольники окрашены в соответствии с настройками анализа слоя. Нажмите "
+"на шестиугольник, чтобы увидеть его значения."
+
+#: mcda##layer_editor##save_changes profile##saveButton
+msgid "Save changes"
+msgstr "Сохранить изменения"
+
+#: mcda##layer_editor##range
+msgid "Value range"
+msgstr "Диапазон значений"
+
+#: mcda##layer_editor##outliers
+msgid "Outliers"
+msgstr "Выпадающие значения"
+
+#: mcda##layer_editor##reverse_to_good_bad
+msgid "Reverse to Good → Bad"
+msgstr "Перевернуть: Хорошо → Плохо"
+
+#: mcda##layer_editor##reverse_to_bad_good
+msgid "Reverse to Bad → Good"
+msgstr "Перевернуть: Плохо → Хорошо"
+
+#: mcda##layer_editor##weight
+msgid "Weight"
+msgstr "Вес"
+
+#: mcda##layer_editor##transform
+msgid "Transform"
+msgstr "Трансформировать"
+
+#: mcda##layer_editor##transformation
+msgid "Transformation"
+msgstr "Трансформация"
+
+#: mcda##layer_editor##normalize
+msgid "Normalize"
+msgstr "Нормализовать"
+
+#: mcda##layer_editor##normalization
+msgid "Normalization"
+msgstr "Нормализация"
+
+#: mcda##layer_editor##range_buttons##full_range
+msgid "Full range"
+msgstr "Полный диапазон"
+
+#: mcda##layer_editor##range_buttons##3_sigma
+msgid "3σ"
+msgstr "3σ"
+
+#: mcda##layer_editor##range_buttons##2_sigma
+msgid "2σ"
+msgstr "2σ"
+
+#: mcda##layer_editor##range_buttons##1_sigma
+msgid "1σ"
+msgstr "1σ"
+
+#: mcda##layer_editor##outliers_options##clamp
+msgid "Clamp"
+msgstr "Ограничить"
+
+#: mcda##layer_editor##outliers_options##dont_modify
+msgid "Don't modify"
+msgstr "Не изменять"
+
+#: mcda##layer_editor##transformations##no_transformation
+msgid "No transformation"
+msgstr "Без трансформации"
+
+#: mcda##layer_editor##transformations##square_root
+msgid "Square root: sign(x)⋅√|x|"
+msgstr "Квадратный корень: sign(x)⋅√|x|"
+
+#: mcda##layer_editor##transformations##cube_root
+msgid "Cube root: ∛x"
+msgstr "Кубический корень: ∛x"
+
+#: mcda##layer_editor##transformations##log
+msgid "log₁₀(x - xmin + 1)"
+msgstr "log₁₀(x - xmin + 1)"
+
+#: mcda##layer_editor##transformations##log_epsilon
+msgid "log₁₀(x - xmin + ε)"
+msgstr "log₁₀(x - xmin + ε)"
+
+#: mcda##layer_editor##no
+msgid "No"
+msgstr "Без нормализации"
+
+#: mcda##layer_editor##max_min
+msgid "Max-min"
+msgstr "Макс-мин"
+
+#: mcda##layer_editor##errors##weight_cannot_be_empty
+msgid "Weight cannot be empty"
+msgstr "Вес не может быть пустым"
+
+#: mcda##layer_editor##errors##weight_must_be_a_number
+msgid "Weight must be a valid number"
+msgstr "Вес должен быть числом"
+
+#: mcda##layer_editor##errors##range_from_cannot_be_bigger
+msgid "The ‘from’ value cannot be bigger than the ‘to’ value"
+msgstr "Значение «от» не может быть больше, чем значение «до»"
+
+#: mcda##layer_editor##errors##range_cannot_be_empty
+msgid "Range cannot be empty"
+msgstr "Диапазон не может быть пустым"
+
+#: mcda##layer_editor##errors##range_must_be_a_number
+msgid "Range must be a valid number"
+msgstr "Диапазон должен быть числом"
+
+#: mcda##layer_editor##tips##range
+msgid ""
+"The values that will be considered the worst and the best in your analysis."
+msgstr ""
+"Значения, которые будут считаться наихудшими и наилучшими в вашем анализе."
+
+#: mcda##layer_editor##tips##sentiment
+msgid ""
+"Determine the direction of sentiment for the layer's impact on the "
+"analysis:\n"
+"* **Bad → Good**: Higher values indicate a positive sentiment.\n"
+"* **Good → Bad**: Higher values indicate a negative sentiment."
+msgstr ""
+"Определите направление коннотаций слоя на анализ:\n"
+"* **Плохо → Хорошо**: Более высокие значения указывают на положительное "
+"направление.\n"
+"* **Хорошо → Плохо**: Более высокие значения указывают на отрицательное "
+"направление."
+
+#: mcda##layer_editor##tips##weight
+msgid ""
+"By default, all layers contribute equally to the analysis through a weighted "
+"average. Adjusting the increased weight of a layer (2, 3, etc.) allows you "
+"to assign additional importance to it in the analysis."
+msgstr ""
+"По умолчанию все слои вносят равный вклад в анализ через средневзвешенное "
+"значение. Увеличение веса слоя (2, 3 и т. д.) позволяет придать ему "
+"дополнительную значимость в анализе."
+
+#: mcda##layer_editor##tips##transform
+msgid ""
+"Apply calculations to the values. Achieving a more linear distribution will "
+"provide more useful information for analysis.\n"
+"\n"
+" **Note**: Calculations are done before normalization."
+msgstr ""
+"Примените вычисления к значениям. Достижение более линейного распределения "
+"обеспечит более полезную информацию для анализа.\n"
+"\n"
+" **Примечание**: Вычисления выполняются перед нормализацией."
+
+#: mcda##layer_editor##tips##normalize
+msgid ""
+"Adjusts values to a standardized scale. This helps compare them easily and "
+"make decisions.\n"
+"* **Standard score scaling**: This option adjusts values to a standardized "
+"scale, ensuring they are all comparable.\n"
+"* **No (for specialists only)**: Leaves values unmodified."
+msgstr ""
+"Приводит значения к стандартизированной шкале. Это упрощает их сравнение и "
+"принятие решений.\n"
+"* **Стандартная шкала оценки**: Этот вариант приводит значения к "
+"стандартизированной шкале, чтобы они были сопоставимы.\n"
+"* **Нет (только для специалистов)**: Оставляет значения без изменений."
+
+#: mcda##layer_editor##tips##outliers
+msgid ""
+"* **Clamp**: Set values above the range to 1 and below the range to 0.\n"
+"* **Don’t modify**: Keep 0 and 1 for min and max, but allow outlier scores "
+"beyond this range.\n"
+"* **Exclude**: Exclude areas where values are out of range."
+msgstr ""
+"* **Ограничить**: Установить значения выше диапазона как 1, а ниже диапазона "
+"– как 0.\n"
+"* **Не изменять**: Сохранить 0 и 1 для минимального и максимального "
+"значений, но допустить выбросы за пределами этого диапазона.\n"
+"* **Исключить**: Исключить области, где значения выходят за пределы "
+"диапазона."
+
+#: mcda##bad
+msgid "Bad"
+msgstr "Плохо"
+
+#: mcda##good
+msgid "Good"
+msgstr "Хорошо"
+
+#: multivariate##multivariate_analysis
+msgid "Multivariate Analysis"
+msgstr "Многомерный анализ"
+
+#: multivariate##create_analysis_layer
+msgid "Create analysis layer"
+msgstr "Создать анализ слоёв"
+
+#: multivariate##upload_analysis_layer
+msgid "Upload analysis layer"
+msgstr "Загрузить анализ слоёв"
+
+#: multivariate##popup##score_header
+msgid "Score {{level}}"
+msgstr "Оценка {{level}}"
+
+#: multivariate##popup##compare_header
+msgid "Compare {{level}}"
+msgstr "Сравнение {{level}}"
+
+#: multivariate##score
+msgid "Score"
+msgstr "Оценка"
+
+#: multivariate##compare
+msgid "Compare"
+msgstr "Сравнение"
+
+#: multivariate##hide_area
+msgid "Hide area"
+msgstr "Скрыть область"
+
+#: multivariate##labels
+msgid "Labels"
+msgstr "Подписи"
+
+#: multivariate##3d
+msgid "3D"
+msgstr "3D"
+
+#: map_popup##value
+msgid "Value"
+msgstr "Значение"
+
+#: map_popup##range
+msgid "Range"
+msgstr "Диапазон"
+
+#: map_popup##coefficient
+msgid "Coefficient"
+msgstr "Коэффициент"
+
+#: map_popup##normalized_value
+msgid "Normalized value"
+msgstr "Нормализованное значение"
+
+#: search##search_location
+msgid "Search location"
+msgstr "Поиск мест"
+
+#: search##info_block
+msgid "You can search for 📍 locations"
+msgstr "Вы можете искать 📍 места"
+
+#: search##info_block_with_mcda
+msgid ""
+"You can search for 📍 locations or ask ✨ AI your question like “Where is dead "
+"wood”"
+msgstr ""
+"Вы можете искать 📍 места или задать ✨ AI вопрос, например: «Где находится "
+"сухостой?»"
+
+#: search##input_placeholder
+msgid "Search"
+msgstr "Поиск"
+
+#: search##input_placeholder_mcda
+msgid "Search or ask AI"
+msgstr "Найти или спросить AI"
+
+#: search##locations_no_result
+msgid "No locations found"
+msgstr "Места не найдены"
+
+#: search##mcda_loading_message
+msgid "AI is generating an analysis for you"
+msgstr "AI создаёт анализ для вас"
+
+#: search##mcda_no_result
+msgid "No AI suggestion"
+msgstr "Нет предложений от AI"
+
+#: search##mcda_error_message
+msgid "AI engine did not respond. Please try again later"
+msgstr "AI не ответил. Пожалуйста, попробуйте позже"
+
+#: search##mcda_create_analysis
+msgid "Create analysis"
+msgstr "Создать анализ"
+
+#: search##upload_analysis
+msgid "“{{name}}” Multi-Criteria Decision Analysis has been created"
+msgstr "Многокритериальный анализ «{{name}}» создан"
+
+#: event_list##warning_title
+msgid "Cannot filter by map view"
+msgstr "Невозможно отфильтровать по виду карты"
+
+#: event_list##warning_description
+msgid "Map is not ready yet, try later"
+msgstr "Карта еще не готова, попробуйте позже"
+
+#: event_list##bbox_filter_button
+msgid "Filter by map view"
+msgstr "Фильтровать по виду карты"
+
+#: event_list##analytics##affected_people##tooltip
+msgid "Affected people"
+msgstr "Пострадавшие люди"
+
+#: event_list##analytics##affected_people##value
+msgid "No humanitarian impact"
+msgstr "Гуманитарного воздействия нет"
+
+#: event_list##analytics##settled_area_tooltip
+msgid "Settled area"
+msgstr "Заселённая территория"
+
+#: event_list##analytics##loss_tooltip
+msgid "Estimated loss"
+msgstr "Предполагаемый ущерб"
+
+#: event_list##no_event_in_feed
+msgid "The disaster was not found in the current disaster feed"
+msgstr "Катастрофа не найдена в текущей ленте катастроф"
+
+#: event_list##no_selected_disaster
+msgid "No disaster selected"
+msgstr "Катастрофа не выбрана"
+
+#: event_list##chose_disaster
+msgid "Choose disaster"
+msgstr "Выберите катастрофу"
+
+#: event_list##no_historical_disasters
+msgid "No historical disasters in this area"
+msgstr "В этой области нет исторических катастроф"
+
+#: event_list##no_feed_disasters
+msgid "No disasters in this feed"
+msgstr "В этой ленте нет катастроф"
+
+#: event_list##no_feed_disasters_matching_your_filters
+msgid "No disasters matching your filters"
+msgstr "Нет катастроф, соответствующих вашим фильтрам"
+
+#: event_list##no_disasters
+msgid "No disasters"
+msgstr "Нет катастроф"
+
+#: event_list##severity_termination
+msgid "Termination"
+msgstr "Прекращение"
+
+#: event_list##severity_minor
+msgid "Minor"
+msgstr "Незначительное"
+
+#: event_list##severity_moderate
+msgid "Moderate"
+msgstr "Умеренное"
+
+#: event_list##severity_severe
+msgid "Severe"
+msgstr "Серьезное"
+
+#: event_list##severity_extreme
+msgid "Extreme"
+msgstr "Экстремальное"
+
+#: event_list##open_timeline_button episode
+msgid "Timeline"
+msgstr "Таймлайн"
+
+#: create_layer##save_and_draw
+msgid "Save and draw"
+msgstr "Сохранить и рисовать"
+
+#: create_layer##edit_layer
+msgid "Edit Layer"
+msgstr "Редактировать слой"
+
+#: create_layer##edit_features
+msgid "Edit Features"
+msgstr "Редактировать объекты"
+
+#: create_layer##delete_layer
+msgid "Delete Layer"
+msgstr "Удалить слой"
+
+#: create_layer##create_layer
+msgid "Create Layer"
+msgstr "Создать слой"
+
+#: create_layer##saving_layer
+msgid "Saving layer..."
+msgstr "Сохранение слоя..."
+
+#: create_layer##field_name
+msgid "Field name"
+msgstr "Название поля"
+
+#: create_layer##layer_name
+msgid "Layer name"
+msgstr "Название слоя"
+
+#: create_layer##marker_icon
+msgid "Marker icon"
+msgstr "Иконка маркера"
+
+#: create_layer##type
+msgid "Type"
+msgstr "Тип"
+
+#: create_layer##select
+msgid "Select"
+msgstr "Выбрать"
+
+#: create_layer##short_text
+msgid "Short Text"
+msgstr "Короткий текст"
+
+#: create_layer##long_text
+msgid "Long Text"
+msgstr "Длинный текст"
+
+#: create_layer##link
+msgid "Link"
+msgstr "Ссылка"
+
+#: create_layer##image
+msgid "Image"
+msgstr "Изображение"
+
+#: create_layer##fields
+msgid "Fields"
+msgstr "Поля"
+
+#: create_layer##add_field
+msgid "Add field"
+msgstr "Добавить поле"
+
+#: create_layer##location
+msgid "Location"
+msgstr "Местоположение"
+
+#: create_layer##edit_feature_placeholder
+msgid "Select some feature for start edit feature properties"
+msgstr "Выберите объект, чтобы начать редактирование его свойств"
+
+#: analytics_panel##header_title
+msgid "Analytics"
+msgstr "Аналитика"
+
+#: analytics_panel##error_loading
+msgid "Failed receiving data about selected area. It may be too large."
+msgstr ""
+"Не удалось получить данные о выделенной области. Возможно, она слишком "
+"велика."
+
+#: analytics_panel##info_short
+msgid "Calculations are made for selected area"
+msgstr "Расчеты выполняются для выделенной области"
+
+#: advanced_analytics_panel##header_title
+msgid "Advanced analytics"
+msgstr "Расширенная аналитика"
+
+#: advanced_analytics_panel##error
+msgid "Error while fetching advanced analytics data"
+msgstr "Ошибка при получении данных расширенной аналитики"
+
+#: advanced_analytics_empty##not_found current_event##not_found_request
+msgid "Sorry, the requested disaster was not found"
+msgstr "Извините, запрашиваемая катастрофа не найдена"
+
+#: advanced_analytics_empty##error
+msgid "An error occurred"
+msgstr "Произошла ошибка"
+
+#: advanced_analytics_empty##analytics_for_selected
+msgid "Analytics for selected area"
+msgstr "Аналитика для выделенной области"
+
+#: advanced_analytics_empty##will_be_provided
+msgid "will be provided here"
+msgstr "будет представлена здесь"
+
+#: advanced_analytics_empty##no_analytics
+msgid "No analytics for the selected area"
+msgstr "Нет аналитики для выделенной области"
+
+#: llm_analytics##header
+msgid "AI insights"
+msgstr "Аналитика AI"
+
+#: llm_analytics##placeholder##select_area
+msgid ""
+"Select area (<icon1 />,<icon2 />,<icon3 />) you want to explore to get AI "
+"Insights."
+msgstr ""
+"Выберите область (<icon1 />,<icon2 />,<icon3 />), которую хотите "
+"исследовать, чтобы получить аналитику AI."
+
+#: llm_analytics##placeholder##you_can_also
+msgid "You can also:"
+msgstr "Вы также можете:"
+
+#: llm_analytics##placeholder##fill_bio
+msgid ""
+"<icon /> <lnk>Fill out analysis objectives</lnk> to personalize AI analysis"
+msgstr ""
+"<icon /> <lnk>Заполните цели анализа</lnk>, чтобы персонализировать AI анализ"
+
+#: llm_analytics##placeholder##select_and_save_as_reference_area
+msgid ""
+"<icon /> Select an area and save it as a reference to compare with another "
+"one"
+msgstr ""
+"<icon /> Выберите область и сохраните её как эталонную, чтобы сравнивать с "
+"другой"
+
+#: llm_analytics##placeholder##learn_more
+msgid "<lnk><icon/> Learn more about AI Insights</lnk>"
+msgstr "<lnk><icon/> Узнать больше об аналитике AI</lnk>"
+
+#: draw_tools##area
+msgid "Polygon"
+msgstr "Многоугольник"
+
+#: draw_tools##line
+msgid "Line"
+msgstr "Линия"
+
+#: draw_tools##point
+msgid "Point"
+msgstr "Точка"
+
+#: draw_tools##finish_drawing
+msgid "Finish Drawing"
+msgstr "Завершить рисование"
+
+#: draw_tools##caption
+msgid "Click on the map to begin drawing"
+msgstr "Нажмите на карту, чтобы начать рисование"
+
+#: draw_tools##no_geometry_error
+msgid "No drawn geometry to download"
+msgstr "Нет нарисованной геометрии для загрузки"
+
+#: draw_tools##overlap_error
+msgid "Polygon should not overlap itself"
+msgstr "Полигон не должен пересекаться сам с собой"
+
+#: boundary_selector##title
+msgid "Focus to administrative boundary"
+msgstr "Фокус на административной границе"
+
+#: geometry_uploader##title
+msgid "Focus to uploaded geometry"
+msgstr "Фокус на загруженной геометрии"
+
+#: geometry_uploader##error
+msgid "Error while reading uploaded file"
+msgstr "Ошибка при чтении загруженного файла"
+
+#: focus_geometry##title
+msgid "Focus to freehand geometry"
+msgstr "Фокус на свободно нарисованной геометрии"
+
+#: reference_area_layer##settings##name profile##reference_area##title
+msgid "Reference area"
+msgstr "Эталонная область"
+
+#: drawings##self_directions_not_supported
+msgid "Self intersections are not supported"
+msgstr "Самопересечения не поддерживаются"
+
+#: bivariate##panel##header
+msgid "Bivariate matrix"
+msgstr "Бивариативная матрица"
+
+#: bivariate##matrix##caption##base_axis
+msgid "Base axis"
+msgstr "Базовая ось"
+
+#: bivariate##matrix##caption##annex_axis
+msgid "Annex axis"
+msgstr "Дополнительная ось"
+
+#: bivariate##matrix##caption##tooltip##p1
+msgid ""
+"Charts involving the Base and Annex axes help establish a relationship "
+"between two data sets."
+msgstr ""
+"Графики с базовой и дополнительной осями помогают установить взаимосвязь "
+"между двумя наборами данных."
+
+#: bivariate##matrix##caption##tooltip##li1
+msgid "Annex axis - parameters that we analyse"
+msgstr "Дополнительная ось – параметры, которые мы анализируем"
+
+#: bivariate##matrix##caption##tooltip##li2
+msgid "Base axis - reference point in the analysis"
+msgstr "Базовая ось – эталонная точка в анализе"
+
+#: bivariate##matrix##caption##tooltip##b
+msgid "Ex: the best location to open a cafe"
+msgstr "Например: лучшее место для открытия кафе"
+
+#: bivariate##matrix##caption##tooltip##p2
+msgid ""
+"We can explore the number of eatery places (Annex axis) against Population "
+"density (Base axis)."
+msgstr ""
+"Мы можем изучить количество мест общественного питания (дополнительная ось) "
+"по отношению к плотности населения (базовая ось)."
+
+#: bivariate##matrix##caption##tooltip##p3
+msgid ""
+"In this scenario, we are first interested in a small number of eatery "
+"places, and the number of people in that place gives us additional "
+"information."
+msgstr ""
+"В этом сценарии нас интересует небольшое количество мест общественного "
+"питания, а количество людей в этом месте даёт дополнительную информацию."
+
+#: bivariate##matrix##header##title
+msgid "Choose two layers to explore correlations"
+msgstr "Выберите два слоя для исследования корреляций"
+
+#: bivariate##matrix##header##hint
+msgid "Layers and correlations are displayed for the current Selected Area"
+msgstr "Слои и корреляции отображаются для текущей выделенной области"
+
+#: bivariate##matrix##icon##population
+msgid "Value divided by Population"
+msgstr "Значение, делённое на население"
+
+#: bivariate##matrix##icon##area_km2
+msgid "Value divided by Area"
+msgstr "Значение, делённое на площадь"
+
+#: bivariate##matrix##icon##total_building_count
+msgid "Value divided by Total Buildings Estimate"
+msgstr "Значение, делённое на общее количество зданий"
+
+#: bivariate##matrix##icon##populated_area_km2
+msgid "Value divided by Populated Area"
+msgstr "Значение, делённое на заселённую площадь"
+
+#: bivariate##matrix##icon##one
+msgid "Without divider"
+msgstr "Без делителя"
+
+#: bivariate##matrix##icon##roads
+msgid "Value divided by Total Roads Length"
+msgstr "Значение, делённое на общую длину дорог"
+
+#: bivariate##matrix##progress##rendering
+msgid "Rendering"
+msgstr "Отрисовка"
+
+#: bivariate##matrix##progress##applied
+msgid "Applied on the map"
+msgstr "Применено на карте"
+
+#: bivariate##matrix##loading_error
+msgid ""
+"Unfortunately, we cannot display the matrix. Try refreshing the page or come "
+"back later."
+msgstr ""
+"К сожалению, мы не можем отобразить матрицу. Попробуйте обновить страницу "
+"или зайдите позже."
+
+#: bivariate##legend##high
+msgid "High"
+msgstr "Высокий"
+
+#: bivariate##legend##low
+msgid "Low"
+msgstr "Низкий"
+
+#: bivariate##legend##medium
+msgid "Medium"
+msgstr "Средний"
+
+#: bivariate##color_manager##not_defined
+msgid "Not defined"
+msgstr "Не определено"
+
+#: bivariate##color_manager##sentiments_combinations_filter
+msgid "Sentiments combinations"
+msgstr "Комбинации направлений"
+
+#: bivariate##color_manager##no_legends
+msgid "There are no legends satisfying the conditions."
+msgstr "Нет легенд, удовлетворяющих условиям."
+
+#: bivariate##color_manager##no_data
+msgid "No Data."
+msgstr "Нет данных."
+
+#: bivariate##color_manager##sentiments_tab
+msgid "Sentiments"
+msgstr "Направление"
+
+#: bivariate##color_manager##color_legends_tab
+msgid "Color Legends"
+msgstr "Цветовые легенды"
+
+#: bivariate##color_manager##layers_tab
+msgid "Layers (indicators)"
+msgstr "Слои (индикаторы)"
+
+#: sidebar##biv_color_manager
+msgid "Сolor manager"
+msgstr "Менеджер цветов"
+
+#: sidebar##edit_osm
+msgid "Edit in OpenStreetMap"
+msgstr "Редактировать в OpenStreetMap"
+
+#: sidebar##ruler
+msgid "Ruler"
+msgstr "Линейка"
+
+#: sidebar##collapse
+msgid "Collapse"
+msgstr "Свернуть"
+
+#: sidebar##expand
+msgid "Expand"
+msgstr "Развернуть"
+
+#: sidebar##icon_alt
+msgid "Application logo"
+msgstr "Логотип приложения"
+
+#: login##email profile##email
+msgid "Email"
+msgstr "Электронная почта"
+
+#: login##password
+msgid "Password"
+msgstr "Пароль"
+
+#: login##login_button
+msgid "Login"
+msgstr "Войти"
+
+#: login##sign_up
+msgid "Sign up"
+msgstr "Регистрация"
+
+#: login##logging_in
+msgid "Logging in..."
+msgstr "Вход в систему..."
+
+#: login##log_in
+msgid "Log in"
+msgstr "Войти"
+
+#: login##forgot_password
+msgid "Forgot password?"
+msgstr "Забыли пароль?"
+
+#: login##description
+msgid "Please log in to change your settings"
+msgstr "Пожалуйста, войдите в систему, чтобы изменить настройки"
+
+#: login##error##email_empty
+msgid "Email cannot be empty"
+msgstr "Поле электронной почты не может быть пустым"
+
+#: login##error##email_invalid
+msgid "Email has to be valid"
+msgstr "Введите корректный адрес электронной почты"
+
+#: login##error##password
+msgid "Password cannot be empty"
+msgstr "Пароль не может быть пустым"
+
+#: login##error##connect
+msgid "Could not connect to authentication service"
+msgstr "Не удалось подключиться к службе аутентификации"
+
+#: currency##usd
+msgid "USD"
+msgstr "USD"
+
+#: subscription##title
+msgid "Plans & Pricing"
+msgstr "Тарифы и цены"
+
+#: subscription##price_summary
+msgid "* Billed as ${{pricePerYear}} USD once yearly"
+msgstr "* Выставляется счёт на ${{pricePerYear}} USD раз в год"
+
+#: subscription##unauthorized_button
+msgid "Sign in to subscribe"
+msgstr "Войдите, чтобы подписаться"
+
+#: subscription##current_plan_button
+msgid "Current plan"
+msgstr "Текущий план"
+
+#: subscription##sales_button
+msgid "Contact sales"
+msgstr "Связаться с отделом продаж"
+
+#: subscription##book_demo_button
+msgid "Book a demo"
+msgstr "Записаться на демонстрацию"
+
+#: subscription##request_trial_button
+msgid "Request trial"
+msgstr "Запросить пробную версию"
+
+#: subscription##errors##payment_initialization
+msgid ""
+"There was an error during payment initialization. Please try again or "
+"contact our support"
+msgstr ""
+"Произошла ошибка при инициализации платежа. Попробуйте снова или свяжитесь "
+"со службой поддержки"
+
+#: subscription##success_modal##title
+msgid "Success"
+msgstr "Успех"
+
+#: subscription##success_modal##thank_you_for_subscribing
+msgid "Thank you for subscribing to our platform!"
+msgstr "Спасибо за подписку на нашу платформу!"
+
+#: subscription##success_modal##after_the_page_refreshes
+msgid "After the page refreshes, you can start using Kontur Atlas"
+msgstr "После обновления страницы вы сможете начать использовать Kontur Atlas"
+
+#: reports##title
+msgid "Disaster Ninja Reports"
+msgstr "Отчёты Disaster Ninja"
+
+#: reports##no_data
+msgid "No data for this report"
+msgstr "Нет данных для этого отчёта"
+
+#: reports##sorting
+msgid "Sorting data..."
+msgstr "Сортировка данных..."
+
+#: reports##loading
+msgid "Loading data"
+msgstr "Загрузка данных"
+
+#: reports##open_josm
+msgid "Open via JOSM remote control"
+msgstr "Открыть через удалённое управление JOSM"
+
+#: reports##josm_logo_alt
+msgid "JOSM logo"
+msgstr "Логотип JOSM"
+
+#: reports##see_all
+msgid "See all reports"
+msgstr "Посмотреть все отчёты"
+
+#: reports##wrong_id
+msgid "Wrong report ID"
+msgstr "Неверный идентификатор отчёта"
+
+#: reports##description
+msgid ""
+"<0>Kontur </0> generates several reports that help validate OpenStreetMap "
+"quality. They contain links to areas on <4>osm.org </4> and links to open "
+"them in the JOSM editor with enabled remote control for editing."
+msgstr ""
+"<0>Kontur </0> создаёт несколько отчётов, которые помогают проверять "
+"качество OpenStreetMap. Они содержат ссылки на области на <4>osm.org</4> и "
+"ссылки для открытия их в редакторе JOSM с включённым удалённым управлением."
+
+#: modes##about
+msgid "About"
+msgstr "О сервисе"
+
+#: modes##cookies
+msgid "Cookies"
+msgstr "Файлы cookie"
+
+#: modes##reports
+msgid "Reports"
+msgstr "Отчёты"
+
+#: modes##report
+msgid "Report"
+msgstr "Отчёт"
+
+#: modes##profile
+msgid "Profile"
+msgstr "Профиль"
+
+#: modes##privacy
+msgid "Privacy"
+msgstr "Конфиденциальность"
+
+#: modes##terms
+msgid "Terms"
+msgstr "Условия"
+
+#: modes##user_guide
+msgid "User guide"
+msgstr "Руководство"
+
+#: modes##external##upload_imagery
+msgid "Upload imagery"
+msgstr "Загрузить изображение"
+
+#: modes##external##imagery_catalog
+msgid "Imagery catalog"
+msgstr "Каталог изображений"
+
+#: profile##interfaceTheme
+msgid "Theme"
+msgstr "Тема"
+
+#: profile##interfaceLanguage
+msgid "Language"
+msgstr "Язык"
+
+#: profile##units
+msgid "Units"
+msgstr "Единицы измерения"
+
+#: profile##fullName
+msgid "Full name"
+msgstr "Полное имя"
+
+#: profile##metric
+msgid "metric"
+msgstr "метрическая"
+
+#: profile##imperialBeta
+msgid "imperial (beta)"
+msgstr "имперская (бета)"
+
+#: profile##profileSettingsHeader
+msgid "Personalize your experience"
+msgstr "Персонализируйте свой опыт"
+
+#: profile##your_current_job
+msgid "your current job"
+msgstr "ваша текущая должность"
+
+#: profile##area_of_expertise
+msgid "area of expertise"
+msgstr "область экспертизы"
+
+#: profile##challenges
+msgid "challenges"
+msgstr "задачи"
+
+#: profile##personalization_prompt
+msgid "For better personalization, please include details such as:"
+msgstr "Для лучшей персонализации укажите, например:"
+
+#: profile##ai_tools_compatibility
+msgid "This information is compatible with AI tools"
+msgstr "Эта информация совместима с инструментами AI"
+
+#: profile##improves_analysis
+msgid "Improves analysis"
+msgstr "Улучшает аналитику"
+
+#: profile##bio_placeholder
+msgid "Bio"
+msgstr "О себе"
+
+#: profile##bio_textarea_placeholder
+msgid ""
+"e.g. GIS specialist with 5+ years of experience in disaster risk analysis, "
+"focused on urban resilience."
+msgstr ""
+"Например, ГИС-специалист с более чем 5-летним опытом анализа рисков "
+"катастроф, с фокусом на устойчивость городов."
+
+#: profile##analysis_objectives
+msgid "Analysis objectives"
+msgstr "Цели анализа"
+
+#: profile##objectives_textarea_placeholder
+msgid ""
+"e.g. Urban planning analysis with a focus on climate resilience. My current "
+"challenge is improving flood risk mapping."
+msgstr ""
+"Например, анализ городского планирования с акцентом на устойчивость к "
+"климатическим изменениям. Моя текущая задача — улучшение картографирования "
+"рисков наводнений."
+
+#: profile##appSettingsHeader
+msgid "Settings"
+msgstr "Настройки"
+
+#: profile##your_organization
+msgid "Your organization"
+msgstr "Ваша организация"
+
+#: profile##your_contacts
+msgid "Your contact info"
+msgstr "Ваши контактные данные"
+
+#: profile##organization_name
+msgid "Organization name"
+msgstr "Название организации"
+
+#: profile##position
+msgid "Position"
+msgstr "Должность"
+
+#: profile##gis_specialists
+msgid "GIS specialists in your team"
+msgstr "ГИС-специалисты в вашей команде"
+
+#: profile##phone_number
+msgid "Phone number with country code"
+msgstr "Номер телефона с кодом страны"
+
+#: profile##linkedin
+msgid "LinkedIn profile"
+msgstr "Профиль в LinkedIn"
+
+#: profile##konturTheme
+msgid "Kontur"
+msgstr "Kontur"
+
+#: profile##HOTTheme
+msgid "HOT"
+msgstr "HOT"
+
+#: profile##defaultDisasterFeed
+msgid "Default disaster feed"
+msgstr "Лента катастроф по умолчанию"
+
+#: profile##defaultOSMeditor
+msgid "Default OpenStreetMap editor (beta)"
+msgstr "Редактор OpenStreetMap по умолчанию (бета)"
+
+#: profile##successNotification
+msgid "All changes have been applied successfully"
+msgstr "Все изменения успешно применены"
+
+#: profile##dont_know
+msgid "I don’t know"
+msgstr "Не знаю"
+
+#: profile##languageOption##en
+msgid "English"
+msgstr "Английский"
+
+#: profile##languageOption##es
+msgid "Spanish"
+msgstr "Испанский"
+
+#: profile##languageOption##ar
+msgid "Arabic"
+msgstr "Арабский"
+
+#: profile##languageOption##ko
+msgid "Korean"
+msgstr "Корейский"
+
+#: profile##languageOption##id
+msgid "Indonesian"
+msgstr "Индонезийский"
+
+#: profile##languageOption##de
+msgid "German"
+msgstr "Немецкий"
+
+#: profile##languageOption##be
+msgid "Belarusian"
+msgstr "Белорусский"
+
+#: profile##languageOption##ru
+msgid "Russian"
+msgstr "Русский"
+
+#: profile##languageOption##uk
+msgid "Ukrainian"
+msgstr "Украинский"
+
+#: profile##languageOption##zh
+msgid "Chinese"
+msgstr "Китайский"
+
+#: profile##reference_area##freehand_geometry
+msgid "Freehand geometry"
+msgstr "Свободная геометрия"
+
+#: profile##reference_area##to_replace_reference_area
+msgid ""
+"You can redefine your reference area on map. Select an area and click \"Save "
+"as reference area\" on toolbar.\n"
+msgstr ""
+"Вы можете переопределить свою эталонную область на карте. Выберите область и "
+"нажмите \"Сохранить как эталонную область\" на панели инструментов.\n"
+
+#: profile##reference_area##description
+msgid ""
+"Save an area you are familiar with as a reference. We will use it as a "
+"baseline to compare other areas and explain the differences."
+msgstr ""
+"Сохраните знакомую вам область как эталонную. Мы будем использовать её в "
+"качестве основания для сравнения с другими областями и объяснения различий."
+
+#: profile##reference_area##set_the_reference_area
+msgid "Set area on map"
+msgstr "Выделить область на карте"
+
+#: profile##reference_area##tooltip_text
+#, fuzzy
+msgid ""
+"1.Select an area of interest on the map using the Admin Boundary or Draw "
+"Geometry tool.\n"
+"\n"
+" 2. Click the 'Save as Reference' button on the toolbar."
+msgstr ""
+"1. Выделите интересующую область на карте, используя инструмент границ "
+"администраций или инструмент рисования геометрии. <br/> 2. Нажмите кнопку "
+"'Сохранить как эталонную область' на панели инструментов."
+
+#: profile##reference_area##accessing_location
+msgid "Accessing your location"
+msgstr "Определение вашего местоположения"
+
+#: profile##reference_area##accessing_location_error
+msgid "Error. Try another way."
+msgstr "Ошибка. Попробуйте другой способ."
+
+#: profile##reference_area##select_location
+msgid "Select my current location"
+msgstr "Выбрать моё текущее местоположение"
+
+#: profile##reference_area##notification
+msgid "Your reference area {{name}} has been saved"
+msgstr "Ваша эталонная область {{name}} была сохранена"
+
+#: locate_me##get_location_error
+msgid "Error while getting location"
+msgstr "Ошибка при определении местоположения"
+
+#: loading_episodes
+msgid "Loading Episodes"
+msgstr "Загрузка эпизодов"
+
+#: zoom_to_world
+msgid "Zoom to the whole world"
+msgstr "Отдалиться ко всему миру"
+
+#: cookie_banner##header
+msgid "We value your privacy"
+msgstr "Мы ценим вашу конфиденциальность"
+
+#: cookie_banner##body
+msgid ""
+"We use absolutely necessary cookies to provide you personalized services and "
+"optional cookies to improve {{appName}} and your experience. You can manage "
+"cookie settings or withdraw consent to optional cookies at any time.\n"
+"For more information, please, check our [Privacy Policy](about/privacy)"
+msgstr ""
+"Мы используем исключительно необходимые файлы cookie для предоставления "
+"персонализированных услуг, а также дополнительные файлы cookie для улучшения "
+"{{appName}} и вашего опыта. Вы можете управлять настройками cookie или "
+"отозвать согласие на их использование в любое время.\n"
+"Дополнительную информацию можно найти в нашей [Политике конфиденциальности]"
+"(about/privacy)."
+
+#: cookie_banner##decline_all
+msgid "Decline optional cookies"
+msgstr "Отклонить необязательные файлы cookie"
+
+#: cookie_banner##accept_all
+msgid "Accept optional cookies"
+msgstr "Принять необязательные файлы cookie"
+
+#: live_sensor##start
+msgid "Start sensor recording"
+msgstr "Начать запись данных с сенсоров"
+
+#: live_sensor##finish
+msgid "Stop sensor recording"
+msgstr "Остановить запись данных с сенсоров"
+
+#: live_sensor##finishMessage
+msgid "Recording has been finished"
+msgstr "Запись завершена"
+
+#: live_sensor##startMessage
+msgid "Recording has been started"
+msgstr "Запись началась"
+
+#: live_sensor##noSensorsError
+msgid "Your device does not have the required sensors"
+msgstr "Ваше устройство не имеет необходимые сенсоры"
+
+#: layer_features_panel##empty
+msgid "Layer features within selected area will be provided here"
+msgstr "Здесь будут отображены объекты слоёв в выделенной области"
+
+#: layer_features_panel##noFeatureSelected
+msgid "No layer feature selected"
+msgstr "Не выбрано ни одного объекта слоя"
+
+#: layer_features_panel##chooseFeature
+msgid "Choose layer feature"
+msgstr "Выберите объект слоя"
+
+#: layer_features_panel##listInfo
+msgid "The list is filtered by selected area and sorted by project number"
+msgstr ""
+"Список отфильтрован по выделенной области и отсортирован по номеру проекта"
+
+#: layer_features_panel##error_loading
+msgid "Failed to load layer features data. Please try again."
+msgstr "Не удалось загрузить данные об объектах слоя. Попробуйте снова."
+
+#: layer_features_panel##no_features
+msgid "No features found in the selected area."
+msgstr "В выделенной области не найдено ни одного объекта."
+
+#: layer_features_panel##priority
+msgid "{{level}} priority"
+msgstr "{{level}} приоритет"
+
+#: reference_area##save_as_reference_area
+msgid "Save as reference area"
+msgstr "Сохранить как эталонную область"
+
+#: reference_area##error_couldnt_save
+msgid "Unfortunately, we could not save your reference area. Please try again."
+msgstr ""
+"К сожалению, не удалось сохранить вашу эталонную область. Попробуйте снова."
+
+#: reference_area##selected_area_saved_as_reference_area
+msgid "Selected area has been saved as reference area in your profile"
+msgstr "Выбранная область сохранена как эталонная область в вашем профиле"
+
+#: oam_auth##login_button
+msgid "Login with Google"
+msgstr "Войти через Google"
+
+#~ msgid "Score {{level}}"
+#~ msgstr "Оценка {{level}}"
+
+#~ msgid "Compare {{level}}"
+#~ msgstr "Сравнение {{level}}"
+
+#~ msgid "Invalid MCDA layer data"
+#~ msgstr "Некорректные данные слоя многокритериального анализа"
+
+#~ msgid "Save features"
+#~ msgstr "Сохранить объекты"

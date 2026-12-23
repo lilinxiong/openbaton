@@ -1,0 +1,1843 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: i18next-conv\n"
+"POT-Creation-Date: 2022-12-21T10:53:46.140Z\n"
+"PO-Revision-Date: 2022-11-28T17:15:49.862Z\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1)\n"
+
+#: km
+msgid "km"
+msgstr "km"
+
+#: m
+msgid "m"
+msgstr "m"
+
+#: to
+msgid "to"
+msgstr "bis"
+
+#: or
+msgid "or"
+msgstr ""
+
+#: logout
+#, fuzzy
+msgid "Log out"
+msgstr "Einloggen"
+
+#: save
+msgid "Save"
+msgstr "Speichern"
+
+#: cancel
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#: ok
+msgid "OK"
+msgstr ""
+
+#: create
+msgid "Create"
+msgstr "Erstellen"
+
+#: disasters
+msgid "Disasters"
+msgstr "Katastrophen"
+
+#: loading
+msgid "Loading..."
+msgstr "Wird geladen..."
+
+#: preparing_data
+#, fuzzy
+msgid "Preparing data"
+msgstr "Daten sammeln"
+
+#: loading_events
+#, fuzzy
+msgid "Loading disasters"
+msgstr "Katastrophen"
+
+#: legend mcda##legend_title
+msgid "Legend"
+msgstr "Legende"
+
+#: maps
+msgid "maps"
+msgstr "Karten"
+
+#: vertical_direction
+msgid "Vertical direction"
+msgstr "Vertikale Richtung"
+
+#: horizontal_direction
+msgid "Horizontal direction"
+msgstr "Horizontale Richtung"
+
+#: legend_presentation
+msgid "Legend presentation"
+msgstr "Darstellung der Legende"
+
+#: layers bivariate##color_manager##layers_filter
+msgid "Layers"
+msgstr "Ebenen"
+
+#: layer
+#, fuzzy
+msgid "Layer"
+msgstr "Ebenen"
+
+#: toolbar##map_ruler
+msgid "Measure distance"
+msgstr ""
+
+#: toolbar##locate_me locate_me##feature_title
+msgid "Locate me"
+msgstr "Standort finden"
+
+#: toolbar##panel_title
+msgid "Toolbar"
+msgstr ""
+
+#: toolbar##download layer_actions##tooltips##download
+msgid "Download"
+msgstr ""
+
+#: toolbar##delete layer_actions##tooltips##delete
+#, fuzzy
+msgid "Delete"
+msgstr "Ebene löschen"
+
+#: toolbar##boundary_selector
+#, fuzzy
+msgid "Select admin boundary"
+msgstr "Fokus auf die Verwaltungsgrenze"
+
+#: toolbar##create_layer
+#, fuzzy
+msgid "Create layer"
+msgstr "Ebene erstellen"
+
+#: toolbar##geometry_uploader
+#, fuzzy
+msgid "Upload GeoJSON"
+msgstr "Laden Sie Ihr eigenes geoJSON hoch"
+
+#: toolbar##focused_geometry_editor
+msgid "Draw or edit geometry"
+msgstr ""
+
+#: toolbar##edit_in_osm
+#, fuzzy
+msgid "Edit map in OSM"
+msgstr "In OpenStreetMap bearbeiten"
+
+#: toolbar##record_sensors
+msgid "Record sensors"
+msgstr ""
+
+#: toolbar##tools_label
+msgid "Tools"
+msgstr ""
+
+#: toolbar##selected_area_label focus_geometry_layer##settings##name
+#, fuzzy
+msgid "Selected area"
+msgstr "Ausgewähltes Gebiet"
+
+#: toolbar##upload_mcda
+#, fuzzy
+msgid "Upload analysis"
+msgstr "Erweiterte Analytik"
+
+#: layer_actions##tooltips##erase
+msgid "Erase"
+msgstr ""
+
+#: layer_actions##tooltips##edit
+msgid "Edit"
+msgstr ""
+
+#: layer_actions##tooltips##hide mcda##layer_editor##outliers_options##hide
+msgid "Hide"
+msgstr ""
+
+#: layer_actions##tooltips##show
+msgid "Show"
+msgstr ""
+
+#: feed
+msgid "Feed"
+msgstr "Feed"
+
+#: deselect
+msgid "Deselect"
+msgstr "Auswahl aufheben"
+
+#: spinner_text
+msgid "Gathering data"
+msgstr "Daten sammeln"
+
+#: updated
+msgid "Updated"
+msgstr "Aktualisiert"
+
+#: started
+msgid "Started"
+msgstr ""
+
+#: created
+#, fuzzy
+msgid "Created"
+msgstr "Erstellen"
+
+#: osm_gaps
+msgid "OSM gaps"
+msgstr ""
+
+#: no_data_received
+msgid "No data received"
+msgstr "Keine Daten erhalten"
+
+#: wrong_data_received
+msgid "Wrong data received"
+msgstr "Falsche Daten empfangen"
+
+#: error
+msgid "Error"
+msgstr "Fehler"
+
+#: sort_icon
+msgid "Sort Icon"
+msgstr "Sortiersymbol"
+
+#: configs##Kontur_public_feed
+msgid "Kontur Public"
+msgstr "Kontur Öffentlichkeit"
+
+#: configs##Kontur_public_feed_description
+msgid ""
+"The feed contains real-time data about Cyclones, Droughts, Earthquakes, "
+"Floods, Volcanoes, Wildfires."
+msgstr ""
+"Der Feed enthält Echtzeitdaten über Wirbelstürme, Dürren, Erdbeben, "
+"Überschwemmungen, Vulkanausbrüche und Waldbrände."
+
+#: errors##default
+#, fuzzy
+msgid "Sorry, we are having issues which will be fixed soon"
+msgstr ""
+"Leider gibt es derzeit ein paar Probleme, die wir in Kürze beheben werden"
+
+#: errors##timeout
+#, fuzzy
+msgid "Request timeout"
+msgstr "Zeitüberschreitung der Anfrage"
+
+#: errors##cannot_connect
+#, fuzzy
+msgid "Cannot connect to server"
+msgstr "Die Verbindung zum Server kann nicht hergestellt werden"
+
+#: errors##forbidden
+msgid "Forbidden"
+msgstr "Verboten"
+
+#: errors##not_found
+msgid "Not found"
+msgstr "Nicht gefunden"
+
+#: errors##unknown event_list##severity_unknown
+msgid "Unknown"
+msgstr "Unbekannt"
+
+#: errors##server_error
+#, fuzzy
+msgid "Server error"
+msgstr "Serverfehler"
+
+#: errors##error_try_again
+msgid "Something went wrong. Please try again"
+msgstr ""
+
+#: categories##overlays
+msgid "Overlays"
+msgstr "Überlagerungen"
+
+#: categories##basemap
+msgid "Basemap"
+msgstr "Basiskarte"
+
+#: groups##layers_in_selected_area
+msgid "Layers in selected area"
+msgstr "Ebenen im ausgewählten Bereich"
+
+#: groups##your_layers
+#, fuzzy
+msgid "Your layers"
+msgstr "Ihre Ebenen"
+
+#: groups##kontur_analytics
+#, fuzzy
+msgid "Kontur analytics"
+msgstr "Kontur Analytik"
+
+#: groups##qa
+#, fuzzy
+msgid "OpenStreetMap inspector"
+msgstr "Basierend auf OpenStreetMap"
+
+#: groups##osmbasedmap
+#, fuzzy
+msgid "OpenStreetMap based"
+msgstr "Basierend auf OpenStreetMap"
+
+#: groups##other
+msgid "Other"
+msgstr "Andere"
+
+#: groups##elevation
+msgid "Elevation"
+msgstr "Höhe"
+
+#: groups##photo
+#, fuzzy
+msgid "Imagery"
+msgstr "Bild"
+
+#: groups##map modes##map
+msgid "Map"
+msgstr "Karte"
+
+#: advanced_analytics_data_list##load_world_data
+msgid "Load World Data"
+msgstr "Weltdaten laden"
+
+#: advanced_analytics_data_list##numerator
+msgid "Numerator"
+msgstr "Zähler"
+
+#: advanced_analytics_data_list##normalized_by
+msgid "Normalized By"
+msgstr "Normalisiert auf"
+
+#: advanced_analytics_data_list##sum
+msgid "Sum"
+msgstr "Summe"
+
+#: advanced_analytics_data_list##min
+msgid "Min"
+msgstr "Min"
+
+#: advanced_analytics_data_list##max
+msgid "Max"
+msgstr "Max"
+
+#: advanced_analytics_data_list##mean
+msgid "Mean"
+msgstr "Mittelwert"
+
+#: advanced_analytics_data_list##stddev
+msgid "Stddev"
+msgstr "SD"
+
+#: advanced_analytics_data_list##median
+msgid "Median"
+msgstr "Median"
+
+#: advanced_analytics_data_list##filter_numerator
+#, fuzzy
+msgid "Filter Numerator"
+msgstr "Filter Zähler"
+
+#: advanced_analytics_data_list##filter_denominator
+msgid "Filter Denominator"
+msgstr "Filter Nenner"
+
+#: mcda##title mcda##modal_title
+msgid "Multi-criteria decision analysis"
+msgstr ""
+
+#: mcda##name search##mcda_create_analysis
+#, fuzzy
+msgid "Create analysis"
+msgstr "Ebene erstellen"
+
+#: mcda##create_mcda_hint
+msgid "Create multi-criteria decision analysis"
+msgstr ""
+
+#: mcda##upload_mcda_hint
+msgid "Upload multi-criteria decision analysis"
+msgstr ""
+
+#: mcda##modal_input_name
+#, fuzzy
+msgid "Analysis name"
+msgstr "Analytik"
+
+#: mcda##modal_input_name_placeholder
+msgid "e.g., Climate change"
+msgstr ""
+
+#: mcda##modal_input_indicators
+#, fuzzy
+msgid "Layer list"
+msgstr "Ebenen"
+
+#: mcda##modal_input_indicators_placeholder
+#, fuzzy
+msgid "Select layers"
+msgstr "Ebene löschen"
+
+#: mcda##modal_input_indicators_no_options
+msgid "No options"
+msgstr ""
+
+#: mcda##btn_save
+#, fuzzy
+msgid "Save analysis"
+msgstr "Erweiterte Analytik"
+
+#: mcda##error_analysis_name_cannot_be_empty
+#, fuzzy
+msgid "Analysis name cannot be empty"
+msgstr "Passwort darf nicht leer sein!"
+
+#: mcda##error_invalid_file
+msgid "Invalid analysis file format"
+msgstr ""
+
+#: mcda##error_invalid_parameter
+msgid "Invalid '{{parameter}}' parameter"
+msgstr ""
+
+#: mcda##error_invalid_layer_parameter
+msgid "Invalid '{{parameter}}' parameter in '{{axisName}}' layer"
+msgstr ""
+
+#: mcda##error_wrong_mcda_version
+#, fuzzy
+msgid "Wrong analysis version"
+msgstr "Ebene erstellen"
+
+#: mcda##legend_subtitle
+msgid ""
+"Hexagons are colored based on analysis layer settings. Click a hexagon to "
+"see its values."
+msgstr ""
+
+#: mcda##layer_editor##save_changes profile##saveButton
+msgid "Save changes"
+msgstr "Änderungen speichern"
+
+#: mcda##layer_editor##range
+#, fuzzy
+msgid "Value range"
+msgstr "Änderungen speichern"
+
+#: mcda##layer_editor##outliers
+msgid "Outliers"
+msgstr ""
+
+#: mcda##layer_editor##reverse_to_good_bad
+msgid "Reverse to Good → Bad"
+msgstr ""
+
+#: mcda##layer_editor##reverse_to_bad_good
+msgid "Reverse to Bad → Good"
+msgstr ""
+
+#: mcda##layer_editor##weight
+msgid "Weight"
+msgstr ""
+
+#: mcda##layer_editor##transform
+msgid "Transform"
+msgstr ""
+
+#: mcda##layer_editor##transformation
+#, fuzzy
+msgid "Transformation"
+msgstr "Höhe"
+
+#: mcda##layer_editor##normalize
+#, fuzzy
+msgid "Normalize"
+msgstr "Normalisiert auf"
+
+#: mcda##layer_editor##normalization
+#, fuzzy
+msgid "Normalization"
+msgstr "Höhe"
+
+#: mcda##layer_editor##range_buttons##full_range
+#, fuzzy
+msgid "Full range"
+msgstr "Vollständiger Name"
+
+#: mcda##layer_editor##range_buttons##3_sigma
+msgid "3σ"
+msgstr ""
+
+#: mcda##layer_editor##range_buttons##2_sigma
+msgid "2σ"
+msgstr ""
+
+#: mcda##layer_editor##range_buttons##1_sigma
+msgid "1σ"
+msgstr ""
+
+#: mcda##layer_editor##outliers_options##clamp
+msgid "Clamp"
+msgstr ""
+
+#: mcda##layer_editor##outliers_options##dont_modify
+msgid "Don't modify"
+msgstr ""
+
+#: mcda##layer_editor##transformations##no_transformation
+msgid "No transformation"
+msgstr ""
+
+#: mcda##layer_editor##transformations##square_root
+msgid "Square root: sign(x)⋅√|x|"
+msgstr ""
+
+#: mcda##layer_editor##transformations##cube_root
+msgid "Cube root: ∛x"
+msgstr ""
+
+#: mcda##layer_editor##transformations##log
+msgid "log₁₀(x - xmin + 1)"
+msgstr ""
+
+#: mcda##layer_editor##transformations##log_epsilon
+msgid "log₁₀(x - xmin + ε)"
+msgstr ""
+
+#: mcda##layer_editor##no
+msgid "No"
+msgstr ""
+
+#: mcda##layer_editor##max_min
+msgid "Max-min"
+msgstr ""
+
+#: mcda##layer_editor##errors##weight_cannot_be_empty
+#, fuzzy
+msgid "Weight cannot be empty"
+msgstr "E-Mail darf nicht leer sein!"
+
+#: mcda##layer_editor##errors##weight_must_be_a_number
+msgid "Weight must be a valid number"
+msgstr ""
+
+#: mcda##layer_editor##errors##range_from_cannot_be_bigger
+msgid "The ‘from’ value cannot be bigger than the ‘to’ value"
+msgstr ""
+
+#: mcda##layer_editor##errors##range_cannot_be_empty
+#, fuzzy
+msgid "Range cannot be empty"
+msgstr "E-Mail darf nicht leer sein!"
+
+#: mcda##layer_editor##errors##range_must_be_a_number
+msgid "Range must be a valid number"
+msgstr ""
+
+#: mcda##layer_editor##tips##range
+msgid ""
+"The values that will be considered the worst and the best in your analysis."
+msgstr ""
+
+#: mcda##layer_editor##tips##sentiment
+msgid ""
+"Determine the direction of sentiment for the layer's impact on the "
+"analysis:\n"
+"* **Bad → Good**: Higher values indicate a positive sentiment.\n"
+"* **Good → Bad**: Higher values indicate a negative sentiment."
+msgstr ""
+
+#: mcda##layer_editor##tips##weight
+msgid ""
+"By default, all layers contribute equally to the analysis through a weighted "
+"average. Adjusting the increased weight of a layer (2, 3, etc.) allows you "
+"to assign additional importance to it in the analysis."
+msgstr ""
+
+#: mcda##layer_editor##tips##transform
+msgid ""
+"Apply calculations to the values. Achieving a more linear distribution will "
+"provide more useful information for analysis.\n"
+"\n"
+" **Note**: Calculations are done before normalization."
+msgstr ""
+
+#: mcda##layer_editor##tips##normalize
+msgid ""
+"Adjusts values to a standardized scale. This helps compare them easily and "
+"make decisions.\n"
+"* **Standard score scaling**: This option adjusts values to a standardized "
+"scale, ensuring they are all comparable.\n"
+"* **No (for specialists only)**: Leaves values unmodified."
+msgstr ""
+
+#: mcda##layer_editor##tips##outliers
+msgid ""
+"* **Clamp**: Set values above the range to 1 and below the range to 0.\n"
+"* **Don’t modify**: Keep 0 and 1 for min and max, but allow outlier scores "
+"beyond this range.\n"
+"* **Exclude**: Exclude areas where values are out of range."
+msgstr ""
+
+#: mcda##bad
+msgid "Bad"
+msgstr ""
+
+#: mcda##good
+msgid "Good"
+msgstr ""
+
+#: multivariate##multivariate_analysis
+#, fuzzy
+msgid "Multivariate Analysis"
+msgstr "Ebene erstellen"
+
+#: multivariate##create_analysis_layer
+#, fuzzy
+msgid "Create analysis layer"
+msgstr "Ebene erstellen"
+
+#: multivariate##upload_analysis_layer
+msgid "Upload analysis layer"
+msgstr ""
+
+#: multivariate##popup##score_header
+msgid "Score {{level}}"
+msgstr ""
+
+#: multivariate##popup##compare_header
+msgid "Compare {{level}}"
+msgstr ""
+
+#: multivariate##score
+msgid "Score"
+msgstr ""
+
+#: multivariate##compare
+msgid "Compare"
+msgstr ""
+
+#: multivariate##hide_area
+msgid "Hide area"
+msgstr ""
+
+#: multivariate##labels
+msgid "Labels"
+msgstr ""
+
+#: multivariate##3d
+msgid "3D"
+msgstr ""
+
+#: map_popup##value
+#, fuzzy
+msgid "Value"
+msgstr "Änderungen speichern"
+
+#: map_popup##range
+msgid "Range"
+msgstr ""
+
+#: map_popup##coefficient
+msgid "Coefficient"
+msgstr ""
+
+#: map_popup##normalized_value
+#, fuzzy
+msgid "Normalized value"
+msgstr "Normalisiert auf"
+
+#: search##search_location
+msgid "Search location"
+msgstr "Standort suchen"
+
+#: search##info_block
+msgid "You can search for 📍 locations"
+msgstr ""
+
+#: search##info_block_with_mcda
+msgid ""
+"You can search for 📍 locations or ask ✨ AI your question like “Where is dead "
+"wood”"
+msgstr ""
+
+#: search##input_placeholder
+msgid "Search"
+msgstr ""
+
+#: search##input_placeholder_mcda
+msgid "Search or ask AI"
+msgstr ""
+
+#: search##locations_no_result
+#, fuzzy
+msgid "No locations found"
+msgstr "Nicht gefunden"
+
+#: search##mcda_loading_message
+msgid "AI is generating an analysis for you"
+msgstr ""
+
+#: search##mcda_no_result
+msgid "No AI suggestion"
+msgstr ""
+
+#: search##mcda_error_message
+msgid "AI engine did not respond. Please try again later"
+msgstr ""
+
+#: search##upload_analysis
+msgid "“{{name}}” Multi-Criteria Decision Analysis has been created"
+msgstr ""
+
+#: event_list##warning_title
+msgid "Cannot filter by map view"
+msgstr ""
+
+#: event_list##warning_description
+#, fuzzy
+msgid "Map is not ready yet, try later"
+msgstr "Die Karte ist noch nicht bereit. Bitte versuchen Sie es später."
+
+#: event_list##bbox_filter_button
+msgid "Filter by map view"
+msgstr ""
+
+#: event_list##analytics##affected_people##tooltip
+#, fuzzy
+msgid "Affected people"
+msgstr "Betroffene Menschen"
+
+#: event_list##analytics##affected_people##value
+msgid "No humanitarian impact"
+msgstr "Keine humanitären Auswirkungen"
+
+#: event_list##analytics##settled_area_tooltip
+#, fuzzy
+msgid "Settled area"
+msgstr "Besiedeltes Gebiet"
+
+#: event_list##analytics##loss_tooltip
+msgid "Estimated loss"
+msgstr "Geschätzter Verlust"
+
+#: event_list##no_event_in_feed
+#, fuzzy
+msgid "The disaster was not found in the current disaster feed"
+msgstr "Das Ereignis wurde nicht im aktuellen Ereignis-Feed gefunden"
+
+#: event_list##no_selected_disaster
+msgid "No disaster selected"
+msgstr "Keine Katastrophe ausgewählt"
+
+#: event_list##chose_disaster
+msgid "Choose disaster"
+msgstr "Katastrophe auswählen"
+
+#: event_list##no_historical_disasters
+msgid "No historical disasters in this area"
+msgstr ""
+
+#: event_list##no_feed_disasters
+#, fuzzy
+msgid "No disasters in this feed"
+msgstr "Keine Katastrophe ausgewählt"
+
+#: event_list##no_feed_disasters_matching_your_filters
+#, fuzzy
+msgid "No disasters matching your filters"
+msgstr "Keine Katastrophe ausgewählt"
+
+#: event_list##no_disasters
+#, fuzzy
+msgid "No disasters"
+msgstr "Katastrophen"
+
+#: event_list##severity_termination
+#, fuzzy
+msgid "Termination"
+msgstr "Höhe"
+
+#: event_list##severity_minor
+msgid "Minor"
+msgstr ""
+
+#: event_list##severity_moderate
+msgid "Moderate"
+msgstr ""
+
+#: event_list##severity_severe
+msgid "Severe"
+msgstr ""
+
+#: event_list##severity_extreme
+msgid "Extreme"
+msgstr ""
+
+#: event_list##open_timeline_button episode
+#, fuzzy
+msgid "Timeline"
+msgstr "Stimmungen"
+
+#: create_layer##save_and_draw
+#, fuzzy
+msgid "Save and draw"
+msgstr "Erweiterte Analytik"
+
+#: create_layer##edit_layer
+msgid "Edit Layer"
+msgstr "Ebene bearbeiten"
+
+#: create_layer##edit_features
+msgid "Edit Features"
+msgstr "Merkmale bearbeiten"
+
+#: create_layer##delete_layer
+msgid "Delete Layer"
+msgstr "Ebene löschen"
+
+#: create_layer##create_layer
+msgid "Create Layer"
+msgstr "Ebene erstellen"
+
+#: create_layer##saving_layer
+msgid "Saving layer..."
+msgstr "Ebene wird gespeichert..."
+
+#: create_layer##field_name
+msgid "Field name"
+msgstr "Feldname"
+
+#: create_layer##layer_name
+msgid "Layer name"
+msgstr "Name der Ebene"
+
+#: create_layer##marker_icon
+msgid "Marker icon"
+msgstr "Markierungssymbol"
+
+#: create_layer##type
+msgid "Type"
+msgstr "Typ"
+
+#: create_layer##select
+msgid "Select"
+msgstr "Auswählen"
+
+#: create_layer##short_text
+msgid "Short Text"
+msgstr "Kurzer Text"
+
+#: create_layer##long_text
+msgid "Long Text"
+msgstr "Langer Text"
+
+#: create_layer##link
+msgid "Link"
+msgstr "Link"
+
+#: create_layer##image
+msgid "Image"
+msgstr "Bild"
+
+#: create_layer##fields
+msgid "Fields"
+msgstr "Felder"
+
+#: create_layer##add_field
+msgid "Add field"
+msgstr "Feld hinzufügen"
+
+#: create_layer##location
+msgid "Location"
+msgstr "Standort"
+
+#: create_layer##edit_feature_placeholder
+msgid "Select some feature for start edit feature properties"
+msgstr "Wählen Sie einige Merkmale aus, um Merkmalseigenschaften zu bearbeiten"
+
+#: analytics_panel##header_title
+msgid "Analytics"
+msgstr "Analytik"
+
+#: analytics_panel##error_loading
+msgid "Failed receiving data about selected area. It may be too large."
+msgstr ""
+
+#: analytics_panel##info_short
+#, fuzzy
+msgid "Calculations are made for selected area"
+msgstr "Ebenen im ausgewählten Bereich"
+
+#: advanced_analytics_panel##header_title
+msgid "Advanced analytics"
+msgstr "Erweiterte Analytik"
+
+#: advanced_analytics_panel##error
+msgid "Error while fetching advanced analytics data"
+msgstr "Fehler beim Abrufen von erweiterten Analysedaten"
+
+#: advanced_analytics_empty##not_found current_event##not_found_request
+#, fuzzy
+msgid "Sorry, the requested disaster was not found"
+msgstr "Leider wurde das gewünschte Ereignis nicht gefunden."
+
+#: advanced_analytics_empty##error
+#, fuzzy
+msgid "An error occurred"
+msgstr "Es ist ein Fehler aufgetreten!"
+
+#: advanced_analytics_empty##analytics_for_selected
+#, fuzzy
+msgid "Analytics for selected area"
+msgstr "Ebenen im ausgewählten Bereich"
+
+#: advanced_analytics_empty##will_be_provided
+msgid "will be provided here"
+msgstr ""
+
+#: advanced_analytics_empty##no_analytics
+#, fuzzy
+msgid "No analytics for the selected area"
+msgstr "Ebenen im ausgewählten Bereich"
+
+#: llm_analytics##header
+msgid "AI insights"
+msgstr ""
+
+#: llm_analytics##placeholder##select_area
+msgid ""
+"Select area (<icon1 />,<icon2 />,<icon3 />) you want to explore to get AI "
+"Insights."
+msgstr ""
+
+#: llm_analytics##placeholder##you_can_also
+msgid "You can also:"
+msgstr ""
+
+#: llm_analytics##placeholder##fill_bio
+msgid ""
+"<icon /> <lnk>Fill out analysis objectives</lnk> to personalize AI analysis"
+msgstr ""
+
+#: llm_analytics##placeholder##select_and_save_as_reference_area
+msgid ""
+"<icon /> Select an area and save it as a reference to compare with another "
+"one"
+msgstr ""
+
+#: llm_analytics##placeholder##learn_more
+msgid "<lnk><icon/> Learn more about AI Insights</lnk>"
+msgstr ""
+
+#: draw_tools##area
+msgid "Polygon"
+msgstr ""
+
+#: draw_tools##line
+msgid "Line"
+msgstr "Linie"
+
+#: draw_tools##point
+msgid "Point"
+msgstr "Punkt"
+
+#: draw_tools##finish_drawing
+msgid "Finish Drawing"
+msgstr "Zeichnen beenden"
+
+#: draw_tools##caption
+msgid "Click on the map to begin drawing"
+msgstr "Klicken Sie auf die Karte, um mit dem Zeichnen zu beginnen"
+
+#: draw_tools##no_geometry_error
+msgid "No drawn geometry to download"
+msgstr "Keine gezeichnete Formen zum Herunterladen"
+
+#: draw_tools##overlap_error
+msgid "Polygon should not overlap itself"
+msgstr "Das Polygon darf sich nicht überschneiden"
+
+#: boundary_selector##title
+msgid "Focus to administrative boundary"
+msgstr "Fokus auf die Verwaltungsgrenze"
+
+#: geometry_uploader##title
+msgid "Focus to uploaded geometry"
+msgstr "Fokus auf die hochgeladene geometrische Form"
+
+#: geometry_uploader##error
+msgid "Error while reading uploaded file"
+msgstr "Fehler beim Lesen der hochgeladenen Datei"
+
+#: focus_geometry##title
+msgid "Focus to freehand geometry"
+msgstr "Fokus auf freihändig gezeichnete Formen"
+
+#: reference_area_layer##settings##name profile##reference_area##title
+msgid "Reference area"
+msgstr ""
+
+#: drawings##self_directions_not_supported
+#, fuzzy
+msgid "Self intersections are not supported"
+msgstr "Überschneidungen werden nicht unterstützt!"
+
+#: bivariate##panel##header
+#, fuzzy
+msgid "Bivariate matrix"
+msgstr "Bivariate Matrix"
+
+#: bivariate##matrix##caption##base_axis
+msgid "Base axis"
+msgstr "Basisachse"
+
+#: bivariate##matrix##caption##annex_axis
+msgid "Annex axis"
+msgstr "Hilfsachse"
+
+#: bivariate##matrix##caption##tooltip##p1
+msgid ""
+"Charts involving the Base and Annex axes help establish a relationship "
+"between two data sets."
+msgstr ""
+"Diagramme mit der Basis- und der Hilfsachse helfen, eine Beziehung zwischen "
+"zwei Datensätzen herzustellen."
+
+#: bivariate##matrix##caption##tooltip##li1
+msgid "Annex axis - parameters that we analyse"
+msgstr "Hilfsachse - Parameter, die wir analysieren"
+
+#: bivariate##matrix##caption##tooltip##li2
+msgid "Base axis - reference point in the analysis"
+msgstr "Basisachse - Referenzpunkt in der Analyse"
+
+#: bivariate##matrix##caption##tooltip##b
+msgid "Ex: the best location to open a cafe"
+msgstr "Beispiel: der beste Standort für die Eröffnung eines Cafés"
+
+#: bivariate##matrix##caption##tooltip##p2
+msgid ""
+"We can explore the number of eatery places (Annex axis) against Population "
+"density (Base axis)."
+msgstr ""
+"Wir können die Anzahl der Lokale (Hilfsachse) gegen die Bevölkerungsdichte "
+"(Basisachse) untersuchen."
+
+#: bivariate##matrix##caption##tooltip##p3
+msgid ""
+"In this scenario, we are first interested in a small number of eatery "
+"places, and the number of people in that place gives us additional "
+"information."
+msgstr ""
+"In diesem Szenario liegt unser Interesse zunächst auf einer kleinen Anzahl "
+"von Lokalen, wobei uns die Anzahl der Personen in diesem Ort zusätzliche "
+"Informationen liefert."
+
+#: bivariate##matrix##header##title
+msgid "Choose two layers to explore correlations"
+msgstr "Wählen Sie zwei Ebenen, um Zusammenhänge zu untersuchen"
+
+#: bivariate##matrix##header##hint
+msgid "Layers and correlations are displayed for the current Selected Area"
+msgstr ""
+"Die Ebenen und Zusammenhänge werden für den aktuellen ausgewählten Bereich "
+"angezeigt"
+
+#: bivariate##matrix##icon##population
+msgid "Value divided by Population"
+msgstr "Wert geteilt durch Einwohnerzahl"
+
+#: bivariate##matrix##icon##area_km2
+msgid "Value divided by Area"
+msgstr "Wert geteilt durch Fläche"
+
+#: bivariate##matrix##icon##total_building_count
+msgid "Value divided by Total Buildings Estimate"
+msgstr "Wert geteilt durch geschätzte Gesamtbebauung"
+
+#: bivariate##matrix##icon##populated_area_km2
+msgid "Value divided by Populated Area"
+msgstr "Wert geteilt durch bevölkerte Fläche"
+
+#: bivariate##matrix##icon##one
+msgid "Without divider"
+msgstr "Ohne Teilung"
+
+#: bivariate##matrix##icon##roads
+msgid "Value divided by Total Roads Length"
+msgstr "Wert geteilt durch die Gesamtlänge der Straßen"
+
+#: bivariate##matrix##progress##rendering
+msgid "Rendering"
+msgstr "Übertragung"
+
+#: bivariate##matrix##progress##applied
+msgid "Applied on the map"
+msgstr "Wird auf die Karte angewendet"
+
+#: bivariate##matrix##loading_error
+msgid ""
+"Unfortunately, we cannot display the matrix. Try refreshing the page or come "
+"back later."
+msgstr ""
+
+#: bivariate##legend##high
+msgid "High"
+msgstr "Hoch"
+
+#: bivariate##legend##low
+msgid "Low"
+msgstr "Niedrig"
+
+#: bivariate##legend##medium
+msgid "Medium"
+msgstr "Mittel"
+
+#: bivariate##color_manager##not_defined
+msgid "Not defined"
+msgstr "Nicht definiert"
+
+#: bivariate##color_manager##sentiments_combinations_filter
+msgid "Sentiments combinations"
+msgstr "Stimmungs-Kombinationen"
+
+#: bivariate##color_manager##no_legends
+msgid "There are no legends satisfying the conditions."
+msgstr "Es gibt keine Legenden, die den Kriterien entsprechen."
+
+#: bivariate##color_manager##no_data
+msgid "No Data."
+msgstr "Keine Daten."
+
+#: bivariate##color_manager##sentiments_tab
+msgid "Sentiments"
+msgstr "Stimmungen"
+
+#: bivariate##color_manager##color_legends_tab
+msgid "Color Legends"
+msgstr "Farbe Legenden"
+
+#: bivariate##color_manager##layers_tab
+msgid "Layers (indicators)"
+msgstr "Ebenen (Indikatoren)"
+
+#: sidebar##biv_color_manager
+msgid "Сolor manager"
+msgstr "Farbmanager"
+
+#: sidebar##edit_osm
+msgid "Edit in OpenStreetMap"
+msgstr "In OpenStreetMap bearbeiten"
+
+#: sidebar##ruler
+msgid "Ruler"
+msgstr "Lineal"
+
+#: sidebar##collapse
+msgid "Collapse"
+msgstr "Zusammenklappen"
+
+#: sidebar##expand
+msgid "Expand"
+msgstr "Erweitern"
+
+#: sidebar##icon_alt
+msgid "Application logo"
+msgstr "Logo der Anwendung"
+
+#: login##email profile##email
+msgid "Email"
+msgstr "E-Mail"
+
+#: login##password
+msgid "Password"
+msgstr "Passwort"
+
+#: login##login_button
+msgid "Login"
+msgstr "Anmelden"
+
+#: login##sign_up
+msgid "Sign up"
+msgstr "Registrieren"
+
+#: login##logging_in
+msgid "Logging in..."
+msgstr "Anmelden..."
+
+#: login##log_in
+msgid "Log in"
+msgstr "Einloggen"
+
+#: login##forgot_password
+msgid "Forgot password?"
+msgstr ""
+
+#: login##description
+msgid "Please log in to change your settings"
+msgstr "Bitte melden Sie sich an, um Ihre Einstellungen zu ändern"
+
+#: login##error##email_empty
+#, fuzzy
+msgid "Email cannot be empty"
+msgstr "E-Mail darf nicht leer sein!"
+
+#: login##error##email_invalid
+#, fuzzy
+msgid "Email has to be valid"
+msgstr "E-Mail muss gültig sein!"
+
+#: login##error##password
+#, fuzzy
+msgid "Password cannot be empty"
+msgstr "Passwort darf nicht leer sein!"
+
+#: login##error##connect
+#, fuzzy
+msgid "Could not connect to authentication service"
+msgstr ""
+"Die Verbindung zum Authentifizierungsdienst konnte nicht hergestellt werden"
+
+#: currency##usd
+msgid "USD"
+msgstr ""
+
+#: subscription##title
+msgid "Plans & Pricing"
+msgstr ""
+
+#: subscription##price_summary
+msgid "* Billed as ${{pricePerYear}} USD once yearly"
+msgstr ""
+
+#: subscription##unauthorized_button
+msgid "Sign in to subscribe"
+msgstr ""
+
+#: subscription##current_plan_button
+msgid "Current plan"
+msgstr ""
+
+#: subscription##sales_button
+msgid "Contact sales"
+msgstr ""
+
+#: subscription##book_demo_button
+msgid "Book a demo"
+msgstr ""
+
+#: subscription##request_trial_button
+#, fuzzy
+msgid "Request trial"
+msgstr "Zeitüberschreitung der Anfrage"
+
+#: subscription##errors##payment_initialization
+msgid ""
+"There was an error during payment initialization. Please try again or "
+"contact our support"
+msgstr ""
+
+#: subscription##success_modal##title
+msgid "Success"
+msgstr ""
+
+#: subscription##success_modal##thank_you_for_subscribing
+msgid "Thank you for subscribing to our platform!"
+msgstr ""
+
+#: subscription##success_modal##after_the_page_refreshes
+msgid "After the page refreshes, you can start using Kontur Atlas"
+msgstr ""
+
+#: reports##title
+msgid "Disaster Ninja Reports"
+msgstr "Disaster Ninja Berichte"
+
+#: reports##no_data
+msgid "No data for this report"
+msgstr "Keine Daten für diesen Bericht"
+
+#: reports##sorting
+msgid "Sorting data..."
+msgstr "Daten werden sortiert..."
+
+#: reports##loading
+msgid "Loading data"
+msgstr "Daten werden geladen"
+
+#: reports##open_josm
+msgid "Open via JOSM remote control"
+msgstr "Öffnen über die JOSM-Fernsteuerung"
+
+#: reports##josm_logo_alt
+msgid "JOSM logo"
+msgstr "JOSM-Logo"
+
+#: reports##see_all
+msgid "See all reports"
+msgstr "Alle Berichte anzeigen"
+
+#: reports##wrong_id
+msgid "Wrong report ID"
+msgstr "Falsche Berichts-ID"
+
+#: reports##description
+msgid ""
+"<0>Kontur </0> generates several reports that help validate OpenStreetMap "
+"quality. They contain links to areas on <4>osm.org </4> and links to open "
+"them in the JOSM editor with enabled remote control for editing."
+msgstr ""
+"<0>Kontur </0> generiert verschiedene Berichte, die bei der Überprüfung der "
+"Qualität von OpenStreetMap helfen. Sie enthalten Links zu Gebieten auf "
+"<4>osm.org </4> und Links, um sie im JOSM-Editor mit aktivierter "
+"Fernsteuerung zur Bearbeitung öffnen zu können."
+
+#: modes##about
+msgid "About"
+msgstr "Über uns"
+
+#: modes##cookies
+msgid "Cookies"
+msgstr ""
+
+#: modes##reports
+msgid "Reports"
+msgstr "Berichte"
+
+#: modes##report
+#, fuzzy
+msgid "Report"
+msgstr "Berichte"
+
+#: modes##profile
+msgid "Profile"
+msgstr "Profil"
+
+#: modes##privacy
+msgid "Privacy"
+msgstr ""
+
+#: modes##terms
+msgid "Terms"
+msgstr ""
+
+#: modes##user_guide
+msgid "User guide"
+msgstr ""
+
+#: modes##external##upload_imagery
+msgid "Upload imagery"
+msgstr ""
+
+#: modes##external##imagery_catalog
+#, fuzzy
+msgid "Imagery catalog"
+msgstr "Bild"
+
+#: profile##interfaceTheme
+msgid "Theme"
+msgstr "Thema"
+
+#: profile##interfaceLanguage
+msgid "Language"
+msgstr "Sprache"
+
+#: profile##units
+msgid "Units"
+msgstr "Einheiten"
+
+#: profile##fullName
+#, fuzzy
+msgid "Full name"
+msgstr "Vollständiger Name"
+
+#: profile##metric
+msgid "metric"
+msgstr "metrisch"
+
+#: profile##imperialBeta
+msgid "imperial (beta)"
+msgstr "imperial (beta)"
+
+#: profile##profileSettingsHeader
+msgid "Personalize your experience"
+msgstr ""
+
+#: profile##your_current_job
+msgid "your current job"
+msgstr ""
+
+#: profile##area_of_expertise
+msgid "area of expertise"
+msgstr ""
+
+#: profile##challenges
+#, fuzzy
+msgid "challenges"
+msgstr "Änderungen speichern"
+
+#: profile##personalization_prompt
+msgid "For better personalization, please include details such as:"
+msgstr ""
+
+#: profile##ai_tools_compatibility
+msgid "This information is compatible with AI tools"
+msgstr ""
+
+#: profile##improves_analysis
+msgid "Improves analysis"
+msgstr ""
+
+#: profile##bio_placeholder
+msgid "Bio"
+msgstr "Bio"
+
+#: profile##bio_textarea_placeholder
+msgid ""
+"e.g. GIS specialist with 5+ years of experience in disaster risk analysis, "
+"focused on urban resilience."
+msgstr ""
+
+#: profile##analysis_objectives
+msgid "Analysis objectives"
+msgstr ""
+
+#: profile##objectives_textarea_placeholder
+msgid ""
+"e.g. Urban planning analysis with a focus on climate resilience. My current "
+"challenge is improving flood risk mapping."
+msgstr ""
+
+#: profile##appSettingsHeader
+msgid "Settings"
+msgstr "Einstellungen"
+
+#: profile##your_organization
+msgid "Your organization"
+msgstr ""
+
+#: profile##your_contacts
+msgid "Your contact info"
+msgstr ""
+
+#: profile##organization_name
+msgid "Organization name"
+msgstr ""
+
+#: profile##position
+#, fuzzy
+msgid "Position"
+msgstr "Standort"
+
+#: profile##gis_specialists
+msgid "GIS specialists in your team"
+msgstr ""
+
+#: profile##phone_number
+msgid "Phone number with country code"
+msgstr ""
+
+#: profile##linkedin
+msgid "LinkedIn profile"
+msgstr ""
+
+#: profile##konturTheme
+msgid "Kontur"
+msgstr "Kontur"
+
+#: profile##HOTTheme
+msgid "HOT"
+msgstr "HOT"
+
+#: profile##defaultDisasterFeed
+msgid "Default disaster feed"
+msgstr "Standardmäßige Katastrophenmeldung"
+
+#: profile##defaultOSMeditor
+msgid "Default OpenStreetMap editor (beta)"
+msgstr "Standardmäßiger OpenStreetMap-Editor (Beta)"
+
+#: profile##successNotification
+msgid "All changes have been applied successfully"
+msgstr "Alle Änderungen wurden erfolgreich übernommen"
+
+#: profile##dont_know
+msgid "I don’t know"
+msgstr ""
+
+#: profile##languageOption##en
+msgid "English"
+msgstr "Englisch"
+
+#: profile##languageOption##es
+msgid "Spanish"
+msgstr "Spanisch"
+
+#: profile##languageOption##ar
+msgid "Arabic"
+msgstr "Arabisch"
+
+# to recheck
+#: profile##languageOption##ko
+msgid "Korean"
+msgstr "Koreanisch"
+
+# to recheck
+#: profile##languageOption##id
+msgid "Indonesian"
+msgstr "Indonesisch"
+
+#: profile##languageOption##de
+msgid "German"
+msgstr "Deutsch"
+
+#: profile##languageOption##be
+msgid "Belarusian"
+msgstr ""
+
+#: profile##languageOption##ru
+msgid "Russian"
+msgstr ""
+
+#: profile##languageOption##uk
+msgid "Ukrainian"
+msgstr "Ukrainisch"
+
+#: profile##languageOption##zh
+msgid "Chinese"
+msgstr ""
+
+#: profile##reference_area##freehand_geometry
+#, fuzzy
+msgid "Freehand geometry"
+msgstr "Fokus auf freihändig gezeichnete Formen"
+
+#: profile##reference_area##to_replace_reference_area
+msgid ""
+"You can redefine your reference area on map. Select an area and click \"Save "
+"as reference area\" on toolbar.\n"
+msgstr ""
+
+#: profile##reference_area##description
+msgid ""
+"Save an area you are familiar with as a reference. We will use it as a "
+"baseline to compare other areas and explain the differences."
+msgstr ""
+
+#: profile##reference_area##set_the_reference_area
+#, fuzzy
+msgid "Set area on map"
+msgstr "Wählen Sie eine Grenze auf der Karte"
+
+#: profile##reference_area##tooltip_text
+msgid ""
+"1.Select an area of interest on the map using the Admin Boundary or Draw "
+"Geometry tool.\n"
+"\n"
+" 2. Click the 'Save as Reference' button on the toolbar."
+msgstr ""
+
+#: profile##reference_area##accessing_location
+msgid "Accessing your location"
+msgstr ""
+
+#: profile##reference_area##accessing_location_error
+msgid "Error. Try another way."
+msgstr ""
+
+#: profile##reference_area##select_location
+msgid "Select my current location"
+msgstr ""
+
+#: profile##reference_area##notification
+msgid "Your reference area {{name}} has been saved"
+msgstr ""
+
+#: locate_me##get_location_error
+msgid "Error while getting location"
+msgstr "Fehler beim Abrufen des Standorts"
+
+#: loading_episodes
+msgid "Loading Episodes"
+msgstr "Episoden werden geladen"
+
+#: zoom_to_world
+msgid "Zoom to the whole world"
+msgstr ""
+
+#: cookie_banner##header
+msgid "We value your privacy"
+msgstr ""
+
+#: cookie_banner##body
+msgid ""
+"We use absolutely necessary cookies to provide you personalized services and "
+"optional cookies to improve {{appName}} and your experience. You can manage "
+"cookie settings or withdraw consent to optional cookies at any time.\n"
+"For more information, please, check our [Privacy Policy](about/privacy)"
+msgstr ""
+
+#: cookie_banner##decline_all
+msgid "Decline optional cookies"
+msgstr ""
+
+#: cookie_banner##accept_all
+msgid "Accept optional cookies"
+msgstr ""
+
+#: live_sensor##start
+msgid "Start sensor recording"
+msgstr ""
+
+#: live_sensor##finish
+msgid "Stop sensor recording"
+msgstr ""
+
+#: live_sensor##finishMessage
+msgid "Recording has been finished"
+msgstr ""
+
+#: live_sensor##startMessage
+msgid "Recording has been started"
+msgstr ""
+
+#: live_sensor##noSensorsError
+msgid "Your device does not have the required sensors"
+msgstr ""
+
+#: layer_features_panel##empty
+msgid "Layer features within selected area will be provided here"
+msgstr ""
+
+#: layer_features_panel##noFeatureSelected
+#, fuzzy
+msgid "No layer feature selected"
+msgstr "Keine Katastrophe ausgewählt"
+
+#: layer_features_panel##chooseFeature
+#, fuzzy
+msgid "Choose layer feature"
+msgstr "Merkmale speichern"
+
+#: layer_features_panel##listInfo
+msgid "The list is filtered by selected area and sorted by project number"
+msgstr ""
+
+#: layer_features_panel##error_loading
+msgid "Failed to load layer features data. Please try again."
+msgstr ""
+
+#: layer_features_panel##no_features
+#, fuzzy
+msgid "No features found in the selected area."
+msgstr "Ebenen im ausgewählten Bereich"
+
+#: layer_features_panel##priority
+msgid "{{level}} priority"
+msgstr ""
+
+#: reference_area##save_as_reference_area
+msgid "Save as reference area"
+msgstr ""
+
+#: reference_area##error_couldnt_save
+msgid "Unfortunately, we could not save your reference area. Please try again."
+msgstr ""
+
+#: reference_area##selected_area_saved_as_reference_area
+msgid "Selected area has been saved as reference area in your profile"
+msgstr ""
+
+#: oam_auth##login_button
+msgid "Login with Google"
+msgstr ""
+
+#, fuzzy
+#~ msgid "Create MCDA"
+#~ msgstr "Erstellen"
+
+#~ msgid "Save features"
+#~ msgstr "Merkmale speichern"
+
+#~ msgid "Welcome to Disaster Ninja!"
+#~ msgstr "Willkommen bei Disaster Ninja!"
+
+#~ msgid ""
+#~ "Do you want to be notified about ongoing disasters? Are you interested in "
+#~ "instant population data and other analytics for any region in the world? "
+#~ "Disaster Ninja showcases some of <2>Kontur</2>’s capabilities in "
+#~ "addressing these needs.<br/><br/>We initially designed it as a decision "
+#~ "support tool for humanitarian mappers. Now it has grown in functionality "
+#~ "and use cases. Whether you work in disaster management, build a smart "
+#~ "city, or perform research on climate change, Disaster Ninja can help you "
+#~ "to:"
+#~ msgstr ""
+#~ "Möchten Sie über aktuelle Katastrophen informiert werden? Sind Sie an "
+#~ "sofortigen Bevölkerungsdaten und anderen Analysen für eine beliebige "
+#~ "Region auf der Welt interessiert? Disaster Ninja zeigt Ihnen einige der "
+#~ "Funktionen von <2>Kontur</2>, mit denen diese Anforderungen umgesetzt "
+#~ "werden können.<br/><br/>Ursprünglich haben wir es als Entscheidungshilfe "
+#~ "für Kartografen im humanitären Bereich entwickelt. Mittlerweile ist der "
+#~ "Funktionsumfang und der Anwendungsbereich des Programms erweitert worden. "
+#~ "Ganz gleich, ob Sie im Katastrophenmanagement tätig sind, eine "
+#~ "intelligente Stadt bauen oder über den Klimawandel forschen, Disaster "
+#~ "Ninja kann Ihnen dabei helfen:"
+
+#~ msgid "1. Stay up to date with the latest hazard events globally."
+#~ msgstr ""
+#~ "1. Über die aktuellen Gefahrenereignisse weltweit auf dem Laufenden zu "
+#~ "bleiben."
+
+#~ msgid ""
+#~ "The Disasters panel continually refreshes to inform you about ongoing "
+#~ "events. It consumes data from the <2>Kontur Event Feed</2>, which you can "
+#~ "also access via an API."
+#~ msgstr ""
+#~ "Das Bedienfeld von Disasters wird kontinuierlich aktualisiert, um Sie "
+#~ "über aktuelle Ereignisse zu informieren. Es bezieht die Daten aus dem "
+#~ "<2>Kontur Ereignis-Feed</2>, auf den Sie auch über eine API zugreifen "
+#~ "können."
+
+#~ msgid "2. Focus on your area of interest."
+#~ msgstr "2. Den Fokus auf Ihr Interessengebiet zu legen."
+
+#~ msgid ""
+#~ "The Drawing Tools panel allows you to draw or upload your own geometry on "
+#~ "the map. You can also focus on a disaster-exposed area or an "
+#~ "administrative unit — a country, city, or region."
+#~ msgstr ""
+#~ "Mit den Zeichenwerkzeugen können Sie Ihre eigene geometrische Form auf "
+#~ "die Karte zeichnen oder hochladen. Sie können sich auch auf ein von einer "
+#~ "Katastrophe betroffenes Gebiet oder eine Verwaltungseinheit - ein Land, "
+#~ "eine Stadt oder eine Region - konzentrieren."
+
+#~ msgid "3. Get analytics for the focused area."
+#~ msgstr "3. Die Analytik für den ausgewählten Bereich aufrufen."
+
+#~ msgid ""
+#~ "The Analytics panel shows the number of people living in that area per "
+#~ "<2>Kontur Population</2> and estimated mapping gaps in OpenStreetMap. "
+#~ "Kontur’s customers have access to hundreds of other indicators through "
+#~ "Advanced Analytics."
+#~ msgstr ""
+#~ "Das Bedienfeld Analytik zeigt die Anzahl der in diesem Gebiet lebenden "
+#~ "Menschen pro <2>Kontur Bevölkerung</2> und geschätzte Kartierungslücken "
+#~ "in OpenStreetMap. Kontur-Kunden haben über Erweiterte Analytik Zugang zu "
+#~ "Hunderten von weiteren Indikatoren."
+
+#~ msgid "4. Explore data on the map and make conclusions."
+#~ msgstr "4. Die Daten auf der Karte entdecken und Schlussfolgerungen ziehen."
+
+#~ msgid ""
+#~ "The Layers panel gives you various options to display two indicators "
+#~ "simultaneously on a bivariate map, e.g., population density and distance "
+#~ "to the nearest fire station. Use the color legend to assess which areas "
+#~ "require attention. <br/>Hint: in general, green indicates low risk / few "
+#~ "gaps, red — high risk / many gaps."
+#~ msgstr ""
+#~ "Das Ebenen-Panel bietet Ihnen verschiedene Optionen, um zwei Indikatoren "
+#~ "gleichzeitig auf einer bivariaten Karte anzuzeigen, z. B. die "
+#~ "Bevölkerungsdichte und die Entfernung zur nächsten Feuerwache. Verwenden "
+#~ "Sie die Farblegende, um zu beurteilen, welche Bereiche Aufmerksamkeit "
+#~ "erfordern. <br/>Tipp: Im Allgemeinen bedeutet grün ein geringes Risiko / "
+#~ "wenige Lücken, rot ein hohes Risiko / viele Lücken."
+
+#~ msgid ""
+#~ "In addition, you can switch to Reports in the left panel to access data "
+#~ "on potential errors and inconsistencies in OpenStreetMap and help fix "
+#~ "them by mapping the respective area with the JOSM editor."
+#~ msgstr ""
+#~ "Außerdem können Sie im linken Bereich zu Berichte wechseln, um auf Daten "
+#~ "zu potenziellen Fehlern und Unstimmigkeiten in OpenStreetMap zuzugreifen "
+#~ "und dabei zu helfen, diese zu beheben, indem Sie das entsprechende Gebiet "
+#~ "mit dem JOSM-Editor kartieren."
+
+#~ msgid "Go to the map now"
+#~ msgstr "Jetzt die Karte aufrufen"
+
+#~ msgid ""
+#~ "We hope you find this tool valuable. Use the chatbox on Disaster Ninja "
+#~ "for any questions about the functionality, and we will be happy to guide "
+#~ "you. You can also contact us by email at <1>hello@kontur.io</1> if you "
+#~ "have feedback or suggestions on improving the tool.<br/><br/>Disaster "
+#~ "Ninja is an open-source project. Find the code in <8>Kontur’s GitHub "
+#~ "account</8>."
+#~ msgstr ""
+#~ "Wir hoffen, dass dieses Tool Ihnen von Nutzen ist. Wenn Sie Fragen zur "
+#~ "Funktionalität haben, können Sie die Chatbox auf Disaster Ninja nutzen, "
+#~ "und wir helfen Ihnen gerne weiter. Sie können uns auch eine E-Mail an "
+#~ "<1>hello@kontur.io</1> schreiben, wenn Sie Feedback oder Vorschläge zur "
+#~ "Verbesserung des Tools haben.<br/><br/>Disaster Ninja ist ein Open-Source-"
+#~ "Projekt. Sie finden den Code in <8>Konturs GitHub-Konto</8>."
+
+#~ msgid "Logout"
+#~ msgstr "Abmelden"
+
+#~ msgid "Loading events"
+#~ msgstr "Ereignisse werden geladen"
+
+#~ msgid "QA"
+#~ msgstr "QS"
+
+#~ msgid "Photo"
+#~ msgstr "Foto"
+
+#~ msgid "Can't use map as filter"
+#~ msgstr "Die Karte kann nicht als Filter verwendet werden"
+
+#~ msgid "Use map view as filter"
+#~ msgstr "Kartenansicht als Filter verwenden"
+
+#~ msgid "Error while fetching analytics data"
+#~ msgstr "Fehler beim Abrufen von Analysedaten"
+
+#~ msgid "Area"
+#~ msgstr "Gebiet"
+
+#~ msgid "Episode"
+#~ msgstr "Episode"
+
+#~ msgid "INFO"
+#~ msgstr "INFO"
+
+#~ msgid "Details"
+#~ msgstr "Details"
+
+#~ msgid "Loading analytics..."
+#~ msgstr "Analytik wird geladen..."
+
+#~ msgid "Loading advanced analytics..."
+#~ msgstr "Erweiterte Analytik wird geladen..."
+
+#~ msgid "Advanced Analytics"
+#~ msgstr "Erweiterte Analytik"
+
+#~ msgid "Please, select an area again"
+#~ msgstr "Bitte wählen Sie erneut ein Gebiet aus,"
+
+#~ msgid "to see state of the map"
+#~ msgstr "um den Status der Karte zu sehen"
+
+#~ msgid "Pick disaster from the list"
+#~ msgstr "Wählen Sie eine Katastrophe aus der Liste"
+
+#~ msgid "Draw polygon on the map"
+#~ msgstr "Zeichnen Sie ein Polygon auf der Karte"

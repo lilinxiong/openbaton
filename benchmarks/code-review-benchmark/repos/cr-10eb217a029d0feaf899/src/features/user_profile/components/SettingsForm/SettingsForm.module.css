@@ -1,0 +1,177 @@
+.contentWrap {
+  --settingColumnWidth: 404px;
+  --topOffset: 80px;
+
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-y: auto;
+  padding-top: var(--topOffset);
+
+  @media screen and (max-width: 960px) {
+    flex-direction: column;
+    align-items: center;
+    padding-top: 0;
+  }
+}
+
+.navSection {
+  width: 240px;
+  display: flex;
+  flex-direction: column;
+  row-gap: 40px;
+  margin: 0 150px;
+  position: sticky;
+  left: 0;
+  top: 0;
+
+  @media screen and (min-width: 961px) and (max-width: 1530px) {
+    margin: 0 78px;
+  }
+
+  @media screen and (max-width: 960px) {
+    margin: 0 var(--double-unit) var(--double-unit);
+    row-gap: var(--double-unit);
+    max-width: var(--settingColumnWidth);
+    width: unset;
+  }
+}
+
+.settingsColumn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  margin-left: 130px;
+
+  @media screen and (min-width: 961px) and (max-width: 1530px) {
+    margin-left: 78px;
+  }
+
+  @media screen and (max-width: 960px) {
+    min-height: 0;
+    flex-shrink: 1;
+    width: 100%;
+    overflow-y: auto;
+    max-width: unset;
+    align-items: center;
+    margin: 0;
+  }
+}
+
+.logoutWrapper {
+  margin: auto 0 var(--double-unit);
+
+  @media screen and (max-width: 960px) {
+    display: none;
+  }
+}
+
+.mobileLogoutWrapper {
+  display: none;
+
+  @media screen and (max-width: 960px) {
+    display: block;
+    margin-top: var(--double-unit);
+  }
+}
+
+.settingsSection {
+  display: flex;
+  flex-direction: column;
+  max-width: var(--settingColumnWidth);
+  padding-bottom: 60%;
+
+  & .textArea {
+    width: 100%;
+  }
+
+  & textarea {
+    width: 100%;
+    min-height: 180px;
+    max-height: 250px;
+    resize: vertical;
+  }
+
+  & .placeholder {
+    white-space: pre-wrap;
+  }
+
+  @media screen and (max-width: 960px) {
+    margin: 0 var(--double-unit);
+  }
+}
+
+.fieldsWrapper {
+  margin-top: 20px;
+  display: flex;
+  flex-direction: column;
+  row-gap: 24px;
+  padding-inline: 1px;
+}
+
+.authInput:-webkit-autofill {
+  -webkit-background-clip: text;
+}
+
+.saveWrap {
+  text-align: end;
+  position: sticky;
+  bottom: 0;
+  padding: var(--double-unit);
+  z-index: 30;
+  background-color: white;
+  border-top: 1px solid var(--faint-weak-up);
+  width: var(--settingColumnWidth);
+
+  @media screen and (max-width: 960px) {
+    width: 100%;
+    text-align: start;
+  }
+}
+
+.saveColumn {
+  max-width: var(--settingColumnWidth);
+  margin: 0 auto;
+}
+
+.spinnerContainer {
+  /* same height as button it's replacing, cosmetic addition */
+  height: 42px;
+
+  & > svg {
+    height: 32px;
+  }
+}
+
+.fancySection {
+  background-color: var(--accent-weak);
+  padding: var(--double-unit);
+}
+
+.smallTitle {
+  font-weight: 500;
+
+  & + * {
+    margin-top: var(--unit);
+  }
+}
+
+.descriptionBlock {
+  margin: var(--unit) 0 12px;
+  display: flex;
+  flex-direction: column;
+  row-gap: var(--unit);
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--half-unit);
+  row-gap: var(--unit);
+}
+
+.tag {
+  padding: calc(var(--half-unit) / 2) var(--unit);
+  box-shadow: 0 0 0 1px var(--accent-weak-up);
+  border-radius: 20px;
+}

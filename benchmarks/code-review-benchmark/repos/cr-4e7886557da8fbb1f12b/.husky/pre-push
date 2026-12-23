@@ -1,0 +1,7 @@
+
+# Run type checking
+pnpm run typecheck
+
+# Check dependencies
+pnpm run depcruise
+

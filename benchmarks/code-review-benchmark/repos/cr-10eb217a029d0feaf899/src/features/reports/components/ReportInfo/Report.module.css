@@ -1,0 +1,95 @@
+.loadingContainer > div {
+  margin: 0;
+}
+
+.invisible {
+  display: none;
+}
+
+.mainWrap {
+  padding: 88px 176px 20px 176px;
+  margin: 0;
+  width: 100%;
+  max-height: calc(100vh - 44px);
+  overflow-y: auto;
+}
+
+.seeAllLink {
+  display: block;
+  font-size: 20px;
+  line-height: 22px;
+  margin-bottom: 30px;
+}
+
+.title {
+  display: block;
+  margin-bottom: 18px;
+}
+
+.description {
+  display: block;
+  margin-bottom: 80px;
+}
+
+.lastUpdated {
+  font-size: 18px;
+  line-height: 23px;
+  color: var(--neutral-neutral-60);
+}
+
+/* designated design for big screens with lots of width -> big paddings */
+@media screen and (min-width: 1921px) {
+  .mainWrap {
+    padding: 100px 216px 100px 216px;
+    max-height: 100vh;
+    overflow-y: auto;
+  }
+
+  .seeAllLink {
+    font-size: 28px;
+    line-height: 30.8px;
+    margin-bottom: 50px;
+  }
+
+  .title {
+    margin-bottom: 25px;
+  }
+
+  .description {
+    margin-bottom: 73px;
+  }
+
+  .lastUpdated {
+    font-size: 22px;
+    line-height: 28.6px;
+  }
+
+  thead {
+    top: -100px;
+  }
+}
+
+/* below desktop */
+@media screen and (max-width: 1530px) {
+  .mainWrap {
+    padding: 44px 1vw 44px 1vw;
+  }
+
+  thead {
+    top: -44px;
+  }
+}
+/* laptop and below */
+@media screen and (max-width: 1200px) {
+  table {
+    display: block;
+    white-space: nowrap;
+  }
+  thead tr {
+    border-bottom: 1px solid var(--primary-border-disabled);
+  }
+  th {
+    padding: var(--double-unit) var(--unit);
+    top: auto;
+  }
+}

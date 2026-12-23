@@ -1,0 +1,30 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 1;
+
+  &.collapse {
+    height: auto;
+  }
+}
+
+.content {
+  padding-bottom: var(--unit);
+}
+
+/* Overrides hardcoded color in the lib */
+.backdrop {
+  background-color: rgba(0, 0, 0, 0.3) !important;
+}
+
+.panelIcon.desktop {
+  display: none;
+}
+
+/* mobile */
+@media screen and (max-width: 960px) {
+  .panel {
+    border-radius: calc(var(--border-radius-unit) * 2);
+  }
+}

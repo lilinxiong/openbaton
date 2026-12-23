@@ -1,0 +1,143 @@
+[
+  {
+    "name": "kontur",
+    "linkShown": "kontur.io",
+    "url": "https://www.kontur.io",
+    "linkValidation": {
+      "shouldOpen": true,
+      "expectedUrl": "https://www.kontur.io/"
+    }
+  },
+  {
+    "name": "atlas",
+    "linkShown": "atlas.kontur.io",
+    "url": "https://atlas.kontur.io",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "maps",
+    "linkShown": "maps.kontur.io",
+    "url": "https://maps.kontur.io",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "disaster-ninja",
+    "linkShown": "disaster.ninja",
+    "url": "https://disaster.ninja",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "oam",
+    "linkShown": "new.openaerialmap.org",
+    "url": "https://new.openaerialmap.org/",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "kontur-email",
+    "linkShown": "hello@kontur.io",
+    "url": "mailto:hello@kontur.io",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "google-analytics",
+    "linkShown": "support.google.com/analytics/answer/6004245",
+    "url": "https://support.google.com/analytics/answer/6004245",
+    "linkValidation": {
+      "shouldOpen": true,
+      "expectedUrl": "https://support.google.com/analytics/answer/6004245"
+    }
+  },
+  {
+    "name": "linkedin-privacy",
+    "linkShown": "linkedin.com/legal/privacy-policy",
+    "url": "https://www.linkedin.com/legal/privacy-policy",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "x-privacy",
+    "linkShown": "x.com/en/privacy",
+    "url": "https://x.com/en/privacy",
+    "linkValidation": {
+      "shouldOpen": true,
+      "expectedUrl": "https://x.com/en/privacy"
+    }
+  },
+  {
+    "name": "meta-privacy",
+    "linkShown": "facebook.com/privacy/policy",
+    "url": "https://www.facebook.com/privacy/policy/",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "yandex-metrica",
+    "linkShown": "yandex.com/support/metrica/general/opt-out.html",
+    "url": "https://yandex.com/support/metrica/general/opt-out.html",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "yandex-privacy",
+    "linkShown": "metrica.yandex.com/about/info/privacy-policy",
+    "url": "https://metrica.yandex.com/about/info/privacy-policy",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "sentry-basics",
+    "linkShown": "docs.sentry.io/product/sentry-basics/#how-to-get-the-most-out-of-sentry",
+    "url": "https://docs.sentry.io/product/sentry-basics/#how-to-get-the-most-out-of-sentry",
+    "linkValidation": {
+      "shouldOpen": true,
+      "expectedUrl": "https://docs.sentry.io/product/sentry-basics/#how-to-get-the-most-out-of-sentry"
+    }
+  },
+  {
+    "name": "intercom",
+    "linkShown": "intercom.com/legal/privacy",
+    "url": "https://www.intercom.com/legal/privacy",
+    "linkValidation": {
+      "shouldOpen": true,
+      "expectedUrl": "https://www.intercom.com/legal/privacy"
+    }
+  },
+  {
+    "name": "your-online-choice",
+    "linkShown": "youronlinechoices.com",
+    "url": "https://www.youronlinechoices.com/",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "polish-gov",
+    "linkShown": "kancelaria@uodo.gov.pl",
+    "url": "mailto:kancelaria@uodo.gov.pl",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  },
+  {
+    "name": "cookie-policy",
+    "linkShown": "Cookie files policy and operational data",
+    "url": "/about/cookies",
+    "linkValidation": {
+      "shouldOpen": false
+    }
+  }
+]

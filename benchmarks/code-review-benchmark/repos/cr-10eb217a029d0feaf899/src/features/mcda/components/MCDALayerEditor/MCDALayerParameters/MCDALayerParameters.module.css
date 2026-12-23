@@ -1,0 +1,126 @@
+.unit {
+  color: var(--text-faint-strong);
+}
+
+.layer {
+  display: flex;
+  flex-flow: column;
+  padding: var(--half-unit) var(--unit);
+}
+
+.layerHeader {
+  display: flex;
+  flex-flow: row nowrap;
+  justify-content: space-between;
+}
+
+.layerEditContainer {
+  width: 100%;
+  margin-top: var(--unit);
+  padding: calc(3 * var(--half-unit)) var(--double-unit) var(--unit);
+  font-size: 12px;
+  border: 1px var(--faint-strong) solid;
+  border-radius: 10px;
+}
+
+.layer:hover {
+  background-color: var(--accent-weak);
+}
+
+.layerButtons {
+  display: flex;
+  flex-flow: row nowrap;
+  gap: var(--unit);
+  padding-inline-start: var(--unit);
+}
+
+.infoButton {
+  height: 16px;
+  width: 16px;
+  cursor: pointer;
+  color: var(--faint-strong);
+}
+
+.nonDefaultValues {
+  color: var(--faint-strong);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* Text input */
+.textInputBox {
+  padding: var(--half-unit);
+  height: 30px;
+  width: 50%;
+}
+
+.textInputBox input {
+  font-size: 11px;
+}
+
+.hiddenError {
+  visibility: hidden;
+  height: 0;
+  width: 0;
+  padding: 0;
+}
+
+.error {
+  margin: var(--half-unit) 0;
+  color: red;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+/* Select input */
+.selectInput {
+  display: flex;
+  flex-direction: row;
+}
+
+.selectInput button {
+  max-width: 90%;
+  height: 30px;
+}
+
+.selectInput button span {
+  font-size: 11px;
+  margin-top: -3px;
+}
+
+.selectInputBox {
+  font-size: 11px;
+}
+
+.actionButton {
+  cursor: pointer;
+  align-items: flex-start;
+}
+
+.editorButtonsContainer {
+  margin-top: 16px;
+}
+
+.saveButton {
+  margin-right: var(--half-unit);
+}
+
+.invisible {
+  display: none;
+}
+
+.transformSelectionRow {
+  display: flex;
+  flex-direction: row;
+}
+
+.reverseButton {
+  margin: var(--half-unit) 0;
+}
+
+.topControlsContainer {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--half-unit);
+}

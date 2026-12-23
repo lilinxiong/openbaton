@@ -1,0 +1,11 @@
+.group {
+  margin-bottom: var(--unit);
+}
+
+.groupTitle {
+  font-weight: bold;
+}
+
+.group > div {
+  margin-top: var(--unit);
+}

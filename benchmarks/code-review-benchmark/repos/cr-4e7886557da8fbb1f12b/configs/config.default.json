@@ -1,0 +1,57 @@
+{
+  "API_GATEWAY": "https://disaster.ninja/active/api",
+  "REPORTS_API": "https://disaster.ninja/active/reports",
+  "BIVARIATE_TILES_RELATIVE_URL": "api/tiles/bivariate/v1/",
+  "BIVARIATE_TILES_INDICATORS_CLASS": "all",
+  "REFRESH_INTERVAL_SEC": 300,
+  "MAP_BASE_STYLE": "https://disaster.ninja/tiles/basemap/style_ninja.json",
+  "MAP_BLANK_SPACE_ID": "map-view",
+  "AUTOFOCUS_ZOOM": 13,
+  "FEATURES_BY_DEFAULT": [
+    "events_list",
+    "current_event",
+    "reports",
+    "osm_edit_link",
+    "side_bar",
+    "analytics_panel",
+    "map_layers_panel",
+    "focused_geometry_layer",
+    "map_ruler",
+    "boundary_selector",
+    "geometry_uploader",
+    "legend_panel",
+    "layers_in_area",
+    "toasts",
+    "feed_selector",
+    "tooltip"
+  ],
+  "DEFAULT_FEED": "kontur-public",
+  "DEFAULT_LANGUAGE": "en",
+  "OSM_EDITORS": [
+    {
+      "id": "osm",
+      "title": "OpenStreetMap.org default editor",
+      "url": "https://www.openstreetmap.org/edit#map="
+    },
+    {
+      "id": "josm",
+      "title": "JOSM",
+      "url": "http://127.0.0.1:8111/load_and_zoom"
+    },
+    {
+      "id": "id",
+      "title": "iD",
+      "url": "https://www.openstreetmap.org/edit?editor=id#map="
+    },
+    {
+      "id": "rapid",
+      "title": "RapiD",
+      "url": "https://mapwith.ai/rapid#map="
+    }
+  ],
+  "KEYCLOAK_URL": "https://keycloak01.kontur.io",
+  "KEYCLOAK_REALM": "kontur",
+  "KEYCLOAK_CLIENT_ID": "kontur_platform",
+  "SENTRY_DSN": "https://fixme@dsn.ingest.sentry.io/project-id",
+  "MATOMO_CONTAINER_URL": "https://matomo.kontur.io/js/container_I7eDYwKj.js"
+}

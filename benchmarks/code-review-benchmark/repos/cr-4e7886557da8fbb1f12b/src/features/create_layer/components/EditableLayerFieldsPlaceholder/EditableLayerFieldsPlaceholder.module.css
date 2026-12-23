@@ -1,0 +1,47 @@
+.fieldsContainer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--unit);
+  width: 100%;
+
+  & .fieldsLabel {
+    display: flex;
+    justify-content: center;
+    color: var(--faint-strong);
+    position: relative;
+
+    &::after {
+      content: '';
+      width: 100%;
+      border-bottom: 1px solid var(--faint-weak);
+      position: absolute;
+      top: 50%;
+    }
+
+    & .textCaption {
+      z-index: 1;
+      background: var(--base-weak);
+      padding: 0 var(--unit);
+    }
+  }
+
+  & .fieldsPlaceholder {
+    display: flex;
+    flex-direction: column;
+    gap: var(--half-unit);
+  }
+
+  & .addFieldButton {
+    width: 120px;
+
+    & svg {
+      width: 16px;
+      height: 16px;
+    }
+  }
+
+  & .dividerLabel {
+    color: var(--faint-strong);
+    font-size: 12px !important;
+  }
+}

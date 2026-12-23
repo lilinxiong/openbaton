@@ -1,0 +1,105 @@
+.clickThrough {
+  pointer-events: none;
+  & > * {
+    pointer-events: auto;
+  }
+}
+
+.mainView {
+  height: 100%;
+  width: 100%;
+  position: relative;
+}
+
+.mapWrap {
+  display: flex;
+  flex-flow: row nowrap;
+  height: 100%;
+  width: 100%;
+  position: absolute;
+}
+
+.Map {
+  /* Make map fill only it's content width to show controlers */
+  height: 100%;
+  width: 100%;
+
+  min-width: 100px;
+  flex: 1;
+
+  & .maplibregl-canvas {
+    width: 100% !important;
+  }
+}
+
+.crosshair {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  position: absolute;
+  color: var(--faint-strong-up);
+  pointer-events: none;
+}
+
+.footer {
+  height: 100%;
+  width: 100%;
+  position: relative;
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: var(--unit);
+  padding: 0 var(--unit);
+}
+
+/* .mappopover-content > .mappopover-provider */
+:global(.mappopover-content) {
+  display: flex;
+  flex-direction: column;
+  gap: var(--unit);
+}
+:global(.mappopover-provider):not(:last-child) {
+  box-shadow: 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+}
+
+/* laptop viewport */
+@media screen and (max-width: 1530px) {
+  .footer {
+    position: relative;
+    grid-column: 1/2;
+    grid-row: -2;
+  }
+}
+
+.afterChatContentWrap {
+  display: flex;
+}
+
+.footerBackground {
+  padding: 2px;
+  border-radius: 2px;
+  display: flex;
+  gap: var(--unit);
+  flex-flow: row nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  background-color: rgba(255, 255, 255, 0.7);
+}
+
+@media screen and (max-width: 360px) {
+  .footer {
+    align-items: flex-end;
+    flex-flow: column nowrap;
+  }
+  .footerBackground {
+    background-color: transparent;
+    flex-flow: column nowrap;
+    align-items: flex-end;
+  }
+
+  .footerBackground > * {
+    border-radius: 2px;
+    background-color: rgba(255, 255, 255, 0.7);
+  }
+}
