@@ -116,7 +116,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     CliId,
     { controller: AbortController; finalized: boolean }
   >();
-  const activeMrAbortControllers = new Set<AbortController>();
+  const activeStreamControllers = new Set<AbortController>();
 
   let boundPort = requestedPort;
   let hadSseClient = false;
@@ -191,7 +191,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
   });
 
   registerCoreApiRoutes(app, coreDeps);
-  registerTraceRoutes(app, env);
+  registerTraceRoutes(app, env, activeStreamControllers);
   registerCliAndUpdateRoutes(app, {
     cwd,
     env,
@@ -218,7 +218,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
   registerMrRoutes(app, {
     cwd,
     env,
-    activeAbortControllers: activeMrAbortControllers,
+    activeAbortControllers: activeStreamControllers,
     isClosing: () => closing,
     fetchImpl: options.mrFetchImpl,
     cliRunnerOverride: options.mrCliRunnerOverride,
@@ -229,7 +229,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     cwd,
     env,
     broadcastSse: (eventName, data) => broadcastSse(eventName, data),
-    activeAbortControllers: activeMrAbortControllers,
+    activeAbortControllers: activeStreamControllers,
     isClosing: () => closing,
     subprocessRunner: options.pluginSubprocessRunner,
   });
@@ -280,10 +280,10 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         }
       }
       activeProbes.clear();
-      for (const controller of activeMrAbortControllers) {
+      for (const controller of activeStreamControllers) {
         controller.abort(new Error("Server is shutting down"));
       }
-      activeMrAbortControllers.clear();
+      activeStreamControllers.clear();
       broadcastSse("lifecycle", { type: "closing" });
       for (const client of [...sseClients]) {
         client.close();

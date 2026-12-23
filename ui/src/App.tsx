@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from "preact/hooks";
+import { useState, useCallback, useEffect, useMemo, useRef } from "preact/hooks";
 import { fetchState, saveConfig, saveUiPrefs } from "./api";
 import { AboutView } from "./components/AboutView";
 import { AppSidebar } from "./components/app/AppSidebar";
@@ -212,6 +212,21 @@ export default function App() {
     },
     [pendingTab, saving, commitSelectTab, activeTabRef, savedRef, draftRef, setPendingTab],
   );
+
+  const [traceTarget, setTraceTarget] = useState<string>();
+  useEffect(() => {
+    const openTrace = (event: Event) => {
+      const id = (event as CustomEvent).detail;
+      if (typeof id !== "string" || !/^[a-f0-9-]{36}$/i.test(id)) return;
+      setTraceTarget(id);
+      handleSelectTab("__traces__");
+    };
+    window.addEventListener("baton:trace", openTrace);
+    return () => window.removeEventListener("baton:trace", openTrace);
+  }, [handleSelectTab]);
+  useEffect(() => {
+    if (activeTab !== "__traces__") setTraceTarget(undefined);
+  }, [activeTab]);
 
   useEffect(() => {
     const onCheckUpdates = () => {
@@ -436,7 +451,7 @@ export default function App() {
               onBanner={showBanner}
             />
           ) : activeTab === "__traces__" ? (
-            <TraceView token={token} lang={lang} t={t} />
+            <TraceView initialTraceId={traceTarget} token={token} lang={lang} t={t} />
           ) : activeTab === "__providers__" ? (
             <ProvidersView
               token={token}

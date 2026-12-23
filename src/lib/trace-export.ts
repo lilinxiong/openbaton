@@ -14,17 +14,18 @@ export interface TraceSummary {
   engineId?: string;
   headSha?: string;
   callId?: string;
+  parentTraceId?: string;
 }
 
 const TRACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function checkedTraceDir(env: NodeJS.ProcessEnv): string {
+export function checkedTraceDir(env: NodeJS.ProcessEnv): string {
   const dir = traceDir(env);
   if (!fs.lstatSync(dir).isDirectory()) throw new Error("Invalid trace directory");
   return dir;
 }
 
-function openTrace(id: string, env: NodeJS.ProcessEnv): number {
+export function openTrace(id: string, env: NodeJS.ProcessEnv): number {
   if (!TRACE_ID.test(id)) throw new Error("Invalid trace ID");
   const file = path.join(checkedTraceDir(env), `${id}.jsonl`);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -46,13 +47,13 @@ function readTrace(id: string, env: NodeJS.ProcessEnv): string {
 }
 
 /** Read the first and last complete lines without loading intervening trace payloads. */
-function readBoundaryEvents(id: string, env: NodeJS.ProcessEnv): TraceEvent[] {
+function readBoundaryEvents(id: string, env: NodeJS.ProcessEnv, knownStart?: TraceSummary): TraceEvent[] {
   const fd = openTrace(id, env);
   try {
     const size = fs.fstatSync(fd).size;
     const chunkSize = 64 * 1024;
     const first: Buffer[] = [];
-    for (let offset = 0; offset < size;) {
+    for (let offset = 0; !knownStart && offset < size;) {
       const chunk = Buffer.allocUnsafe(Math.min(chunkSize, size - offset));
       const count = fs.readSync(fd, chunk, 0, chunk.length, offset);
       if (!count) break;
@@ -61,11 +62,16 @@ function readBoundaryEvents(id: string, env: NodeJS.ProcessEnv): TraceEvent[] {
       if (newline >= 0) break;
       offset += count;
     }
-    const start = Buffer.concat(first).toString("utf8");
+    const events = knownStart ? [{
+      id, time: knownStart.startedAt, seq: 1, type: "run.start", data: { ...knownStart },
+    }] : parseEvents(Buffer.concat(first).toString("utf8"), id);
     const last: Buffer[] = [];
     let foundNewline = false;
-    for (let offset = size; offset > 0;) {
-      const length = Math.min(chunkSize, offset);
+    // TraceRecorder caps terminal records at 1 MiB. Avoid loading a large
+    // non-terminal payload simply to determine whether the run is still active.
+    const tailLimit = Math.max(0, size - 2 * 1024 * 1024);
+    for (let offset = size; offset > tailLimit;) {
+      const length = Math.min(chunkSize, offset - tailLimit);
       offset -= length;
       const chunk = Buffer.allocUnsafe(length);
       const count = fs.readSync(fd, chunk, 0, length, offset);
@@ -78,16 +84,19 @@ function readBoundaryEvents(id: string, env: NodeJS.ProcessEnv): TraceEvent[] {
       }
       const newline = chunk.subarray(0, end).lastIndexOf(10);
       last.unshift(chunk.subarray(newline + 1, end));
-      if (newline >= 0) break;
+      if (newline >= 0 || offset === 0) {
+        const end = parseEvents(Buffer.concat(last).toString("utf8"), id)[0];
+        if (end?.type === "run.end") events.push(end);
+        break;
+      }
     }
-    const end = Buffer.concat(last).toString("utf8");
-    return parseEvents(start === end ? start : `${start}\n${end}`, id);
+    return events;
   } finally {
     fs.closeSync(fd);
   }
 }
 
-function parseEvents(raw: string, id: string): TraceEvent[] {
+export function parseEvents(raw: string, id: string): TraceEvent[] {
   const events: TraceEvent[] = [];
   const lines = raw.split("\n");
   for (const [index, line] of lines.entries()) {
@@ -121,13 +130,15 @@ function summary(id: string, events: TraceEvent[]): TraceSummary | undefined {
     startedAt: start.time,
   };
   if (end) result.endedAt = end.time;
-  for (const key of ["stage", "engineId", "headSha", "callId"] as const) {
+  for (const key of ["stage", "engineId", "headSha", "callId", "parentTraceId"] as const) {
     if (typeof start.data[key] === "string") result[key] = start.data[key];
   }
   return result;
 }
 
-export function listTraces(env: NodeJS.ProcessEnv = process.env): TraceSummary[] {
+export type TraceSummaryCache = Map<string, { stamp: string; identity: string; size: number; summary?: TraceSummary }>;
+
+export function listTraces(env: NodeJS.ProcessEnv = process.env, cache?: TraceSummaryCache): TraceSummary[] {
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(checkedTraceDir(env), { withFileTypes: true });
@@ -136,17 +147,31 @@ export function listTraces(env: NodeJS.ProcessEnv = process.env): TraceSummary[]
     throw error;
   }
   const traces: TraceSummary[] = [];
+  const seen = new Set<string>();
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
     const id = entry.name.slice(0, -6);
     if (!TRACE_ID.test(id)) continue;
     try {
-      const trace = summary(id, readBoundaryEvents(id, env));
+      seen.add(id);
+      let trace: TraceSummary | undefined;
+      if (cache) {
+        const stat = fs.lstatSync(path.join(checkedTraceDir(env), entry.name));
+        const identity = `${stat.dev}:${stat.ino}`;
+        const stamp = `${identity}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+        const cached = cache.get(id);
+        const previous = cached?.identity === identity && cached.size < stat.size ? cached.summary : undefined;
+        trace = cached?.stamp === stamp ? cached.summary : summary(id, readBoundaryEvents(id, env, previous));
+        cache.set(id, { stamp, identity, size: stat.size, summary: trace });
+      } else {
+        trace = summary(id, readBoundaryEvents(id, env));
+      }
       if (trace) traces.push(trace);
     } catch {
       // Ignore files removed concurrently or damaged by an interrupted writer.
     }
   }
+  if (cache) for (const id of cache.keys()) if (!seen.has(id)) cache.delete(id);
   return traces.sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
 }
 
