@@ -27,7 +27,7 @@ export interface MrViewPrefsLocal {
 }
 
 export const DEFAULT_MR_VIEW_PREFS: MrViewPrefsLocal = {
-  riskReview: true,
+  riskReview: false,
   diffMode: "split",
   wrapLines: false,
   diffFontSize: DEFAULT_DIFF_FONT_SIZE,

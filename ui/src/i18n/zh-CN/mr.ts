@@ -1,6 +1,6 @@
 export const zhCNMr: Record<string, string> = {
   mrRiskMode: "风险审阅",
-  mrRiskHint: "新开整单审阅时启用风险模式，关闭后使用经典流程。续审沿用原模式。",
+  mrRiskHint: "默认使用经典流程。可主动开启风险模式用于新开整单审阅，风险模式可能漏报跨文件问题。续审沿用原模式。",
   mrRiskUnsupported: "风险审阅要求所有审阅引擎及已开启的裁决引擎均为 API 引擎。",
   mrRiskInitial: "初审",
   mrRiskVerify: "核验",

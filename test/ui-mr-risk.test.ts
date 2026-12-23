@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { createTranslator } from "../ui/src/i18n.js";
 import { streamMrReview } from "../ui/src/api/mr.js";
-import { DEFAULT_MR_VIEW_PREFS } from "../ui/src/components/mr/viewPrefs.js";
+import { DEFAULT_MR_VIEW_PREFS, MR_VIEW_PREFS_STORAGE_KEY, readMrViewPrefs, writeMrViewPrefs } from "../ui/src/components/mr/viewPrefs.js";
 import { createMrWorkspaceStore } from "../ui/src/components/mr/workspace/mrSignals.js";
 import { applyMrReviewStreamEvent, type ReviewStreamReducerContext } from "../ui/src/components/mr/workspace/reviewStreamReducer.js";
 import { checkpointLabel } from "../ui/src/components/mr/workspace/useExternalReview.js";
@@ -27,8 +27,11 @@ const event: RiskProgress = {
   startedAt: 1000, deadlineAt: 121000, reviewUntil: 100000,
 };
 
-test("new API reviews opt in by default, but retries and resumes retain their original workflow", () => {
-  const enabled = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false).riskReviewEnabled.peek();
+test("new API reviews use classic mode until opted in, while retries and resumes retain their original workflow", () => {
+  const defaultEnabled = createMrWorkspaceStore(DEFAULT_MR_VIEW_PREFS, false).riskReviewEnabled.peek();
+  assert.equal(defaultEnabled, false);
+  assert.deepEqual(riskRequest(request, cfg, defaultEnabled, null, null), {});
+  const enabled = createMrWorkspaceStore({ ...DEFAULT_MR_VIEW_PREFS, riskReview: true }, false).riskReviewEnabled.peek();
   assert.deepEqual(riskRequest(request, cfg, enabled, null, null), { riskReview: true });
   assert.deepEqual(riskRequest(request, cfg, false, null, null), {});
   assert.deepEqual(riskRequest({ ...request, scope: "file" }, cfg, enabled, null, null), {});
@@ -41,6 +44,33 @@ test("new API reviews opt in by default, but retries and resumes retain their or
     assert.equal(supportsRiskReview({ ...cfg, engines: [...cfg.engines, engine] }), false);
     assert.equal(supportsRiskReview({ ...cfg, engines: [...cfg.engines, { ...engine, enabled: false }],
       config: { ...cfg.config, synthesizer_enabled: true, synthesizer_engine_id: "other" } }), false);
+  }
+});
+
+test("risk review preferences default to classic and restore explicitly saved choices", () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const storage = new Map<string, string>();
+  try {
+    Object.defineProperty(globalThis, "window", { configurable: true, value: {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    } });
+    assert.equal(readMrViewPrefs().riskReview, false);
+    storage.set(MR_VIEW_PREFS_STORAGE_KEY, JSON.stringify({ wrapLines: true }));
+    assert.equal(readMrViewPrefs().riskReview, false);
+    assert.equal(readMrViewPrefs().wrapLines, true);
+    for (const riskReview of [true, false]) {
+      writeMrViewPrefs({ riskReview });
+      const prefs = writeMrViewPrefs({ diffMode: "unified" });
+      assert.equal(prefs.riskReview, riskReview);
+      assert.equal(readMrViewPrefs().riskReview, riskReview);
+      assert.equal(createMrWorkspaceStore(readMrViewPrefs(), false).riskReviewEnabled.peek(), riskReview);
+    }
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
   }
 });
 

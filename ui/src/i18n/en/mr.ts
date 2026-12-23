@@ -1,6 +1,6 @@
 export const enMr: Record<string, string> = {
   mrRiskMode: "Risk review",
-  mrRiskHint: "Use risk review for new full reviews. Turn off for classic review. Resuming keeps the original mode.",
+  mrRiskHint: "Classic review is the default. Opt in to risk review for new full reviews. Risk review may miss issues spanning multiple files. Resuming keeps the original mode.",
   mrRiskUnsupported: "Risk review requires API engines for every reviewer and the synthesizer.",
   mrRiskInitial: "Initial review",
   mrRiskVerify: "Verification",
