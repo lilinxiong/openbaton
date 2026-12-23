@@ -479,6 +479,9 @@ export interface MrStateSnapshot {
 }
 
 export interface MrReviewProgress {
+  riskReview?: true;
+  reason?: "deadline" | "needs_verification";
+  pendingPaths?: string[];
   status: "in_progress" | "cancelled" | "error" | "completed";
   headSha: string;
   totalFiles: number;

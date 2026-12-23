@@ -1,101 +1,54 @@
+import { canUseRiskReview, markRiskConfig } from "./reviewer/risk-cache.js";
+import { finalizeRiskProgress, pendingRiskInput, startRiskDeadline, validateRiskResume } from "./reviewer/risk-budget.js";
+import { withReviewActivity, type ReviewReservation } from "./reviewer/activity.js";
 import fs from "node:fs";
 import path from "node:path";
 import { defaultMrConfig, defaultMrFunnelConfig, type Config } from "../config.js";
 import { BATON_DIR } from "../paths.js";
-import {
-  DEFAULT_ENGINE_TIMEOUT_MS,
-  resolveAvailableEngines,
-  type ResolvedReviewEngine,
-} from "./engines.js";
+import { DEFAULT_ENGINE_TIMEOUT_MS, resolveAvailableEngines, type ResolvedReviewEngine } from "./engines.js";
 import { getCachedMrSnapshot } from "./export.js";
-import {
-  syncMrReviewMarkdown,
-  type MrMarkdownTarget,
-  type MrReviewMarkdownMeta,
-} from "./markdown.js";
+import { syncMrReviewMarkdown, type MrMarkdownTarget, type MrReviewMarkdownMeta } from "./markdown.js";
 import type { MrSecretsData, MrSecretsTarget } from "./secrets.js";
 import { runPlannerStage } from "./reviewer/planner-stage.js";
 import { runMrFunnelStage } from "./reviewer/funnel-stage.js";
 import {
-  buildCurrentMrReviewConfigSnapshot,
-  computeMrCustomPromptHash,
-  engineCacheFields,
-  computeMrReviewDrift,
-  isAbortError,
-  isCodeRabbitPluginEngine,
-  isEngineUsableForSynthesis,
-  isSynthesizerProviderDisabled,
-  reconcileIncrementalComments,
-  throwIfAborted,
+  buildCurrentMrReviewConfigSnapshot, computeMrCustomPromptHash, engineCacheFields,
+  computeMrReviewDrift, isAbortError, isCodeRabbitPluginEngine, isEngineUsableForSynthesis,
+  isSynthesizerProviderDisabled, reconcileIncrementalComments, throwIfAborted,
 } from "./reviewer/helpers.js";
 import { stageHolisticReviewDir } from "./reviewer/holistic.js";
 import { runHolisticSynthesisStage } from "./reviewer/holistic-synthesis.js";
 import { computeSynthesisInputsHash } from "./reviewer/merge.js";
 import {
-  countSynthesisCandidateFiles,
-  loadPersistedReviewablesForSynthesis,
-  preloadResumeEngineReviews,
-  runMrCrossReviewStage,
-  runMrLoadBalanceStage,
-  summarizeEngineStageResults,
+  countSynthesisCandidateFiles, loadPersistedReviewablesForSynthesis, preloadResumeEngineReviews,
+  runMrCrossReviewStage, runMrLoadBalanceStage, summarizeEngineStageResults,
   type MrEngineStageOutcome,
 } from "./reviewer/multi-engine.js";
+import type { ReviewableMrFile, ReviewMrOptions, ReviewMrOutput, ReviewStreamEvent } from "./reviewer/types.js";
 import type {
-  ReviewableMrFile,
-  ReviewMrOptions,
-  ReviewMrOutput,
-  ReviewStreamEvent,
-} from "./reviewer/types.js";
-import type {
-  EngineReviewResult,
-  MrFunnelConfig,
-  MrReviewComment,
-  MrReviewProgress,
-  MrReviewProgressStatus,
+  EngineReviewResult, MrFunnelConfig, MrReviewComment, MrReviewProgress, MrReviewProgressStatus,
   SynthesizedReviewResult,
 } from "./types.js";
 import { parseMrUrl } from "./url.js";
 
-export {
-  CONTEXT_CHARS,
-  HOLISTIC_CLUSTER_DIFF_BUDGET,
-  INPUT_BYTES,
-  MAX_HUNKS_PER_BATCH,
-  RISK_ORDER,
-} from "./reviewer/types.js";
+export { CONTEXT_CHARS, HOLISTIC_CLUSTER_DIFF_BUDGET, INPUT_BYTES, MAX_HUNKS_PER_BATCH, RISK_ORDER } from "./reviewer/types.js";
 
 export type {
-  BuildHunkBatchesOptions,
-  HunkBatchItem,
-  ReviewMrFileOptions,
-  ReviewMrFileOutput,
-  ReviewMrOptions,
-  ReviewMrOutput,
-  ReviewStreamEvent,
+  BuildHunkBatchesOptions, HunkBatchItem, ReviewMrFileOptions, ReviewMrFileOutput, ReviewMrOptions,
+  ReviewMrOutput, ReviewStreamEvent,
 } from "./reviewer/types.js";
 
 export {
-  DEFAULT_MR_CUSTOM_PROMPT,
-  HOLISTIC_REVIEW_SYSTEM_PROMPT,
-  HOLISTIC_SYNTHESIS_SYSTEM_PROMPT,
-  REVIEW_SYSTEM_PROMPT,
-  SYNTHESIS_SYSTEM_PROMPT,
-  appendCustomReviewPrompt,
-  resolveMrCustomPrompt,
+  DEFAULT_MR_CUSTOM_PROMPT, HOLISTIC_REVIEW_SYSTEM_PROMPT, HOLISTIC_SYNTHESIS_SYSTEM_PROMPT,
+  REVIEW_SYSTEM_PROMPT, SYNTHESIS_SYSTEM_PROMPT, appendCustomReviewPrompt, resolveMrCustomPrompt,
 } from "./reviewer/prompts.js";
 
 export {
-  buildCurrentMrReviewConfigSnapshot,
-  buildReviewResponseSchema,
-  computeMrCustomPromptHash,
+  buildCurrentMrReviewConfigSnapshot, buildReviewResponseSchema, computeMrCustomPromptHash,
   computeMrReviewDrift,
 } from "./reviewer/helpers.js";
 
-export {
-  buildHunkBatches,
-  computeSynthesisInputsHash,
-  mergePartResults,
-} from "./reviewer/merge.js";
+export { buildHunkBatches, computeSynthesisInputsHash, mergePartResults } from "./reviewer/merge.js";
 
 export { reviewMrFile, streamReviewMrFile } from "./reviewer/single-file.js";
 
@@ -188,10 +141,29 @@ function syncMrMarkdownIfPossible(
  * priority-first directory clustering (~140KB budget), live NDJSON finding/file streaming,
  * immediate per-file SQLite persistence, and holistic cross-file synthesis.
  */
-export async function* streamReviewMr(
-  options: ReviewMrOptions,
+const runWithActivity = withReviewActivity(streamReviewMrUnlocked);
+export async function* streamReviewMr(options: ReviewMrOptions, reservation?: ReviewReservation) {
+  if (options.riskReview !== true) return yield* runWithActivity(options, reservation);
+  const deadline = startRiskDeadline(options);
+  try {
+    const run = withReviewActivity(opts => streamReviewMrUnlocked(opts, deadline));
+    return yield* run(deadline.options, reservation);
+  } finally {
+    deadline.close();
+  }
+}
+async function* streamReviewMrUnlocked(
+  options: ReviewMrOptions, deadline?: ReturnType<typeof startRiskDeadline>,
 ): AsyncGenerator<ReviewStreamEvent, ReviewMrOutput, void> {
   const mrConfig = options.config.mr ?? defaultMrConfig();
+  const { byId, targetEngines } = resolveTargetReviewEngines(options.config, options.secrets, options.engineIds);
+  if (options.riskReview === true) {
+    const synthesis = (options.synthesisOnly || mrConfig.mode === "cross_review") && mrConfig.synthesizer_enabled
+      ? byId.get(mrConfig.synthesizer_engine_id) : undefined;
+    options = canUseRiskReview(synthesis ? [...targetEngines, synthesis] : targetEngines)
+      ? { ...options, config: markRiskConfig(options.config) }
+      : { ...options, riskReview: false };
+  }
   const timeoutMs = mrConfig.timeout_sec * 1000 || DEFAULT_ENGINE_TIMEOUT_MS;
   const idleTimeoutMs =
     timeoutMs < 10_000 ? timeoutMs : Math.max(timeoutMs, 600_000);
@@ -205,6 +177,7 @@ export async function* streamReviewMr(
     if (event.type === "engine_error" || event.type === "engine_skipped") incompleteEngines.add(event.engineId);
     if (event.type === "engine_retry") incompleteEngines.delete(event.engineId);
     await options.onEvent?.(event);
+    if (event.type !== "cancelled" && event.type !== "done") deadline?.check();
   };
 
   const { canonicalUrl: mrKey, headSha } = options;
@@ -242,7 +215,7 @@ export async function* streamReviewMr(
     }
   }
   let reviewedPathSet = new Set(priorReviewedPaths);
-  let l2Started = false;
+  let progressStarted = false;
   let syncCompletedPaths: (() => void) | null = null;
   let stageDir: string | null = null;
   let syncedComments: MrReviewComment[] | undefined;
@@ -254,6 +227,8 @@ export async function* streamReviewMr(
       status === "completed" ? 0 : Math.max(0, totalL2Files - reviewedPaths.length);
     return {
       status,
+      ...(options.riskReview === true ? { riskReview: true } : {}),
+      ...(status === "cancelled" && deadline?.expired() ? { reason: "deadline" } : {}),
       headSha,
       totalFiles: totalL2Files,
       reviewedPaths,
@@ -271,17 +246,19 @@ export async function* streamReviewMr(
   };
 
   const funnelConfig = mrConfig.funnel ?? defaultMrFunnelConfig();
-  const { byId, targetEngines } = resolveTargetReviewEngines(
-    options.config,
-    options.secrets,
-    options.engineIds,
-  );
   if (!isSynthesisOnly && targetEngines.length === 0 && !isFunnelEnabled(funnelConfig)) {
     throw new Error("No review engines enabled");
   }
 
   try {
+    deadline?.check();
     throwIfAborted(options.signal);
+    if (options.riskReview && !isSynthesisOnly) {
+      const event: ReviewStreamEvent = { ...options.riskBudget!, type: "risk_progress", phase: "initial", completed: 0, total: totalL2Files };
+      await emitEvent(event);
+      yield event;
+      deadline?.check();
+    }
 
     if (isFullForce && options.store) {
       syncedPrunedCommentIds = options.store.deleteAllMrComments(mrKey);
@@ -369,14 +346,10 @@ export async function* streamReviewMr(
       reviewables = loaded.reviewables;
       skippedFiles = loaded.skippedFiles;
       skippedPathSet = new Set(skippedFiles);
-      for (const [p, map] of loaded.resultsByPath.entries()) {
-        resultsByPath.set(p, map);
-      }
-      for (const [engId, list] of loaded.resultsByEngineId.entries()) {
-        resultsByEngineId.set(engId, list);
-      }
+      for (const [p, map] of loaded.resultsByPath) resultsByPath.set(p, map);
+      for (const [engId, list] of loaded.resultsByEngineId) resultsByEngineId.set(engId, list);
       totalL2Files = reviewables.length;
-      stageOptions = { ...stageOptions, reviewPlan: yield* runPlannerStage({ options: stageOptions, funnelConfig, reviewables, emitEvent }) };
+      if (!options.riskReview) stageOptions = { ...stageOptions, reviewPlan: yield* runPlannerStage({ options: stageOptions, funnelConfig, reviewables, emitEvent }) };
       if (reviewables.length > 0 && synthesisEnabledForRun) {
         syntheses = yield* runSynthesis();
       }
@@ -387,6 +360,13 @@ export async function* streamReviewMr(
         funnelConfig,
         timeoutMs,
         emitEvent,
+        onReviewables(files) {
+          const paths = new Set(files.map(item => item.file.path));
+          totalL2Files = files.length;
+          reviewedPathSet = new Set(priorReviewedPaths.filter(path => paths.has(path)));
+          progressStarted = files.length > 0 && targetEngines.length > 0;
+          if (progressStarted) persistProgress("in_progress");
+        },
       });
       reviewables = funnelOut.reviewables;
       skippedFiles = funnelOut.skippedFiles;
@@ -520,15 +500,8 @@ export async function* streamReviewMr(
       }
 
       stageOptions = { ...stageOptions, reviewPlan: funnelOut.plan };
-      const allReviewablePathSet = new Set(reviewables.map((r) => r.file.path));
-      totalL2Files = reviewables.length;
-      reviewedPathSet = new Set(
-        priorReviewedPaths.filter((p) => allReviewablePathSet.has(p)),
-      );
-
-      l2Reviewables = isResume
-        ? reviewables.filter((item) => !reviewedPathSet.has(item.file.path))
-        : reviewables;
+      deadline?.check();
+      l2Reviewables = reviewables;
 
       for (const item of reviewables) {
         resultsByPath.set(item.file.path, new Map());
@@ -554,12 +527,17 @@ export async function* streamReviewMr(
         const isFileComplete = (filePath: string): boolean => {
           const perEngine = resultsByPath.get(filePath);
           if (!perEngine || perEngine.size === 0) return false;
+          if (options.riskReview && [...perEngine.values()].some(pendingRiskInput)) return false;
           if (mrConfig.mode === "load_balance") {
             for (const res of perEngine.values()) {
               if (!res.error) return true;
             }
             return false;
           }
+          if (options.riskReview) return targetEngines.every(e => {
+            const result = perEngine.get(e.id);
+            return result && !result.error;
+          });
           const activeRequired = usableEngines.filter(
             (e) => !erroredEngineIds.has(e.id) && !skippedEngineIds.has(e.id),
           );
@@ -570,6 +548,13 @@ export async function* streamReviewMr(
           });
         };
 
+        if (isResume) {
+          if (options.riskReview) {
+            validateRiskResume(reviewedPathSet, isFileComplete, resultsByPath, resultsByEngineId);
+            persistProgress("in_progress");
+          }
+          l2Reviewables = reviewables.filter(item => !reviewedPathSet.has(item.file.path));
+        }
         syncCompletedPaths = () => {
           for (const item of l2Reviewables) {
             const p = item.file.path;
@@ -607,8 +592,6 @@ export async function* streamReviewMr(
         };
 
         if (l2Reviewables.length > 0) {
-          l2Started = true;
-          persistProgress("in_progress");
           const l2StageParams = {
             options: stageOptions,
             targetEngines,
@@ -628,6 +611,7 @@ export async function* streamReviewMr(
               : yield* runMrCrossReviewStage(l2StageParams);
         }
 
+        deadline?.check();
         throwIfAborted(options.signal);
 
         const { failedEngines, succeededEngines } = summarizeEngineStageResults({
@@ -644,6 +628,7 @@ export async function* streamReviewMr(
           const synthesizer = byId.get(mrConfig.synthesizer_engine_id);
           const candidateFilesCount =
             failedEngines.length > 0 &&
+            !(options.riskReview && failedEngines.every(e => e.error.startsWith("初审未返回 "))) &&
             synthesizer &&
             isEngineUsableForSynthesis(synthesizer)
               ? countSynthesisCandidateFiles({
@@ -679,9 +664,20 @@ export async function* streamReviewMr(
         l2Reviewables.length > 0 &&
         (erroredEngineIds.size > 0 || skippedEngineIds.size > 0) &&
         (options.retryEngineId !== undefined || reviewedPathSet.size < totalL2Files);
-      if (reviewables.length === 0 || targetEngines.length > 0) {
+      deadline?.check(reviewedPathSet.size < totalL2Files);
+      if (!options.riskReview && (reviewables.length === 0 || targetEngines.length > 0)) {
         finalProgress = persistProgress(hasUnfinishedEngineError ? "error" : "completed");
       }
+    }
+    if (options.riskReview) {
+      deadline?.check();
+      finalProgress = finalizeRiskProgress({
+        options, files: reviewables, engineIds: targetEngines.map(e => e.id), results: resultsByPath,
+        syntheses: synthesesByPath, synthesisEnabled: synthesisEnabledForRun, previous: finalProgress,
+        synthesisFailed: incomplete, engineFailed: incompleteEngines.size > 0 || hasUnfinishedEngineError,
+      });
+      hasUnfinishedEngineError = finalProgress.status !== "completed";
+      if (headSha) options.store?.upsertMrReviewProgress(mrKey, finalProgress);
     }
 
     if (isIncremental && options.store) {
@@ -717,6 +713,7 @@ export async function* streamReviewMr(
       await emitEvent(commentsSyncedEv);
       yield commentsSyncedEv;
     }
+    deadline?.check();
     const currentSnapshot = buildCurrentMrReviewConfigSnapshot(
       options.config, options.secrets ?? (options.env ? { env: options.env } : undefined),
     );
@@ -734,6 +731,7 @@ export async function* streamReviewMr(
       flatEngines.push(...list);
     }
 
+    deadline?.check();
     if (coversAllFiles && !isSynthesisOnly && !incomplete && incompleteEngines.size === 0 && !options.signal?.aborted &&
         finalProgress?.status === "completed" && !options.engineIds?.length) {
       options.store?.saveSuccessfulReview(mrKey, headSha);
@@ -753,20 +751,17 @@ export async function* streamReviewMr(
     await emitEvent(doneEvent);
     yield doneEvent;
 
-    return {
-      engines: enginesObj,
-      syntheses,
-      skippedFiles,
-    };
+    return { engines: enginesObj, syntheses, skippedFiles };
   } catch (error) {
     syncCompletedPaths?.();
-    if (isAbortError(error)) {
+    if (isAbortError(error) || (deadline && options.signal?.aborted)) {
       const progress = isSynthesisOnly
         ? (options.store?.getMrReviewProgress(mrKey, headSha) ??
           buildProgress("cancelled"))
         : persistProgress("cancelled");
       const cancelEvent: ReviewStreamEvent = {
         type: "cancelled",
+        ...(deadline?.expired() ? { reason: "deadline" } : {}),
         reviewedCount: progress.reviewedPaths.length,
         totalFiles: progress.totalFiles,
         remainingCount: progress.remainingCount,
@@ -774,9 +769,10 @@ export async function* streamReviewMr(
       };
       await emitEvent(cancelEvent);
       yield cancelEvent;
+      if (deadline) throwIfAborted(options.signal);
       throw error;
     }
-    if (reviewedPathSet.size > 0 || (l2Started && options.store && headSha)) {
+    if (reviewedPathSet.size > 0 || (progressStarted && options.store && headSha)) {
       persistProgress("error");
     }
     throw error;
@@ -790,8 +786,8 @@ export async function* streamReviewMr(
     }
   }
 }
-export async function reviewMr(options: ReviewMrOptions): Promise<ReviewMrOutput> {
-  const iter = streamReviewMr(options);
+export async function reviewMr(options: ReviewMrOptions, reservation?: ReviewReservation): Promise<ReviewMrOutput> {
+  const iter = streamReviewMr(options, reservation);
   for (;;) {
     const next = await iter.next();
     if (next.done) return next.value;

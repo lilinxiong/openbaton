@@ -4,8 +4,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadConfig } from "../config.js";
 import { batonHomeDir, configPath } from "../paths.js";
-import { openReadWriteSqlite } from "../mr/store/sqlite-driver.js";
-import type { SqliteBackend } from "../mr/store/types.js";
+import { trySqliteLock, releaseSqliteLock } from "../mr/store/sqlite-driver.js";
 
 const DEFAULT_LIMIT = 3;
 const RETRY_MS = 100;
@@ -24,7 +23,7 @@ interface ProviderSlotOptions {
 // Atomic saves change the inode even when file size and timestamp are unchanged.
 const savedLimits = new Map<string, { version: string; limits: Map<string, number> }>();
 
-function effectiveLimit({ env, providerId, limit = DEFAULT_LIMIT }: ProviderSlotOptions): number {
+export function providerConcurrencyLimit({ env, providerId, limit = DEFAULT_LIMIT }: ProviderSlotOptions): number {
   const file = configPath("", { env });
   const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
   if (stat) {
@@ -45,41 +44,6 @@ function effectiveLimit({ env, providerId, limit = DEFAULT_LIMIT }: ProviderSlot
   return limit;
 }
 
-function isBusy(error: unknown): boolean {
-  const sqliteError = error as { code?: string; errcode?: number };
-  return sqliteError.code === "SQLITE_BUSY" ||
-    sqliteError.code === "SQLITE_LOCKED" ||
-    sqliteError.errcode === 5 ||
-    sqliteError.errcode === 6 ||
-    /database (?:is locked|table is locked)/i.test(String(error));
-}
-
-/**
- * Each slot is a separate SQLite database. Its write transaction acts as an
- * exclusive OS-backed lock and is automatically reclaimed on process death.
- * No transaction touches the MR database or blocks operations in other slots.
- */
-async function trySlot(file: string): Promise<SqliteBackend | undefined> {
-  const db = await openReadWriteSqlite(file);
-  try {
-    db.exec("PRAGMA busy_timeout = 0");
-    db.exec("BEGIN IMMEDIATE");
-    return db;
-  } catch (error) {
-    db.close();
-    if (isBusy(error)) return undefined;
-    throw error;
-  }
-}
-
-function release(db: SqliteBackend): void {
-  try {
-    db.exec("ROLLBACK");
-  } finally {
-    db.close();
-  }
-}
-
 // Hold the candidate throughout the count. Concurrent candidates are therefore
 // counted too. Once a high slot drains, even a gap below it can be filled.
 async function fitsAfterDecrease(directory: string, candidate: string, limit: number): Promise<boolean> {
@@ -90,9 +54,9 @@ async function fitsAfterDecrease(directory: string, candidate: string, limit: nu
     const file = path.join(directory, name);
     if (file === candidate) continue;
     if (!localSlots.has(file)) {
-      const probe = await trySlot(file);
+      const probe = await trySqliteLock(file);
       if (probe) {
-        release(probe);
+        releaseSqliteLock(probe);
         continue;
       }
     }
@@ -110,7 +74,7 @@ export async function withProviderSlot<T>(
   const directory = path.join(batonHomeDir(env), "provider-concurrency", providerKey);
 
   while (true) {
-    const limit = effectiveLimit(options);
+    const limit = providerConcurrencyLimit(options);
     for (let slot = 0; slot < limit; slot++) {
       signal?.throwIfAborted();
       const file = path.join(directory, `${slot}.sqlite`);
@@ -118,17 +82,17 @@ export async function withProviderSlot<T>(
       localSlots.add(file);
       let remoteBusy = false;
       try {
-        const db = await trySlot(file);
+        const db = await trySqliteLock(file);
         if (!db) {
           remoteBusy = true;
           continue;
         }
         try {
-          if (!(await fitsAfterDecrease(directory, file, limit)) || effectiveLimit(options) < limit) break;
+          if (!(await fitsAfterDecrease(directory, file, limit)) || providerConcurrencyLimit(options) < limit) break;
           signal?.throwIfAborted();
           return await run();
         } finally {
-          release(db);
+          releaseSqliteLock(db);
         }
       } finally {
         if (remoteBusy) {

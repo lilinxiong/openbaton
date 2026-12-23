@@ -12,10 +12,16 @@ type PlanState =
       & Pick<PlannerActivity, "phase" | "outputChars" | "outputTokens" | "reasoningTokens" | "outputTokensPerSecond" | "outputSpeedEstimated" | "tools">
       & { startedAt: number; lastActivityAt?: number })
   | (Extract<ReviewStreamEvent, { type: "planner_error" }> & { tools?: ToolActivity; outputTokens?: number; reasoningTokens?: number })
-  | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string>; synthesis?: string; tools?: ToolActivity; traceId?: string; outputTokens?: number; reasoningTokens?: number }
+  | { type: "planner_done"; plan: ReviewPlan; active: Record<string, string[]>; synthesis?: string; tools?: ToolActivity; traceId?: string; outputTokens?: number; reasoningTokens?: number }
   | null;
 
 export type ReviewPlanState = PlanState;
+
+export function finishReviewPlan(state: PlanState): PlanState {
+  if (state?.type === "planner_start") return null;
+  if (state?.type !== "planner_done" || (!state.synthesis && !Object.keys(state.active).length)) return state;
+  return { ...state, active: {}, synthesis: undefined };
+}
 
 export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): PlanState {
   switch (event.type) {
@@ -42,21 +48,26 @@ export function nextReviewPlan(state: PlanState, event: ReviewStreamEvent): Plan
     case "cancelled":
     case "error":
     case "done":
-      return state?.type === "planner_done" ? { ...state, active: {}, synthesis: undefined }
-        : state?.type === "planner_start" ? null : state;
+      return finishReviewPlan(state);
   }
   if (state?.type !== "planner_done") return state;
   switch (event.type) {
-    case "engine_progress":
-      if (event.taskId && state.active[event.engineId] !== event.taskId) {
-        return { ...state, active: { ...state.active, [event.engineId]: event.taskId } };
-      }
-      break;
+    case "engine_progress": {
+      const tasks = state.active[event.engineId] ?? [];
+      if (!event.taskId || tasks.includes(event.taskId)) return state;
+      return { ...state, active: { ...state.active, [event.engineId]: [...tasks, event.taskId] } };
+    }
+    case "engine_task_done":
+    case "engine_retry":
     case "engine_done":
     case "engine_error":
     case "engine_skipped": {
+      const tasks = state.active[event.engineId];
+      if (!tasks) return state;
+      const remaining = event.type === "engine_task_done" ? tasks.filter(id => id !== event.taskId) : [];
       const active = { ...state.active };
-      delete active[event.engineId];
+      if (remaining.length) active[event.engineId] = remaining;
+      else delete active[event.engineId];
       return { ...state, active };
     }
     case "synthesis_task":
@@ -102,7 +113,8 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
     </div>;
   }
   const tasks = state.plan.tasks;
-  const active = new Set(Object.values(state.active));
+  const active = new Set(Object.values(state.active).flat());
+  const titles = new Map(tasks.map(task => [task.id, task.title]));
   return (
     <details class="mr-funnel-inspector" id="mr-review-plan" open>
       <summary style={{ cursor: "pointer" }}>{t("plannerBatches", { count: tasks.length })}</summary>
@@ -115,10 +127,11 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
           return (
             <details key={task.id} style={{ paddingBlock: "6px" }}>
               <summary style={{ cursor: "pointer" }}>
-                <strong>{task.id} · {task.title}</strong> · {done}/{task.primaryPaths.length}
-                {active.has(task.id) && done < task.primaryPaths.length && " · " + t("plannerActive")}
+                <strong>{task.title}</strong> · {done}/{task.primaryPaths.length}
+                {active.has(task.id) && " · " + t("plannerActive")}
                 {state.synthesis === task.id && " · " + t("plannerSynthesis")}
               </summary>
+              <div class="field-hint mono">{task.id}</div>
               <div class="field-hint">{task.reason}</div>
               <strong>{t("plannerPrimary")}</strong>
               {task.primaryPaths.map(path => (
@@ -129,7 +142,7 @@ export function ReviewPlanPanel({ state, t, covered, onSelect, onRetry }: {
                 </div>
               ))}
               <div><strong>{t("plannerContext")}</strong> · {task.contextPaths.join(", ") || "—"}</div>
-              <div><strong>{t("plannerDeps")}</strong> · {task.dependsOn.join(", ") || "—"}</div>
+              <div><strong>{t("plannerDeps")}</strong> · {task.dependsOn.map(id => titles.get(id) ?? id).join(", ") || "—"}</div>
             </details>
           );
         })}

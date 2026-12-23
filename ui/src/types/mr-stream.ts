@@ -105,7 +105,20 @@ export interface ReviewPlan {
   }>;
 }
 
+export interface RiskProgress {
+  type: "risk_progress";
+  phase: "initial" | "verify" | "synthesis";
+  startedAt: number;
+  deadlineAt: number;
+  reviewUntil: number;
+  completed: number;
+  total: number;
+  engineId?: string;
+  pending?: number;
+}
+
 export type ReviewStreamEvent =
+  | RiskProgress
   | TokenSpeedEvent
   | { type: "planner_start"; traceId?: string; totalFiles: number; providerId: string; model: string }
   | { type: "planner_activity"; phase?: "waiting" | "reasoning" | "generating" | "validating"; outputTokens?: number; reasoningTokens?: number; outputChars?: number; outputTokensPerSecond?: number | null; outputSpeedEstimated?: boolean; lastResponseAt?: number; tools?: ToolActivity }
@@ -152,6 +165,7 @@ export type ReviewStreamEvent =
       totalFiles?: number;
       fileCount?: number;
     }
+  | { type: "engine_task_done"; engineId: string; taskId: string }
   | {
       type: "engine_progress";
       taskId?: string;
@@ -284,6 +298,7 @@ export type ReviewStreamEvent =
     }
   | {
       type: "cancelled";
+      reason?: "deadline";
       reviewedCount: number;
       totalFiles: number;
       remainingCount: number;

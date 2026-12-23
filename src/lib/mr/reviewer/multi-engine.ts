@@ -147,6 +147,9 @@ async function executeMrEngineRun(params: {
     dirtyFiles,
     priorityPath: options.priorityPath,
     plan: options.reviewPlan,
+    riskReview: options.riskReview,
+    resume: options.resume,
+    riskBudget: options.riskBudget,
     resultsByPath,
     stageDir: ensureStageDir(),
     repoDir: options.repoDir,
@@ -226,7 +229,7 @@ export async function* runMrLoadBalanceStage(params: {
             ? engineCacheFields(options.config, engine, promptHash, allowUnsetPromptHash)
             : {}),
         });
-        if (cached && !cached.error) {
+        if (cached && !cached.error && (!options.riskReview || cached.context?.complete !== false)) {
           resultsByPath.get(item.file.path)!.set(engine.id, cached);
           const list = resultsByEngineId.get(engine.id) ?? [];
           list.push(cached);
@@ -399,7 +402,7 @@ export async function* runMrCrossReviewStage(params: {
             ? engineCacheFields(options.config, engine, promptHash, allowUnsetPromptHash)
             : {}),
         });
-        if (cached && !cached.error) {
+        if (cached && !cached.error && (!options.riskReview || cached.context?.complete !== false)) {
           resultsByPath.get(item.file.path)!.set(engine.id, cached);
           const list = resultsByEngineId.get(engine.id) ?? [];
           list.push(cached);
@@ -549,7 +552,7 @@ export function loadPersistedReviewablesForSynthesis(params: {
   resultsByEngineId: Map<string, EngineReviewResult[]>;
 } {
   const { options, candidateFiles, targetEngines } = params;
-  const persistedTriages = options.store
+  const persistedTriages = !options.riskReview && options.store
     ? options.store.listFileTriages(options.canonicalUrl)
     : [];
   const triageByKey = new Map<string, FileTriageEntry>();
@@ -737,7 +740,7 @@ export function preloadResumeEngineReviews(params: {
           ? engineCacheFields(options.config, engine, customPromptHash, true)
           : {}),
       });
-      if (cached && !cached.error) {
+      if (cached && !cached.error && (!options.riskReview || cached.context?.complete !== false)) {
         resultsByPath.get(item.file.path)!.set(engine.id, cached);
         const list = resultsByEngineId.get(engine.id) ?? [];
         list.push(cached);

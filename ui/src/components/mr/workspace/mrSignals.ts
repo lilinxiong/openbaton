@@ -1,3 +1,4 @@
+import type { MrReviewActivity } from "../../../api";
 import type { TokenSpeedEvent } from "../../../types/mr-stream";
 import type { ReviewPlanState } from "./ReviewPlanPanel";
 import { computed, signal, type ReadonlySignal, type Signal } from "@preact/signals";
@@ -105,6 +106,7 @@ export interface MrWorkspaceStore {
   copyFeedback: Signal<"path" | "prompt" | null>;
 
   triageByPath: Signal<Map<string, FileTriageEntry>>;
+  riskReviewEnabled: Signal<boolean>;
   reviewPlan: Signal<ReviewPlanState>;
   tokenSpeeds: Signal<TokenSpeedEvent[]>;
   funnelProgress: Signal<MrFunnelProgress | null>;
@@ -115,6 +117,8 @@ export interface MrWorkspaceStore {
   dismissedSyncKey: Signal<string | null>;
 
   mrReviewSession: Signal<MrReviewSessionState | null>;
+  interruptedTraceId: Signal<string | undefined>;
+  externalReview: Signal<MrReviewActivity | null>;
   reviewProgress: Signal<MrReviewProgress | null>;
   lastReviewConfigSnapshot: Signal<MrReviewConfigSnapshot | null>;
   summaryDismissed: Signal<boolean>;
@@ -219,6 +223,7 @@ export function createMrWorkspaceStore(
   const dismissedSyncKey = signal<string | null>(null);
 
   const mrReviewSession = signal<MrReviewSessionState | null>(null);
+  const externalReview = signal<MrReviewActivity | null>(null);
   const reviewProgress = signal<MrReviewProgress | null>(null);
   const lastReviewConfigSnapshot = signal<MrReviewConfigSnapshot | null>(null);
   const summaryDismissed = signal<boolean>(false);
@@ -395,6 +400,11 @@ export function createMrWorkspaceStore(
     const reviews = reviewsByPath.value;
     const triages = triageByPath.value;
     const sess = mrReviewSession.value;
+    const checkpoint = reviewProgress.value;
+    if (!sess?.running && checkpoint?.riskReview && checkpoint.headSha === snap.head.sha &&
+        (checkpoint.reason === "needs_verification" || checkpoint.pendingPaths?.length)) {
+      return checkpoint.reviewedPaths.length;
+    }
     const isLoadBalance = configData.value?.config.mode === "load_balance";
     const waitForAllActiveEngines = Boolean(
       sess?.running && sess.scope === "mr" && !isLoadBalance,
@@ -470,12 +480,12 @@ export function createMrWorkspaceStore(
     const sess = mrReviewSession.value;
     const prog = reviewProgress.value;
     const aiReady = canRunWholeMrReview(cfg);
-    if (!snap || !aiReady || sess?.running || !prog) return false;
+    if (!snap || !aiReady || sess?.running || externalReview.value || !prog) return false;
     return (
       prog.headSha === snap.head.sha &&
       prog.status !== "completed" &&
       ((prog.reviewedPaths.length > 0 && prog.remainingCount > 0) ||
-        prog.status === "cancelled")
+        prog.status === "cancelled" || (prog.riskReview === true && prog.remainingCount > 0))
     );
   });
 
@@ -542,6 +552,7 @@ export function createMrWorkspaceStore(
     focusedCommentId,
     copyFeedback,
     triageByPath,
+    riskReviewEnabled: signal(initialViewPrefs.riskReview !== false),
     reviewPlan: signal<ReviewPlanState>(null),
     tokenSpeeds: signal<TokenSpeedEvent[]>([]),
     funnelProgress,
@@ -550,6 +561,8 @@ export function createMrWorkspaceStore(
     localSyncError,
     dismissedSyncKey,
     mrReviewSession,
+    interruptedTraceId: signal<string | undefined>(undefined),
+    externalReview,
     reviewProgress,
     lastReviewConfigSnapshot,
     summaryDismissed,

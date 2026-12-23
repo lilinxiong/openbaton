@@ -136,7 +136,6 @@ export async function invokeReviewEngine(
       onMeterText: chunk => { sampled = true; meter.text(chunk); },
       onAgentActivity: phase => { meter.agentActivity(phase); options.onAgentActivity?.(phase); },
       onOutputUsage: (tokens, reasoning) => {
-        trace?.event("usage", { output_tokens: tokens, reasoning_output_tokens: reasoning });
         meter.usage(tokens, reasoning);
         options.onOutputUsage?.(tokens, reasoning);
       },

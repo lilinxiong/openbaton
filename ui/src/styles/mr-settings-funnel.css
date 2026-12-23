@@ -64,12 +64,22 @@
 
     /* Compact AGY-IDE-Style MR Topbar & Popovers */
     .mr-topbar-compact {
-      height: 44px;
       min-height: 44px;
-      padding: 0 12px;
-      flex-wrap: nowrap;
+      padding: 7px 12px;
       position: relative;
       z-index: 30;
+    }
+    .mr-topbar-compact .mr-topbar-left { flex-basis: 180px; }
+    .mr-topbar-compact .mr-topbar-right {
+      max-width: 100%;
+      flex-wrap: wrap;
+      margin-left: auto;
+      justify-content: flex-end;
+    }
+    .mr-topbar-compact .mr-popover-anchor:has(.mr-popover-status) { position: static; }
+    .mr-topbar-compact .mr-popover-status {
+      right: 12px;
+      width: min(460px, calc(100% - 24px));
     }
     .mr-compact-left-group {
       display: flex;

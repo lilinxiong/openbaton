@@ -1,8 +1,10 @@
+import { showRiskWorkflow } from "./RiskReview.js";
 import { nextTokenSpeeds, finishTokenSpeeds } from "./TokenSpeedPanel";
 import { batch } from "@preact/signals";
 import { useCallback, useEffect } from "preact/hooks";
 import {
   extractMrAuthRequiredPayload,
+  fetchMrActivity,
   isNativeAuthBridgeAvailable,
   openNativeHostLogin,
   saveMrAuthCookies,
@@ -150,6 +152,8 @@ export function useMrLoader(params: {
           store.fingerprints.value = {};
           store.repoFound.value = false;
           store.refreshSummary.value = null;
+          store.externalReview.value = null;
+          store.interruptedTraceId.value = undefined;
           store.reviewProgress.value = null;
           store.lastReviewConfigSnapshot.value = null;
           store.readPaths.value = new Set();
@@ -182,19 +186,20 @@ export function useMrLoader(params: {
       const autoReview = () => {
         const config = store.configData.peek();
         const snapshot = store.snapshot.peek();
+        const progress = store.reviewProgress.peek();
         if (
           store.refs.loadRequestSeq !== seq || controller.signal.aborted ||
           store.refs.activeReviewSeq !== reviewSeq ||
-          store.mrReviewSession.peek() ||
+          store.externalReview.peek() || store.mrReviewSession.peek() ||
           !snapshot ||
           store.reviewPlan.peek()?.type === "planner_error" ||
           !config?.config.enabled ||
           !config.config.auto_review ||
-          store.reviewProgress.peek()?.status === "cancelled" ||
+          progress?.status === "cancelled" ||
+          (progress?.riskReview && progress.reason === "needs_verification") ||
           !hasUncachedReviewableFiles(snapshot, store.reviewsByPath.peek(), config, store.triageByPath.peek())
         ) return;
 
-        const progress = store.reviewProgress.peek();
         const canResume = Boolean(
           progress &&
             progress.headSha === snapshot.head.sha &&
@@ -347,6 +352,10 @@ export function useMrLoader(params: {
           store.configData.value = latestConfig;
         }
 
+        const activity = await fetchMrActivity(token, res.snapshot.canonicalUrl, res.snapshot.head.sha, controller.signal)
+          .catch(() => undefined);
+        if (store.refs.loadRequestSeq !== seq || controller.signal.aborted) return;
+        if (hydratePreview && store.refs.activeReviewSeq !== reviewSeq) return;
         const nextComments = res.state.comments ?? [];
         const nextTriages = new Map<string, FileTriageEntry>();
         for (const entry of res.state.fileTriages ?? []) {
@@ -372,6 +381,9 @@ export function useMrLoader(params: {
         batch(() => {
           const sameHead = store.snapshot.peek()?.head.sha === res.snapshot.head.sha;
           store.refs.lastLoadedState = res.state;
+          if (store.refs.activeReviewSeq === reviewSeq && (activity !== undefined || !sameHead)) {
+            store.externalReview.value = activity ?? null;
+          }
           store.snapshot.value = res.snapshot;
           store.fingerprints.value = res.fingerprints;
           store.markdownPath.value = res.markdownPath ?? "";
@@ -381,6 +393,7 @@ export function useMrLoader(params: {
           store.focusedCommentId.value =
             prevFocused && nextComments.some((c) => c.id === prevFocused) ? prevFocused : null;
           store.triageByPath.value = nextTriages;
+          if (!sameHead || res.reviewProgress?.status === "completed") store.interruptedTraceId.value = undefined;
           if (!sameHead) {
             store.reviewPlan.value = null;
             store.funnelProgress.value = null;
@@ -390,6 +403,7 @@ export function useMrLoader(params: {
           }
           // Older builds persisted completed triages but not planner failures.
           if (!store.reviewPlan.peek() && latestConfig?.config.funnel?.planner_enabled &&
+              !showRiskWorkflow(latestConfig, store.riskReviewEnabled.peek(), null, res.reviewProgress ?? null) &&
               latestConfig.config.funnel.l1_enabled && !res.reviewProgress &&
               res.snapshot.files.every(f => nextTriages.get(f.path)?.fingerprint === res.fingerprints[f.path]) &&
               [...nextTriages.values()].some(entry => entry.layer === "l1" && !entry.skipDeepCr)) {

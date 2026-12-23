@@ -161,6 +161,11 @@ export function initMrStoreSchema(db: SqliteBackend): void {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec(MR_SCHEMA_SQL);
+  ensureTableColumns(db, "mr_review_progress", [
+    { name: "risk_review", type: "INTEGER" },
+    { name: "stop_reason", type: "TEXT" },
+    { name: "pending_paths_json", type: "TEXT" },
+  ]);
   ensureTableColumns(db, "mr_comments", [
     { name: "head_sha", type: "TEXT" },
     { name: "file_fingerprint", type: "TEXT" },

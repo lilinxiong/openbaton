@@ -1,7 +1,11 @@
+import type { RiskBudget } from "./risk-contract.js";
+import { runRiskReview } from "./risk-flow.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { providerConcurrencyLimit } from "../../providers/concurrency.js";
+import { OmittedReviewFilesError, runReviewClusters } from "./cluster-scheduler.js";
 import type { Config } from "../../config.js";
 import { snapFindingToDiff } from "../context.js";
 import {
@@ -258,6 +262,9 @@ export async function runHolisticEngineClusters(options: {
   dirtyFiles: readonly ReviewableMrFile[];
   priorityPath?: string;
   plan?: ReviewPlan;
+  riskReview?: boolean;
+  resume?: boolean;
+  riskBudget?: RiskBudget;
   resultsByPath?: ReadonlyMap<string, ReadonlyMap<string, EngineReviewResult>>;
   stageDir: string;
   repoDir?: string;
@@ -273,6 +280,10 @@ export async function runHolisticEngineClusters(options: {
   env?: NodeJS.ProcessEnv;
   emit: (event: ReviewStreamEvent) => void;
 }): Promise<EngineReviewResult[]> {
+  if (options.riskReview === true) {
+    if (!options.riskBudget) throw new Error("Risk review requires an MR time budget");
+    return runRiskReview({ ...options, riskBudget: options.riskBudget });
+  }
   const {
     engine,
     mrMeta,
@@ -304,30 +315,74 @@ export async function runHolisticEngineClusters(options: {
     totalFiles: dirtyFiles.length,
   });
 
-  const fileResults: EngineReviewResult[] = [];
+  const providerId = engine.providerId?.trim() || (engine.id.startsWith("provider:") ? engine.id.slice("provider:".length) : "");
+  const limit = options.plan && clusters.length > 1 && providerId
+    ? providerConcurrencyLimit({ providerId, limit: config.providers?.[providerId]?.max_concurrency, env })
+    : 1;
   const omittedPaths: string[] = [];
+  const taskResults = new Map<string, Map<string, EngineReviewResult>>();
+  if (options.plan) {
+    for (const [file, reviews] of options.resultsByPath ?? []) {
+      const cached = reviews.get(engine.id);
+      if (cached) taskResults.set(file, new Map([[engine.id, cached]]));
+    }
+  }
 
-  for (let cIdx = 0; cIdx < clusters.length; cIdx += 1) {
-    throwIfAborted(signal);
-    const cluster = clusters[cIdx];
+  const checkpoints = new Map<HolisticCluster, Map<string, EngineReviewResult>>();
+  const results = await runReviewClusters(clusters, options.plan, limit, signal, async (cluster, batch, signal, retry) => {
+    const saved = checkpoints.get(cluster) ?? new Map<string, EngineReviewResult>();
+    checkpoints.set(cluster, saved);
+    const files = cluster.files.filter(item => !saved.has(item.file.path));
+    const attempt = retry && cluster.task ? {
+      files,
+      totalBytes: files.reduce((sum, item) => sum + item.patchBytes, 0),
+      task: { ...cluster.task, primaryPaths: files.map(item => item.file.path) },
+    } : cluster;
+    if (files.length) {
+      try {
+        const missing = await reviewCluster(attempt, batch, signal, saved, retry);
+        if (missing.length && cluster.task) throw omittedError(missing.map(item => item.file.path));
+        omittedPaths.push(...missing.map(item => item.file.path));
+      } finally {
+        if (cluster.task) emit({ type: "engine_task_done", engineId: engine.id, taskId: cluster.task.id });
+      }
+    }
+    if (cluster.task) {
+      // Publish only complete batches as evidence, independently of the event consumer.
+      for (const [path, result] of saved) taskResults.set(path, new Map([[engine.id, result]]));
+    }
+    return [...saved.values()];
+  });
+
+  if (omittedPaths.length) throw omittedError(omittedPaths);
+  return results.flat();
+
+  async function reviewCluster(
+    cluster: HolisticCluster,
+    batch: number,
+    signal: AbortSignal,
+    fileResults: Map<string, EngineReviewResult>,
+    retry = false,
+  ) {
     const clusterPaths = cluster.files.map((f) => f.file.path);
 
     emit({
       type: "engine_progress",
       engineId: engine.id,
       engineName: engine.name,
-      clusterIndex: cIdx + 1,
+      clusterIndex: batch,
       totalClusters: clusters.length,
       totalFiles: dirtyFiles.length,
       paths: clusterPaths,
       ...(cluster.task ? { taskId: cluster.task.id, contextPaths: cluster.task.contextPaths, dependsOn: cluster.task.dependsOn } : {}),
-      message: `Reviewing cluster ${cIdx + 1}/${clusters.length} (${clusterPaths.length} files)`,
+      message: retry
+        ? `Retrying ${clusterPaths.length} unfinished files in cluster ${batch}/${clusters.length}`
+        : `Reviewing cluster ${batch}/${clusters.length} (${clusterPaths.length} files)`,
     });
 
     const clusterStart = Date.now();
     const parser = new NdjsonFindingStreamParser();
     const findingsByPath = new Map<string, ReviewHunkItem[]>();
-    const finalizedPaths = new Set<string>();
     let parsedEventCount = 0;
     let currentModel = startedModel;
 
@@ -336,8 +391,8 @@ export async function runHolisticEngineClusters(options: {
       summary?: string,
       riskHint?: string,
     ) => {
-      if (finalizedPaths.has(item.file.path)) return;
-      finalizedPaths.add(item.file.path);
+      if (fileResults.has(item.file.path)) return;
+      throwIfAborted(signal);
       const findings = findingsByPath.get(item.file.path) ?? [];
       const result: EngineReviewResult = {
         engineId: engine.id,
@@ -357,7 +412,7 @@ export async function runHolisticEngineClusters(options: {
         promptHash: engineCacheFields(config, engine, promptHash).promptHash,
         result,
       });
-      fileResults.push(result);
+      fileResults.set(item.file.path, result);
       emit({
         type: "engine_file_done",
         engineId: engine.id,
@@ -369,12 +424,13 @@ export async function runHolisticEngineClusters(options: {
 
     const handleParsedEvents = (events: ReturnType<NdjsonFindingStreamParser["push"]>) => {
       for (const ev of events) {
+        if (signal.aborted) return;
         if (ev.type === "finding" || ev.type === "file_reviewed" || ev.type === "summary") {
           parsedEventCount += 1;
         }
         if (ev.type === "finding") {
           const matched = matchClusterFile(ev.path, cluster.files, Boolean(cluster.task));
-          if (!matched) continue;
+          if (!matched || fileResults.has(matched.file.path)) continue;
           const snapped = normalizeSnappedFinding(matched, ev);
           const list = findingsByPath.get(matched.file.path) ?? [];
           list.push(snapped);
@@ -398,19 +454,17 @@ export async function runHolisticEngineClusters(options: {
     const originalPrompt = buildHolisticClusterPrompt(mrMeta, cluster);
     let userPrompt = originalPrompt;
     if (cluster.task && options.plan) {
-      const taskResults = options.resultsByPath && new Map(
-        [...options.resultsByPath].map(([file, results]) =>
-          [file, new Map([...results].filter(([id]) => id === engine.id))]),
-      );
       const reviewTask = await withSnapshotEvidence(
         { repoDir, headSha: mrMeta.headSha, signal },
         taskEvidence(cluster.task, options.plan, clusterPaths, mrMeta.files, taskResults),
       );
       userPrompt = JSON.stringify({ ...JSON.parse(originalPrompt), reviewTask });
     }
+    throwIfAborted(signal);
     const response = await invokeReviewEngine({
       reviewStage: "review",
-      reviewScope: { path: clusterPaths[0], count: clusterPaths.length, batch: cIdx + 1, batches: clusters.length },
+      reviewPaths: clusterPaths,
+      reviewScope: { path: clusterPaths[0], count: clusterPaths.length, batch, batches: clusters.length },
       engine,
       config,
       secrets,
@@ -439,7 +493,7 @@ export async function runHolisticEngineClusters(options: {
       fetchOverride,
     });
     currentModel = response.model;
-    for (const res of fileResults) {
+    for (const res of fileResults.values()) {
       if (!res.model) res.model = currentModel;
     }
 
@@ -447,22 +501,23 @@ export async function runHolisticEngineClusters(options: {
     throwIfAborted(signal);
     if (cluster.files.length > 0 && parsedEventCount === 0) {
       throw new Error(
-        `Engine "${engine.name}" (${currentModel || engine.id}) emitted 0 structured review events for cluster ${cIdx + 1}/${clusters.length}`,
+        `Engine "${engine.name}" (${currentModel || engine.id}) emitted 0 structured review events for cluster ${batch}/${clusters.length}`,
       );
     }
+    const missing: ReviewableMrFile[] = [];
     for (const item of cluster.files) {
-      if (finalizedPaths.has(item.file.path)) continue;
+      if (fileResults.has(item.file.path)) continue;
       if (findingsByPath.get(item.file.path)?.length) {
         finalizeFile(item);
       } else {
-        omittedPaths.push(item.file.path);
+        missing.push(item);
       }
     }
+    return missing;
   }
 
-  if (omittedPaths.length > 0) {
+  function omittedError(omittedPaths: string[]) {
     const examples = omittedPaths.slice(0, 5).join(", ");
-    throw new Error(`Engine "${engine.name}" omitted review results for ${omittedPaths.length} files: ${examples}`);
+    return new OmittedReviewFilesError(`Engine "${engine.name}" omitted review results for ${omittedPaths.length} files: ${examples}`);
   }
-  return fileResults;
 }

@@ -538,7 +538,7 @@ export class MrReviewRepo {
   getMrReviewProgress(mrKey: string, headSha?: string): MrReviewProgress | null {
     const row = this.db
       .prepare(
-        `SELECT mr_key, head_sha, status, total_files, reviewed_paths_json, updated_at
+        `SELECT mr_key, head_sha, status, total_files, reviewed_paths_json, updated_at, risk_review, stop_reason, pending_paths_json
          FROM mr_review_progress
          WHERE mr_key = ?`,
       )
@@ -557,13 +557,16 @@ export class MrReviewRepo {
     this.db
       .prepare(
         `INSERT INTO mr_review_progress (
-           mr_key, head_sha, status, total_files, reviewed_paths_json, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?)
+           mr_key, head_sha, status, total_files, reviewed_paths_json, updated_at, risk_review, stop_reason, pending_paths_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(mr_key) DO UPDATE SET
            head_sha = excluded.head_sha,
            status = excluded.status,
            total_files = excluded.total_files,
            reviewed_paths_json = excluded.reviewed_paths_json,
+           risk_review = excluded.risk_review,
+           stop_reason = excluded.stop_reason,
+           pending_paths_json = excluded.pending_paths_json,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -573,6 +576,9 @@ export class MrReviewRepo {
         progress.totalFiles,
         JSON.stringify(uniquePaths),
         updatedAt,
+        progress.riskReview ? 1 : 0,
+        progress.reason ?? null,
+        progress.pendingPaths?.length ? JSON.stringify([...new Set(progress.pendingPaths)]) : null,
       );
   }
 

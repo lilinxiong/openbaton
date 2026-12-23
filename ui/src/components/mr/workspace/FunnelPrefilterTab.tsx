@@ -8,6 +8,7 @@ type FunnelInspectionResult = ReturnType<typeof computeFunnelInspection>;
 
 export interface FunnelPrefilterTabProps {
   t: TranslateFn;
+  rulesOnly?: boolean;
   l0Filtered: number;
   l1Filtered: number;
   funnelInspection: FunnelInspectionResult;
@@ -18,6 +19,7 @@ export interface FunnelPrefilterTabProps {
 
 export function FunnelPrefilterTab({
   t,
+  rulesOnly,
   l0Filtered,
   l1Filtered,
   funnelInspection,
@@ -52,7 +54,7 @@ export function FunnelPrefilterTab({
         )}
       </div>
 
-      <div class="mr-funnel-prefilter-section">
+      {!rulesOnly && <div class="mr-funnel-prefilter-section">
         <div class="mr-funnel-prefilter-head">
           <span class="mr-funnel-prefilter-title">{t("mrFunnelPrefilterAiTitle")}</span>
           <span class="badge mono">-{l1Filtered}</span>
@@ -168,14 +170,14 @@ export function FunnelPrefilterTab({
             </button>
           </div>
         )}
-      </div>
+      </div>}
 
       <div class="mr-funnel-inspector-chips">
         <span class="badge mono">{t("mrFunnelFilteredTotal", { count: l0Filtered + l1Filtered })}</span>
       </div>
 
       <div class="mr-funnel-inspector-footer">
-        {funnelInspection.l1Files.length > 0 && (
+        {!rulesOnly && funnelInspection.l1Files.length > 0 && (
           <button
             type="button"
             id="btn-funnel-filter-only-l1"
@@ -188,7 +190,7 @@ export function FunnelPrefilterTab({
         <button
           type="button"
           class="btn btn-sm"
-          onClick={() => onApplySidebarStageFilter("prefilter")}
+          onClick={() => onApplySidebarStageFilter(rulesOnly ? "l0" : "prefilter")}
         >
           {t("mrFunnelFilterSidebarPrefilter")}
         </button>

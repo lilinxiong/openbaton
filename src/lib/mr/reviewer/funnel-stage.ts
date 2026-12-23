@@ -23,6 +23,7 @@ export async function* runMrFunnelStage(params: {
   options: ReviewMrOptions;
   funnelConfig?: MrFunnelConfig;
   timeoutMs: number;
+  onReviewables: (files: readonly ReviewableMrFile[]) => void;
   emitEvent: (event: ReviewStreamEvent) => Promise<void>;
 }): AsyncGenerator<ReviewStreamEvent, MrFunnelStageResult, void> {
   const { options, timeoutMs, emitEvent } = params;
@@ -126,7 +127,12 @@ export async function* runMrFunnelStage(params: {
 
   const rawL1ProviderId = funnelConfig.l1_provider_id?.trim();
 
-  if (!funnelConfig.l1_enabled) {
+  const riskReview = options.riskReview === true;
+  if (riskReview) {
+    l1Status = "skipped";
+    l1Reason = "Risk review uses its own initial assessment";
+    l1InputCount = 0;
+  } else if (!funnelConfig.l1_enabled) {
     if (!options.resume && !options.retryPlanner && options.store) {
       options.store.deleteFileTriages({
         canonicalUrl: options.canonicalUrl,
@@ -369,7 +375,8 @@ export async function* runMrFunnelStage(params: {
     }
   }
 
-  if (options.retryPlanner && funnelConfig.l1_enabled && postL0Reviewables.length &&
+  params.onReviewables(reviewables);
+  if (!riskReview && options.retryPlanner && funnelConfig.l1_enabled && postL0Reviewables.length &&
       (l1Status !== "completed" || l1CachedCount !== postL0Reviewables.length)) {
     const error = l1Reason || "Pre-filter cache unavailable. Use Update review to refresh it.";
     const event: ReviewStreamEvent = { type: "planner_error", error };
@@ -377,7 +384,9 @@ export async function* runMrFunnelStage(params: {
     yield event;
     throw new Error(error);
   }
-  const plan = yield* runPlannerStage({ options, funnelConfig, reviewables, triages: [...l0Triages, ...l1Triages], emitEvent });
+  const plan = riskReview ? undefined : yield* runPlannerStage({
+    options, funnelConfig, reviewables, triages: [...l0Triages, ...l1Triages], emitEvent,
+  });
   const l2StartEv: ReviewStreamEvent = {
     type: "funnel_stage",
     stage: "l2_start",

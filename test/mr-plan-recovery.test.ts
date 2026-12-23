@@ -99,3 +99,73 @@ test("distinguishes invocation failures from planner validation and incremental 
   expect(plan.tasks).toHaveLength(2);
   expect(diagnostics.map(event => event.kind)).toEqual(["incremental-fallback", "missing-dependencies", "duplicate-primary"]);
 });
+
+test("repairs isolated omissions in one call after validating the original DAG", async () => {
+  const build = "srcs/common/livecommon/infra/glue/hybrid/jsb-live-roomhalf/BUILD.bazel";
+  const paths = [...Array.from({ length: 282 }, (_, i) => `file-${i}.kt`), build];
+  const input = paths.map(path => ({ path, estimatedTokens: 1, fingerprint: path }));
+  const caller = { ...second, primaryPaths: [paths[281]], contextPaths: [build] };
+  const contract = { ...first, primaryPaths: paths.slice(0, 281), dependsOn: [] };
+  let calls = 0;
+  const diagnostics: PlannerDiagnostic[] = [];
+  const options: PlannerOptions = {
+    ...defaults, files: input, onDiagnostic: event => diagnostics.push(event),
+    invoke: async () => { calls++; return { tasks: [caller, contract] }; },
+  };
+  const plan = await runReviewPlanner(options);
+  expect(calls).toBe(1);
+  expect(diagnostics.map(event => event.kind)).toEqual(["missing-primary"]);
+  expect(plan.tasks.flatMap(task => task.primaryPaths).sort()).toEqual([...paths].sort());
+  expect(plan.tasks.at(-1)?.primaryPaths).toEqual([build]);
+  expect(plan.tasks.at(-2)?.dependsOn).toEqual(plan.tasks.slice(0, -2).map(task => task.id).sort());
+  expect(plan.tasks.at(-2)?.contextPaths).toEqual([build]);
+  const cached = { ...plan, tasks: plan.tasks.slice(0, -1) };
+  await expect(runReviewPlanner({ ...options, cache: { get: () => cached, set: () => {} } })).rejects.toThrow("omitted");
+  await expect(runReviewPlanner({ ...options, recoverDraft: false })).rejects.toThrow("omitted");
+  const run = (tasks: unknown[]) => runReviewPlanner({ ...options, invoke: async () => ({ tasks }) });
+  await expect(run([])).rejects.toThrow("omitted");
+  await expect(run([{ ...contract, primaryPaths: paths.slice(0, -4) }])).rejects.toThrow("omitted");
+  await expect(run([contract, { ...caller, dependsOn: ["absent"] }])).rejects.toThrow("unknown dependency");
+  await expect(run([{ ...contract, dependsOn: [caller.id] }, caller])).rejects.toThrow("cycle");
+  const repaired = await run([contract]);
+  expect(repaired.tasks.slice(-2).map(task => task.primaryPaths)).toEqual([[paths[281]], [build]]);
+});
+
+test("resolves one stray @ only for known dependencies without overriding exact IDs or hiding cycles", async () => {
+  const contract = { ...first, id: "T07", primaryPaths: ["a.ts"], dependsOn: [] };
+  const other = { ...contract, id: "T08", primaryPaths: ["b.ts"] };
+  const caller = { ...second, primaryPaths: ["c.ts"], dependsOn: ["@T07"] };
+  const run = (tasks: unknown[], recoverDraft = true) => runReviewPlanner({
+    ...defaults, recoverDraft, invoke: async () => ({ tasks }),
+  });
+  const plan = await run([caller, contract, other]);
+  expect(plan.tasks.find(t => t.primaryPaths.includes("c.ts"))?.dependsOn).toEqual([plan.tasks[0].id]);
+  const exact = await run([caller, contract, { ...other, id: "@T07" }]);
+  expect(exact.tasks[2].dependsOn).toEqual([exact.tasks[1].id]);
+  await expect(run([caller, contract, other], false)).rejects.toThrow("unknown dependency");
+  await expect(run([{ ...caller, dependsOn: ["@@T07"] }, contract, other])).rejects.toThrow("unknown dependency");
+  await expect(run([caller, { ...contract, dependsOn: ["second"] }, other])).rejects.toThrow("cycle");
+});
+
+test("maps file dependencies only to a unique original primary owner in a fresh draft", async () => {
+  const contract = { ...first, id: "T67", dependsOn: [] };
+  const caller = { ...second, primaryPaths: ["@file3"], dependsOn: ["@file1", "@file2"] };
+  const run = (tasks: unknown[], recoverDraft = true) => runReviewPlanner({
+    ...defaults, contextFiles: ["external.ts"], recoverDraft, invoke: async () => ({ tasks }),
+  });
+  const plan = await run([caller, contract]);
+  expect(plan.tasks[1].dependsOn).toEqual([plan.tasks[0].id]);
+  const single = { ...contract, primaryPaths: ["@file1"] };
+  const exact = { ...contract, id: "@file1", primaryPaths: ["@file2"] };
+  const dependent = { ...caller, dependsOn: ["@file1"] };
+  const resolved = await run([dependent, single, exact]);
+  expect(resolved.tasks[2].dependsOn).toEqual([resolved.tasks[1].id]);
+  await expect(run([caller, contract], false)).rejects.toThrow("unknown dependency");
+  await expect(run([contract, { ...caller, primaryPaths: ["@file1", "@file3"] }])).rejects.toThrow("Ambiguous");
+  await expect(run([dependent, single, { ...exact, id: "file1" }])).rejects.toThrow("Ambiguous");
+  await expect(run([contract, { ...caller, dependsOn: ["@file3"] }])).rejects.toThrow("cycle");
+  await expect(run([{ ...contract, dependsOn: ["@file3"] }, caller])).rejects.toThrow("cycle");
+  for (const id of ["@file4", "@file999"]) {
+    await expect(run([contract, { ...caller, dependsOn: [id] }])).rejects.toThrow("unknown dependency");
+  }
+});

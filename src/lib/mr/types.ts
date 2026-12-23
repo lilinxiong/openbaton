@@ -147,6 +147,15 @@ export interface MrFunnelConfig {
 }
 
 export interface EngineReviewContextMeta {
+  /** Only incomplete risk verification rows carry evidence for explicit resume. */
+  riskCheckpoint?: {
+    headSha: string;
+    baseSha: string;
+    priority: "high" | "medium" | "low";
+    summary: string;
+    facts: string[];
+    symbols: string[];
+  };
   mode: string;
   complete: boolean;
   truncated?: boolean;
@@ -295,6 +304,9 @@ export type MrReviewProgressStatus =
   | "completed";
 
 export interface MrReviewProgress {
+  riskReview?: true;
+  reason?: "deadline" | "needs_verification";
+  pendingPaths?: string[];
   status: MrReviewProgressStatus;
   headSha: string;
   totalFiles: number;

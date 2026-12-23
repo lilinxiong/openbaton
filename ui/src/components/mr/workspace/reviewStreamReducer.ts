@@ -36,13 +36,21 @@ export function applyMrReviewStreamEvent(
     store.tokenSpeeds.value = nextTokenSpeeds(store.tokenSpeeds.peek(), ev);
     return;
   }
-  if (ev.type === "engine_retry") {
-    store.tokenSpeeds.value = store.tokenSpeeds.peek().filter(sample => sample.stage !== "review" || sample.engineId !== ev.engineId);
+  if (ev.type === "engine_retry" || ev.type === "engine_done" || ev.type === "engine_error" || ev.type === "engine_skipped") {
+    store.tokenSpeeds.value = finishTokenSpeeds(store.tokenSpeeds.peek(), "review", ev.engineId);
   }
   if (ev.type === "done" || ev.type === "error" || ev.type === "cancelled") {
     store.tokenSpeeds.value = finishTokenSpeeds(store.tokenSpeeds.peek());
   }
   switch (ev.type) {
+    case "risk_progress": {
+      const session = store.mrReviewSession.peek();
+      if (session?.scope === "mr" && session.running) {
+        store.mrReviewSession.value = { ...session, riskReview: true, riskProgress: ev };
+      }
+      return;
+    }
+
     case "funnel_stage":
       applyFunnelStageEvent(store, ev);
       return;
@@ -56,7 +64,7 @@ export function applyMrReviewStreamEvent(
           ...sess,
           engines: {
             ...sess.engines,
-            [ev.engineId]: { ...existing, status: "pending", error: undefined, retryPending: false, retryError: undefined },
+            [ev.engineId]: { ...existing, status: "pending", currentPath: undefined, clusterIndex: undefined, error: undefined, retryPending: false, retryError: undefined },
           },
         };
         const next = { ...store.reviewsByPath.peek() };
@@ -160,14 +168,29 @@ export function applyMrReviewStreamEvent(
             status: "running",
             currentPath:
               ev.path ?? ev.currentPath ?? firstClusterPath ?? existing.currentPath,
-            clusterIndex: ev.clusterIndex ?? existing.clusterIndex,
+            clusterIndex: ev.clusterIndex === undefined ? existing.clusterIndex : Math.max(existing.clusterIndex ?? 0, ev.clusterIndex),
             totalClusters: ev.totalClusters ?? existing.totalClusters,
-            doneFiles: existing.roundTotalFiles !== undefined ? existing.doneFiles : ev.done ?? existing.doneFiles,
+            doneFiles: existing.roundTotalFiles !== undefined || ev.done === undefined
+              ? existing.doneFiles : Math.max(existing.doneFiles ?? 0, ev.done),
             totalFiles: existing.roundTotalFiles !== undefined ? existing.totalFiles : ev.total ?? existing.totalFiles,
             findingsCount: ev.findingsCount ?? existing.findingsCount,
             message: ev.message ?? existing.message,
           },
         },
+      };
+      return;
+    }
+
+    case "engine_task_done": {
+      const sess = store.mrReviewSession.peek();
+      const engine = sess?.engines[ev.engineId];
+      const planner = store.reviewPlan.peek();
+      if (!sess || !engine || planner?.type !== "planner_done") return;
+      const remaining = planner.active[ev.engineId]?.[0];
+      const currentPath = remaining && planner.plan.tasks.find(task => task.id === remaining)?.primaryPaths[0];
+      store.mrReviewSession.value = {
+        ...sess,
+        engines: { ...sess.engines, [ev.engineId]: { ...engine, currentPath } },
       };
       return;
     }
@@ -638,7 +661,11 @@ export function applyMrReviewStreamEvent(
 
         if (sess?.scope === "mr" && snap) {
           if (ev.progress) {
-            store.reviewProgress.value = ev.progress;
+            store.reviewProgress.value = {
+              ...ev.progress,
+              riskReview: ev.progress.riskReview ?? sess.riskReview,
+              reason: ev.reason ?? ev.progress.reason,
+            };
           } else {
             const prevProg = store.reviewProgress.peek();
             const reviewedPaths =
@@ -647,6 +674,8 @@ export function applyMrReviewStreamEvent(
               ev.totalFiles ?? prevProg?.totalFiles ?? sess.totalFiles;
             store.reviewProgress.value = {
               status: "cancelled",
+              riskReview: sess.riskReview,
+              reason: ev.reason,
               headSha: snap.head.sha,
               totalFiles,
               reviewedPaths,

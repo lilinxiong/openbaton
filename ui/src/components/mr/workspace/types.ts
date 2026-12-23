@@ -96,6 +96,8 @@ export interface SynthesisPendingConfirmation {
 }
 
 export interface MrReviewSessionState {
+  riskReview?: true;
+  riskProgress?: import("../../../types/mr-stream.js").RiskProgress;
   reviewId?: string;
   headSha?: string;
   scope: "mr" | "file";

@@ -96,6 +96,7 @@ export function createClaudeRunner(startQuery: ClaudeQuery = query): AgentRunner
             request.trace?.event("turn.end", { status: "completed" });
           }
           if (event.type === "content_block_start" && event.content_block.type === "thinking") reportPhase("reasoning");
+          if (event.type === "content_block_stop") request.onTextBlockEnd?.();
           if (event.type === "content_block_delta") {
             const delta = event.delta;
             if (delta.type === "thinking_delta") reportPhase("reasoning");

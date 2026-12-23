@@ -243,6 +243,9 @@ baton mr [url] [--browser PATH] [--port PORT] [--foreground] [--server-only] [--
 baton ui --tab mr --mr <url>
 ```
 
+- **Risk review.** New whole-MR reviews in the web workspace default to this mode when the selected review and synthesis engines use API keys. Use the header toggle to run the classic workflow. Existing checkpoints keep their original workflow.
+  Local rules filter the diff first. The review engines then inspect related patches together without tools. When an agent runtime is configured, a tool-free pass first checks the available evidence within one third of the group’s time budget. Only unresolved questions go to the agent, which can use read-only snapshot tools such as `collect_evidence`. Both passes check cited lines against the original diff. Synthesis groups candidate findings by topic and checks their IDs. This mode skips the separate AI prefilter and planner requests.
+  The time budget starts at the review request and includes queueing and retries. It is 10 minutes normally and 15 minutes for at least 100 files, 3,000 changed lines, or 500 KiB of patches. The last 20% is reserved for synthesis. On expiry, saved results remain available for manual resume. Check outstanding questions and uncovered files before relying on a review. Incomplete runs do not advance the successful review baseline.
 - **GitLab & GitHub workspace:** works with GitLab MRs (`gitlab.com` and
   self-hosted instances) and GitHub PRs (`github.com` and GitHub Enterprise),
   featuring progressive NDJSON loading, optional local git matching (exact
@@ -323,6 +326,18 @@ OpenBaton shows output speed in tok/s during AI pre-filtering, planning, deep re
 The planning panel also shows the current phase, elapsed time, time since the last response, output character count and an indeterminate progress bar. You can cancel manually. OpenBaton imposes no idle or total planning deadline. If planning fails, choose **Retry planning** in the review funnel to reuse the pre-filter cache and continue deep review. If the cache is incomplete or outdated, choose **Update review** first.
 
 In MR settings, enable L1 triage and review planning. Select the lightweight extraction model and the planning provider/model separately. L1 reads all patch segments for uncached files and keeps uncertain files for deep review. The planner groups related changes by contract, callers, priority and dependencies. L2 and synthesis share the resulting batches. Updates reuse eligible file results. Unchanged callers supply context for regressions introduced by changed lines.
+
+Each planned batch covers at most eight primary files. When splitting a large task, OpenBaton groups symbols with callers identified by L1. Independent deep review batches run concurrently within the provider limit once their dependencies are satisfied. The plan shows all active batches. The first review after this upgrade regenerates older plans.
+
+If a new plan omits up to three files and at most 5% of the requested files, OpenBaton schedules each missing file separately. Coverage and dependency checks still apply.
+
+A failed batch does not block independent work. After running the ready batches, OpenBaton retries unfinished files from eligible failed batches once. Dependent batches wait for all their prerequisites to succeed. Any remaining failures and blocked batches are reported together.
+
+The review page also shows an active review of the same commit started by another local process sharing the Baton data directory. It refreshes saved results when that review ends. Only one full review can run per MR at a time.
+
+Deep review follows related calls across a batch and saves results per file. Within one process, later batches can reuse relevant source lines, paths and line numbers from successful queries on the same MR, repository, base and head commits. Each request adds up to 14 lines and 4 KiB of evidence. The model still checks the current changes.
+
+Review agents start with the assigned changes and supporting evidence. OpenBaton suggests module paths, shares committed file contents across line ranges, and groups compatible repository-wide literal searches over a 250 ms window. A single unscoped literal query also waits for that window. Identical read-only Git queries can share results within the same process, MR, repository and revision pair. Complete, valid per-file results can be saved before the agent finishes. Resuming reuses eligible results and revisits unfinished files. Codex can continue after its built-in resource or template listing returns an empty list for a no-argument request. When the isolated Codex SDK rejects an unsupported call before execution, the model can correct its request. The rejected call appears in Trace and contributes no review results. Actual MCP operations must still use the approved server and tools.
 
 Set **Maximum concurrent requests** (`max_concurrency`, default 3) under Providers. Processes sharing a Baton home share a limit per provider ID across models, MRs, review stages, probes, model discovery, balance and quota requests. With Kimi set to 5 and MiMo to 3, Kimi can run five calls while MiMo runs three. An agent occupies one slot for its entire invocation, including its tool calls. Queued requests can be cancelled. Lowering the limit lets existing calls finish.
 

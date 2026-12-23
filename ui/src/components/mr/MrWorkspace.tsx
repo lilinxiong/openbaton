@@ -19,6 +19,7 @@ import type {
   MrWorkspaceProps,
   SynthesisPendingConfirmation,
 } from "./workspace/types";
+import { useExternalReview } from "./workspace/useExternalReview";
 import { useMrLoader } from "./workspace/useMrLoader";
 import { useMrPersistence } from "./workspace/useMrPersistence";
 import { retryMrEngine } from "./workspace/retryMrEngine";
@@ -69,6 +70,7 @@ export function MrWorkspace({
   });
 
   const reviewStream = useMrReviewStream(store, token);
+  useExternalReview(store, token, isTabActive);
 
   const loader = useMrLoader({
     store,
@@ -215,7 +217,7 @@ export function MrWorkspace({
   const mrReviewSession = store.mrReviewSession.value;
   const pendingSynthConfirm = mrReviewSession?.synthesisPendingConfirmation ?? null;
   const showSynthConfirmModal = Boolean(
-    pendingSynthConfirm && !pendingSynthConfirm.modalDismissed,
+    !store.externalReview.value && pendingSynthConfirm && !pendingSynthConfirm.modalDismissed,
   );
 
   useEffect(() => {
@@ -331,7 +333,7 @@ export function MrWorkspace({
                     focusedCommentId={store.focusedCommentId.value}
                     searchTarget={store.searchTarget.value}
                     onSearchTargetConsumed={onSearchTargetConsumed}
-                    aiEnabled={Boolean(configData?.config.enabled && enabledEngines.length > 0)}
+                    aiEnabled={Boolean(!store.externalReview.value && configData?.config.enabled && enabledEngines.length > 0)}
                     synthesizerEnabled={Boolean(configData?.config.synthesizer_enabled)}
                     diffMode={store.diffMode.value}
                     wrapLines={store.wrapLines.value}

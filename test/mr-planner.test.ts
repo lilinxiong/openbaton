@@ -248,3 +248,47 @@ test("rejects unknown, duplicate, omitted and context-only file references", asy
   await expect(plan(["@file1", "@file2"])).rejects.toThrow("omitted primary files: src/z.ts");
   await expect(plan(["@file1", "@file2", "@file3"], ["@file99"])).rejects.toThrow("unknown context file ID");
 });
+
+test("replans legacy interface buckets and enforces ownership, linked context and prerequisite bounds", async () => {
+  const contracts = Array.from({ length: 43 }, (_, i) => ({
+    path: `api/File${String(i).padStart(2, "0")}.kt`, fingerprint: String(i), estimatedTokens: 1,
+    semantic: { summary: "API", complete: true, symbols: [`Api${i}`], relations: i ? ["calls Api0()"] : ["calls Api42()"] },
+  }));
+  const paths = contracts.map(file => file.path);
+  const tasks = [{ ...firstTask, primaryPaths: paths }, { ...secondTask, contextPaths: [paths[0]] }];
+  let calls = 0;
+  const options: PlannerOptions = {
+    ...defaults, files: [...contracts, files[0]], budgetTokens: 1000,
+    invoke: async ({ prompt, systemPrompt }) => {
+      calls++;
+      expect(JSON.parse(prompt).maxPrimaryFiles).toBe(8);
+      expect(systemPrompt).toContain("investigation cost");
+      return { tasks };
+    },
+  };
+  const plan = await runReviewPlanner(options);
+  const parts = plan.tasks.slice(0, -1);
+  expect(parts).toHaveLength(6);
+  expect(parts.flatMap(task => task.primaryPaths).sort()).toEqual(paths);
+  expect(parts[0].primaryPaths).toContain(paths[42]);
+  expect(new Set(parts.map(task => task.title)).size).toBe(parts.length);
+  for (const task of parts) {
+    expect(task.primaryPaths.length).toBeLessThanOrEqual(8);
+    expect(task.contextPaths).toContain("src/interface.ts");
+    expect(task.contextPaths.length).toBeLessThanOrEqual(3);
+    expect(task.contextPaths.some(path => task.primaryPaths.includes(path))).toBe(false);
+  }
+  expect(parts[1].contextPaths).toContain(paths[0]);
+  expect(plan.tasks.at(-1)?.dependsOn).toEqual(parts.map(task => task.id).sort());
+  const legacy = {
+    ...plan, inputHash: "old", planningInput: { ...plan.planningInput!, version: "planner-v2" },
+    tasks: tasks.map(task => ({ ...task, estimatedTokens: task.primaryPaths.length })),
+  };
+  const cache = { get: () => legacy, getPrevious: () => legacy, set: () => {} };
+  expect(await runReviewPlanner({ ...options, files: [...options.files].reverse(), cache })).toEqual(plan);
+  expect(calls).toBe(2);
+  await expect(runReviewPlanner({ ...options, cache, invoke: async () => { throw new Error("offline"); } })).rejects.toThrow("offline");
+  // Even an incorrectly imported current-version row must pass the hard limit.
+  expect(await runReviewPlanner({ ...options, cache: { ...cache, get: () => ({ ...plan, tasks: legacy.tasks }) } })).toEqual(plan);
+  expect(calls).toBe(2);
+});

@@ -94,9 +94,12 @@ function buildSynthesizedSseBody(
   protocol: MrApiEngineProtocol,
   model: string,
   text: string,
+  rawResponse: string,
 ): string {
   if (protocol === "openai-compatible") {
-    return `data: ${JSON.stringify({ choices: [{ delta: { content: text }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
+    // Some compatible providers reply to streamed requests with a single JSON completion.
+    const usage = JSON.parse(rawResponse).usage;
+    return `data: ${JSON.stringify({ usage: isRecord(usage) ? usage : undefined, choices: [{ delta: { content: text }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`;
   }
   if (protocol === "gemini") {
     return `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] }, finishReason: "STOP" }] })}\n\n`;
@@ -216,7 +219,7 @@ export function createSdkFetch(params: {
           });
         }
         const extracted = extractApiResponseText(protocol, cleaned);
-        return new Response(buildSynthesizedSseBody(protocol, model, extracted), {
+        return new Response(buildSynthesizedSseBody(protocol, model, extracted, cleaned), {
           status,
           headers: { "Content-Type": "text/event-stream" },
         });

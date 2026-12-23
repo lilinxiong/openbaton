@@ -1,3 +1,5 @@
+import { riskRequest, supportsRiskReview } from "./RiskReview.js";
+import { finishReviewPlan } from "./ReviewPlanPanel";
 import { finishTokenSpeeds } from "./TokenSpeedPanel";
 import { batch } from "@preact/signals";
 import { useCallback, useMemo } from "preact/hooks";
@@ -33,6 +35,7 @@ export type { StartReviewStreamOptions } from "./prepareMrReviewStreamStart";
 
 export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   const stopActiveReviewStream = useCallback(() => {
+    store.reviewPlan.value = finishReviewPlan(store.reviewPlan.peek());
     store.tokenSpeeds.value = finishTokenSpeeds(store.tokenSpeeds.peek());
     store.refs.activeReviewSeq += 1;
     store.refs.activeReviewId = null;
@@ -125,6 +128,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
             store.refs.activeReviewId = null;
           }
           if (store.refs.activeReviewSeq !== seq) return;
+          store.reviewPlan.value = finishReviewPlan(store.reviewPlan.peek());
           store.tokenSpeeds.value = finishTokenSpeeds(store.tokenSpeeds.peek());
           batch(() => {
             const sess = store.mrReviewSession.peek();
@@ -152,12 +156,14 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
     (opts: StartReviewStreamOptions) => {
       const snap = store.snapshot.peek();
       const cfg = store.configData.peek();
-      if (!snap || !cfg) return;
+      if (!snap || !cfg || store.externalReview.peek()) return;
       const enabledEngines = cfg.engines.filter((e) => e.enabled);
       const allowPreFilterOnly = opts.scope === "mr" && isMrFunnelEnabled(cfg);
       if (enabledEngines.length === 0 && !allowPreFilterOnly) return;
 
       const prevSession = store.mrReviewSession.peek();
+      const mode = riskRequest(opts, cfg, store.riskReviewEnabled.peek(),
+        store.reviewProgress.peek(), prevSession);
       const prevReviewId = store.refs.activeReviewId ?? prevSession?.reviewId;
       if (opts.incremental && prevSession?.running && prevReviewId) {
         void cancelMrReview(token, { reviewId: prevReviewId }).catch(() => {});
@@ -172,7 +178,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
 
       const fallbackPath = opts.scope === "file" ? opts.singleFile?.path : undefined;
       const { isLoadBalance, targetSet, seenFindingKeysByEngine } =
-        prepareMrReviewStreamStart(store, snap, cfg, opts, reviewId);
+        prepareMrReviewStreamStart(store, snap, cfg, { ...opts, ...mode }, reviewId);
 
       const ctx: ReviewStreamReducerContext = {
         seq,
@@ -211,6 +217,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
               baseSha: snap.base.sha,
               headSha: snap.head.sha,
               scope: "mr" as const,
+              ...mode,
               priorityPath: opts.priorityPath ?? store.selectedPath.peek() ?? undefined,
               skipTrivialMoves: true,
               force: opts.force,
@@ -229,7 +236,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
   const startSynthesisOnly = useCallback(() => {
     const snap = store.snapshot.peek();
     const cfg = store.configData.peek();
-    if (!snap || !cfg) return;
+    if (!snap || !cfg || store.externalReview.peek()) return;
     const targetPaths = snap.files.map((f) => f.path);
     if (targetPaths.length === 0) return;
 
@@ -249,6 +256,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
     const enabledEngines = cfg.engines.filter((e) => e.enabled);
     const isLoadBalance = cfg.config.mode === "load_balance";
     const targetSet = new Set(targetPaths);
+    const riskReview = supportsRiskReview(cfg) && (prevSession?.riskReview ?? store.reviewProgress.peek()?.riskReview);
     const pending = prevSession?.synthesisPendingConfirmation;
     const synthEngId =
       pending?.synthesizerEngineId || cfg.config.synthesizer_engine_id || "";
@@ -268,6 +276,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         running: true,
         paused: false,
         cancelled: false,
+        riskReview: riskReview || undefined,
         isIncremental: prevSession?.isIncremental,
         startedWithConfigSnapshot:
           prevSession?.startedWithConfigSnapshot ?? cfg.currentReviewConfigSnapshot ?? null,
@@ -328,6 +337,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
         headSha: snap.head.sha,
         scope: "mr",
         synthesisOnly: true,
+        ...(riskReview ? { riskReview: true } : {}),
         reviewId,
         paths: targetPaths,
       },
@@ -353,7 +363,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
     (opts: { retryPlanner?: boolean; force?: boolean; resume?: boolean; incremental?: boolean; priorityPath?: string } = {}) => {
       const snap = store.snapshot.peek();
       const cfg = store.configData.peek();
-      if (!snap || !cfg) return;
+      if (!snap || !cfg || store.externalReview.peek()) return;
       const enabledIds = cfg.engines.filter((e) => e.enabled).map((e) => e.id);
       if (enabledIds.length === 0 && !isMrFunnelEnabled(cfg)) return;
 
@@ -428,6 +438,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
             nextReviewedFiles = reviewedPaths.length;
             store.reviewProgress.value = {
               status: "cancelled",
+              riskReview: sess.riskReview,
               headSha: snap.head.sha,
               totalFiles,
               reviewedPaths,
@@ -512,6 +523,7 @@ export function useMrReviewStream(store: MrWorkspaceStore, token: string) {
       }
     } else {
       startHolisticMrReview({
+        resume: true,
         force: false,
         priorityPath: store.selectedPath.peek() ?? undefined,
       });

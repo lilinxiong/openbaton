@@ -8,6 +8,7 @@ import { summarizeEngineRiskMap, syncEngineItemsIntoRiskMap } from "./reviewStre
 import type { MrSessionEngineProgress } from "./types";
 
 export interface StartReviewStreamOptions {
+  riskReview?: true;
   scope: "mr" | "file";
   targetPaths: string[];
   singleFile?: MrFileDiff;
@@ -86,6 +87,7 @@ export function prepareMrReviewStreamStart(
       prevProgress &&
       prevProgress.headSha === snap.head.sha,
   );
+  const pendingPaths = new Set(opts.riskReview && hasMatchingProgress ? prevProgress?.pendingPaths : []);
   const resumedPathSet = new Set<string>(
     hasMatchingProgress && prevProgress ? prevProgress.reviewedPaths : [],
   );
@@ -152,6 +154,7 @@ export function prepareMrReviewStreamStart(
     store.summaryDismissed.value = false;
     store.infoNotice.value = null;
     if (opts.scope === "mr") {
+      store.interruptedTraceId.value = undefined;
       store.reviewPlan.value = null;
       store.funnelProgress.value = null;
       if (isFullForceReset) {
@@ -166,6 +169,8 @@ export function prepareMrReviewStreamStart(
         if (hasMatchingProgress && prevProgress) {
           store.reviewProgress.value = {
             ...prevProgress,
+            reason: undefined,
+            pendingPaths: undefined,
             status: "in_progress",
             totalFiles: initialTotalFiles,
             remainingCount: Math.max(0, initialTotalFiles - prevProgress.reviewedPaths.length),
@@ -174,6 +179,7 @@ export function prepareMrReviewStreamStart(
         } else {
           store.reviewProgress.value = {
             status: "in_progress",
+            riskReview: opts.riskReview,
             headSha: snap.head.sha,
             totalFiles: initialTotalFiles,
             reviewedPaths: [],
@@ -187,6 +193,7 @@ export function prepareMrReviewStreamStart(
       reviewId,
       headSha: snap.head.sha,
       scope: opts.scope,
+      riskReview: opts.riskReview,
       currentFilePath: opts.singleFile?.path,
       running: true,
       paused: false,
@@ -222,6 +229,7 @@ export function prepareMrReviewStreamStart(
           clearAllSynthesis && existing?.synthesis !== null && existing?.synthesis !== undefined,
         );
         const covered =
+          !pendingPaths.has(p) &&
           !opts.force &&
           !opts.forceSynthesis &&
           !hasInvalidatedEngine &&

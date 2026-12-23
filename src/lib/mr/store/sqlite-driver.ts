@@ -97,3 +97,54 @@ export function runInTransaction<T>(db: SqliteBackend, fn: () => T): T {
     throw error;
   }
 }
+
+function isBusy(error: unknown): boolean {
+  const sqliteError = error as { code?: string; errcode?: number };
+  return sqliteError.code === "SQLITE_BUSY" ||
+    sqliteError.code === "SQLITE_LOCKED" ||
+    sqliteError.errcode === 5 ||
+    sqliteError.errcode === 6 ||
+    /database (?:is locked|table is locked)/i.test(String(error));
+}
+
+/**
+ * Use a dedicated SQLite file per lock. Its write transaction acts as an
+ * exclusive OS-backed lock and is automatically reclaimed on process death.
+ * No transaction touches the MR database or blocks operations in other slots.
+ */
+export async function trySqliteLock(file: string, exclusive = false): Promise<SqliteBackend | undefined> {
+  const db = await openReadWriteSqlite(file);
+  try {
+    // Allow a brief read-only activity probe to finish before taking the exclusive lock.
+    db.exec(exclusive ? "PRAGMA busy_timeout = 50" : "PRAGMA busy_timeout = 0");
+    db.exec(exclusive ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE");
+    return db;
+  } catch (error) {
+    db.close();
+    if (isBusy(error)) return undefined;
+    throw error;
+  }
+}
+
+export function releaseSqliteLock(db: SqliteBackend): void {
+  try {
+    db.exec("ROLLBACK");
+  } finally {
+    db.close();
+  }
+}
+
+/** Only an exclusive transaction blocks reads on our dedicated non-WAL lock files. */
+export async function isSqliteExclusivelyLocked(file: string): Promise<boolean> {
+  const db = await openReadWriteSqlite(file);
+  try {
+    db.exec("PRAGMA busy_timeout = 0");
+    db.exec("SELECT count(*) FROM sqlite_master");
+    return false;
+  } catch (error) {
+    if (isBusy(error)) return true;
+    throw error;
+  } finally {
+    db.close();
+  }
+}

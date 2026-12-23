@@ -1,3 +1,4 @@
+import { riskCacheKey } from "./risk-cache.js";
 import { resolvePlannerPrompt } from "../planner/prompt.js";
 import crypto from "node:crypto";
 import { isRecord } from "../../../types.js";
@@ -57,6 +58,8 @@ export function engineCacheFields(
   allowUnsetPromptHash = false,
 ) {
   const runtime = engineRuntime(config, engine);
+  const riskKey = riskCacheKey(config);
+  if (riskKey) return { promptHash: sha256Hex(JSON.stringify([riskKey, promptHash, runtime])), allowUnsetPromptHash: false };
   return runtime
     ? { promptHash: sha256Hex(JSON.stringify([promptHash, runtime])), allowUnsetPromptHash: false }
     : { promptHash, allowUnsetPromptHash };

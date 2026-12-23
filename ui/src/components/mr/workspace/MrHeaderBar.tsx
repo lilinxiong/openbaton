@@ -1,4 +1,5 @@
 /** @jsxImportSource preact */
+import { RiskClock, riskCheckpointLabel, riskStage, showRiskWorkflow, supportsRiskReview } from "./RiskReview.js";
 import { batch } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import type { TranslateFn } from "../../../types";
@@ -9,6 +10,7 @@ import {
   isSameMrUrl,
   shouldShowMrUpdateReview,
 } from "./helpers";
+import { checkpointLabel, externalReviewLabel } from "./useExternalReview";
 import { MrFunnelPopover } from "./MrFunnelPopover";
 import { MrReviewDocDrawer } from "./MrReviewDocDrawer";
 import { MrSwitcherPopover } from "./MrSwitcherPopover";
@@ -67,7 +69,8 @@ export function MrHeaderBar({
   const mrReviewSession = store.mrReviewSession.value;
   const reviewProgress = store.reviewProgress.value;
   const canResumeReview = store.canResumeReview.value;
-  const reviewPlan = store.reviewPlan.value;
+  const risk = showRiskWorkflow(configData, store.riskReviewEnabled.value, mrReviewSession, reviewProgress);
+  const reviewPlan = risk ? null : store.reviewPlan.value;
   const plannerRunning = reviewPlan?.type === "planner_start";
   const plannerFailed = reviewPlan?.type === "planner_error";
   const funnelProgress = store.funnelProgress.value;
@@ -103,19 +106,27 @@ export function MrHeaderBar({
 
   const reviewableCount = funnelStats.deepCrFiles;
   const activeMrSession = mrReviewSession?.scope === "mr" ? mrReviewSession : null;
-  const isAnyReviewRunning = Boolean(mrReviewSession?.running);
+  const external = store.externalReview.value;
+  const isAnyReviewRunning = Boolean(external || mrReviewSession?.running);
+  const supported = supportsRiskReview(configData);
+  const riskEvent = activeMrSession?.running && !external ? activeMrSession.riskProgress : undefined;
+  const riskCheckpoint = !isAnyReviewRunning && riskCheckpointLabel(reviewProgress, t);
+  const checkpoint = !activeMrSession && !isAnyReviewRunning ? checkpointLabel(reviewProgress, t) : null;
+  const partial = (reviewProgress && reviewProgress.status !== "completed") ||
+    (reviewedCount > 0 && reviewedCount < reviewableCount && !reviewProgress);
   const isSingleFileRunning = Boolean(
     mrReviewSession?.running && mrReviewSession.scope === "file",
   );
   const isFunnelL1Running =
-    !plannerRunning && Boolean(activeMrSession?.running) &&
+    !risk && !plannerRunning && Boolean(activeMrSession?.running) &&
     (!funnelProgress ||
       funnelProgress.stage === "l0" ||
       funnelProgress.stage === "l1_start" ||
       funnelProgress.stage === "l1_progress");
 
   const statusPillVariant =
-    plannerFailed ? "is-error" : isFunnelL1Running || isAnyReviewRunning || activeMrSession?.synthesizing
+    riskCheckpoint ? "is-warn" : external ? "is-running" : checkpoint && reviewProgress?.status === "error" ? "is-error"
+      : checkpoint ? "is-warn" : plannerFailed ? "is-error" : isFunnelL1Running || isAnyReviewRunning || activeMrSession?.synthesizing
       ? "is-running"
       : activeMrSession?.streamError
         ? "is-error"
@@ -125,11 +136,16 @@ export function MrHeaderBar({
             ? "is-cancelled"
             : activeMrSession?.paused
               ? "is-warn"
+              : partial ? "is-warn"
               : configData?.config.enabled && (reviewedCount > 0 || activeMrSession)
                 ? "is-done"
                 : "";
 
-  const statusPillLabel = plannerFailed ? t(reviewPlan.error ? "plannerFailedStatus" : "plannerMissingPlanStatus")
+  const statusPillLabel = riskCheckpoint ? riskCheckpoint
+    : riskEvent ? riskStage(riskEvent, t)
+    : risk && activeMrSession?.running && !external ? t(activeMrSession.synthesizing ? "mrRiskSynthesis" : "mrRiskInitial")
+    : external ? externalReviewLabel(external, t) : checkpoint ? checkpoint
+    : plannerFailed ? t(reviewPlan.error ? "plannerFailedStatus" : "plannerMissingPlanStatus")
     : plannerRunning ? t("plannerRunningStatus")
     : isFunnelL1Running
     ? funnelProgress?.stage === "l1_progress" &&
@@ -177,7 +193,7 @@ export function MrHeaderBar({
                   ? `⚠ ${t("mrTopbarStatusSynthPendingConfirm")}`
                   : !configData?.config.enabled
                   ? t("mrTopbarStatusDisabled")
-                  : (activeMrSession && !activeMrSession.running) || reviewedCount > 0
+                  : !partial && ((activeMrSession && !activeMrSession.running) || reviewedCount > 0)
                     ? `✓ ${t("mrTopbarStatusDone", {
                         done: reviewedCount,
                         total: reviewableCount,
@@ -198,7 +214,7 @@ export function MrHeaderBar({
     reviewProgress && reviewProgress.remainingCount > 0
       ? reviewProgress.remainingCount
       : reviewableCount;
-  const showUpdateReview = shouldShowMrUpdateReview({
+  const showUpdateReview = !external && shouldShowMrUpdateReview({
     snapshot,
     configData,
     reviewDrift,
@@ -328,6 +344,13 @@ export function MrHeaderBar({
       </div>
 
       <div class="mr-topbar-right">
+        <label class="mr-topbar-pill" title={t(supported ? "mrRiskHint" : "mrRiskUnsupported")}>
+          <input type="checkbox" role="switch" style={{ margin: 0, accentColor: "var(--accent)" }}
+            checked={activeMrSession?.running ? Boolean(activeMrSession.riskReview) : supported && store.riskReviewEnabled.value}
+            disabled={!supported || isAnyReviewRunning}
+            onChange={e => onUpdateViewPref({ riskReview: e.currentTarget.checked })} />
+          {t("mrRiskMode")}
+        </label>
         {snapshot && (
           <>
             <div class="mr-popover-anchor">
@@ -348,6 +371,7 @@ export function MrHeaderBar({
                   <span class="mr-mini-spinner" aria-hidden="true" />
                 )}
                 <span>{statusPillLabel}</span>
+                {riskEvent && <RiskClock event={riskEvent} t={t} />}
                 <span class="mr-pill-caret">{activePopover === "status" ? "▴" : "▾"}</span>
               </button>
 
@@ -388,7 +412,7 @@ export function MrHeaderBar({
               </button>
             )}
 
-            {isAnyReviewRunning && (
+            {!external && isAnyReviewRunning && (
               <button
                 type="button"
                 id="btn-mr-cancel-review"
@@ -409,14 +433,14 @@ export function MrHeaderBar({
                     store.activePopover.value = null;
                     onStartHolisticReview({
                       force: false,
-                      resume: hasReviewedFiles,
+                      resume: true,
                       priorityPath: store.selectedPath.peek() ?? undefined,
                     });
                   }}
                 >
-                  {t("mrResumeReviewBtn", { remaining: resumeRemaining })}
+                  {t("mrResumeReviewBtn", { remaining: reviewProgress?.reason === "deadline" ? reviewProgress.remainingCount : resumeRemaining })}
                 </button>
-                {hasReviewedFiles && (
+                {(hasReviewedFiles || reviewProgress?.riskReview) && (
                   <button
                     type="button"
                     id="btn-mr-full-rereview"

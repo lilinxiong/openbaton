@@ -1,3 +1,4 @@
+import { searchRoots } from "../../agent/mcp-search.js";
 import { snapshotText, type GitSnapshot } from "../../agent/snapshot.js";
 import { formatAnnotatedPatchForPrompt } from "../context.js";
 import type { ReviewPlan, ReviewTask } from "../planner/index.js";
@@ -32,31 +33,55 @@ export function buildPlannedClusters(plan: ReviewPlan, files: readonly Reviewabl
   return clusters;
 }
 
+// Keep at least 2k characters per selected path. Extra explicit paths remain
+// addressable by name without front-loading their contents into every call.
+const evidenceBudget = 24_000;
+const maxEvidencePaths = 12;
+
 export function taskEvidence(task: ReviewTask, plan: ReviewPlan, primaryPaths: readonly string[], files: readonly MrFileDiff[], results?: ReadonlyMap<string, ReadonlyMap<string, EngineReviewResult>>) {
   const primary = new Set(primaryPaths);
   const prerequisites = plan.tasks.filter(other => task.dependsOn.includes(other.id));
-  const paths = new Set([...task.contextPaths, ...task.primaryPaths, ...prerequisites.flatMap(other => other.primaryPaths)]);
-  const related = files.filter(file => paths.has(file.path) && !primary.has(file.path));
-  const evidenceBudget = 24_000;
-  const perFile = Math.floor(evidenceBudget / Math.max(1, paths.size));
+  const paths = new Set([...task.contextPaths, ...task.primaryPaths].filter(path => !primary.has(path)));
+  // A dependency orders tasks. Only sample implicit supporting paths when
+  // the planner has not already identified specific files in that task.
+  for (const other of prerequisites) {
+    if (other.primaryPaths.some(path => paths.has(path))) continue;
+    for (const path of other.primaryPaths) {
+      if (paths.size >= 4) break;
+      if (!primary.has(path)) paths.add(path);
+    }
+  }
+  const contextPaths = [...paths];
+  const selected = contextPaths.slice(0, maxEvidencePaths);
+  const byPath = new Map(files.map(file => [file.path, file]));
+  const related = selected.flatMap(path => byPath.get(path) ?? []);
+  const perFile = Math.floor(evidenceBudget / Math.max(1, selected.length));
   return {
     id: task.id,
+    title: task.title,
+    priority: task.priority,
     reason: task.reason,
     dependsOn: task.dependsOn,
-    contextPaths: [...paths].filter(path => !primary.has(path)),
-    evidence: related.map(file => ({
-      path: file.path,
-      annotatedDiff: formatAnnotatedPatchForPrompt(file).slice(0, Math.floor(perFile / 2)),
-      priorReviews: JSON.stringify([...(results?.get(file.path)?.values() ?? [])].filter(result => !result.error)).slice(0, Math.floor(perFile / 2)),
-    })),
+    contextPaths,
+    suggestedSearchPaths: searchRoots([...primaryPaths, ...contextPaths]),
+    evidence: related.map(file => {
+      const reviews = [...(results?.get(file.path)?.values() ?? [])].filter(result => !result.error);
+      const priorReviews = JSON.stringify(reviews).slice(0, Math.floor(perFile / 2));
+      return {
+        path: file.path,
+        annotatedDiff: formatAnnotatedPatchForPrompt(file).slice(0, perFile - priorReviews.length),
+        priorReviews,
+      };
+    }),
   };
 }
 
 export async function withSnapshotEvidence(snapshot: GitSnapshot, task: ReturnType<typeof taskEvidence>) {
   const included = new Set(task.evidence.map(item => item.path));
-  const limit = Math.floor(24_000 / Math.max(1, task.contextPaths.length));
+  const selected = task.contextPaths.slice(0, maxEvidencePaths);
+  const limit = Math.floor(evidenceBudget / Math.max(1, selected.length));
   const unchanged: { path: string; source: string }[] = [];
-  for (const path of task.contextPaths) {
+  for (const path of selected) {
     if (included.has(path)) continue;
     const source = await snapshotText(snapshot, path, limit);
     if (source !== undefined) unchanged.push({ path, source });

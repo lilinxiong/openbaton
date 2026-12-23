@@ -14,7 +14,8 @@ export interface AgentRequest {
   onActivity?: () => void;
   onAgentActivity?: (phase: AgentActivityPhase) => void;
   onOutputUsage?: (outputTokens: number, reasoningTokens?: number) => void;
-  onTextDelta?: (chunk: string) => void;
+  onTextDelta?: (chunk: string, phase?: string | null) => void;
+  onTextBlockEnd?: () => void;
   onText?: (chunk: string) => void;
   maxTurns?: number;
   traceContext?: Record<string, unknown>;

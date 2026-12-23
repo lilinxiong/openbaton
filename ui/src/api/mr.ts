@@ -112,9 +112,26 @@ export function clearMrAuth(
   );
 }
 
+export interface MrReviewActivity {
+  headSha: string;
+  runId: string;
+  stage: "prefilter" | "planner" | "review" | "synthesis";
+  traceId?: string;
+  done: number;
+  total: number;
+}
+
+export async function fetchMrActivity(token: string, url: string, headSha: string, signal?: AbortSignal) {
+  const query = new URLSearchParams({ url, headSha });
+  const result = await apiFetch<{ activity: MrReviewActivity | null }>(token, `/api/mr/activity?${query}`, {
+    cache: "no-store", signal,
+  });
+  return result.activity?.headSha === headSha ? result.activity : null;
+}
+
 export function loadMr(
   token: string,
-  body: { url: string; refresh?: boolean },
+  body: { url: string; refresh?: boolean; expectedHeadSha?: string; expectedBaseSha?: string },
   signal?: AbortSignal,
 ): Promise<MrLoadResponse> {
   return apiFetch<MrLoadResponse>(token, "/api/mr/load", {
@@ -292,6 +309,7 @@ export interface StreamMrReviewRequest {
   isLfs?: boolean;
   force?: boolean;
   forceSynthesis?: boolean;
+  riskReview?: true;
   synthesisOnly?: boolean;
   incremental?: boolean;
   engineIds?: string[];

@@ -149,6 +149,7 @@ export function markPathReviewedInProgress(store: MrWorkspaceStore, filePath: st
   store.reviewProgress.value = {
     status: "in_progress",
     headSha: snap.head.sha,
+    riskReview: sess.riskReview,
     totalFiles,
     reviewedPaths,
     remainingCount: Math.max(0, totalFiles - reviewedPaths.length),
@@ -432,6 +433,7 @@ export function applyFunnelStageEvent(
         store.reviewProgress.value = {
           status: "in_progress",
           headSha: snap.head.sha,
+          riskReview: sess.riskReview,
           totalFiles,
           reviewedPaths,
           remainingCount: Math.max(0, totalFiles - reviewedPaths.length),
@@ -750,7 +752,7 @@ export function applyDoneEvent(
         synthesizing: null,
         engines,
         summary: ev.summary ?? sess.summary,
-        reviewedFiles: ev.reviewedFiles ?? sess.totalFiles,
+        reviewedFiles: ev.progress?.riskReview ? ev.progress.reviewedPaths.length : ev.reviewedFiles ?? sess.totalFiles,
         totalFiles: ev.totalFiles ?? sess.totalFiles,
       };
       const snap = store.snapshot.peek();
@@ -773,6 +775,7 @@ export function applyDoneEvent(
           store.reviewProgress.value = {
             status: "completed",
             headSha: snap.head.sha,
+            riskReview: sess.riskReview,
             totalFiles,
             reviewedPaths,
             remainingCount: 0,

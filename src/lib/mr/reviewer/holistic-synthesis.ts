@@ -28,6 +28,7 @@ import {
   normalizeSnappedFinding,
 } from "./holistic.js";
 import { buildPlannedClusters, taskEvidence, withSnapshotEvidence } from "./planned-clusters.js";
+import { runRiskSynthesis } from "./risk-synthesis.js";
 import { computeSynthesisInputsHash } from "./merge.js";
 import {
   HOLISTIC_SYNTHESIS_SYSTEM_PROMPT,
@@ -104,6 +105,7 @@ export async function* runHolisticSynthesisStage(params: {
     inputsHash: string;
   }
   const dirtySynthFiles: DirtySynthFile[] = [];
+  let riskSequence = 0;
   let cachedFiles = 0;
   let cleanFiles = 0;
 
@@ -183,7 +185,7 @@ export async function* runHolisticSynthesisStage(params: {
           .filter((it) => it.risk !== "none")
           .map((it) => {
             seq += 1;
-            const findingId = `F${seq}`;
+            const findingId = `F${options.riskReview === true ? ++riskSequence : seq}`;
             inputFindings.push({
               findingId,
               engineName: er.engineName,
@@ -218,6 +220,19 @@ export async function* runHolisticSynthesisStage(params: {
   yield startEv;
 
   try {
+    if (options.riskReview === true) {
+      for await (const event of runRiskSynthesis(params, synthesizer, dirtySynthFiles)) {
+        if (event.type === "synthesis_file_done") syntheses.push(event.result);
+        await emitEvent(event);
+        yield event;
+        if (event.type === "synthesis_error") return syntheses;
+      }
+      const done: ReviewStreamEvent = { type: "synthesis_done", results: syntheses };
+      await emitEvent(done);
+      yield done;
+      return syntheses;
+    }
+
     const dirtyItems = dirtySynthFiles.map(d => d.item);
     const synthClusters = options.reviewPlan
       ? buildPlannedClusters(options.reviewPlan, dirtyItems, options.priorityPath)

@@ -3,7 +3,7 @@ import { withProviderSlot } from "../../providers/concurrency.js";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { generateText, streamText, type JSONSchema7, type LanguageModel } from "ai";
+import { generateText, streamText, type JSONSchema7, type LanguageModel, type LanguageModelUsage } from "ai";
 import {
   resolveProviderEffectiveProxy,
   type EffectiveProxy,
@@ -79,11 +79,15 @@ function createLanguageModelForProtocol(params: {
   apiKey: string;
   model: string;
   sdkFetch: typeof fetch;
+  disableDeepSeekThinking: boolean;
 }): LanguageModel {
   const { protocol, providerName, baseUrl, apiKey, model, sdkFetch } = params;
   if (protocol === "openai-compatible") {
     const provider = createOpenAICompatible({
       name: providerName,
+      transformRequestBody: params.disableDeepSeekThinking
+        ? body => ({ ...body, thinking: { type: "disabled" } })
+        : undefined,
       baseURL: baseUrl,
       apiKey,
       fetch: sdkFetch,
@@ -267,10 +271,34 @@ async function invokeApiKeyEngineUnlocked(
     });
   }
 
-  if (options.onModelTrace) {
-    const trace = startRequestTrace(options, { model, apiKey });
-    if (trace) options.onModelTrace(trace);
+  const trace = options.onModelTrace ? startRequestTrace(options, { model, apiKey }) : undefined;
+  if (trace) options.onModelTrace(trace);
+
+  function recordUsage(usage: LanguageModelUsage) {
+    if (!trace) return;
+    // Compatible SDKs may default missing counters to zero. Only trace reported values.
+    const raw = protocol === "openai-compatible" ? usage.raw : undefined;
+    const reported = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? value : undefined;
+    const counters = {
+      input_tokens: reported(raw ? raw.prompt_tokens : usage.inputTokens),
+      cached_input_tokens: raw
+        ? reported(raw.prompt_tokens_details?.["cached_tokens"]) ?? reported(raw.prompt_cache_hit_tokens)
+        : reported(usage.inputTokenDetails?.cacheReadTokens),
+      output_tokens: reported(raw ? raw.completion_tokens : usage.outputTokens),
+      reasoning_output_tokens: reported(raw ? raw.completion_tokens_details?.["reasoning_tokens"]
+        : usage.outputTokenDetails?.reasoningTokens),
+    };
+    if (Object.values(counters).some(value => value !== undefined)) trace.event("usage", counters);
   }
+
+  const disableDeepSeekThinking =
+    ((options.fastInitialPass === true && options.reviewStage === "prefilter") ||
+      (options.fastEvidencePass === true && options.reviewStage === "review")) &&
+    options.plainModelOnly === true &&
+    protocol === "openai-compatible" &&
+    (provider ? provider.preset : engine.preset) === "deepseek" &&
+    URL.parse(baseUrl)?.origin === "https://api.deepseek.com";
   const isNdjson = options.outputMode === "ndjson";
   const wantsStream = isNdjson || Boolean(options.onTextChunk || options.onActivity);
   const outputSpec = createReviewOutputSpec(protocol, isNdjson, jsonSchema);
@@ -308,6 +336,7 @@ async function invokeApiKeyEngineUnlocked(
       apiKey,
       model,
       sdkFetch,
+      disableDeepSeekThinking,
     });
 
     try {
@@ -331,6 +360,7 @@ async function invokeApiKeyEngineUnlocked(
               options.onTextChunk?.(part.text);
             }
           } else if (part.type === "finish") {
+            recordUsage(part.totalUsage);
             const { outputTokens, outputTokenDetails } = part.totalUsage;
             if (outputTokens !== undefined) options.onOutputUsage?.(outputTokens, outputTokenDetails?.reasoningTokens);
           } else if (part.type === "error") {
@@ -358,6 +388,7 @@ async function invokeApiKeyEngineUnlocked(
         abortSignal: options.signal,
         maxRetries: 0,
       });
+      recordUsage(result.totalUsage);
       return result.text;
     } catch (error) {
       if (options.signal?.aborted || isAbortError(error)) {

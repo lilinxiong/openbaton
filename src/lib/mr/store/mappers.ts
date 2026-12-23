@@ -28,20 +28,25 @@ export function mapReviewProgressRow(row: Record<string, unknown>): MrReviewProg
     rawStatus === "completed"
       ? rawStatus
       : "error";
-  let reviewedPaths: string[] = [];
-  try {
-    const parsed = JSON.parse(String(row.reviewed_paths_json ?? "[]")) as unknown;
-    if (Array.isArray(parsed)) {
-      reviewedPaths = [...new Set(parsed.filter((p): p is string => typeof p === "string"))];
+  const reviewedPaths = progressPaths(row.reviewed_paths_json);
+  const pendingPaths = progressPaths(row.pending_paths_json);
+  function progressPaths(value: unknown): string[] {
+    try {
+      const parsed: unknown = JSON.parse(String(value ?? "[]"));
+      if (Array.isArray(parsed)) return [...new Set(parsed.filter((p): p is string => typeof p === "string"))];
+    } catch {
+      // A malformed checkpoint cannot establish coverage.
     }
-  } catch {
-    reviewedPaths = [];
+    return [];
   }
   const totalFiles = Math.max(0, Number(row.total_files) || 0);
   const remainingCount =
     status === "completed" ? 0 : Math.max(0, totalFiles - reviewedPaths.length);
   return {
     status,
+    ...(Number(row.risk_review) === 1 ? { riskReview: true as const } : {}),
+    ...(row.stop_reason === "deadline" || row.stop_reason === "needs_verification" ? { reason: row.stop_reason } : {}),
+    ...(pendingPaths.length ? { pendingPaths } : {}),
     headSha: String(row.head_sha),
     totalFiles,
     reviewedPaths,

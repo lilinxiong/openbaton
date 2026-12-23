@@ -1,7 +1,9 @@
 import { resolvePlannerPrompt } from "./prompt.js";
 import { createHash } from "node:crypto";
 
-export const PLANNER_VERSION = "planner-v2";
+export const PLANNER_VERSION = "planner-v3";
+export const MAX_PRIMARY_FILES_PER_TASK = 8;
+const MAX_SIBLING_CONTEXT = 2;
 
 export interface PlannerFile {
   path: string;
@@ -70,7 +72,7 @@ export interface PlannerOptions {
 }
 
 export interface PlannerDiagnostic {
-  kind: "missing-dependencies" | "duplicate-primary" | "validation-error" | "incremental-fallback";
+  kind: "missing-dependencies" | "normalized-dependency" | "missing-primary" | "duplicate-primary" | "validation-error" | "incremental-fallback";
   taskIndex?: number;
   field?: string;
   message: string;
@@ -92,7 +94,10 @@ export const PLANNER_SYSTEM_PROMPT = [
   "Assign every changed file to exactly one primary task. In primaryPaths, return only the short fileId values supplied in files; never reconstruct a path.",
   "In contextPaths, prefer the fileId values from files or contextFileIds. Additional paths outside the MR must be exact repository paths verified using repository tools. Never make these primary paths.",
   "Give each task a concise title and a priority score from 0 to 100, where larger values indicate greater risk and review urgency.",
-  "Always include dependsOn. Use [] when there are no prerequisites. Dependencies must form a DAG.",
+  "Always include dependsOn. Use exact task IDs only, never fileIds or extra @ prefixes. Use [] when there are no prerequisites. Dependencies must form a DAG.",
+  `Use at most ${MAX_PRIMARY_FILES_PER_TASK} primary files per task. Group by responsibility and call chain, never by file kind alone.`,
+  "Account for investigation cost beyond diff size. Separate unrelated interfaces and high-fan-out contracts by feature and caller, even for tiny diffs.",
+  "Include only directly relevant context and necessary prerequisites. Avoid a single catch-all prerequisite for independent tasks.",
   "Respect the review budget when grouping files. A single large file may occupy a task alone.",
   "Return valid JSON conforming to the supplied schema.",
 ].join("\n");
@@ -153,7 +158,10 @@ function reportPlannerError(options: PlannerOptions, kind: "validation-error" | 
   });
 }
 
-function parseDraft(value: unknown, primary: ReadonlySet<string>, context: ReadonlySet<string>): DraftTask[] {
+function parseDraft(
+  value: unknown, primary: ReadonlySet<string>, context: ReadonlySet<string>,
+  freshFileCount: number, report?: PlannerOptions["onDiagnostic"],
+): DraftTask[] {
   if (typeof value === "string") value = JSON.parse(value);
   if (!record(value) || !Array.isArray(value.tasks)) throw new Error("Invalid planner response");
   const covered = new Set<string>();
@@ -188,25 +196,72 @@ function parseDraft(value: unknown, primary: ReadonlySet<string>, context: Reado
       reason: task.reason,
     });
   }
-  if (covered.size !== primary.size) {
-    const missing = [...primary].filter(path => !covered.has(path));
-    const extra = missing.length > 3 ? ` (+${missing.length - 3} more)` : "";
-    throw new Error(`Review plan omitted primary files: ${missing.slice(0, 3).join(", ")}${extra}`);
-  }
   if (tasks.some((task) => task.dependsOn.some((id) => !ids.has(id)))) {
     throw new Error("Review task contains unknown dependency");
   }
-  return topologicalOrder(tasks);
+  const ordered = topologicalOrder(tasks);
+  if (covered.size === primary.size) return ordered;
+
+  // Bound repairs against the fresh invocation only. A large retained plan
+  // must not hide an empty or substantially incomplete incremental response.
+  const missing = [...primary].filter(path => !covered.has(path));
+  if (missing.length > Math.min(3, Math.floor(freshFileCount / 20))) {
+    const extra = missing.length > 3 ? ` (+${missing.length - 3} more)` : "";
+    throw new Error(`Review plan omitted primary files: ${missing.slice(0, 3).join(", ")}${extra}`);
+  }
+  // Dependencies were validated before adding IDs, so a dangling reference
+  // can never accidentally resolve to a generated task.
+  for (const path of missing) {
+    let id = `supplement-${hash(path).slice(0, 24)}`;
+    while (ids.has(id)) id += "-";
+    ids.add(id);
+    ordered.push({
+      id, title: `补充审阅 ${path.split("/").at(-1)}`, priority: 50,
+      primaryPaths: [path], contextPaths: [], dependsOn: [],
+      reason: "规划遗漏的变更文件，独立核查其改动及对关联代码的影响。",
+    });
+    report?.({ kind: "missing-primary", taskIndex: ordered.length, field: "primaryPaths",
+      message: `Added standalone review task for omitted primary file: ${path}` });
+  }
+  return ordered;
 }
 
-// Only recover unambiguous defects in a fresh model draft. Cached and merged plans
-// remain subject to strict validation, and missing files or dependencies are never invented.
-function recoverDraft(tasks: unknown[], report?: PlannerOptions["onDiagnostic"]): unknown[] {
+// Only recover unambiguous defects in a fresh model draft.
+function recoverDraft(
+  tasks: unknown[], retained: readonly ReviewTask[], idToPath: ReadonlyMap<string, string>,
+  report?: PlannerOptions["onDiagnostic"],
+): unknown[] {
+  const ids = new Set<string>();
+  // Index original ownership before duplicate-primary repair can mask ambiguity.
+  const primaryOwner = new Map<string, string | null>();
+  for (const task of [...retained, ...tasks]) {
+    if (!record(task) || typeof task.id !== "string") continue;
+    ids.add(task.id);
+    if (!strings(task.primaryPaths)) continue;
+    for (const path of task.primaryPaths) primaryOwner.set(path, primaryOwner.has(path) ? null : task.id);
+  }
   const owners = new Set<string>();
   return tasks.map((task, index) => {
     if (!record(task) || !strings(task.primaryPaths) || !strings(task.contextPaths)) return task;
     const taskIndex = index + 1;
-    const dependencies = task.dependsOn === undefined ? [] : task.dependsOn;
+    let dependencies = task.dependsOn === undefined ? [] : task.dependsOn;
+    if (strings(dependencies)) {
+      dependencies = dependencies.map(id => {
+        if (ids.has(id) || !id.startsWith("@")) return id;
+        let target = ids.has(id.slice(1)) ? id.slice(1) : undefined;
+        if (/^@file\d+$/.test(id)) {
+          const path = idToPath.get(id);
+          const owner = path === undefined ? undefined : primaryOwner.get(path);
+          if (owner === null || (owner && target && owner !== target)) {
+            throw new TaskValidationError(taskIndex, "dependsOn", `Ambiguous file dependency: ${id}`);
+          }
+          target = owner;
+        }
+        if (!target) return id;
+        report?.({ kind: "normalized-dependency", taskIndex, field: "dependsOn", message: `Resolved ${id} to ${target}` });
+        return target;
+      });
+    }
     if (task.dependsOn === undefined) report?.({ kind: "missing-dependencies", taskIndex, field: "dependsOn", message: "Defaulted omitted dependsOn to an empty array" });
     // Duplicates within one task are still rejected as malformed input.
     if (new Set(task.primaryPaths).size !== task.primaryPaths.length) return task;
@@ -246,7 +301,7 @@ export function splitReviewPaths(
   for (const path of paths) {
     const cost = estimatedTokens(path);
     if (!Number.isFinite(cost) || cost < 0) throw new Error(`Invalid estimated tokens for ${path}`);
-    if (current.length && total + cost > budgetTokens) {
+    if (current.length && (current.length >= MAX_PRIMARY_FILES_PER_TASK || total + cost > budgetTokens)) {
       groups.push(current);
       current = [];
       total = 0;
@@ -258,25 +313,66 @@ export function splitReviewPaths(
   return groups;
 }
 
+// L1 relations can be bare symbols or prose describing a call. Only link
+// references to symbols actually declared within this logical task.
+function taskLinks(paths: readonly string[], files: ReadonlyMap<string, PlannerFile>) {
+  const owners = new Map<string, string | null>();
+  const links = new Map(paths.map(path => [path, new Set<string>()]));
+  for (const path of paths) {
+    for (const symbol of files.get(path)?.semantic?.symbols ?? []) {
+      // Ambiguous common names (e.g. init) do not establish a call edge.
+      if (!owners.has(symbol)) owners.set(symbol, path);
+      else if (owners.get(symbol) !== path) owners.set(symbol, null);
+    }
+  }
+  for (const path of paths) {
+    for (const relation of files.get(path)?.semantic?.relations ?? []) {
+      const words = relation.match(/[\p{L}\p{N}_$]+/gu) ?? [];
+      for (const name of new Set([relation, ...words])) {
+        const owner = owners.get(name);
+        if (!owner || owner === path) continue;
+        links.get(path)!.add(owner);
+        links.get(owner)!.add(path);
+      }
+    }
+  }
+  return links;
+}
+
+function connectedOrder(links: ReadonlyMap<string, Set<string>>) {
+  const ordered = new Set<string>();
+  for (const path of links.keys()) {
+    if (ordered.has(path)) continue;
+    const pending = new Set([path]);
+    for (const next of pending) {
+      ordered.add(next);
+      for (const related of links.get(next)!) if (!ordered.has(related)) pending.add(related);
+    }
+  }
+  return [...ordered];
+}
+
 function materialize(tasks: readonly DraftTask[], files: ReadonlyMap<string, PlannerFile>, budget: number): ReviewTask[] {
   const result: ReviewTask[] = [];
   const ids = new Map<string, string[]>();
   const estimate = (path: string) => files.get(path)?.estimatedTokens ?? 0;
   for (const task of tasks) {
     const dependencies = task.dependsOn.flatMap((id) => ids.get(id) ?? []).sort();
-    const groups = splitReviewPaths(task.primaryPaths, estimate, budget);
+    const links = taskLinks(task.primaryPaths, files);
+    const groups = splitReviewPaths(connectedOrder(links), estimate, budget).map(canonicalPaths);
     const parts: string[] = [];
-    for (const primaryPaths of groups) {
+    for (const [index, primaryPaths] of groups.entries()) {
+      const related = task.primaryPaths.length <= MAX_SIBLING_CONTEXT + 1
+        ? task.primaryPaths : [...new Set(primaryPaths.flatMap(path => [...links.get(path)!]))];
+      const siblings = related.filter(path => !primaryPaths.includes(path)).slice(0, MAX_SIBLING_CONTEXT);
       const id = `task-${hash(primaryPaths).slice(0, 24)}`;
       parts.push(id);
       result.push({
         id,
-        title: task.title,
+        title: groups.length > 1 ? `${task.title} (${index + 1}/${groups.length})` : task.title,
         priority: task.priority,
         primaryPaths,
-        contextPaths: canonicalPaths([
-          ...task.contextPaths, ...task.primaryPaths.filter(path => !primaryPaths.includes(path)),
-        ]),
+        contextPaths: canonicalPaths([...task.contextPaths, ...siblings]),
         dependsOn: dependencies,
         reason: task.reason,
         estimatedTokens: primaryPaths.reduce((sum, path) => sum + estimate(path), 0),
@@ -356,6 +452,7 @@ async function invokePlan(
     files: files.map(file => ({ ...file, fileId: pathToId.get(file.path) })),
     contextFileIds: Object.fromEntries([...idToPath].filter(([, path]) => !primaryPaths.has(path))),
     budgetTokens: options.budgetTokens,
+    maxPrimaryFiles: MAX_PRIMARY_FILES_PER_TASK,
     retainedTasks,
   });
   let output = await options.invoke({
@@ -391,7 +488,7 @@ async function invokePlan(
         contextPaths: task.contextPaths.map(reference => resolve(reference, false)),
       };
     });
-    return { tasks: options.recoverDraft ? recoverDraft(tasks, options.onDiagnostic) : tasks };
+    return { tasks: options.recoverDraft ? recoverDraft(tasks, retainedTasks, idToPath, options.onDiagnostic) : tasks };
   } catch (error) {
     reportPlannerError(options, "validation-error", error);
     throw error;
@@ -423,7 +520,7 @@ export async function runReviewPlanner(options: PlannerOptions): Promise<ReviewP
   const inputHash = hash([planningInput, contextFiles, options.snapshotHead]);
   const primary = new Set(byPath.keys());
   const context = new Set(contextFiles);
-  async function validate(value: unknown) {
+  async function validate(value: unknown, freshFileCount: number) {
     options.onValidating?.();
     if (typeof value === "string") value = JSON.parse(value);
     if (options.validateContext && record(value) && Array.isArray(value.tasks)) {
@@ -437,11 +534,11 @@ export async function runReviewPlanner(options: PlannerOptions): Promise<ReviewP
         if (await options.validateContext(path)) context.add(path);
       }
     }
-    return parseDraft(value, primary, context);
+    return parseDraft(value, primary, context, options.recoverDraft ? freshFileCount : 0, options.onDiagnostic);
   }
-  async function validated(value: unknown) {
+  async function validated(value: unknown, freshFileCount = 0) {
     try {
-      return await validate(value);
+      return await validate(value, freshFileCount);
     } catch (error) {
       reportPlannerError(options, "validation-error", error);
       throw error;
@@ -450,11 +547,11 @@ export async function runReviewPlanner(options: PlannerOptions): Promise<ReviewP
   let draft: DraftTask[] | undefined;
   if (!options.forceRefresh) {
     const cached = await options.cache?.get(inputHash);
-    if (cached?.inputHash === inputHash) {
-      await validated(cached);
-      return cached;
+    if (cached?.inputHash === inputHash && cached.planningInput?.version === PLANNER_VERSION) {
+      draft = await validated(cached);
+      if (draft.every(task => task.primaryPaths.length <= MAX_PRIMARY_FILES_PER_TASK)) return cached;
     }
-    const previous = await options.cache?.getPrevious?.();
+    const previous = draft ? undefined : await options.cache?.getPrevious?.();
     if (previous?.planningInput) {
       const affected = new Set(affectedTasks(previous, planningInput).map(task => task.id));
       const retainedTasks = previous.tasks.filter(task => !affected.has(task.id));
@@ -465,7 +562,7 @@ export async function runReviewPlanner(options: PlannerOptions): Promise<ReviewP
           let output = remaining.length ? await invokePlan(options, remaining, contextFiles, retainedTasks) : { tasks: [] };
           if (typeof output === "string") output = JSON.parse(output);
           if (!record(output) || !Array.isArray(output.tasks)) throw new Error("Invalid incremental planner response");
-          draft = await validated({ tasks: [...retainedTasks, ...output.tasks] });
+          draft = await validated({ tasks: [...retainedTasks, ...output.tasks] }, remaining.length);
         } catch (error) {
           options.signal?.throwIfAborted();
           if (error instanceof Error && error.name === "AbortError") throw error;
@@ -475,7 +572,7 @@ export async function runReviewPlanner(options: PlannerOptions): Promise<ReviewP
       }
     }
   }
-  if (!draft) draft = await validated(await invokePlan(options, files, contextFiles));
+  if (!draft) draft = await validated(await invokePlan(options, files, contextFiles), files.length);
   options.signal?.throwIfAborted();
   const plan: ReviewPlan = {
     inputHash,

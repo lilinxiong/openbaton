@@ -1,3 +1,4 @@
+import type { RiskBudget, RiskProgress } from "./risk-contract.js";
 import type { TokenSpeedSample, ToolActivity } from "../token-speed.js";
 import type { ReviewPlan, ReviewTask } from "../planner/index.js";
 import type { RunCodeRabbitMrReviewOptions } from "../../plugins/coderabbit/types.js";
@@ -59,6 +60,7 @@ export interface BuildHunkBatchesOptions {
 }
 
 export type ReviewStreamEvent =
+  | RiskProgress
   | ({
       type: "token_speed";
       stage: "prefilter" | "review" | "synthesis" | "reconcile";
@@ -79,6 +81,7 @@ export type ReviewStreamEvent =
       model: string;
       totalFiles: number;
     }
+  | { type: "engine_task_done"; engineId: string; taskId: string }
   | {
       type: "engine_progress";
       engineId: string;
@@ -214,6 +217,7 @@ export type ReviewStreamEvent =
     }
   | {
       type: "cancelled";
+      reason?: "deadline";
       reviewedCount: number;
       totalFiles: number;
       remainingCount: number;
@@ -265,6 +269,8 @@ export interface ReviewMrFileOutput {
 }
 
 export interface ReviewMrOptions {
+  riskReview?: boolean;
+  riskBudget?: RiskBudget;
   canonicalUrl: string;
   baseSha: string;
   headSha: string;

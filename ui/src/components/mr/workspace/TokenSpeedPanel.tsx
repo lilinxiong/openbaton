@@ -23,9 +23,9 @@ export function nextTokenSpeeds(previous: TokenSpeedEvent[], event: TokenSpeedEv
   return current;
 }
 
-export function finishTokenSpeeds(previous: TokenSpeedEvent[], stage?: TokenSpeedEvent["stage"]): TokenSpeedEvent[] {
+export function finishTokenSpeeds(previous: TokenSpeedEvent[], stage?: TokenSpeedEvent["stage"], engineId?: string): TokenSpeedEvent[] {
   return previous.flatMap(sample => {
-    if (sample.done || (stage !== undefined && sample.stage !== stage)) return [sample];
+    if (sample.done || (stage !== undefined && sample.stage !== stage) || (engineId !== undefined && sample.engineId !== engineId)) return [sample];
     return sample.tools || sample.traceId ? [{ ...sample, done: true, tools: finishToolActivity(sample.tools) }] : [];
   });
 }

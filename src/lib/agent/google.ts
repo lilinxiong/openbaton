@@ -125,6 +125,7 @@ export const runGoogle: AgentRunner = async (request) => {
           }
         }
       }
+      if (event.author === agent.name && !event.partial) request.onTextBlockEnd?.();
       if (event.author !== agent.name || event.partial || !isFinalResponse(event)) continue;
       result = event.content?.parts?.filter(part => !part.thought).map(part => part.text ?? "").join("") ?? "";
     }

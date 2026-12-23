@@ -60,6 +60,7 @@ export function useMrPersistence(params: {
   const applyLocalPrefsToState = useCallback(
     (patch: Partial<MrViewPrefsLocal>) => {
       batch(() => {
+        if (patch.riskReview !== undefined) store.riskReviewEnabled.value = patch.riskReview;
         if (patch.diffMode !== undefined) store.diffMode.value = patch.diffMode;
         if (patch.wrapLines !== undefined) store.wrapLines.value = patch.wrapLines;
         if (patch.diffFontSize !== undefined) store.diffFontSize.value = patch.diffFontSize;
@@ -91,6 +92,7 @@ export function useMrPersistence(params: {
         store.refs.dirtyViewPrefs.add(key);
       }
       applyLocalPrefsToState(patch);
+      if (patch.riskReview !== undefined && Object.keys(patch).length === 1) return;
 
       const serverPatch = localPrefsToServerConfig(store.refs.viewPrefs);
       const prev = store.configData.peek();

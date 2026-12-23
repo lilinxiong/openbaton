@@ -160,9 +160,14 @@ export type ReviewFetchLike = (
 ) => Promise<Response>;
 
 export interface InvokeReviewEngineOptions {
+  riskToolBudget?: import("../reviewer/risk-contract.js").RiskToolBudget;
   baseSha?: string;
   headSha?: string;
   plainModelOnly?: boolean;
+  /** Opt in only for the tool-free risk prefilter. */
+  fastInitialPass?: boolean;
+  /** Tool-free check of existing evidence before opening an agent session. */
+  fastEvidencePass?: boolean;
   strictModel?: boolean;
   agentRunnerOverride?: import("../../agent/index.js").AgentRunner;
   engine: MrReviewEngineConfig | ResolvedReviewEngine;
@@ -182,6 +187,8 @@ export interface InvokeReviewEngineOptions {
   onTextChunk?: (chunk: string) => void;
   onAttemptStart?: () => void;
   onMeterText?: (chunk: string) => void;
+  /** Exact primary paths eligible for agent review checkpoints. */
+  reviewPaths?: readonly string[];
   reviewScope?: import("../../trace/review-title.js").ReviewTraceScope;
   reviewCallId?: string;
   parentTraceId?: string;

@@ -12,6 +12,7 @@ export const MAX_DIFF_FONT_SIZE = 22;
 export const DEFAULT_DIFF_FONT_SIZE = 13;
 
 export interface MrViewPrefsLocal {
+  riskReview: boolean;
   diffMode: "split" | "unified";
   wrapLines: boolean;
   diffFontSize: number;
@@ -26,6 +27,7 @@ export interface MrViewPrefsLocal {
 }
 
 export const DEFAULT_MR_VIEW_PREFS: MrViewPrefsLocal = {
+  riskReview: true,
   diffMode: "split",
   wrapLines: false,
   diffFontSize: DEFAULT_DIFF_FONT_SIZE,
@@ -53,6 +55,7 @@ export function clampDiffFontSize(value: unknown): number {
 
 function normalizePartialPrefs(raw: Record<string, unknown>): Partial<MrViewPrefsLocal> {
   const out: Partial<MrViewPrefsLocal> = {};
+  if (typeof raw.riskReview === "boolean") out.riskReview = raw.riskReview;
   if (raw.diffMode === "split" || raw.diffMode === "unified") {
     out.diffMode = raw.diffMode;
   }

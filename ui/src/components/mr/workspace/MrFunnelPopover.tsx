@@ -1,4 +1,7 @@
 /** @jsxImportSource preact */
+import { RiskReviewPanel, engineSpeedSamples, riskTranslator, showRiskWorkflow } from "./RiskReview.js";
+import { openTraceModal } from "../../TraceModalRouting";
+import { externalReviewLabel } from "./useExternalReview";
 import { TokenSpeedPanel } from "./TokenSpeedPanel";
 import { ReviewPlanPanel, type ReviewPlanState } from "./ReviewPlanPanel";
 import { useState } from "preact/hooks";
@@ -55,7 +58,7 @@ export function resolveFunnelTabs({
 }
 
 export function MrFunnelPopover({
-  t,
+  t: translate,
   snapshot,
   isFunnelL1Running,
   onUpdateViewPref,
@@ -68,7 +71,11 @@ export function MrFunnelPopover({
   onNextRiskJump,
 }: MrFunnelPopoverProps) {
   const store = useMrStore();
-  const planner = store.reviewPlan.value;
+  const risk = showRiskWorkflow(store.configData.value, store.riskReviewEnabled.value,
+    store.mrReviewSession.value, store.reviewProgress.value);
+  const t = risk ? riskTranslator(translate) : translate;
+  const planner = risk ? null : store.reviewPlan.value;
+  const taskTitles = new Map(planner?.type === "planner_done" ? planner.plan.tasks.map(task => [task.id, task.title] as const) : []);
   const speeds = store.tokenSpeeds.value;
   const {
     configData,
@@ -104,13 +111,28 @@ export function MrFunnelPopover({
     driftSummaryText,
   } = useFunnelPopoverStats({ store, snapshot, t, onUpdateViewPref });
 
-  const showPlannerStage = Boolean(planner || configData?.config.funnel?.planner_enabled);
+  const showPlannerStage = !risk && Boolean(planner || configData?.config.funnel?.planner_enabled);
   const [manualTab, selectTab] = useState<FunnelInspectorTab | null>(null);
   const { liveTab, activeTab: activeFunnelStageTab } = resolveFunnelTabs({
     manualTab, showPlannerStage, showSynthesisStage, synthStatus, planner,
-    prefilterRunning: isFunnelL1Running ||
-      Boolean(mrReviewSession?.streamError && resolvedL1Diagnostics.status === "running"),
+    prefilterRunning: !risk && (isFunnelL1Running ||
+      Boolean(mrReviewSession?.streamError && resolvedL1Diagnostics.status === "running")),
   });
+
+  const external = store.externalReview.value;
+  const interruptedTrace = store.interruptedTraceId.value;
+  if (external) {
+    const traceId = external.traceId;
+    return <div class="mr-popover mr-popover-status mr-popover-right" role="dialog" aria-label={t("mrPopoverFunnelTitle")}>
+      <div class="mr-popover-body" role="status">
+        <strong>{externalReviewLabel(external, t)}</strong>
+        <progress style={{ width: "100%" }} aria-label={t("mrPopoverFunnelTitle")}
+          max={external.total || 1} value={external.stage === "planner" || !external.total ? undefined : external.done} />
+        {traceId && <button type="button" class="btn btn-sm" aria-haspopup="dialog"
+          onClick={() => openTraceModal(traceId)}>Trace</button>}
+      </div>
+    </div>;
+  }
 
   const enabledIds = enabledEngines.map(e => e.id);
   const allReused = !mrReviewSession && store.refreshSummary.value && !showUpdateReview &&
@@ -163,6 +185,7 @@ export function MrFunnelPopover({
       </div>
 
       <div class="mr-popover-body">
+        <RiskReviewPanel session={mrReviewSession} progress={reviewProgress} t={t} onSelect={selectFileFromPopover} />
         <div class="mr-funnel-breakdown" role="tablist" aria-label={t("mrPopoverFunnelTitle")}>
           <button
             type="button"
@@ -185,7 +208,7 @@ export function MrFunnelPopover({
             class={`mr-funnel-stage-pill ${
               activeFunnelStageTab === "prefilter" ? "active" : ""
             } ${
-              resolvedL1Diagnostics.status === "error"
+              risk ? "" : resolvedL1Diagnostics.status === "error"
                 ? "is-error"
                 : resolvedL1Diagnostics.status === "skipped"
                   ? "is-warn"
@@ -195,7 +218,7 @@ export function MrFunnelPopover({
               selectTab("prefilter");
             }}
           >
-            {isFunnelL1Running ? (
+            {risk ? null : isFunnelL1Running ? (
               <span class="mr-mini-spinner" aria-hidden="true" />
             ) : (resolvedL1Diagnostics.status === "error" ||
                 resolvedL1Diagnostics.status === "skipped") ? (
@@ -208,7 +231,7 @@ export function MrFunnelPopover({
             ) : null}
             <span class="mono">
               {t("mrFunnelStatPrefilter", {
-                count: funnelStats.l0Filtered + funnelStats.l1Filtered,
+                count: risk ? funnelStats.l0Filtered : funnelStats.l0Filtered + funnelStats.l1Filtered,
               })}
             </span>
           </button>
@@ -307,8 +330,9 @@ export function MrFunnelPopover({
         {activeFunnelStageTab === "prefilter" && (
           <FunnelPrefilterTab
             t={t}
+            rulesOnly={risk}
             l0Filtered={funnelStats.l0Filtered}
-            l1Filtered={funnelStats.l1Filtered}
+            l1Filtered={risk ? 0 : funnelStats.l1Filtered}
             funnelInspection={funnelInspection}
             resolvedL1Diagnostics={resolvedL1Diagnostics}
             onGoToSettings={() => {
@@ -348,16 +372,16 @@ export function MrFunnelPopover({
           />
         )}
 
-        {activeFunnelStageTab === "prefilter" && <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "prefilter")} />}
+        {!risk && activeFunnelStageTab === "prefilter" && <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "prefilter")} />}
         {activeFunnelStageTab === "synthesis" && <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "synthesis")} />}
-        {activeFunnelStageTab === "prefilter" && funnelProgress?.message && isFunnelL1Running && (
+        {!risk && activeFunnelStageTab === "prefilter" && funnelProgress?.message && isFunnelL1Running && (
           <div class="field-hint">
             {funnelProgress.message}
             {activeFocusFile ? ` (${activeFocusFile})` : ""}
           </div>
         )}
 
-        {activeFunnelStageTab === "prefilter" && isFunnelL1Running && funnelProgress?.l1CachedCount !== undefined && (
+        {!risk && activeFunnelStageTab === "prefilter" && isFunnelL1Running && funnelProgress?.l1CachedCount !== undefined && (
           <div class="field-hint mono">
             {t("mrFunnelL1Counts", {
               input: funnelProgress.l1InputCount ?? 0,
@@ -385,6 +409,7 @@ export function MrFunnelPopover({
           ) : (
             <div class="mr-popover-engine-list">
               {engineEntries.map((eng) => {
+                const activeTasks = planner?.type === "planner_done" ? planner.active[eng.engineId] : undefined;
                 const roundTotal = eng.roundTotalFiles;
                 const roundDone = eng.roundReviewedFiles ?? 0;
                 const roundRemaining = roundTotal === undefined ? 0 : Math.max(0, roundTotal - roundDone);
@@ -431,7 +456,7 @@ export function MrFunnelPopover({
                           {label}
                         </span>
                       </div>
-                      <TokenSpeedPanel t={t} samples={speeds.filter(sample => sample.stage === "review" && sample.engineId === eng.engineId)} />
+                      <TokenSpeedPanel t={t} samples={engineSpeedSamples(speeds, eng.engineId, risk)} />
                       <div class="mr-popover-engine-meta">
                         {eng.findingsCount > 0 && <span class="badge custom">{eng.findingsCount}</span>}
                         {eng.riskCounts &&
@@ -490,7 +515,10 @@ export function MrFunnelPopover({
                               })}
                             </span>
                           )}
-                        {eng.currentPath && eng.status === "running" && (
+                        {eng.status === "running" && activeTasks?.map(id => (
+                          <span class="field-hint mono" key={id} title={id}>{taskTitles.get(id) ?? id}</span>
+                        ))}
+                        {!activeTasks && eng.currentPath && eng.status === "running" && (
                           <span class="field-hint mono" title={eng.currentPath}>
                             {basenameOfPath(eng.currentPath)}
                           </span>
@@ -565,6 +593,8 @@ export function MrFunnelPopover({
       </div>
 
       <div class="mr-popover-actions">
+        {interruptedTrace && <button type="button" class="btn btn-sm" aria-haspopup="dialog"
+          onClick={() => openTraceModal(interruptedTrace)}>Trace</button>}
         {canRunWholeMrReview(configData) && (
           <>
             {showUpdateReview && (
@@ -603,14 +633,14 @@ export function MrFunnelPopover({
                     store.activePopover.value = null;
                     onStartHolisticReview({
                       force: false,
-                      resume: hasReviewedFiles,
+                      resume: true,
                       priorityPath: store.selectedPath.peek() ?? undefined,
                     });
                   }}
                 >
-                  {t("mrResumeReviewBtn", { remaining: resumeRemaining })}
+                  {t("mrResumeReviewBtn", { remaining: reviewProgress?.reason === "deadline" ? reviewProgress.remainingCount : resumeRemaining })}
                 </button>
-                {hasReviewedFiles && (
+                {(hasReviewedFiles || reviewProgress?.riskReview) && (
                   <button
                     type="button"
                     class="btn btn-sm mr-full-rereview-btn"

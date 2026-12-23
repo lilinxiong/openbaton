@@ -8,7 +8,7 @@ export function canRetryMrEngine(store: MrWorkspaceStore, engineId: string): boo
   const config = store.configData.value;
   const snapshot = store.snapshot.value;
   const engine = session?.engines[engineId];
-  if (!session || !snapshot || !config || !engine || store.loadingMr.value ||
+  if (store.externalReview.value || !session || !snapshot || !config || !engine || store.loadingMr.value ||
       session.scope !== "mr" || session.cancelled || session.headSha !== snapshot.head.sha ||
       config.config.mode !== "cross_review" || engine.status !== "error" || engine.retryPending ||
       !config.engines.some((entry) => entry.enabled && entry.id === engineId)) return false;

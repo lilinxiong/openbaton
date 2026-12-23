@@ -1,3 +1,4 @@
+import { createRiskBudget } from "../../lib/mr/reviewer/risk-budget.js";
 import crypto from "node:crypto";
 import type { Hono } from "hono";
 import { CONFIG_SCHEMA_VERSION, defaultMrConfig, type Config } from "../../lib/config.js";
@@ -16,7 +17,8 @@ import {
   reviewMr,
   reviewMrFile,
 } from "../../lib/mr/reviewer.js";
-import { openMrStore, type MrStore } from "../../lib/mr/store.js";
+import { readReviewActivity, reserveReview, type ReviewReservation } from "../../lib/mr/reviewer/activity.js";
+import { openMrStore, resolveMrStoreDbPath, type MrStore } from "../../lib/mr/store.js";
 import type { MrFileDiff } from "../../lib/mr/types.js";
 import { redactProxyCredentials } from "../../lib/proxy.js";
 import { HttpError, loadSavedConfigOptional } from "../ui-prefs.js";
@@ -51,6 +53,14 @@ export function registerMrReviewRoutes(
     string,
     { controller: AbortController; mrKey: string; retry?: (engineId: string) => boolean }
   >();
+
+  app.get("/api/mr/activity", async (c) => {
+    const parsed = safeParseMrUrl(requireNonEmptyString(c.req.query("url"), "url"));
+    const headSha = requireNonEmptyString(c.req.query("headSha"), "headSha");
+    const activity = await readReviewActivity(resolveMrStoreDbPath({ env }), parsed.canonicalUrl, headSha);
+    return jsonResponse(c, 200, { activity });
+  });
+  disallowOtherMethods(app, "/api/mr/activity");
 
   app.post("/api/mr/comments", async (c) => {
     const body = await readOptionalJsonBodyFromContext(c);
@@ -215,6 +225,7 @@ export function registerMrReviewRoutes(
   disallowOtherMethods(app, "/api/mr/review/retry");
 
   app.post("/api/mr/review", async (c) => {
+    const startedAt = Date.now();
     if (isClosing?.()) {
       throw new HttpError(503, "Server is shutting down");
     }
@@ -238,6 +249,9 @@ export function registerMrReviewRoutes(
       scope = hasPath ? "file" : "mr";
     }
 
+    if (body.riskReview !== undefined && typeof body.riskReview !== "boolean") {
+      throw new HttpError(400, "riskReview must be a boolean");
+    }
     if (body.isLfs !== undefined && typeof body.isLfs !== "boolean") {
       throw new HttpError(400, "isLfs must be a boolean");
     }
@@ -325,6 +339,7 @@ export function registerMrReviewRoutes(
     const cached = getCachedMrSnapshot(parsed.canonicalUrl);
     const store: MrStore = await openMrStore({ env });
 
+    let reservation: ReviewReservation | null = null;
     let targetFile: MrFileDiff | undefined;
     let mrFiles: MrFileDiff[] = [];
     let mrTitle = "";
@@ -508,52 +523,24 @@ export function registerMrReviewRoutes(
           },
         );
       }
+      reservation = await reserveReview(store, parsed.canonicalUrl, headSha, scope === "file" ? 1 : mrFiles.length, scope);
+      if (!reservation) throw new HttpError(409, "A review is already running for this MR");
+      if (scope === "file" && targetFile) {
+        const effectiveIsLfs = Boolean(
+          targetFile.isLfsPointer || targetFile.lfs === "expanded" || body.isLfs === true,
+        );
+        const fingerprint = effectiveIsLfs
+          ? pointerFingerprint
+          : computeFileFingerprint(parsed.canonicalUrl, targetFile);
+
+        const key = { canonicalUrl: parsed.canonicalUrl, path: targetFile.path, fingerprint, isLfs: effectiveIsLfs };
+        if (body.force === true) store.deleteEngineReviews(key);
+        if (body.force === true || body.forceSynthesis === true) store.deleteSyntheses(key);
+      }
     } catch (error) {
+      reservation?.release();
       store.close();
       throw error;
-    }
-
-    if (scope === "file" && targetFile) {
-      const effectiveIsLfs = Boolean(
-        targetFile.isLfsPointer || targetFile.lfs === "expanded" || body.isLfs === true,
-      );
-      const fingerprint = effectiveIsLfs
-        ? pointerFingerprint
-        : computeFileFingerprint(parsed.canonicalUrl, targetFile);
-
-      if (body.force === true) {
-        store.deleteEngineReviews({
-          canonicalUrl: parsed.canonicalUrl,
-          path: targetFile.path,
-          fingerprint,
-          isLfs: effectiveIsLfs,
-        });
-        store.deleteSyntheses({
-          canonicalUrl: parsed.canonicalUrl,
-          path: targetFile.path,
-          fingerprint,
-          isLfs: effectiveIsLfs,
-        });
-      } else if (body.forceSynthesis === true) {
-        store.deleteSyntheses({
-          canonicalUrl: parsed.canonicalUrl,
-          path: targetFile.path,
-          fingerprint,
-          isLfs: effectiveIsLfs,
-        });
-      }
-    } else if (
-      scope === "mr" &&
-      !isSynthesisOnly &&
-      body.force === true &&
-      body.resume !== true &&
-      !isIncremental
-    ) {
-      store.clearSuccessfulReview(parsed.canonicalUrl);
-      store.clearMrReviewProgress(parsed.canonicalUrl);
-      store.deleteEngineReviews({ canonicalUrl: parsed.canonicalUrl });
-      store.deleteSyntheses({ canonicalUrl: parsed.canonicalUrl });
-      store.retainTriagesByFingerprint(parsed.canonicalUrl, []);
     }
 
     const roundRobinOffset = roundRobinCounter;
@@ -637,6 +624,7 @@ export function registerMrReviewRoutes(
 
           if (scope === "mr") {
             await reviewMr({
+              ...(body.riskReview === true ? { riskReview: true, riskBudget: createRiskBudget(mrFiles, startedAt) } : {}),
               canonicalUrl: parsed.canonicalUrl,
               baseSha,
               headSha,
@@ -672,7 +660,7 @@ export function registerMrReviewRoutes(
               onEvent: (event) => {
                 write(event);
               },
-            });
+            }, reservation);
           } else {
             const fileForReview = targetFile!;
             const effectiveIsLfs = Boolean(
@@ -705,6 +693,7 @@ export function registerMrReviewRoutes(
                 fetchOverride: options.reviewFetchOverride,
                 env,
                 onEvent: (event) => {
+                  reservation.update(event);
                   write(event);
                 },
               });
@@ -738,6 +727,7 @@ export function registerMrReviewRoutes(
         }
       },
       onFinally: () => {
+        reservation.release();
         activeReviewControllers.delete(reviewId);
         store.close();
       },

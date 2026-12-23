@@ -27,6 +27,7 @@ test("review MCP authenticates and confines all tools to the pinned commits", as
     const baseSha = git("rev-parse", "HEAD");
     writeFileSync(file, "class Example {}\nnew Example()\n");
     symlinkSync("index.ts", join(repoDir, "link"));
+    writeFileSync(join(repoDir, "unicode.kt"), "中文alpha beta\néalpha beta\n_alpha beta\nalphaÉ beta\nalpha3 beta\nalpha_ beta\n");
     git("add", ".");
     git("commit", "-qm", "feature");
     const headSha = git("rev-parse", "HEAD");
@@ -79,6 +80,63 @@ test("review MCP authenticates and confines all tools to the pinned commits", as
     expect(records[0]).toMatchObject({ callId: "test-id", event: "start", runtime: "codex" });
     expect(records[1]).toMatchObject({ id: records[0].id, event: "end", failed: false });
     expect(events.at(-1)?.elapsedMs).toBe(records.reduce((sum, item) => sum + (item.durationMs ?? 0), 0));
+    async function probe(overrides: Partial<Parameters<typeof startReviewMcp>[0]> = {}) {
+      const other = await startReviewMcp({ ...options, canonicalUrl: "https://example.org/mr/1", ...overrides });
+      const reader = new Client({ name: "test", version: "1" });
+      const events: unknown[] = [];
+      other.setTrace({ id: "test", event(type, data) { if (type === "mcp.end") events.push(data.cache); }, finish() {} });
+      try {
+        await reader.connect(new StreamableHTTPClientTransport(new URL(other.url), {
+          requestInit: { headers: { Authorization: "Bearer " + other.token } },
+        }));
+        if (overrides.allowedTools) {
+          expect((await reader.listTools()).tools.map(t => t.name)).toEqual(overrides.allowedTools);
+          expect((await reader.callTool({ name: "read_file", arguments: { path } })).isError).toBe(true);
+        } else {
+          for (const endLine of [1, 2]) {
+            const result = await reader.callTool({ name: "read_file", arguments: { path, endLine } });
+            expect(result.isError).toBeFalsy();
+            if (overrides.headSha !== baseSha) {
+              expect((result.content as { text: string }[])[0].text).toBe(
+                endLine === 1 ? "class Example {}" : "class Example {}\nnew Example()");
+            }
+          }
+        }
+        return events;
+      } finally {
+        await reader.close();
+        await other.close();
+      }
+    }
+    expect(await probe()).toEqual(["miss", "hit"]);
+    expect(await probe()).toEqual(["hit", "hit"]);
+    expect(await probe({ allowedTools: ["get_diff"] })).toEqual([]);
+    expect(await probe({ canonicalUrl: "https://example.org/mr/2" })).toEqual(["miss", "hit"]);
+    expect(await probe({ headSha: baseSha })).toEqual(["miss", "hit"]);
+    expect(await probe({ baseSha: headSha })).toEqual(["miss", "hit"]);
+    expect(await probe({ canonicalUrl: undefined })).toEqual(["miss", "hit"]);
+    expect(await probe({ canonicalUrl: undefined })).toEqual(["miss", "hit"]);
+    const batchSizes: unknown[] = [];
+    service.setTrace({ id: "test", event(type, data) {
+      if (type === "mcp.end" && data.batchSize) batchSizes.push(data.batchSize);
+    }, finish() {} });
+    const literal = await Promise.all(["class", "new", "index.ts", "Example()", "no:match"].map(query =>
+      call("search_code", { query })));
+    expect(literal).toEqual(["index.ts:1:class Example {}\n", "index.ts:2:new Example()\n", "(empty)",
+      "index.ts:2:new Example()\n", "(empty)"]);
+    const words = await Promise.all(["class", "new", "ample"].map(symbol => call("find_references", { symbol })));
+    expect(words).toEqual([literal[0], literal[1], "(empty)"]);
+    expect(batchSizes).toEqual([5, 3]);
+    const symbols = ["alpha", "beta"];
+    const combined = await Promise.all(symbols.map(symbol => call("find_references", { symbol })));
+    const separate = await Promise.all(symbols.map(symbol => call("find_references", { symbol, path: "unicode.kt" })));
+    expect(combined).toEqual(separate);
+    expect(batchSizes).toEqual([5, 3, 2]);
+    for (const name of ["find_references", "find_definition"]) {
+      expect(await call(name, { symbol: "Example", path })).toContain("index.ts:1:class Example");
+      expect(await call(name, { symbol: "Example", path: "missing" })).toBe("(empty)");
+      await call(name, { symbol: "Example", path: "../index.ts" }, true);
+    }
     controller.abort();
     await service.close();
     await expect(fetch(url, { headers })).rejects.toThrow();

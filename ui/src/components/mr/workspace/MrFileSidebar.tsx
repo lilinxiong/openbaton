@@ -4,6 +4,7 @@ import { batch } from "@preact/signals";
 import type { MrSnapshot, TranslateFn } from "../../../types";
 import { FileTreeSidebar } from "../FileTreeSidebar";
 import type { MrViewPrefsLocal } from "../viewPrefs";
+import { riskTranslator, showRiskWorkflow } from "./RiskReview.js";
 import { useMrStore } from "./mrSignals";
 
 export interface MrFileSidebarProps {
@@ -51,7 +52,9 @@ export function MrFileSidebar({
       viewMode={store.viewMode.value}
       sidebarWidth={store.sidebarWidth.value}
       searchInputRef={searchInputRef}
-      t={t}
+      t={store.funnelStageFilter.value === "deep" && showRiskWorkflow(
+        store.configData.value, store.riskReviewEnabled.value, store.mrReviewSession.value, store.reviewProgress.value,
+      ) ? riskTranslator(t) : t}
       onSelectFile={(p) => {
         batch(() => {
           store.selectedPath.value = p;
