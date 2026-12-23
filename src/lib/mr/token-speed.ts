@@ -10,6 +10,7 @@ export interface ToolActivity {
 export interface TokenSpeedSample {
   tools?: ToolActivity;
   callId: string;
+  traceId?: string;
   agentPhase?: import("../agent/types.js").AgentActivityPhase;
   outputTokens?: number;
   reasoningTokens?: number;
@@ -20,6 +21,7 @@ export interface TokenSpeedSample {
 
 export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void) {
   const callId = randomUUID();
+  let traceId: string | undefined;
   let tools: ToolActivity | undefined;
   let agentPhase: TokenSpeedSample["agentPhase"];
   let usage: Pick<TokenSpeedSample, "outputTokens" | "reasoningTokens"> = {};
@@ -45,6 +47,7 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
     previousEstimated = outputSpeedEstimated;
     report({
       callId,
+      ...(traceId ? { traceId } : {}),
       agentPhase,
       ...usage,
       ...(tools ? { tools } : {}),
@@ -55,6 +58,11 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
   };
   return {
     callId,
+    bindTrace(id: string) {
+      if (!id || traceId === id) return;
+      traceId = id;
+      emit(false, true);
+    },
     toolActivity(activity: ToolActivity) {
       tools = activity;
       emit(false, true);

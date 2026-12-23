@@ -184,6 +184,7 @@ export interface InvokeReviewEngineOptions {
   onMeterText?: (chunk: string) => void;
   reviewCallId?: string;
   parentTraceId?: string;
+  onModelTrace?: (trace: import("../../trace/index.js").TraceRecorder) => void;
   onSdkTrace?: (traceId: string, runtime: string) => void;
   reviewStage?: "prefilter" | "planner" | "review" | "synthesis" | "reconcile";
   onToolActivity?: (activity: ToolActivity) => void;

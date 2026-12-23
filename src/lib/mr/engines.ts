@@ -1,3 +1,4 @@
+import { startRequestTrace, visibleDeltaFilter } from "./engines/request-trace.js";
 import { createTokenSpeedMeter } from "./token-speed.js";
 import { invokeApiKeyEngine } from "./engines/api-sdk.js";
 import {
@@ -81,26 +82,65 @@ export async function invokeReviewEngine(
   let sampled = false;
   // Queued requests do not appear as active model calls.
   let started = options.engine.kind === "builtin-cli" || options.engine.kind === "local-cli";
-  if (started) meter.reset();
+  let trace: ReturnType<typeof startRequestTrace>;
+  let attempt = 0;
+  let visibleDelta = visibleDeltaFilter();
   try {
-    return await dispatchReviewEngine({
-      ...options,
-      reviewCallId: meter.callId,
+    const request = { ...options, reviewCallId: meter.callId };
+    if (started) {
+      trace = startRequestTrace(request);
+      if (trace) meter.bindTrace(trace.id);
+      else meter.reset();
+    }
+    const result = await dispatchReviewEngine({
+      ...request,
+      onModelTrace: recorder => {
+        trace = recorder;
+        meter.bindTrace(recorder.id);
+      },
+      onSdkTrace: (id, runtime) => {
+        meter.bindTrace(id);
+        options.onSdkTrace?.(id, runtime);
+      },
       onProviderReady: () => {
         started = true;
-        meter.reset();
         options.onProviderReady?.();
       },
       onToolActivity: activity => {
         meter.toolActivity(activity);
         options.onToolActivity?.(activity);
       },
-      onAttemptStart: () => { sampled = false; meter.reset(); options.onAttemptStart?.(); },
-      onTextChunk: chunk => { if (!sampled) meter.text(chunk); options.onTextChunk?.(chunk); },
+      onAttemptStart: () => {
+        trace?.event("attempt.start", { attempt: ++attempt });
+        visibleDelta = visibleDeltaFilter();
+        sampled = false;
+        meter.reset();
+        options.onAttemptStart?.();
+      },
+      onTextChunk: chunk => {
+        const text = trace && visibleDelta(chunk);
+        if (text) trace.event("text.delta", { text });
+        if (!sampled) meter.text(chunk);
+        options.onTextChunk?.(chunk);
+      },
       onMeterText: chunk => { sampled = true; meter.text(chunk); },
       onAgentActivity: phase => { meter.agentActivity(phase); options.onAgentActivity?.(phase); },
-      onOutputUsage: (tokens, reasoning) => { meter.usage(tokens, reasoning); options.onOutputUsage?.(tokens, reasoning); },
+      onOutputUsage: (tokens, reasoning) => {
+        trace?.event("usage", { output_tokens: tokens, reasoning_output_tokens: reasoning });
+        meter.usage(tokens, reasoning);
+        options.onOutputUsage?.(tokens, reasoning);
+      },
     });
+    trace?.event("response", { text: result.rawText });
+    trace?.finish("success", { model: result.model, responseChars: result.rawText.length });
+    return result;
+  } catch (error) {
+    const reason = options.signal?.reason ?? error;
+    const timeout = reason instanceof Error && reason.name === "TimeoutError";
+    trace?.finish(timeout ? "timeout" : options.signal?.aborted ? "cancelled" : "error", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   } finally {
     if (started) meter.finish();
   }

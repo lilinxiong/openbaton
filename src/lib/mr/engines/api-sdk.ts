@@ -1,3 +1,4 @@
+import { startRequestTrace } from "./request-trace.js";
 import { withProviderSlot } from "../../providers/concurrency.js";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -266,6 +267,10 @@ async function invokeApiKeyEngineUnlocked(
     });
   }
 
+  if (options.onModelTrace) {
+    const trace = startRequestTrace(options, { model, apiKey });
+    if (trace) options.onModelTrace(trace);
+  }
   const isNdjson = options.outputMode === "ndjson";
   const wantsStream = isNdjson || Boolean(options.onTextChunk || options.onActivity);
   const outputSpec = createReviewOutputSpec(protocol, isNdjson, jsonSchema);
