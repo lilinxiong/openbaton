@@ -172,3 +172,14 @@ test("unrecognized data does not turn model names, free text or arbitrary JSON i
   expect(trace.title).toBeUndefined();
   expect(trace.sessionId).toBeUndefined();
 });
+
+test("completed prefilter traces keep both the generated name and searchable file scope", () => {
+  const trace = startTrace({
+    stage: "prefilter", runtime: "model", reviewScope: { path: "src/Retry.kt", count: 3 },
+  }, { ...env, BATON_TRACE: "1" });
+  const cache = new Map();
+  expect(listTraces(env, cache)[0].title).toBe("Retry.kt +2");
+  trace.finish("success", { taskTitle: "调整播放器重连策略" });
+  expect(listTraces(env, cache)[0].title).toBe("调整播放器重连策略 · Retry.kt +2");
+  expect(listTraces(env)).toEqual(listTraces(env, cache));
+});

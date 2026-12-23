@@ -28,6 +28,8 @@ export interface TokenSpeedEvent {
   engineId: string;
   callId: string;
   traceId?: string;
+  taskTitle?: string;
+  reviewScope?: { path?: string; count?: number; batch?: number; batches?: number };
   agentPhase?: "reasoning" | "generating";
   outputTokens?: number;
   reasoningTokens?: number;

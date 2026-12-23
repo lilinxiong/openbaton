@@ -1,3 +1,4 @@
+import { normalizeTaskTitle } from "./mr/engines/task-title.js";
 import { reviewTitle } from "./trace/review-title.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -168,7 +169,10 @@ function summary(id: string, events: TraceEvent[], previous?: TraceSummary): Tra
   else if (result.runtime === "workflow" && result.stage === "planner" && result.engineId) result.provider = result.engineId;
   const sessionId = end?.data.sessionId ?? start.data.sessionId;
   if (typeof sessionId === "string" && sessionId.trim()) result.sessionId = sessionId;
-  const title = previous?.title ?? reviewTitle(start.data);
+  const scope = previous?.title ?? reviewTitle(start.data);
+  const task = result.stage === "prefilter" && result.status === "success"
+    ? normalizeTaskTitle(end?.data.taskTitle) : undefined;
+  const title = [task, scope].filter(Boolean).join(" · ");
   if (title) result.title = title;
   return result;
 }

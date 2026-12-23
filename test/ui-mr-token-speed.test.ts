@@ -31,7 +31,7 @@ test("renders reliable output speed in both locales and hides unavailable rates 
       const missing = { ...call, outputTokensPerSecond };
       expect(TokenSpeedPanel({ samples: [missing], t })).toBeNull();
       const traced = render([{ ...missing, traceId: "test-trace" }]);
-      expect(traced).toContain(t("mrTokenSpeedCall", { count: 1 }));
+      expect(traced).toContain(t("mrTaskReview"));
       expect(traced).toContain("aria-haspopup");
       expect(traced).not.toMatch(/tok\/s|—| · /);
       const withTokens = render([{ ...missing, outputTokens: 12 }]);
@@ -66,13 +66,13 @@ test("only a lone unmetered request shares its trace with the active tool row", 
   for (const lang of ["en", "zh-CN"] as const) {
     const t = createTranslator(lang);
     const render = (samples: TokenSpeedEvent[]) => JSON.stringify(TokenSpeedPanel({ samples, t }));
-    const caption = t("mrTokenSpeedCall", { count: 1 });
-    expect(render([sample])).not.toContain(caption);
+    const caption = t("mrTaskReview");
+    expect(render([sample])).toContain(`"taskName":"${caption}"`);
     expect(render([sample])).toContain('"traceId":"trace-1"');
-    const row = JSON.stringify(renderToolActivity({ tools, t, traceId: sample.traceId }, 2000));
+    const row = JSON.stringify(renderToolActivity({ tools, t, traceId: sample.traceId, taskName: caption }, 2000));
     expect(row).toContain(t("mrToolActivityTotal", { count: 30, seconds: "29.0" }));
     expect(row).toContain("search_code ×3");
-    expect(row).toContain(`"aria-label":"${caption} · `);
+    expect(row).toContain(`${caption} · ${t("mrToolActivityConcurrent", { name: "search_code", count: 3, seconds: "1.0" })}`);
     expect(row).toContain('"aria-haspopup":"dialog"');
     for (const override of [
       { outputTokensPerSecond: 20 }, { outputTokens: 0 }, { reasoningTokens: 4 },
@@ -82,4 +82,50 @@ test("only a lone unmetered request shares its trace with the active tool row", 
     }
     expect(render([sample, { ...sample, callId: "b", traceId: "trace-2" }]).match(/"aria-haspopup":"dialog"/g)).toHaveLength(2);
   }
+});
+
+test("prefers AI titles to distinct batch names in active and historical requests", () => {
+  for (const lang of ["en", "zh-CN"] as const) {
+    const t = createTranslator(lang);
+    const render = (samples: TokenSpeedEvent[]) => JSON.stringify(TokenSpeedPanel({ samples, t }));
+    for (const stage of ["prefilter", "review", "synthesis", "reconcile"] as const) {
+      const a = { ...call, stage, traceId: "first", reviewScope: { path: "src/android/video/Player.kt", count: 6 } };
+      const b = { ...call, stage, callId: "b", traceId: "second", reviewScope: { path: "src/ios/video/Player.kt" } };
+      const batch = t("mrTaskFiles", { name: "Player.kt", count: 6 });
+      expect(render([a])).toContain(batch);
+      const concurrent = render([a, b]);
+      expect(concurrent).toContain("android/video/" + batch);
+      expect(concurrent).toContain("ios/video/Player.kt · ");
+      expect(concurrent).not.toMatch(/src\/|请求 \d|Call \d/);
+      const titled = nextTokenSpeeds([a, b], { ...a, taskTitle: "检查播放器生命周期", done: true });
+      const history = render(titled);
+      expect(history).toContain("检查播放器生命周期 · " + t("plannerEstimatedOutputSpeed", { count: 40 }));
+      expect(history).not.toContain("android/video/");
+      expect(history).toContain(t("mrTraceHistory", { count: 1 }));
+      expect(history.match(/"aria-haspopup":"dialog"/g)).toHaveLength(2);
+    }
+  }
+});
+
+test("the meter immediately updates a running tool title and clears it on retry", async () => {
+  const { createTokenSpeedMeter } = await import("../src/lib/mr/token-speed.js");
+  const t = createTranslator("zh-CN");
+  let samples: TokenSpeedEvent[] = [];
+  const meter = createTokenSpeedMeter(sample => {
+    samples = nextTokenSpeeds(samples, { type: "token_speed", stage: "review", engineId: call.engineId, ...sample });
+  }, { path: "src/Player.kt" });
+  const render = () => JSON.stringify(TokenSpeedPanel({ samples, t }));
+  meter.bindTrace("first");
+  meter.toolActivity({ count: 1, elapsedMs: 0, active: [{ id: "a", name: "search_code", startedAt: 1000 }] });
+  expect(render()).toContain('"taskName":"Player.kt"');
+  meter.setTaskTitle("检查音频路由");
+  expect(render()).toContain('"taskName":"检查音频路由"');
+  meter.reset();
+  expect(render()).not.toContain("检查音频路由");
+  expect(render()).toContain("Player.kt");
+  meter.setTaskTitle("核对静音恢复");
+  meter.finish();
+  expect(render()).toContain("核对静音恢复");
+  expect(samples).toHaveLength(1);
+  expect(samples[0]).toMatchObject({ done: true, traceId: "first", reviewScope: { path: "src/Player.kt" } });
 });

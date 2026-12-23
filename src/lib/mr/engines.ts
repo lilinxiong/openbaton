@@ -1,4 +1,7 @@
 import { startRequestTrace, visibleDeltaFilter } from "./engines/request-trace.js";
+import { createTaskTitleReader, normalizeTaskTitle } from "./engines/task-title.js";
+import { parseJsonResponseText } from "./engines/parser.js";
+import { isRecord } from "../../types.js";
 import { createTokenSpeedMeter } from "./token-speed.js";
 import { invokeApiKeyEngine } from "./engines/api-sdk.js";
 import {
@@ -78,7 +81,9 @@ export async function invokeReviewEngine(
   options: InvokeReviewEngineOptions,
 ): Promise<InvokeReviewEngineResult> {
   if (!options.onTokenSpeed) return dispatchReviewEngine(options);
-  const meter = createTokenSpeedMeter(options.onTokenSpeed);
+  const meter = createTokenSpeedMeter(options.onTokenSpeed, options.reviewScope);
+  const isPrefilter = options.reviewStage === "prefilter";
+  let readTitle = isPrefilter ? createTaskTitleReader() : undefined;
   let sampled = false;
   // Queued requests do not appear as active model calls.
   let started = options.engine.kind === "builtin-cli" || options.engine.kind === "local-cli";
@@ -113,13 +118,18 @@ export async function invokeReviewEngine(
       onAttemptStart: () => {
         trace?.event("attempt.start", { attempt: ++attempt });
         visibleDelta = visibleDeltaFilter();
+        if (isPrefilter) readTitle = createTaskTitleReader();
         sampled = false;
         meter.reset();
         options.onAttemptStart?.();
       },
       onTextChunk: chunk => {
-        const text = trace && visibleDelta(chunk);
-        if (text) trace.event("text.delta", { text });
+        const text = (trace || readTitle) && visibleDelta(chunk);
+        if (text) {
+          trace?.event("text.delta", { text });
+          const title = readTitle?.(text);
+          if (title) meter.setTaskTitle(title);
+        }
         if (!sampled) meter.text(chunk);
         options.onTextChunk?.(chunk);
       },
@@ -131,8 +141,10 @@ export async function invokeReviewEngine(
         options.onOutputUsage?.(tokens, reasoning);
       },
     });
+    const taskTitle = isPrefilter ? completedTaskTitle(result) : undefined;
+    if (taskTitle) meter.setTaskTitle(taskTitle);
     trace?.event("response", { text: result.rawText });
-    trace?.finish("success", { model: result.model, responseChars: result.rawText.length });
+    trace?.finish("success", { model: result.model, responseChars: result.rawText.length, taskTitle });
     return result;
   } catch (error) {
     const reason = options.signal?.reason ?? error;
@@ -144,6 +156,17 @@ export async function invokeReviewEngine(
   } finally {
     if (started) meter.finish();
   }
+}
+
+function completedTaskTitle({ rawText, parsed }: InvokeReviewEngineResult): string | undefined {
+  // The tolerant response parser can recover fenced JSON inside reasoning.
+  // Only trust a top-level response that starts in visible text.
+  const visible = visibleDeltaFilter()(rawText);
+  if (!/^\s*(?:\[REDACTED\]\s*)*(?:```(?:json)?\s*)?\{/.test(visible)) return;
+  if (visible !== rawText) {
+    try { parsed = parseJsonResponseText(visible); } catch { return; }
+  }
+  return isRecord(parsed) ? normalizeTaskTitle(parsed.taskTitle) : undefined;
 }
 
 async function dispatchReviewEngine(options: InvokeReviewEngineOptions): Promise<InvokeReviewEngineResult> {

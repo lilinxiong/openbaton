@@ -166,6 +166,8 @@ Open **Agent traces** to inspect a Codex, Claude Agent SDK or Google ADK run. Ev
 
 Browse sessions by local date, provider and model. Session titles combine the task stage with available context such as the merge request or file name. Search by title, trace ID or recorded SDK session ID to expand matching groups. Open **Session details & export** to copy the full IDs.
 
+L1 prefilter requests ask the model to name each batch in the same response. Until a title arrives, the request shows its file scope. A missing title does not affect triage. Completed traces are searchable by the generated name and file label.
+
 In the MR review funnel, click a request row marked **Trace** to open its live timeline in a dialog. Each concurrent request has its own entry, including L1 prefilter calls. Expand the completed requests to revisit earlier calls. Press Esc to return to the funnel. The dialog and the Agent Trace page share the same viewer.
 
 The timeline follows new events while a run is active. Select a bar or event to inspect its recorded data, then resume following to catch up. Older events load on demand. Open **Trace** from the review planner to distinguish the SDK response from validation and storage. The planner records repairs when a fresh draft omits a dependency list or assigns a file to multiple tasks. The first assignment owns the review and later tasks use the file as context. Missing files, invalid references, empty tasks and dependency cycles still fail validation.

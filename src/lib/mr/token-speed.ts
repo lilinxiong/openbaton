@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { ReviewTraceScope } from "../trace/review-title.js";
 
 export interface ToolActivity {
   count: number;
@@ -11,6 +12,8 @@ export interface TokenSpeedSample {
   tools?: ToolActivity;
   callId: string;
   traceId?: string;
+  taskTitle?: string;
+  reviewScope?: ReviewTraceScope;
   agentPhase?: import("../agent/types.js").AgentActivityPhase;
   outputTokens?: number;
   reasoningTokens?: number;
@@ -19,7 +22,8 @@ export interface TokenSpeedSample {
   done: boolean;
 }
 
-export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void) {
+export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void, reviewScope?: ReviewTraceScope) {
+  let taskTitle: string | undefined;
   const callId = randomUUID();
   let traceId: string | undefined;
   let tools: ToolActivity | undefined;
@@ -47,6 +51,8 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
     previousEstimated = outputSpeedEstimated;
     report({
       callId,
+      ...(reviewScope ? { reviewScope } : {}),
+      ...(taskTitle ? { taskTitle } : {}),
       ...(traceId ? { traceId } : {}),
       agentPhase,
       ...usage,
@@ -58,6 +64,12 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
   };
   return {
     callId,
+    setTaskTitle(title: string) {
+      const next = title.trim();
+      if (!next || next === taskTitle) return;
+      taskTitle = next;
+      emit(false, true);
+    },
     bindTrace(id: string) {
       if (!id || traceId === id) return;
       traceId = id;
@@ -73,6 +85,7 @@ export function createTokenSpeedMeter(report: (sample: TokenSpeedSample) => void
       emit(false, true);
     },
     reset() {
+      taskTitle = undefined;
       agentPhase = undefined;
       usage = {};
       tools = undefined;

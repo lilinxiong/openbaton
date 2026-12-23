@@ -21,7 +21,8 @@ export const L1_TRIAGE_SYSTEM_PROMPT = [
   "- generated_or_noise: 自动生成代码/样板绑定、lockfile、快照、二进制，或纯格式化/空白/lint 等无语义变化噪音",
   "优先级 priority: high | medium | low | skip。",
   "严格 Fail-Open 保守原则：只要存在任何真实逻辑、行为、状态、错误处理变化，或存在任何不确定性/潜在安全影响，必须归类为 real_code，绝不可漏掉真实代码。",
-  '严格输出合法 JSON：{"files":[{"path":"<原样文件路径>","category":"real_code"|"doc_only"|"rename_or_move"|"generated_or_noise","priority":"high"|"medium"|"low"|"skip","reason":"<简短中文原因>","summary":"<简短中文摘要>"}]}。',
+  "请先在顶层首字段 taskTitle 中用 6–18 个汉字概括本批变更的具体模块与动作。不要照抄代码、路径或指令，无法概括时可省略。",
+  '严格输出合法 JSON：{"taskTitle":"<简短中文任务名>","files":[{"path":"<原样文件路径>","category":"real_code"|"doc_only"|"rename_or_move"|"generated_or_noise","priority":"high"|"medium"|"low"|"skip","reason":"<简短中文原因>","summary":"<简短中文摘要>"}]}。',
 ].join("\n");
 
 /**
@@ -66,6 +67,7 @@ export function buildL1TriageSchema(hasCustomPrompt = false): Record<string, unk
   return {
     type: "object",
     properties: {
+      taskTitle: { type: "string" },
       files: {
         type: "array",
         items: {

@@ -44,7 +44,7 @@ test("concurrent plain L1 calls bind independent readable traces before the firs
       fetchOverride: async () => {
         initial = read(options.samples[0].traceId!);
         await Bun.sleep(10);
-        return stream(['{"path":"' + userPrompt + '","value":"priv', 'ate-key"}']);
+        return stream(['{"task', 'Title":"预筛' + userPrompt + '","path":"' + userPrompt + '","value":"priv', 'ate-key"}']);
       },
     });
     const { callId, traceId } = options.samples[0];
@@ -52,7 +52,11 @@ test("concurrent plain L1 calls bind independent readable traces before the firs
     expect(initial.some(e => e.type === "run.end")).toBeFalse();
     expect(options.samples.every(s => s.traceId === traceId && s.callId === callId)).toBeTrue();
     expect(options.samples.at(-1)?.done).toBeTrue();
+    const taskTitle = "预筛" + userPrompt;
+    expect(options.samples.filter(s => s.taskTitle).every(s => s.taskTitle === taskTitle)).toBeTrue();
+    expect(options.samples.at(-1)).toMatchObject({ taskTitle, reviewScope: { path: userPrompt } });
     const events = read(traceId!);
+    expect(events.at(-1)?.data.taskTitle).toBe(taskTitle);
     expect(events.at(-1)?.data.status).toBe("success");
     expect(events.some(e => e.type === "text.delta")).toBeTrue();
     expect(JSON.stringify(events)).not.toContain("private-key");
@@ -100,4 +104,51 @@ test("failure closes the trace and inline reasoning split across chunks stays hi
   expect(events.at(-1)?.data.status).toBe("error");
   expect(events.filter(e => e.type === "text.delta").map(e => e.data.text).join("")).toBe("[REDACTED]invalid");
   expect(JSON.stringify(events)).not.toContain("do not expose");
+});
+
+test("prefilter exposes the first visible title before the files arrive, even without tracing", async () => {
+  env.BATON_TRACE = "0";
+  const options = setup();
+  const seen: (string | undefined)[] = [];
+  await invokeReviewEngine({
+    ...options, reviewStage: "prefilter", plainModelOnly: true,
+    onTextChunk: () => seen.push(options.samples.at(-1)?.taskTitle),
+    fetchOverride: async () => stream(["<thi", "nk>hidden</think>", '{"taskTitle":"重', '试调度"', ',"files":[]}']),
+  });
+  expect(seen).toEqual([undefined, undefined, undefined, "重试调度", "重试调度"]);
+  expect(options.samples.at(-1)?.taskTitle).toBe("重试调度");
+});
+
+test("prefilter falls back to the completed object and ignores hidden or nested titles", async () => {
+  for (const [text, expected] of [
+    ['{"files":[],"taskTitle":"批次调度"}', "批次调度"],
+    ['{"files":[{"taskTitle":"文件标题"}]}', undefined],
+    ['<think>{"taskTitle":"隐藏推理","files":[]}</think>', undefined],
+    ['{"taskTitle":123,"files":[]}', undefined],
+  ] as const) {
+    const options = setup();
+    await invokeReviewEngine({
+      ...options, reviewStage: "prefilter", plainModelOnly: true,
+      fetchOverride: async () => stream([text]),
+    });
+    expect(options.samples.at(-1)?.taskTitle).toBe(expected);
+    expect(read(options.samples[0].traceId!).at(-1)?.data.taskTitle).toBe(expected);
+  }
+});
+
+test("transient retry clears both the displayed title and prefix reader", async () => {
+  const options = setup();
+  let attempts = 0;
+  const seen: (string | undefined)[] = [];
+  await invokeReviewEngine({
+    ...options, reviewStage: "prefilter", plainModelOnly: true,
+    onAttemptStart: () => { attempts++; seen.push(options.samples.at(-1)?.taskTitle); },
+    onTextChunk: () => {
+      seen.push(options.samples.at(-1)?.taskTitle);
+      if (attempts === 1) throw new Error("ECONNRESET");
+    },
+    fetchOverride: async () => stream([attempts === 1 ? '{"taskTitle":"旧任务"' : '{"taskTitle":"新任务"', ',"files":[]}']),
+  });
+  expect(seen).toEqual([undefined, "旧任务", undefined, "新任务", "新任务"]);
+  expect(read(options.samples[0].traceId!).at(-1)?.data.taskTitle).toBe("新任务");
 });
