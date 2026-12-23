@@ -176,7 +176,10 @@ function fixture(): Fixture {
   fs.writeFileSync(log, "");
   fs.cpSync(REPO, checkout, {
     recursive: true,
-    filter: (source) => !source.endsWith("/.git") && !source.endsWith("/node_modules") && !source.includes("/node_modules/") && !source.includes("/test/") && !source.includes("/openspec/"),
+    // The CLI package excludes vendored source snapshots. Avoid copying
+    // every upstream tree into each temporary installer checkout.
+    filter: (source) => source !== path.join(REPO, "benchmarks", "code-review-benchmark", "repos")
+      && !source.endsWith("/.git") && !source.endsWith("/node_modules") && !source.includes("/node_modules/") && !source.includes("/test/") && !source.includes("/openspec/"),
   });
   if (fs.existsSync(path.join(REPO, "node_modules"))) {
     fs.symlinkSync(path.join(REPO, "node_modules"), path.join(checkout, "node_modules"));

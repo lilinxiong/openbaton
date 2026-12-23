@@ -40,6 +40,8 @@ function parseCliArgs(argv) {
 }
 
 function isExcludedPath(relPath) {
+  // Upstream fixtures are inputs checked against their pinned replay trees.
+  if (/^benchmarks\/code-review-benchmark\/repos\/cr-[0-9a-f]{20}\//.test(relPath)) return true;
   const segments = relPath.split(/[/\\]/);
   return segments.some((seg) => EXCLUDED_DIRS.has(seg));
 }

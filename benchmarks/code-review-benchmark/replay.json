@@ -1,0 +1,137 @@
+{
+  "cr-08e206ec0242ccf5e778": {
+    "kind": "synthetic"
+  },
+  "cr-06faafcb324ed1843cc7": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/review-bench/scorbo2_ext-sn-statistics",
+    "headSha": "8ef352bd1d5402b18b076bad6af7a34c96940e6a",
+    "baseSha": "5165c1719d4a81eca84654760955663d297353c6",
+    "baseTree": "642ad825a12dd944584f9301f8fe293e76017e89",
+    "headTree": "563c4c9f444d381c84e021239d72ad2c93bd307f"
+  },
+  "cr-15a378755b00774a5998": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/cline/cline",
+    "headSha": "419534ccd4241fc11827741eb0d76ba0c9d21277",
+    "baseSha": "a1bf1f95a30ca95581d9811488636aec42dd2f80",
+    "baseTree": "94a9a355bb8e20ac5ca514ecca72cbdc4dcad885",
+    "headTree": "18f23ba6ad1c9530e76f6d8aa281bb15fca980be"
+  },
+  "cr-429af5e1d6fe80fe8498": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/facebook/react",
+    "headSha": "be58f26f9a6e579d8df36d901a59249d9ac1393f",
+    "baseSha": "88b976740467f9dfabae03c79a8eff9033c35050",
+    "baseTree": "785630414d34c2525846f77ca9272ce0da624d25",
+    "headTree": "802539eb4addae8be86125ca63f55393edc5ebc5"
+  },
+  "cr-50d41b1b03d89125dfe1": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/review-bench/godotengine_godot-angle-static",
+    "headSha": "71c014962453f10d3d40ee8c6ff10ab517a1fa68",
+    "baseSha": "c7c2bb9a034bc6e31379a987fb2f461d31ec9362",
+    "baseTree": "04f341e7bf987b2bb60fdf9fac520dae22fcc3c4",
+    "headTree": "4b920844ef4cbc21d0dd055f9f084369e43b8b63"
+  },
+  "cr-740fa980ced4cfef901b": {
+    "kind": "synthetic"
+  },
+  "cr-0a9f753eded3532ff83c": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/ppy/osu",
+    "headSha": "748ab3d4863f6ea4bf6a3fffccb50e5cd616937b",
+    "baseSha": "19e9bffc11f026ebff2dc2831668e606c701f71f",
+    "baseTree": "2d0587d518d46f4008c02442af4ca7535a05b77f",
+    "headTree": "9a72aa87953fcccb1de8206439b3818f56805aa1"
+  },
+  "cr-10eb217a029d0feaf899": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/review-bench/konturio_disaster-ninja-fe",
+    "headSha": "65f8e8d6327ce9378c4f787a0f46319ce57ecf95",
+    "baseSha": "75f9f78fbcd43ba62b3e1abfe56592e8b1786c3d",
+    "baseTree": "c924088b602669759124888bca4a4080b5aa2a9d",
+    "headTree": "bef3f58ca7e85eaad2e01520724f7332ab56d2eb"
+  },
+  "cr-41e09f462a8d12dcf4f0": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/filamentphp/filament",
+    "headSha": "871ec75815e1f92da141e9aef80f287f7779dfe7",
+    "baseSha": "e4a7ecf0e65574522eb9fbe70b7339f41de0bbe2",
+    "baseTree": "fea14f845137a358af34e6219e501a4a45c4d6c8",
+    "headTree": "623176e44075cbeff7d2dd5adac0d5aaaf262551"
+  },
+  "cr-7918fea2ba7018b309cf": {
+    "kind": "synthetic"
+  },
+  "cr-8b2c6c0b98fab68b7ace": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/valkey-io/valkey",
+    "headSha": "36f37c0bafa72c091a9a3725b9a026a056130892",
+    "baseSha": "ea2e48a807e1d4a1a5a684a2a699eda1934a0c6f",
+    "baseTree": "a8333773ca2d8f08c7f42ad34044c4b5045af81a",
+    "headTree": "cf046496329e11e0d72753f0a448457b1a530a60"
+  },
+  "cr-96203365764a710464f9": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/review-bench/vndee_memex",
+    "headSha": "e392a168b59a2ab4bf765e6391aa0ae4ce34b876",
+    "baseSha": "d64f6b43067367cd7d6a7cbbc649cc45dfe8a81f",
+    "baseTree": "99108ab9b68a0799754e1b43f99fffbaa27860ee",
+    "headTree": "e1344a21ffe83232ecb0b1c3b7abd098a14ffd5d"
+  },
+  "cr-325c3e88dcbb47c1b3ad": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/immich-app/immich",
+    "headSha": "7e2009f038cbf3f26403af6582af3cf8ba91672f",
+    "baseSha": "4d6d5537b713ca80bb2a670fdc7be66882b12d5c",
+    "baseTree": "de0cf1926b2dc5a69fd6b0670cfa16b504aeeaf3",
+    "headTree": "65684a011b9894b84f6c4b60950bbb0cd0357435"
+  },
+  "cr-bae7af4186e1562f56a7": {
+    "kind": "synthetic"
+  },
+  "cr-6432c3f735fd235ad02b": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/gofr-dev/gofr",
+    "headSha": "dc0b3e630423b72cb9b2f273fdc18a5c11d12984",
+    "baseSha": "44e3eeb2786ad4d333dc1f528fb104236693d060",
+    "baseTree": "8c2b749c593ef03fdd605df317c8dc22369f88f1",
+    "headTree": "6647c909ba81782d4bb289aa19fae8244e18971e"
+  },
+  "cr-4e7886557da8fbb1f12b": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/review-bench/konturio_disaster-ninja-fe",
+    "headSha": "09807d0d604613e8b301f6bc2930878b0688ff48",
+    "baseSha": "e42573e7366165d9a100406d746c210fa0febe99",
+    "baseTree": "bb11b2af9a406d78189ecce5d19c040fd9734350",
+    "headTree": "b260d6f76ab556b2a21b611d1ff819d8f0b71696"
+  },
+  "cr-bd649aedccee27b3084a": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/ClickHouse/ClickHouse",
+    "headSha": "d67628cd7e7aeeba2a60bea273c5cfc08714120c",
+    "baseSha": "8a04621f436a36b35346ff474fb980469b61647d",
+    "baseTree": "a01685f58401bdc828d084cd714f540baf72f068",
+    "headTree": "7e260748f01c6250118ed3be0cfea6618fb98ae0"
+  },
+  "cr-c775e54b6da9ec5d2653": {
+    "kind": "synthetic"
+  },
+  "cr-b7cfdd577d7f2a177e97": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/review-bench/T-K-233_Actuator-Control",
+    "headSha": "87a346b7d0ed0d3b7ebcdce8a23453d8670e1964",
+    "baseSha": "963383f074645c7e813de775762395f9bc12d2f5",
+    "baseTree": "4028d026482404e065d22c161ba2e978fe75b0a2",
+    "headTree": "f3f8b44527943a7f859c1dfb09b9867feda12264"
+  },
+  "cr-68049bd50108983f1c20": {
+    "kind": "repository",
+    "repoUrl": "https://github.com/sveltejs/svelte",
+    "headSha": "44bec4c8b172a47ff300f754463555bbb694bb05",
+    "baseSha": "2af7ba21563f1b7f011ffa9f0c08e4acb473eef3",
+    "baseTree": "66326636c29fe31b5e6f31de80371c9605e67317",
+    "headTree": "e1e1feb22c6e2d835b52f4525ac17680d959e688"
+  }
+}
