@@ -36,7 +36,8 @@
     "test": "npm run check && npm run build:ui && bun test --timeout 30000 test/*.test.ts",
     "baton": "bun bin/baton.ts",
     "prepack": "npm run build",
-    "measure:efficiency": "bun scripts/measure_efficiency.mjs"
+    "measure:efficiency": "bun scripts/measure_efficiency.mjs",
+    "benchmark:review": "bun scripts/review-benchmark.ts"
   },
   "files": [
     "adapters",
